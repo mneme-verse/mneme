@@ -30,7 +30,7 @@ class RecitationDriver {
   /// microphone failure; without it the take would stall silently.
   RecitationDriver({
     required this.modelPath,
-    void Function(String text)? onTranscript,
+    FutureOr<void> Function(String text)? onTranscript,
     void Function(Object error)? onError,
     AudioInput? audio,
     TranscribeEngine Function(String modelPath)? openEngine,
@@ -39,8 +39,9 @@ class RecitationDriver {
        _audio = audio ?? RecordAudioInput(),
        _openEngine = openEngine ?? TranscribeEngine.new;
 
-  /// Receives interim and final transcripts.
-  void Function(String text) onTranscript;
+  /// Receives interim and final transcripts. Async listeners are awaited
+  /// on [stop] so the final transcript settles before teardown finishes.
+  FutureOr<void> Function(String text) onTranscript;
 
   /// Reports a torn-down take. Settable like [onTranscript].
   void Function(Object error) onError;
@@ -53,6 +54,7 @@ class RecitationDriver {
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
+  String? _lastText;
 
   /// Drops transcripts when no owner is wired.
   static void _ignore(String _) {}
@@ -77,11 +79,19 @@ class RecitationDriver {
       final stream = await _audio.startPcm16();
       _engine = engine;
       _listening = true;
+      _lastText = null;
       _subscription = stream.listen(
         (chunk) {
           try {
             engine.feed(_toFloat32(chunk));
-            onTranscript(engine.text());
+            final text = engine.text();
+            // Skip repeated unchanged snapshots so rapid audio chunks do
+            // not repeatedly cancel in-flight passage lookups.
+            if (text != _lastText) {
+              _lastText = text;
+              final pending = onTranscript(text);
+              if (pending is Future<void>) unawaited(pending);
+            }
           } on Object catch (error) {
             // A broken engine must surface, not stall the take: tear it
             // down and report. Never rethrow into the stream (unhandled),
@@ -109,6 +119,7 @@ class RecitationDriver {
   Future<void> _fail(Object error) async {
     if (!_listening) return;
     _listening = false;
+    _lastText = null;
     try {
       await _subscription?.cancel();
     } on Object catch (_) {}
@@ -130,29 +141,33 @@ class RecitationDriver {
   Future<void> stop() async {
     if (!_listening) return;
     _listening = false;
+    _lastText = null;
     try {
       await _subscription?.cancel();
       _subscription = null;
       await _audio.stop();
     } finally {
-      _releaseEngine();
+      await _releaseEngine();
     }
   }
 
-  /// Delivers the final transcript and frees the session, if any.
-  void _releaseEngine() {
+  /// Finalizes and frees the session, then delivers the final transcript.
+  Future<void> _releaseEngine() async {
     final engine = _engine;
     _engine = null;
     if (engine == null) return;
+    final String finalText;
     try {
-      onTranscript(engine.finalize());
+      finalText = engine.finalize();
     } finally {
       engine.dispose();
     }
+    await onTranscript(finalText);
   }
 
   Future<void> dispose() async {
     _listening = false;
+    _lastText = null;
     await _subscription?.cancel();
     _subscription = null;
     _audio.dispose();
