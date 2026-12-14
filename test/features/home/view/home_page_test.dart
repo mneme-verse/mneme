@@ -160,6 +160,37 @@ void main() {
       verify(() => resources.modelFile(russianSpeechModelId)).called(1);
     });
 
+    testWidgets('taps mic button honors explicit speechModelId override', (
+      tester,
+    ) async {
+      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
+      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
+      await tester.pumpWidget(
+        MultiRepositoryProvider(
+          providers: [
+            RepositoryProvider.value(value: poetryRepository),
+            RepositoryProvider.value(value: studyRepository),
+            RepositoryProvider.value(value: resources),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: BlocProvider.value(
+              value: homeCubit,
+              child: const HomeView(
+                language: 'ru',
+                speechModelId: defaultSpeechModelId,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
+      await tester.pumpAndSettle();
+      verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
+    });
+
     testWidgets('taps author item', (tester) async {
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));

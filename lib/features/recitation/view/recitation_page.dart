@@ -17,20 +17,30 @@ import 'package:mneme/resources/resource_repository.dart';
 ///
 class RecitationPage extends StatefulWidget {
   /// Creates live recitation. [driver] injects a session driver;
-  /// production builds one from the installed speech model for [language]
-  /// on first build.
-  const RecitationPage({this.language, this.driver, super.key});
+  /// production builds one from [modelId] or the installed speech model
+  /// for [language] on first build.
+  const RecitationPage({this.language, this.modelId, this.driver, super.key});
 
-  /// Active corpus language used to pick the installed speech model.
+  /// Active corpus language used to pick the installed speech model when
+  /// [modelId] is omitted.
   final String? language;
+
+  /// Explicit speech model identifier override matching the installed
+  /// model (e.g. flavor or test override).
+  final String? modelId;
 
   /// Prebuilt session driver, null when the page must build its own.
   final RecitationDriver? driver;
 
   /// Opens live recitation.
-  static Route<void> route({String? language, RecitationDriver? driver}) {
+  static Route<void> route({
+    String? language,
+    String? modelId,
+    RecitationDriver? driver,
+  }) {
     return MaterialPageRoute<void>(
-      builder: (_) => RecitationPage(language: language, driver: driver),
+      builder: (_) =>
+          RecitationPage(language: language, modelId: modelId, driver: driver),
     );
   }
 
@@ -51,7 +61,8 @@ class _RecitationPageState extends State<RecitationPage> {
     _cubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
     );
-    final modelId = speechModelIdForLanguage(widget.language ?? '');
+    final modelId =
+        widget.modelId ?? speechModelIdForLanguage(widget.language ?? '');
     _driver =
         widget.driver ??
         RecitationDriver(

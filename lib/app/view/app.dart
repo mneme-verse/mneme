@@ -147,7 +147,11 @@ class _AppState extends State<App> {
           speechModel: widget.speechModel,
           onCompleted: _onOnboardingCompleted,
         ),
-        _ => HomePage(language: _language),
+        _ => HomePage(
+          language: _language,
+          speechModelId:
+              (widget.speechModel ?? speechModelForLanguage(_language)).id,
+        ),
       },
     );
     if (database == null || studyDatabase == null) return content;

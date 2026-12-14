@@ -172,7 +172,7 @@ class RecitationDriver {
     if (engine == null) return;
     final String finalText;
     try {
-      finalText = engine.finalize();
+      finalText = await engine.finalize();
     } finally {
       engine.dispose();
     }

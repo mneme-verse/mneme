@@ -9,14 +9,18 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 
 class HomePage extends StatelessWidget {
-  const HomePage({required this.language, super.key});
+  const HomePage({required this.language, this.speechModelId, super.key});
 
   /// Active corpus language, constraining search.
   final String language;
 
-  static Route<void> route({required String language}) {
+  /// Speech model identifier override, or null to resolve from [language].
+  final String? speechModelId;
+
+  static Route<void> route({required String language, String? speechModelId}) {
     return MaterialPageRoute<void>(
-      builder: (_) => HomePage(language: language),
+      builder: (_) =>
+          HomePage(language: language, speechModelId: speechModelId),
     );
   }
 
@@ -27,7 +31,7 @@ class HomePage extends StatelessWidget {
         context.read<PoetryRepository>(),
         // ignore: discarded_futures -- fire and forget
       )..fetchAuthors(),
-      child: HomeView(language: language),
+      child: HomeView(language: language, speechModelId: speechModelId),
     );
   }
 }
@@ -35,12 +39,16 @@ class HomePage extends StatelessWidget {
 class HomeView extends StatefulWidget {
   const HomeView({
     required this.language,
+    this.speechModelId,
     super.key,
     this.scrollController,
   });
 
   /// Active corpus language, constraining search.
   final String language;
+
+  /// Speech model identifier override, or null to resolve from [language].
+  final String? speechModelId;
 
   /// Optional scroll controller for testing purposes.
   final ScrollController? scrollController;
@@ -100,7 +108,10 @@ class _HomeViewState extends State<HomeView> {
           IconButton(
             icon: const Icon(Icons.mic),
             onPressed: () => Navigator.of(context).push(
-              RecitationPage.route(language: widget.language),
+              RecitationPage.route(
+                language: widget.language,
+                modelId: widget.speechModelId,
+              ),
             ),
           ),
         ],

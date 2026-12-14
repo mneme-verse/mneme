@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/app/app.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -138,6 +139,28 @@ void main() {
 
       expect(find.text('Select Language'), findsOneWidget);
       expect(harness.openedLanguages, isEmpty);
+    });
+
+    testWidgets('passes speechModel override id through to HomePage', (
+      tester,
+    ) async {
+      final overrideModel = speechModelForLanguage('en');
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'ru',
+        'installed_corpus_version': corpusDataVersion,
+        'installed_model_id': overrideModel.id,
+        'installed_model_sha256': overrideModel.sha256,
+      });
+      final harness = _AppHarness()
+        ..installGateFiles(language: 'ru', modelId: overrideModel.id);
+
+      await tester.pumpWidget(harness.build(speechModel: overrideModel));
+      await tester.pumpAndSettle();
+
+      expect(harness.openedLanguages, ['ru']);
+      final home = tester.widget<HomePage>(find.byType(HomePage));
+      expect(home.speechModelId, overrideModel.id);
     });
 
     testWidgets('installs resources and opens the database on completion', (

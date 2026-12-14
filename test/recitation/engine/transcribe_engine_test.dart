@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:typed_data';
 
@@ -27,11 +28,21 @@ void main() {
     when(() => bindings.streamText(any())).thenReturn('hello world');
   });
 
-  TranscribeEngine openEngine() =>
-      TranscribeEngine('model.gguf', open: () => bindings);
+  TranscribeEngine openEngine({
+    Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
+    runOffline,
+  }) => TranscribeEngine(
+    'model.gguf',
+    open: () => bindings,
+    runOffline: runOffline,
+  );
 
   group('TranscribeEngine', () {
     test('missing library becomes unavailability, not a crash', () {
+      expect(
+        () => TranscribeEngine('model.gguf'),
+        throwsA(isA<TranscribeEngineUnavailable>()),
+      );
       expect(
         () => TranscribeEngine(
           'model.gguf',
@@ -83,9 +94,9 @@ void main() {
       engine.dispose();
     });
 
-    test('finalize flushes and ends the stream', () {
+    test('finalize flushes and ends the stream', () async {
       final engine = openEngine()..begin();
-      expect(engine.finalize(), 'hello world');
+      expect(await engine.finalize(), 'hello world');
       verify(() => bindings.streamFinalize(any())).called(1);
       expect(engine.text(), isEmpty);
       engine.dispose();
@@ -147,12 +158,12 @@ void main() {
       engine.dispose();
     });
 
-    test('finalize failure throws with status text', () {
+    test('finalize failure throws with status text', () async {
       when(() => bindings.streamFinalize(any())).thenReturn(8);
       when(() => bindings.statusString(any())).thenReturn('backend');
       final engine = openEngine()..begin();
-      expect(
-        engine.finalize,
+      await expectLater(
+        engine.finalize(),
         throwsA(
           isA<TranscribeEngineException>().having(
             (e) => e.message,
@@ -189,7 +200,7 @@ void main() {
 
     test(
       'non-streaming model buffers PCM and runs offline inference on finalize',
-      () {
+      () async {
         when(
           () => bindings.streamBegin(any()),
         ).thenReturn(TranscribeBindings.statusNotImplemented);
@@ -208,7 +219,7 @@ void main() {
         verifyNever(() => bindings.streamFeed(any(), any()));
         verifyNever(() => bindings.streamText(any()));
 
-        expect(engine.finalize(), 'привет мир');
+        expect(await engine.finalize(), 'привет мир');
         verifyNever(() => bindings.streamFinalize(any()));
         final captured = verify(
           () => bindings.run(any(), captureAny()),
@@ -220,18 +231,18 @@ void main() {
       },
     );
 
-    test('non-streaming finalize with no audio skips native run', () {
+    test('non-streaming finalize with no audio skips native run', () async {
       when(
         () => bindings.streamBegin(any()),
       ).thenReturn(TranscribeBindings.statusNotImplemented);
 
       final engine = openEngine()..begin();
-      expect(engine.finalize(), isEmpty);
+      expect(await engine.finalize(), isEmpty);
       verifyNever(() => bindings.run(any(), any()));
       engine.dispose();
     });
 
-    test('non-streaming run failure throws with status text', () {
+    test('non-streaming run failure throws with status text', () async {
       when(
         () => bindings.streamBegin(any()),
       ).thenReturn(TranscribeBindings.statusNotImplemented);
@@ -241,8 +252,8 @@ void main() {
       final engine = openEngine()
         ..begin()
         ..feed(Float32List.fromList([0.1, 0.2]));
-      expect(
-        engine.finalize,
+      await expectLater(
+        engine.finalize(),
         throwsA(
           isA<TranscribeEngineException>().having(
             (e) => e.message,
@@ -252,6 +263,27 @@ void main() {
         ),
       );
       engine.dispose();
+    });
+
+    test('dispose during async offline finalize defers freeSession', () async {
+      when(
+        () => bindings.streamBegin(any()),
+      ).thenReturn(TranscribeBindings.statusNotImplemented);
+      final gate = Completer<String>();
+      final engine =
+          openEngine(
+              runOffline: (session, pcm) => gate.future,
+            )
+            ..begin()
+            ..feed(Float32List.fromList([0.1, 0.2]));
+
+      final pending = engine.finalize();
+      engine.dispose();
+      verifyNever(() => bindings.freeSession(any()));
+
+      gate.complete('deferred result');
+      expect(await pending, 'deferred result');
+      verify(() => bindings.freeSession(any())).called(1);
     });
   });
 }
