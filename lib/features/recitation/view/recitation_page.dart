@@ -116,8 +116,9 @@ class _RecitationPageState extends State<RecitationPage> {
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
     }
+    if (!mounted) return;
     _cubit.stop();
-    if (mounted) setState(() {});
+    setState(() {});
   }
 
   @override

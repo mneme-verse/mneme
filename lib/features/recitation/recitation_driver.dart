@@ -54,6 +54,7 @@ class RecitationDriver {
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
+  var _disposed = false;
   String? _lastText;
   Future<void>? _stopping;
 
@@ -165,7 +166,8 @@ class RecitationDriver {
     }
   }
 
-  /// Finalizes and frees the session, then delivers the final transcript.
+  /// Finalizes and frees the session, then delivers the final transcript
+  /// unless the driver was disposed while finalization was pending.
   Future<void> _releaseEngine() async {
     final engine = _engine;
     _engine = null;
@@ -176,10 +178,12 @@ class RecitationDriver {
     } finally {
       engine.dispose();
     }
+    if (_disposed) return;
     await onTranscript(finalText);
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     _listening = false;
     _lastText = null;
     await _subscription?.cancel();

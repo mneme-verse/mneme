@@ -429,5 +429,46 @@ void main() {
       expect(find.text('Once upon'), findsOneWidget);
       expect(find.byKey(const ValueKey('recitation-poem-body')), findsNothing);
     });
+
+    testWidgets(
+      'leaving page during delayed offline finalization does not throw',
+      (tester) async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        final finalizeGate = Completer<String>();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(
+            path,
+            open: () => bindings,
+            runOffline: (session, pcm) => finalizeGate.future,
+          ),
+        );
+        addTearDown(driver.dispose);
+
+        await pumpPage(tester, driver);
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        audio.pushChunk(pcm16(1600));
+        await tester.pump();
+
+        // Trigger stop while offline inference stays pending, then unmount
+        // the page (closing the cubit and disposing the driver).
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.pump();
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pump();
+
+        finalizeGate.complete('Once upon a midnight dreary');
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pump();
+        expect(tester.takeException(), null);
+        verify(() => bindings.freeSession(any())).called(1);
+      },
+    );
   });
 }

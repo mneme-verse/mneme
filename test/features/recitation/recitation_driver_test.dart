@@ -330,5 +330,39 @@ void main() {
       verify(() => bindings.fullText(any())).called(1);
       verify(() => bindings.freeSession(any())).called(1);
     });
+
+    test(
+      'dispose during delayed finalization suppresses final transcript',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        final finalizeGate = Completer<String>();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: transcripts.add,
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(
+            path,
+            open: () => bindings,
+            runOffline: (session, pcm) => finalizeGate.future,
+          ),
+        );
+
+        await driver.start();
+        audio.pushChunk(pcm16([0, 16384]));
+        await Future<void>.delayed(Duration.zero);
+        expect(transcripts, ['']);
+
+        final stopping = driver.stop();
+        await Future<void>.delayed(Duration.zero);
+        await driver.dispose();
+
+        finalizeGate.complete('late transcript');
+        await stopping;
+        expect(transcripts, ['']);
+        verify(() => bindings.freeSession(any())).called(1);
+      },
+    );
   });
 }
