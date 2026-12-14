@@ -239,6 +239,7 @@ void main() {
       expect(find.textContaining('midnight dreary'), findsNothing);
 
       await tester.tap(find.byIcon(Icons.stop));
+      await tester.tap(find.byIcon(Icons.stop));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 300)),
       );

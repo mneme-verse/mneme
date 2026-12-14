@@ -55,6 +55,7 @@ class RecitationDriver {
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
   String? _lastText;
+  Future<void>? _stopping;
 
   /// Drops transcripts when no owner is wired.
   static void _ignore(String _) {}
@@ -69,7 +70,7 @@ class RecitationDriver {
   /// subscribes to microphone PCM. Throws [RecitationPermissionDenied]
   /// or [TranscribeEngineException].
   Future<void> start() async {
-    if (_listening) return;
+    if (_listening || _stopping != null) return;
     if (!await _audio.ensurePermission()) {
       throw const RecitationPermissionDenied();
     }
@@ -136,10 +137,23 @@ class RecitationDriver {
   }
 
   /// Stops the take, delivers the final transcript, and frees the
-  /// session. Safe to call when idle. A failing recorder stop still
-  /// releases the session: teardown runs to completion either way.
-  Future<void> stop() async {
-    if (!_listening) return;
+  /// session. Safe to call when idle. Concurrent callers share the
+  /// in-flight stop future so none proceed before final delivery settles.
+  /// A failing recorder stop still releases the session: teardown runs
+  /// to completion either way.
+  Future<void> stop() {
+    final pending = _stopping;
+    if (pending != null) return pending;
+    if (!_listening) return Future<void>.value();
+    late final Future<void> future;
+    future = _stopImpl().whenComplete(() {
+      if (identical(_stopping, future)) _stopping = null;
+    });
+    _stopping = future;
+    return future;
+  }
+
+  Future<void> _stopImpl() async {
     _listening = false;
     _lastText = null;
     try {

@@ -151,6 +151,40 @@ void main() {
       expect(transcripts, ['heard words']);
     });
 
+    test(
+      'concurrent stop calls share completion until final delivery',
+      () async {
+        final delivered = Completer<void>();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: (text) async {
+            transcripts.add(text);
+            await delivered.future;
+          },
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        var firstDone = false;
+        var secondDone = false;
+        final first = driver.stop().then((_) => firstDone = true);
+        final second = driver.stop().then((_) => secondDone = true);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(firstDone, isFalse);
+        expect(secondDone, isFalse);
+
+        delivered.complete();
+        await Future.wait([first, second]);
+        expect(firstDone, isTrue);
+        expect(secondDone, isTrue);
+        expect(transcripts, ['heard words']);
+        verify(() => bindings.streamFinalize(any())).called(1);
+      },
+    );
+
     test('denied permission aborts before opening the engine', () async {
       audio.permission = false;
       final driver = openDriver();
