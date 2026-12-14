@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 
@@ -35,6 +36,7 @@ class RecitationPoemText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final baseStyle = DefaultTextStyle.of(
@@ -107,16 +109,26 @@ class RecitationPoemText extends StatelessWidget {
       final word = feedbackByToken[i];
       final verdict = word?.verdict ?? WordVerdict.pending;
       final heard = word?.heard;
+      final surface = original.substring(token.start, token.end);
       final tokenStyle = switch (verdict) {
         WordVerdict.correct => correctStyle,
         WordVerdict.wrong when heard != null => substitutedStyle,
         WordVerdict.wrong => skippedStyle,
         WordVerdict.pending => pendingStyle,
       };
+      final semanticsLabel = switch (verdict) {
+        WordVerdict.wrong when heard != null => l10n.wordSubstituted(
+          surface,
+          heard,
+        ),
+        WordVerdict.wrong => l10n.wordSkipped(surface),
+        WordVerdict.correct || WordVerdict.pending => null,
+      };
       spans.add(
         TextSpan(
-          text: original.substring(token.start, token.end),
+          text: surface,
           style: tokenStyle,
+          semanticsLabel: semanticsLabel,
         ),
       );
       cursor = token.end;
@@ -171,23 +183,27 @@ class RecitationPoemText extends StatelessWidget {
     required ColorScheme colorScheme,
     required TextStyle style,
   }) {
+    // Visual badge only: the expected word's semanticsLabel already
+    // announces both expected and heard words to screen readers.
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
       baseline: TextBaseline.alphabetic,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 4),
-        child: DecoratedBox(
-          key: ValueKey('heard-$tokenIndex'),
-          decoration: BoxDecoration(
-            color: colorScheme.errorContainer.withValues(alpha: 0.55),
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(
-              color: colorScheme.error.withValues(alpha: 0.35),
+      child: ExcludeSemantics(
+        child: Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: DecoratedBox(
+            key: ValueKey('heard-$tokenIndex'),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(
+                color: colorScheme.error.withValues(alpha: 0.35),
+              ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-            child: Text(heard, style: style),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              child: Text(heard, style: style),
+            ),
           ),
         ),
       ),

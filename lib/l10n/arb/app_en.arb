@@ -112,5 +112,26 @@
     "stop": "Stop",
     "@stop": {
         "description": "Stop recitation button"
+    },
+    "wordSkipped": "{word}, skipped",
+    "@wordSkipped": {
+        "description": "Screen-reader label for a poem word skipped during recitation",
+        "placeholders": {
+            "word": {
+                "type": "String"
+            }
+        }
+    },
+    "wordSubstituted": "{expected}, heard {heard}",
+    "@wordSubstituted": {
+        "description": "Screen-reader label for a poem word substituted during recitation",
+        "placeholders": {
+            "expected": {
+                "type": "String"
+            },
+            "heard": {
+                "type": "String"
+            }
+        }
     }
 }

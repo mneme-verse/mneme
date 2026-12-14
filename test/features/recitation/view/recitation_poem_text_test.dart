@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
+import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 
@@ -14,6 +16,8 @@ void main() {
     }) {
       return tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(
               seedColor: Colors.indigo,
@@ -122,6 +126,49 @@ void main() {
 
         final newline = children[substitutedIndex + 3] as TextSpan;
         expect(newline.text, '\n');
+      },
+    );
+
+    testWidgets(
+      'announces skipped and substituted words to screen readers without '
+      'duplicating the heard badge',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        try {
+          const poem = 'Once upon a midnight dreary.';
+          final feedback = <WordFeedback>[
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 1, verdict: WordVerdict.wrong, heard: null),
+            (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 3, verdict: WordVerdict.wrong, heard: 'banana'),
+            (tokenIndex: 4, verdict: WordVerdict.pending, heard: null),
+          ];
+
+          await pumpPoem(tester, poem: poem, feedback: feedback);
+
+          final node = tester.getSemantics(
+            find.byKey(const ValueKey('recitation-poem-body')),
+          );
+          final labels = <String>[];
+          void collect(SemanticsNode current) {
+            if (current.label.isNotEmpty) labels.add(current.label);
+            current.visitChildren((child) {
+              collect(child);
+              return true;
+            });
+          }
+
+          collect(node);
+          final combined = labels.join(' ');
+
+          expect(combined, contains('upon, skipped'));
+          expect(combined, contains('midnight, heard banana'));
+          // The visual badge is wrapped in ExcludeSemantics, so 'banana' is
+          // announced only once (inside the substituted word's label).
+          expect('banana'.allMatches(combined).length, 1);
+        } finally {
+          semantics.dispose();
+        }
       },
     );
 
