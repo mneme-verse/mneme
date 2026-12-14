@@ -98,10 +98,13 @@ cmake --build "$BUILD_DIR" --target sherpa-onnx-wasm-main-asr -j "$(nproc)"
 cp "$BUILD_DIR/bin/sherpa-onnx-wasm-main-asr.js" "$OUT_DIR/"
 cp "$BUILD_DIR/bin/sherpa-onnx-wasm-main-asr.wasm" "$OUT_DIR/"
 cp "$SRC_DIR/wasm/asr/sherpa-onnx-asr.js" "$OUT_DIR/"
-if [ -f "$SRC_DIR/wasm/asr/sherpa-onnx-online-stream.js" ]; then
-  cp "$SRC_DIR/wasm/asr/sherpa-onnx-online-stream.js" "$OUT_DIR/"
-else
-  cp "$SRC_DIR/wasm/nodejs/sherpa-onnx-online-stream.js" "$OUT_DIR/"
-fi
+for extra in \
+  "$SRC_DIR/wasm/asr/sherpa-onnx-online-stream.js" \
+  "$SRC_DIR/wasm/nodejs/sherpa-onnx-online-stream.js"; do
+  if [ -f "$extra" ]; then
+    cp "$extra" "$OUT_DIR/"
+    break
+  fi
+done
 
 ls -lh "$OUT_DIR"

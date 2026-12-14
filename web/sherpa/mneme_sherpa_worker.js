@@ -57,8 +57,12 @@ async function ensureWasmLoaded(wasmBaseUrl) {
     return wasmModule;
   }
   var base = wasmBaseUrl.endsWith('/') ? wasmBaseUrl : wasmBaseUrl + '/';
+  try {
+    importScripts(base + 'sherpa-onnx-online-stream.js');
+  } catch (_) {
+    // sherpa-onnx v2.0.4 defines OnlineStream inside sherpa-onnx-asr.js.
+  }
   importScripts(
-    base + 'sherpa-onnx-online-stream.js',
     base + 'sherpa-onnx-asr.js',
     base + 'sherpa-onnx-wasm-main-asr.js'
   );
