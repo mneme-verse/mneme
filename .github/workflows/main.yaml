@@ -58,7 +58,7 @@ jobs:
           key: transcribe-arm64-${{ runner.os }}-ndk28.2.13676358-${{ steps.transcribe_ref.outputs.sha }}-${{ hashFiles('tool/cmake/**') }}
 
       - name: ☕ Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: zulu
           java-version: '17'
