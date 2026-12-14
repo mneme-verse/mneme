@@ -11,6 +11,7 @@ const _body = 'Once upon a midnight dreary, while I pondered weak and weary';
 
 RecitationCandidate candidate({
   String body = _body,
+  String authorNames = 'Edgar Allan Poe',
   int passageId = 1,
   int startToken = 0,
   int endToken = 12,
@@ -18,6 +19,7 @@ RecitationCandidate candidate({
   passageId: passageId,
   poemId: 1,
   poemTitle: 'The Raven',
+  poemAuthorNames: authorNames,
   poemBody: body,
   startToken: startToken,
   endToken: endToken,
@@ -63,6 +65,16 @@ void main() {
               (s) => s.located?.poemTitle,
               'poem title',
               'The Raven',
+            )
+            .having(
+              (s) => s.located?.poemAuthorNames,
+              'poem author',
+              'Edgar Allan Poe',
+            )
+            .having(
+              (s) => s.located?.normalizedText.original,
+              'poem body',
+              _body,
             )
             .having((s) => s.score, 'score', 1.0)
             .having(

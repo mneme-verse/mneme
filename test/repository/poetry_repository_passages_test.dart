@@ -31,6 +31,7 @@ void main() {
       expect(candidates, isNotEmpty);
       final raven = candidates.first;
       expect(raven.poemId, 1);
+      expect(raven.poemAuthorNames, 'Edgar Allan Poe');
       expect(raven.startToken, 0);
       expect(raven.poemBody, contains('midnight'));
     });

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
@@ -144,54 +145,67 @@ class _RecitationView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(context.l10n.recite)),
       body: BlocBuilder<RecitationCubit, RecitationState>(
         builder: (context, state) {
           final error = this.error ?? state.error?.toString();
-          return ListView(
-            padding: const EdgeInsets.all(24),
+          final located = state.located;
+          return Column(
             children: [
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Text(
-                    error,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              Center(
-                child: isListening
-                    ? FloatingActionButton(
-                        onPressed: onStop,
-                        child: const Icon(Icons.stop),
-                      )
-                    : FloatingActionButton(
-                        onPressed: onStart,
-                        child: const Icon(Icons.mic),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.all(24),
+                  children: [
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Text(
+                          error,
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
                       ),
-              ),
-              const SizedBox(height: 16),
-              Center(
-                child: Text(
-                  isListening ? context.l10n.listening : context.l10n.recite,
+                    if (located != null) ...[
+                      Text(
+                        located.poemTitle,
+                        style: theme.textTheme.headlineSmall,
+                      ),
+                      if (located.poemAuthorNames.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          located.poemAuthorNames,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      _FeedbackSummary(
+                        score: state.score,
+                        feedback: state.feedback,
+                      ),
+                      const SizedBox(height: 24),
+                      RecitationPoemText(
+                        normalizedText: located.normalizedText,
+                        feedback: state.feedback,
+                      ),
+                    ] else if (state.hypothesis.isNotEmpty)
+                      Text(
+                        state.hypothesis,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          height: 1.6,
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 24),
-              if (state.located != null)
-                Text(
-                  '${state.located!.poemTitle} · '
-                  '${(state.score * 100).round()}%',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              if (state.hypothesis.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(state.hypothesis),
-              ],
-              const SizedBox(height: 16),
-              _FeedbackSummary(feedback: state.feedback),
+              _RecitationControls(
+                isListening: isListening,
+                onStart: onStart,
+                onStop: onStop,
+              ),
             ],
           );
         },
@@ -200,16 +214,83 @@ class _RecitationView extends StatelessWidget {
   }
 }
 
-/// Correct/wrong/pending tallies over the located window.
+/// Pinned bottom microphone control bar, reachable while reading long poems.
+class _RecitationControls extends StatelessWidget {
+  const _RecitationControls({
+    required this.isListening,
+    required this.onStart,
+    required this.onStop,
+  });
+
+  /// Whether a take is in progress.
+  final bool isListening;
+
+  /// Starts a take.
+  final Future<void> Function() onStart;
+
+  /// Stops the take.
+  final Future<void> Function() onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(
+          top: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isListening)
+                    FloatingActionButton(
+                      onPressed: onStop,
+                      backgroundColor: theme.colorScheme.errorContainer,
+                      foregroundColor: theme.colorScheme.onErrorContainer,
+                      child: const Icon(Icons.stop),
+                    )
+                  else
+                    FloatingActionButton(
+                      onPressed: onStart,
+                      child: const Icon(Icons.mic),
+                    ),
+                  const SizedBox(height: 8),
+                  Text(
+                    isListening ? context.l10n.listening : context.l10n.recite,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Score and correct/wrong/pending tallies over the located window.
 class _FeedbackSummary extends StatelessWidget {
-  const _FeedbackSummary({required this.feedback});
+  const _FeedbackSummary({required this.score, required this.feedback});
+
+  /// Match precision of the located window.
+  final double score;
 
   /// Per-word feedback in poem-token order.
   final List<WordFeedback> feedback;
 
   @override
   Widget build(BuildContext context) {
-    if (feedback.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
     var correct = 0;
     var wrong = 0;
     var pending = 0;
@@ -225,16 +306,26 @@ class _FeedbackSummary extends StatelessWidget {
     }
     return Wrap(
       spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        Chip(
+          key: const ValueKey('recitation-score'),
+          label: Text('${(score * 100).round()}%'),
+        ),
         _Tally(
           count: correct,
-          color: Colors.green,
+          color: recitationCorrectColor(theme.brightness),
           semantics: 'correct',
         ),
-        _Tally(count: wrong, color: Colors.red, semantics: 'wrong'),
+        _Tally(
+          count: wrong,
+          color: theme.colorScheme.error,
+          semantics: 'wrong',
+        ),
         _Tally(
           count: pending,
-          color: Colors.grey,
+          color: theme.colorScheme.outline,
           semantics: 'pending',
         ),
       ],
