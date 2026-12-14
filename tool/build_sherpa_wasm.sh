@@ -94,14 +94,10 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DSHERPA_ONNX_LINK_LIBSTDCPP_STATICALLY=OFF
 
 cmake --build "$BUILD_DIR" --target sherpa-onnx-wasm-main-asr -j "$(nproc)"
-cmake --install "$BUILD_DIR"
 
-for artifact in \
-  sherpa-onnx-wasm-main-asr.js \
-  sherpa-onnx-wasm-main-asr.wasm \
-  sherpa-onnx-asr.js \
-  sherpa-onnx-online-stream.js; do
-  cp "$BUILD_DIR/install/bin/wasm/asr/$artifact" "$OUT_DIR/$artifact"
-done
+cp "$BUILD_DIR/bin/sherpa-onnx-wasm-main-asr.js" "$OUT_DIR/"
+cp "$BUILD_DIR/bin/sherpa-onnx-wasm-main-asr.wasm" "$OUT_DIR/"
+cp "$SRC_DIR/wasm/asr/sherpa-onnx-asr.js" "$OUT_DIR/"
+cp "$SRC_DIR/wasm/nodejs/sherpa-onnx-online-stream.js" "$OUT_DIR/"
 
 ls -lh "$OUT_DIR"
