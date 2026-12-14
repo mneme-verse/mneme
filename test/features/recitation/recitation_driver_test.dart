@@ -105,6 +105,86 @@ void main() {
       expect(audio.disposed, isTrue);
     });
 
+    test('unchanged interim transcripts are delivered once', () async {
+      final driver = openDriver();
+      addTearDown(driver.dispose);
+      await driver.start();
+      audio
+        ..pushChunk(pcm16([1, 2, 3, 4]))
+        ..pushChunk(pcm16([5, 6, 7, 8]))
+        ..pushChunk(pcm16([9, 10, 11, 12]));
+      await Future<void>.delayed(Duration.zero);
+      expect(transcripts, ['heard words']);
+
+      when(() => bindings.streamText(any())).thenReturn('heard words more');
+      audio.pushChunk(pcm16([13, 14, 15, 16]));
+      await Future<void>.delayed(Duration.zero);
+      expect(transcripts, ['heard words', 'heard words more']);
+    });
+
+    test('stop awaits async final transcript delivery', () async {
+      final delivered = Completer<void>();
+      var settled = false;
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        onTranscript: (text) async {
+          transcripts.add(text);
+          await delivered.future;
+          settled = true;
+        },
+        audio: audio,
+        openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+      );
+      addTearDown(driver.dispose);
+
+      await driver.start();
+      final stopping = driver.stop();
+      await Future<void>.delayed(Duration.zero);
+      // Native session is already freed, while stop waits for the async
+      // listener to finish processing the final transcript.
+      verify(() => bindings.freeSession(any())).called(1);
+      expect(settled, isFalse);
+
+      delivered.complete();
+      await stopping;
+      expect(settled, isTrue);
+      expect(transcripts, ['heard words']);
+    });
+
+    test(
+      'concurrent stop calls share completion until final delivery',
+      () async {
+        final delivered = Completer<void>();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: (text) async {
+            transcripts.add(text);
+            await delivered.future;
+          },
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        var firstDone = false;
+        var secondDone = false;
+        final first = driver.stop().then((_) => firstDone = true);
+        final second = driver.stop().then((_) => secondDone = true);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(firstDone, isFalse);
+        expect(secondDone, isFalse);
+
+        delivered.complete();
+        await Future.wait([first, second]);
+        expect(firstDone, isTrue);
+        expect(secondDone, isTrue);
+        expect(transcripts, ['heard words']);
+        verify(() => bindings.streamFinalize(any())).called(1);
+      },
+    );
+
     test('denied permission aborts before opening the engine', () async {
       audio.permission = false;
       final driver = openDriver();

@@ -90,6 +90,11 @@ class TranscribeBindings {
           ffi.Int32 Function(ffi.Pointer<ffi.Void>),
           int Function(ffi.Pointer<ffi.Void>)
         >('transcribe_stream_revision');
+    _streamTextInit = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<_StreamText>),
+          void Function(ffi.Pointer<_StreamText>)
+        >('transcribe_stream_text_init');
     _streamGetText = _lib
         .lookupFunction<
           ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>),
@@ -128,6 +133,7 @@ class TranscribeBindings {
   _streamFinalize;
   late final void Function(ffi.Pointer<ffi.Void>) _streamReset;
   late final int Function(ffi.Pointer<ffi.Void>) _streamRevision;
+  late final void Function(ffi.Pointer<_StreamText>) _streamTextInit;
   late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>)
   _streamGetText;
 
@@ -212,12 +218,18 @@ class TranscribeBindings {
   /// Monotonic snapshot revision; re-read text when it advances.
   int streamRevision(ffi.Pointer<ffi.Void> session) => _streamRevision(session);
 
-  /// Authoritative `full_text` snapshot; empty on failure.
+  /// Authoritative `full_text` snapshot; throws [StateError] when the
+  /// native accessor returns a non-OK status.
   String streamText(ffi.Pointer<ffi.Void> session) {
     final text = calloc<_StreamText>();
     try {
+      _streamTextInit(text);
       final status = _streamGetText(session, text);
-      if (status != statusOk) return '';
+      if (status != statusOk) {
+        throw StateError(
+          'transcribe_stream_get_text failed: ${statusString(status)}',
+        );
+      }
       final ptr = text.ref.fullText;
       if (ptr == ffi.nullptr) return '';
       return ptr.toDartString();
@@ -227,8 +239,12 @@ class TranscribeBindings {
   }
 }
 
-/// Prefix of `transcribe_stream_text`: only the fields the app reads.
-/// `struct_size` + `full_text` + `full_text_bytes` must match the C layout.
+/// Full layout of `transcribe_stream_text` from `transcribe.h`.
+///
+/// Upstream checks `struct_size` against the full struct through
+/// `raw_tentative_start_bytes`, so a shorter prefix fails with
+/// `TRANSCRIBE_ERR_BAD_STRUCT_SIZE`. Always initialize via
+/// `transcribe_stream_text_init` before calling `transcribe_stream_get_text`.
 final class _StreamText extends ffi.Struct {
   @ffi.Uint64()
   external int structSize;
@@ -237,4 +253,17 @@ final class _StreamText extends ffi.Struct {
 
   @ffi.Uint64()
   external int fullTextBytes;
+
+  external ffi.Pointer<Utf8> committedText;
+
+  @ffi.Uint64()
+  external int committedTextBytes;
+
+  external ffi.Pointer<Utf8> tentativeText;
+
+  @ffi.Uint64()
+  external int tentativeTextBytes;
+
+  @ffi.Uint64()
+  external int rawTentativeStartBytes;
 }
