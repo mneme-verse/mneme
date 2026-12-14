@@ -11,6 +11,7 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -128,6 +129,66 @@ void main() {
       await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.mic), findsWidgets);
+      verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
+    });
+
+    testWidgets('taps mic button for Russian uses GigaAM-v4 model', (
+      tester,
+    ) async {
+      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
+      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
+      await tester.pumpWidget(
+        MultiRepositoryProvider(
+          providers: [
+            RepositoryProvider.value(value: poetryRepository),
+            RepositoryProvider.value(value: studyRepository),
+            RepositoryProvider.value(value: resources),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: BlocProvider.value(
+              value: homeCubit,
+              child: const HomeView(language: 'ru'),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
+      await tester.pumpAndSettle();
+      verify(() => resources.modelFile(russianSpeechModelId)).called(1);
+    });
+
+    testWidgets('taps mic button honors explicit speechModelId override', (
+      tester,
+    ) async {
+      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
+      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
+      await tester.pumpWidget(
+        MultiRepositoryProvider(
+          providers: [
+            RepositoryProvider.value(value: poetryRepository),
+            RepositoryProvider.value(value: studyRepository),
+            RepositoryProvider.value(value: resources),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: BlocProvider.value(
+              value: homeCubit,
+              child: const HomeView(
+                language: 'ru',
+                speechModelId: defaultSpeechModelId,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
+      await tester.pumpAndSettle();
+      verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
     });
 
     testWidgets('taps author item', (tester) async {

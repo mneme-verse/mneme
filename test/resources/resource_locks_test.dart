@@ -32,6 +32,11 @@ void main() {
     expect(defaultJson, isNotNull);
     expect(defaultJson!['role'], 'streaming-baseline');
 
+    final russianJson = lockedById[russianSpeechModelId];
+    expect(russianJson, isNotNull);
+    expect(russianJson!['role'], 'russian-default');
+    expect(russianJson['streaming'], isFalse);
+
     expect(
       speechModelLicenseFiles.keys.toSet(),
       lockedById.keys.toSet(),
@@ -46,6 +51,20 @@ void main() {
       );
     }
   });
+
+  test(
+    'selects GigaAM-v4 for Russian and default streaming model otherwise',
+    () {
+      expect(speechModelIdForLanguage('ru'), russianSpeechModelId);
+      expect(speechModelForLanguage('ru').id, 'gigaam-v4-e2e-rnnt-q8_0');
+      expect(speechModelIdForLanguage('en'), defaultSpeechModelId);
+      expect(
+        speechModelForLanguage('en').id,
+        'nemotron-3.5-asr-streaming-0.6b-q8_0',
+      );
+      expect(speechModelForLanguage('fr').id, defaultSpeechModelId);
+    },
+  );
 
   test('lock file references license texts that exist', () {
     final lock =

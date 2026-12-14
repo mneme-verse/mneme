@@ -80,12 +80,13 @@ class _AppState extends State<App> {
     // the user back through onboarding, which reinstalls. Install verified
     // the hashes; presence plus matching versions is a sufficient offline
     // launch gate.
-    final model =
-        widget.speechModel ??
-        lockedSpeechModels.firstWhere((m) => m.id == defaultSpeechModelId);
+    final model = language == null
+        ? null
+        : widget.speechModel ?? speechModelForLanguage(language);
     final intact =
         completed &&
         language != null &&
+        model != null &&
         widget.resources.isModelPresent(model.id) &&
         widget.resources.isCorpusPackPresent('$language.db.gz') &&
         prefs.getString('installed_corpus_version') == corpusDataVersion &&
@@ -146,7 +147,11 @@ class _AppState extends State<App> {
           speechModel: widget.speechModel,
           onCompleted: _onOnboardingCompleted,
         ),
-        _ => HomePage(language: _language),
+        _ => HomePage(
+          language: _language,
+          speechModelId:
+              (widget.speechModel ?? speechModelForLanguage(_language)).id,
+        ),
       },
     );
     if (database == null || studyDatabase == null) return content;

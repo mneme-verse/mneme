@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
+import 'package:mneme/recitation/engine/transcribe_engine.dart';
 
 /// Exercises the FFI bindings against a tiny compiled stub of the C API.
 ///
@@ -14,24 +15,25 @@ void main() {
   group('TranscribeBindings over a stub library', () {
     late TranscribeBindings bindings;
     late Directory workDir;
+    late String stubPath;
 
     setUpAll(() async {
       workDir = Directory.systemTemp.createTempSync('stub-transcribe-');
       addTearDown(() => workDir.deleteSync(recursive: true));
-      final so = '${workDir.path}/libstub_transcribe.so';
+      stubPath = '${workDir.path}/libstub_transcribe.so';
       final compile = await Process.run('cc', [
         '-shared',
         '-fPIC',
         '-O1',
         '-o',
-        so,
+        stubPath,
         'test/recitation/engine/stub_transcribe.c',
       ]);
       if (compile.exitCode != 0) {
         markTestSkipped('no C toolchain: ${compile.stderr}');
       }
       bindings = TranscribeBindings.fromLibrary(
-        ffi.DynamicLibrary.open(so),
+        ffi.DynamicLibrary.open(stubPath),
       );
     });
 
@@ -89,6 +91,60 @@ void main() {
     test('null session text is empty', () {
       expect(bindings.streamText(ffi.nullptr), isEmpty);
     });
+
+    test('offline round trip returns the stub offline transcript', () {
+      final (status, session) = bindings.openSession('offline.gguf');
+      expect(status, TranscribeBindings.statusOk);
+      expect(session, isNot(ffi.nullptr));
+      addTearDown(() => bindings.freeSession(session));
+
+      expect(
+        bindings.streamBegin(session),
+        TranscribeBindings.statusNotImplemented,
+      );
+      expect(
+        bindings.run(session, Float32List(160)),
+        TranscribeBindings.statusOk,
+      );
+      expect(bindings.fullText(session), 'stub offline transcript');
+      expect(bindings.fullText(ffi.nullptr), isEmpty);
+    });
+
+    test(
+      'runOfflineInIsolate executes offline transcription off-thread',
+      () async {
+        final (status, session) = bindings.openSession('offline.gguf');
+        expect(status, TranscribeBindings.statusOk);
+        addTearDown(() => bindings.freeSession(session));
+
+        final text = await runOfflineInIsolate(
+          session,
+          Float32List(160),
+          libraryPath: stubPath,
+        );
+        expect(text, 'stub offline transcript');
+
+        await expectLater(
+          runOfflineInIsolate(
+            ffi.nullptr,
+            Float32List(160),
+            libraryPath: stubPath,
+          ),
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('error'),
+            ),
+          ),
+        );
+
+        await expectLater(
+          runOfflineInIsolate(ffi.nullptr, Float32List(4)),
+          throwsArgumentError,
+        );
+      },
+    );
 
     test('streamText surfaces non-OK accessor status instead of empty', () {
       final (status, session) = bindings.openSession('bad-text.gguf');

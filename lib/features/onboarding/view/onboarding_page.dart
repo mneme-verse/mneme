@@ -22,7 +22,7 @@ class OnboardingPage extends StatelessWidget {
   final CorpusManifestClient manifestClient;
 
   /// Speech model installed alongside the corpus; defaults to
-  /// [defaultSpeechModel] inside the cubit.
+  /// [speechModelForLanguage] inside the cubit.
   final LockedResource? speechModel;
 
   /// Invoked with the installed language when onboarding completes.

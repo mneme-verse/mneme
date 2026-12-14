@@ -75,13 +75,8 @@ class OnboardingState {
 /// Languages offered during onboarding, Russian first.
 const onboardingLanguages = ['ru', 'en'];
 
-/// The locked speech model installed by default.
-LockedResource defaultSpeechModel() => lockedSpeechModels.firstWhere(
-  (model) => model.id == defaultSpeechModelId,
-);
-
-/// Installs the corpus pack and the default speech model for the chosen
-/// language, then persists the selection.
+/// Installs the corpus pack and speech model for the chosen language,
+/// then persists the selection.
 class OnboardingCubit extends Cubit<OnboardingState> {
   OnboardingCubit({
     required ResourceRepository resources,
@@ -91,16 +86,19 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     DeviceWakeLock? wakeLock,
   }) : _resources = resources,
        _manifestClient = manifestClient,
-       _speechModel = speechModel ?? defaultSpeechModel(),
+       _speechModelOverride = speechModel,
        _prefs = prefs,
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
        super(const OnboardingState.languageSelection());
   final ResourceRepository _resources;
   final CorpusManifestClient _manifestClient;
-  final LockedResource _speechModel;
+  final LockedResource? _speechModelOverride;
   final SharedPreferences? _prefs;
   final DeviceWakeLock _wakeLock;
   _OnboardingRun? _run;
+
+  LockedResource _modelFor(String language) =>
+      _speechModelOverride ?? speechModelForLanguage(language);
   // Run whose enable currently holds the process-wide wake toggle ON.
   // The OS lock is not reference-counted: a superseded run must only undo
   // its own enable when nobody holds the toggle, never a replacement's.
@@ -131,13 +129,14 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       _wakeOwner = null;
     }
     await _run?.subscription?.cancel();
+    final model = _modelFor(language);
     final run = _run = _OnboardingRun(InstallCancelToken());
     run.subscription = _resources.states.listen((update) {
       if (!identical(_run, run)) return;
       if (state.phase != OnboardingPhase.installing) return;
       emit(
         state.copyWith(
-          resource: update.id == _speechModel.id
+          resource: update.id == model.id
               ? OnboardingResource.speechModel
               : OnboardingResource.corpus,
           receivedBytes: update.receivedBytes,
@@ -186,7 +185,6 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         sizeBytes: pack.sizeBytes,
       );
 
-      final model = _speechModel;
       if (run.token.isCanceled) throw InstallCanceledException(model.id);
       emit(
         state.copyWith(
@@ -240,10 +238,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
 
     // Cancel both possible in-flight resources for this onboarding run.
     // Pack filenames are language-keyed by the manifest contract, and the
-    // model is the injected one, not necessarily the default.
+    // model is either the injected override or the language's locked model.
     _resources
       ..cancel('$language.db.gz')
-      ..cancel(_speechModel.id);
+      ..cancel(_modelFor(language).id);
   }
 
   /// Returns to language selection after a failure.

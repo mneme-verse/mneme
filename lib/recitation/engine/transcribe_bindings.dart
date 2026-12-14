@@ -7,9 +7,11 @@ import 'package:path/path.dart' as p;
 
 /// Raw Dart FFI bindings for the transcribe.cpp C API subset the app uses.
 ///
-/// Only file-backed streaming transcription is bound: open a session on a
-/// model file, begin a stream, feed 16 kHz mono float32 PCM, and read the
-/// authoritative `full_text` snapshot. Everything else lives upstream in
+/// Covers file-backed streaming and offline transcription: open a session
+/// on a model file, either stream 16 kHz mono float32 PCM (reading the
+/// authoritative `full_text` snapshot) or run one-shot offline inference
+/// via `transcribe_run` and `transcribe_full_text` for models without
+/// native streaming. Everything else lives upstream in
 /// `third_party/transcribe.cpp/include/transcribe.h`.
 class TranscribeBindings {
   /// Loads `libtranscribe.so` from the candidate locations.
@@ -47,6 +49,26 @@ class TranscribeBindings {
           ffi.Void Function(ffi.Pointer<ffi.Void>),
           void Function(ffi.Pointer<ffi.Void>)
         >('transcribe_session_free');
+    _run = _lib
+        .lookupFunction<
+          ffi.Int32 Function(
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Float>,
+            ffi.Int32,
+            ffi.Pointer<ffi.Void>,
+          ),
+          int Function(
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Float>,
+            int,
+            ffi.Pointer<ffi.Void>,
+          )
+        >('transcribe_run');
+    _fullText = _lib
+        .lookupFunction<
+          ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>),
+          ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_full_text');
     _streamBegin = _lib
         .lookupFunction<
           ffi.Int32 Function(
@@ -105,6 +127,10 @@ class TranscribeBindings {
   /// Status code for success; every other code is a failure.
   static const int statusOk = 0;
 
+  /// Status code when the loaded model does not implement an entry point
+  /// (such as `transcribe_stream_begin` for offline-only models).
+  static const int statusNotImplemented = 2;
+
   final ffi.DynamicLibrary _lib;
   late final ffi.Pointer<Utf8> Function() _version;
   late final ffi.Pointer<Utf8> Function(int) _statusString;
@@ -116,6 +142,14 @@ class TranscribeBindings {
   )
   _open;
   late final void Function(ffi.Pointer<ffi.Void>) _sessionFree;
+  late final int Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    int,
+    ffi.Pointer<ffi.Void>,
+  )
+  _run;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>) _fullText;
   late final int Function(
     ffi.Pointer<ffi.Void>,
     ffi.Pointer<ffi.Void>,
@@ -192,6 +226,23 @@ class TranscribeBindings {
 
   /// Frees a session (and its owned model). Null is a no-op upstream.
   void freeSession(ffi.Pointer<ffi.Void> session) => _sessionFree(session);
+
+  /// Runs offline transcription on 16 kHz mono float32 PCM with defaults.
+  int run(ffi.Pointer<ffi.Void> session, Float32List pcm) {
+    final ptr = calloc<ffi.Float>(pcm.length);
+    try {
+      ptr.asTypedList(pcm.length).setAll(0, pcm);
+      return _run(session, ptr, pcm.length, ffi.nullptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  /// Clean transcript from the most recent offline run; empty when absent.
+  String fullText(ffi.Pointer<ffi.Void> session) {
+    final ptr = _fullText(session);
+    return ptr == ffi.nullptr ? '' : ptr.toDartString();
+  }
 
   /// Begins a streaming run with library defaults.
   int streamBegin(ffi.Pointer<ffi.Void> session) =>

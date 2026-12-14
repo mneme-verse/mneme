@@ -31,13 +31,13 @@ class LockedResource {
 /// Speech models locked in `docs/model-lock.json`.
 const List<LockedResource> lockedSpeechModels = [
   LockedResource(
-    id: 'gigaam-v3-e2e-rnnt-q8_0',
+    id: 'gigaam-v4-e2e-rnnt-q8_0',
     url:
-        'https://huggingface.co/handy-computer/gigaam-v3-e2e-rnnt-gguf/'
-        'resolve/f719d70812344f4d0fb8c11c0887b190501a7465/'
-        'gigaam-v3-e2e-rnnt-Q8_0.gguf',
-    sha256: '78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a',
-    sizeBytes: 273724832,
+        'https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/'
+        'resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/'
+        'gigaam-v4-e2e-rnnt-Q8_0.gguf',
+    sha256: 'debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29',
+    sizeBytes: 255076352,
   ),
   LockedResource(
     id: 'nemotron-3.5-asr-streaming-0.6b-q8_0',
@@ -51,13 +51,31 @@ const List<LockedResource> lockedSpeechModels = [
   ),
 ];
 
-/// The multilingual streaming model installed by default. GigaAM remains
-/// a locked comparison candidate but is not the default install because it
-/// is Russian-only without native streaming.
+/// The multilingual streaming model installed for languages without a
+/// dedicated override.
 const String defaultSpeechModelId = 'nemotron-3.5-asr-streaming-0.6b-q8_0';
+
+/// The speech model installed for Russian (`ru`).
+const String russianSpeechModelId = 'gigaam-v4-e2e-rnnt-q8_0';
+
+/// Language-specific speech model overrides; unlisted languages fall back
+/// to [defaultSpeechModelId].
+const Map<String, String> speechModelIdsByLanguage = {
+  'ru': russianSpeechModelId,
+};
+
+/// Returns the locked speech model identifier for [language].
+String speechModelIdForLanguage(String language) =>
+    speechModelIdsByLanguage[language] ?? defaultSpeechModelId;
+
+/// Returns the locked speech model for [language].
+LockedResource speechModelForLanguage(String language) {
+  final id = speechModelIdForLanguage(language);
+  return lockedSpeechModels.firstWhere((model) => model.id == id);
+}
 
 /// Speech model license notices that must ship with each download.
 const Map<String, String> speechModelLicenseFiles = {
-  'gigaam-v3-e2e-rnnt-q8_0': 'MIT',
+  'gigaam-v4-e2e-rnnt-q8_0': 'MIT',
   'nemotron-3.5-asr-streaming-0.6b-q8_0': 'OpenMDW-1.1',
 };
