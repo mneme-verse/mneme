@@ -356,5 +356,78 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.mic), findsOneWidget);
     });
+
+    testWidgets(
+      'displays located multi-line poem with author and inline errors',
+      (tester) async {
+        final ruDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(ruDb.close);
+        await seedDatabase(ruDb, language: 'ru');
+        await ruDb.customStatement(
+          'INSERT INTO poem_passages '
+          '(poem_id, start_token, end_token, search_text) '
+          "VALUES (5, 0, 8, 'я помню чудное мгновенье передо мной явилась ты')",
+        );
+        await ruDb.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages',
+        );
+        poetry = PoetryRepository(ruDb);
+
+        when(() => bindings.streamText(any())).thenReturn(
+          'Я помню странное мгновенье передо явилась ты',
+        );
+        final driver = openDriver();
+        addTearDown(driver.dispose);
+        await pumpPage(tester, driver);
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        audio.pushChunk(pcm16(1600));
+        await tester.pumpAndSettle();
+
+        // Poem header matches ReaderPage: title + author.
+        expect(find.text('Я помню чудное мгновенье'), findsOneWidget);
+        expect(find.text('Александр Пушкин'), findsOneWidget);
+
+        // Original line break and punctuation render in the poem body.
+        expect(
+          find.byKey(const ValueKey('recitation-poem-body')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('мгновенье:\nПередо'),
+          findsOneWidget,
+        );
+
+        // Substituted word ('странное' for 'чудное') renders inline.
+        expect(find.text('странное'), findsOneWidget);
+        expect(find.byKey(const ValueKey('heard-2')), findsOneWidget);
+
+        // Skipped word ('мной') is highlighted inline with a dashed underline.
+        final poemText = tester.widget<Text>(
+          find.byKey(const ValueKey('recitation-poem-body')),
+        );
+        final spans = (poemText.textSpan! as TextSpan).children!
+            .whereType<TextSpan>();
+        final skipped = spans.firstWhere((span) => span.text == 'мной');
+        expect(skipped.style?.decorationStyle, TextDecorationStyle.dashed);
+      },
+    );
+
+    testWidgets('shows live transcript text before a poem is located', (
+      tester,
+    ) async {
+      when(() => bindings.streamText(any())).thenReturn('Once upon');
+      final driver = openDriver();
+      addTearDown(driver.dispose);
+      await pumpPage(tester, driver);
+      await tester.tap(find.byIcon(Icons.mic));
+      await tester.pump();
+      audio.pushChunk(pcm16(1600));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Once upon'), findsOneWidget);
+      expect(find.byKey(const ValueKey('recitation-poem-body')), findsNothing);
+    });
   });
 }

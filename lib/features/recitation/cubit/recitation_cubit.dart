@@ -18,12 +18,16 @@ class LocatedPassage {
   const LocatedPassage({
     required this.poemId,
     required this.poemTitle,
+    required this.normalizedText,
     required this.startToken,
     required this.endToken,
+    this.poemAuthorNames = '',
   });
 
   final int poemId;
   final String poemTitle;
+  final String poemAuthorNames;
+  final NormalizedText normalizedText;
   final int startToken;
   final int endToken;
 }
@@ -235,6 +239,8 @@ class RecitationCubit extends Cubit<RecitationState> {
           passage: LocatedPassage(
             poemId: candidate.poemId,
             poemTitle: candidate.poemTitle,
+            poemAuthorNames: candidate.poemAuthorNames,
+            normalizedText: normalized,
             startToken: offset,
             endToken: end,
           ),
