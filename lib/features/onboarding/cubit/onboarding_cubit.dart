@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
-import 'package:mneme/resources/resource_installer.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';

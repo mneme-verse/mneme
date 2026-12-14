@@ -94,7 +94,11 @@ coverage/
 packages/**/pubspec.lock
 
 # Web related
-lib/generated_plugin_registrant.dart
+web/sqlite3.wasm
+web/drift_worker.js
+web/.drift-web-runtime.version
+web/sherpa/sherpa-onnx-*.js
+web/sherpa/sherpa-onnx-*.wasm
 
 # Symbolication related
 app.*.symbols

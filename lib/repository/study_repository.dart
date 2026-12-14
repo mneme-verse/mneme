@@ -5,7 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/src/remote/communication.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/study_database.dart';
-import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3/common.dart';
 
 /// SQLITE_BUSY: a concurrent transaction holds the write lock.
 const _sqliteBusy = 5;

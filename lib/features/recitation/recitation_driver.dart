@@ -77,6 +77,7 @@ class RecitationDriver {
     }
     final engine = _openEngine(modelPath);
     try {
+      await engine.prepare();
       engine.begin();
       final stream = await _audio.startPcm16();
       _engine = engine;

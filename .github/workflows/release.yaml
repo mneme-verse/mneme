@@ -205,6 +205,69 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$notes" $prerelease
           gh release upload "$GITHUB_REF_NAME" "$out" "$out.sha256" --clobber
 
+  web-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: ⚡ Cache sherpa-onnx WASM runtime
+        id: sherpa_cache
+        uses: actions/cache@v4
+        with:
+          path: web/sherpa/sherpa-onnx-*
+          key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
+
+      - name: 🗣️ Build sherpa-onnx WASM runtime
+        if: steps.sherpa_cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+          /tmp/emsdk/emsdk install 4.0.23
+          /tmp/emsdk/emsdk activate 4.0.23
+          # shellcheck disable=SC1091
+          source /tmp/emsdk/emsdk_env.sh
+          bash tool/build_sherpa_wasm.sh web/sherpa
+
+      - name: 🗄️ Fetch Drift Web runtime
+        run: bash tool/fetch_web_runtime.sh
+
+      - name: 🐦 Setup Flutter
+        uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.x'
+          channel: stable
+          cache: true
+
+      - name: 📦 Install Dependencies
+        run: flutter pub get
+
+      - name: 🌐 Build Flutter Web (${{ github.ref_name }})
+        env:
+          MNEME_SKIP_NATIVE_HOOK: '1'
+        run: |
+          flutter build web --release \
+            -t lib/main_production.dart \
+            --base-href "/${GITHUB_REF_NAME}/" \
+            --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
+            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+
+      - name: 📦 Upload web bundle to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          out="mneme-${GITHUB_REF_NAME}-web.tar.gz"
+          tar -czf "$out" -C build/web .
+          sha256sum "$out" | tee "$out.sha256"
+          gh release upload "$GITHUB_REF_NAME" "$out" "$out.sha256" --clobber
+
+  web-deploy:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: web-release
+    uses: ./.github/workflows/web.yaml
+    secrets: inherit
+
   corpus-data:
     if: inputs.corpus_language != ''
     runs-on: ubuntu-latest
@@ -256,3 +319,17 @@ jobs:
             echo "::error::publish failed: $(tail -n 4 /tmp/publish.log | tr '\n' '|')"
             exit $code
           fi
+
+      - name: ☁️ Mirror corpus pack to Cloudflare R2
+        if: >-
+          secrets.CLOUDFLARE_API_TOKEN != '' &&
+          secrets.CLOUDFLARE_ACCOUNT_ID != '' &&
+          vars.CLOUDFLARE_R2_BUCKET != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          tag=$(python3 -c 'import json; d = json.load(open("assets/database/manifest.json")); print("data-v" + next(v["version"] for k, v in d.items() if k != "license" and "version" in v))')
+          bash tool/sync_r2_assets.sh --corpora "$tag"

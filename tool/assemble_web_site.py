@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Assembles the multi-version Cloudflare Pages site directory for Mneme.
+
+Layout produced under --output:
+  /_headers             COOP/COEP + CORP headers for sqlite3.wasm & sherpa-onnx
+  /versions.json        Version registry consumed by switcher.js
+  /switcher.js          Floating version switcher injected into every build
+  /switcher.css         Styles for the version switcher
+  /index.html           Redirect to /latest/ (or /main/ when no releases exist)
+  /latest/index.html    Redirect to the newest web-enabled release (when present)
+  /main/                Latest main branch build (--base-href /main/)
+  /<tag>/               Each release build (--base-href /<tag>/)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import shutil
+import tarfile
+from datetime import datetime, timezone
+
+SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
+
+HEADERS_CONTENT = """/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+  Cross-Origin-Resource-Policy: cross-origin
+
+/versions.json
+  Cache-Control: public, max-age=60
+
+/switcher.js
+  Cache-Control: public, max-age=300
+
+/switcher.css
+  Cache-Control: public, max-age=300
+"""
+
+SWITCHER_CSS = """#mneme-version-switcher {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2147483647;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(20, 22, 28, 0.88);
+  color: #f4f5f7;
+  font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+#mneme-version-switcher label {
+  opacity: 0.78;
+  font-weight: 600;
+}
+#mneme-version-switcher select {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+#mneme-version-switcher select option {
+  color: #111;
+  background: #fff;
+}
+#mneme-version-switcher a {
+  color: #93c5fd;
+  text-decoration: none;
+  font-weight: 600;
+}
+#mneme-version-switcher a:hover {
+  text-decoration: underline;
+}
+"""
+
+SWITCHER_JS = """(function () {
+  if (window.__mnemeSwitcherMounted) return;
+  window.__mnemeSwitcherMounted = true;
+
+  var scriptEl = document.currentScript;
+  var stagingPr = scriptEl && scriptEl.getAttribute('data-staging-pr');
+  var prodUrl = scriptEl && scriptEl.getAttribute('data-prod-url');
+
+  function mount(el) {
+    if (document.body) {
+      document.body.appendChild(el);
+    } else {
+      window.addEventListener('DOMContentLoaded', function () {
+        document.body.appendChild(el);
+      });
+    }
+  }
+
+  function buildContainer() {
+    var box = document.createElement('div');
+    box.id = 'mneme-version-switcher';
+    box.setAttribute('aria-label', 'Mneme version switcher');
+    return box;
+  }
+
+  if (stagingPr) {
+    var box = buildContainer();
+    var badge = document.createElement('label');
+    badge.textContent = 'PR #' + stagingPr + ' staging';
+    box.appendChild(badge);
+    if (prodUrl) {
+      var link = document.createElement('a');
+      link.href = prodUrl;
+      link.textContent = 'Prod';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      box.appendChild(link);
+    }
+    mount(box);
+    return;
+  }
+
+  fetch('/versions.json', { cache: 'no-cache' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (data) {
+      if (!data || !Array.isArray(data.versions) || data.versions.length === 0) {
+        return;
+      }
+      var box = buildContainer();
+      var label = document.createElement('label');
+      label.setAttribute('for', 'mneme-version-select');
+      label.textContent = 'Version';
+      box.appendChild(label);
+
+      var select = document.createElement('select');
+      select.id = 'mneme-version-select';
+
+      var pathname = window.location.pathname || '/';
+      data.versions.forEach(function (entry) {
+        var opt = document.createElement('option');
+        opt.value = entry.path;
+        opt.textContent = entry.label;
+        if (pathname === entry.path || pathname.indexOf(entry.path) === 0) {
+          opt.selected = true;
+        }
+        select.appendChild(opt);
+      });
+
+      select.addEventListener('change', function () {
+        if (select.value) {
+          window.location.assign(select.value);
+        }
+      });
+
+      box.appendChild(select);
+      mount(box);
+    })
+    .catch(function () {
+      // Non-fatal: app remains usable without the switcher.
+    });
+})();
+"""
+
+
+def sort_key(tag: str) -> tuple[int, int, int, int, str]:
+    match = SEMVER_RE.match(tag)
+    if not match:
+        return (0, 0, 0, 0, tag)
+    major, minor, patch, pre = match.groups()
+    # Stable releases sort above prereleases of the same version.
+    is_stable = 1 if pre is None else 0
+    return (int(major), int(minor), int(patch), is_stable, pre or "")
+
+
+def write_redirect(dest: pathlib.Path, target: str, title: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{title}</title>
+  <meta http-equiv="refresh" content="0; url={target}">
+  <link rel="canonical" href="{target}">
+  <script>window.location.replace({json.dumps(target)});</script>
+</head>
+<body>
+  <p>Redirecting to <a href="{target}">{target}</a>...</p>
+</body>
+</html>
+"""
+    dest.write_text(html, encoding="utf-8")
+
+
+def inject_switcher(index_html: pathlib.Path, staging_pr: str | None = None, prod_url: str | None = None) -> None:
+    if not index_html.is_file():
+        return
+    html = index_html.read_text(encoding="utf-8")
+    if "mneme-version-switcher" in html or "/switcher.js" in html:
+        return
+    css_path = "/switcher.css" if not staging_pr else "switcher.css"
+    js_path = "/switcher.js" if not staging_pr else "switcher.js"
+    attrs = ""
+    if staging_pr:
+        attrs += f' data-staging-pr="{staging_pr}"'
+    if prod_url:
+        attrs += f' data-prod-url="{prod_url}"'
+    snippet = (
+        f'  <link rel="stylesheet" href="{css_path}">\n'
+        f'  <script src="{js_path}"{attrs} defer></script>\n'
+    )
+    if "</head>" in html:
+        html = html.replace("</head>", f"{snippet}</head>", 1)
+    else:
+        html += snippet
+    index_html.write_text(html, encoding="utf-8")
+
+
+def extract_tarball(archive: pathlib.Path, target_dir: pathlib.Path) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:gz") as tf:
+        tf.extractall(target_dir, filter="data")
+
+
+def assemble_staging(build_dir: pathlib.Path, output_dir: pathlib.Path, pr_number: str, prod_url: str | None) -> None:
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+    shutil.copytree(build_dir, output_dir)
+    (output_dir / "_headers").write_text(HEADERS_CONTENT, encoding="utf-8")
+    (output_dir / "switcher.css").write_text(SWITCHER_CSS, encoding="utf-8")
+    (output_dir / "switcher.js").write_text(SWITCHER_JS, encoding="utf-8")
+    inject_switcher(output_dir / "index.html", staging_pr=pr_number, prod_url=prod_url)
+
+
+def assemble_production(
+    main_build: pathlib.Path,
+    releases_dir: pathlib.Path | None,
+    output_dir: pathlib.Path,
+) -> None:
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Copy main build into /main/
+    main_dest = output_dir / "main"
+    shutil.copytree(main_build, main_dest)
+    inject_switcher(main_dest / "index.html")
+
+    # 2. Extract each release bundle (named <tag>.tar.gz or mneme-<tag>-web.tar.gz)
+    release_tags: list[str] = []
+    if releases_dir and releases_dir.is_dir():
+        for archive in sorted(releases_dir.glob("*.tar.gz")):
+            stem = archive.name[: -len(".tar.gz")]
+            if stem.startswith("mneme-") and stem.endswith("-web"):
+                tag = stem[len("mneme-") : -len("-web")]
+            else:
+                tag = stem
+            if not tag or "/" in tag or tag in {"main", "latest", ".", ".."}:
+                continue
+            dest = output_dir / tag
+            extract_tarball(archive, dest)
+            inject_switcher(dest / "index.html")
+            release_tags.append(tag)
+
+    release_tags.sort(key=sort_key, reverse=True)
+
+    versions = []
+    if release_tags:
+        latest_tag = release_tags[0]
+        write_redirect(output_dir / "latest" / "index.html", f"/{latest_tag}/", f"Mneme {latest_tag}")
+        write_redirect(output_dir / "index.html", f"/{latest_tag}/", "Mneme")
+        for idx, tag in enumerate(release_tags):
+            label = f"{tag} (latest)" if idx == 0 else tag
+            versions.append({"id": tag, "label": label, "path": f"/{tag}/", "kind": "release"})
+    else:
+        write_redirect(output_dir / "index.html", "/main/", "Mneme")
+
+    versions.append({"id": "main", "label": "main (dev)", "path": "/main/", "kind": "branch"})
+
+    manifest = {
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "defaultPath": f"/{release_tags[0]}/" if release_tags else "/main/",
+        "versions": versions,
+    }
+    (output_dir / "versions.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (output_dir / "_headers").write_text(HEADERS_CONTENT, encoding="utf-8")
+    (output_dir / "switcher.css").write_text(SWITCHER_CSS, encoding="utf-8")
+    (output_dir / "switcher.js").write_text(SWITCHER_JS, encoding="utf-8")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Assemble Mneme web deployment directory.")
+    parser.add_argument("--mode", choices=["production", "staging"], required=True)
+    parser.add_argument("--main-build", type=pathlib.Path, required=True)
+    parser.add_argument("--releases-dir", type=pathlib.Path)
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--pr-number")
+    parser.add_argument("--prod-url")
+    args = parser.parse_args()
+
+    if args.mode == "staging":
+        if not args.pr_number:
+            parser.error("--pr-number is required for --mode staging")
+        assemble_staging(args.main_build, args.output, args.pr_number, args.prod_url)
+    else:
+        assemble_production(args.main_build, args.releases_dir, args.output)
+
+
+if __name__ == "__main__":
+    main()

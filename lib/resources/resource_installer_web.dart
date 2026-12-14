@@ -1,0 +1,175 @@
+// coverage:ignore-file
+import 'dart:async';
+import 'dart:js_interop';
+import 'dart:typed_data';
+
+import 'package:mneme/resources/resource_types.dart';
+
+export 'package:mneme/resources/resource_types.dart';
+
+/// Handle to a resource stored in browser Cache Storage / OPFS.
+class ResourceHandle {
+  const ResourceHandle(this.path);
+
+  final String path;
+}
+
+@JS('MnemeWebStorage.downloadAndStore')
+external JSPromise<JSString> _jsDownloadAndStore(
+  JSString namespace,
+  JSString id,
+  JSString url,
+  JSString expectedSha256,
+  JSNumber expectedSize,
+  JSFunction onProgress,
+);
+
+@JS('MnemeWebStorage.hasKeySync')
+external JSBoolean _jsHasKeySync(JSString namespace, JSString id);
+
+@JS('MnemeWebStorage.hasMatchingSha')
+external JSPromise<JSBoolean> _jsHasMatchingSha(
+  JSString namespace,
+  JSString id,
+  JSString expectedSha256,
+);
+
+@JS('MnemeWebStorage.markReadySync')
+external void _jsMarkReadySync(
+  JSString namespace,
+  JSString id,
+  JSString sha256,
+);
+
+@JS('MnemeWebStorage.readGunzipped')
+external JSPromise<JSUint8Array?> _jsReadGunzipped(
+  JSString namespace,
+  JSString id,
+);
+
+@JS('MnemeWebStorage.remove')
+external JSPromise<JSAny?> _jsRemove(JSString namespace, JSString id);
+
+@JS('MnemeWebStorage.abort')
+external void _jsAbort(JSString namespace, JSString id);
+
+/// Reads and decompresses a cached gzipped corpus pack from browser storage.
+Future<Uint8List?> readCachedCorpusBytes(String id) async {
+  final result = await _jsReadGunzipped('corpora'.toJS, id.toJS).toDart;
+  return result?.toDart;
+}
+
+/// Browser-backed [ResourceInstaller] storing verified packs in Cache Storage.
+class ResourceInstaller {
+  ResourceInstaller({
+    required this.namespace,
+  });
+
+  final String namespace;
+
+  Future<ResourceHandle> install(
+    String id,
+    Uri url,
+    String expectedSha256, {
+    int? expectedSize,
+    InstallCancelToken? cancelToken,
+    void Function(InstallProgress progress)? onProgress,
+  }) async {
+    _assertSafeId(id);
+    if (await isInstalled(id, expectedSha256)) {
+      return pathFor(id);
+    }
+    if (cancelToken?.isCanceled ?? false) {
+      throw InstallCanceledException(id);
+    }
+
+    final progressFn = ((JSNumber received, JSNumber total) {
+      if (cancelToken?.isCanceled ?? false) {
+        _jsAbort(namespace.toJS, id.toJS);
+        return;
+      }
+      onProgress?.call(
+        InstallProgress(
+          receivedBytes: received.toDartInt,
+          totalBytes: total.toDartInt,
+        ),
+      );
+    }).toJS;
+
+    try {
+      final actualSha = (await _jsDownloadAndStore(
+        namespace.toJS,
+        id.toJS,
+        url.toString().toJS,
+        expectedSha256.toLowerCase().toJS,
+        (expectedSize ?? 0).toJS,
+        progressFn,
+      ).toDart).toDart;
+
+      if (cancelToken?.isCanceled ?? false) {
+        await uninstall(id);
+        throw InstallCanceledException(id);
+      }
+      if (actualSha != expectedSha256.toLowerCase()) {
+        throw HashMismatchException(id, actualSha);
+      }
+      return pathFor(id);
+    } on Object catch (error) {
+      if (cancelToken?.isCanceled ?? false) {
+        throw InstallCanceledException(id);
+      }
+      final message = '$error';
+      if (message.contains('MNEME_CANCELED')) {
+        throw InstallCanceledException(id);
+      }
+      if (message.startsWith('MNEME_HASH_MISMATCH:')) {
+        throw HashMismatchException(
+          id,
+          message.substring('MNEME_HASH_MISMATCH:'.length),
+        );
+      }
+      rethrow;
+    }
+  }
+
+  void abort(String id) => _jsAbort(namespace.toJS, id.toJS);
+
+  void markReady(String id, String sha256) {
+    _assertSafeId(id);
+    _jsMarkReadySync(namespace.toJS, id.toJS, sha256.toLowerCase().toJS);
+  }
+
+  ResourceHandle pathFor(String id) {
+    _assertSafeId(id);
+    return ResourceHandle('$namespace/$id');
+  }
+
+  Future<void> uninstall(String id) async {
+    _assertSafeId(id);
+    await _jsRemove(namespace.toJS, id.toJS).toDart;
+  }
+
+  Future<bool> isInstalled(String id, String expectedSha256) async {
+    _assertSafeId(id);
+    final result = await _jsHasMatchingSha(
+      namespace.toJS,
+      id.toJS,
+      expectedSha256.toLowerCase().toJS,
+    ).toDart;
+    return result.toDart;
+  }
+
+  bool exists(String id) {
+    _assertSafeId(id);
+    return _jsHasKeySync(namespace.toJS, id.toJS).toDart;
+  }
+
+  void _assertSafeId(String id) {
+    if (id.isEmpty ||
+        id == '.' ||
+        id == '..' ||
+        !RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(id)) {
+      throw ArgumentError.value(id, 'id', 'must be a plain file name');
+    }
+  }
+}

@@ -1,0 +1,192 @@
+// Browser resource storage for Mneme Web (Cloudflare R2 corpus packs).
+// Uses Cache Storage for large binary blobs, Web Crypto for SHA-256 verification,
+// DecompressionStream('gzip') for fast native gunzip, and localStorage for
+// synchronous launch-gate presence checks.
+(function (global) {
+  'use strict';
+
+  var CACHE_PREFIX = 'mneme-resources-v1-';
+  var META_PREFIX = 'mneme.resource.v1.';
+  var activeControllers = new Map();
+
+  function metaKey(namespace, id) {
+    return META_PREFIX + namespace + '.' + id;
+  }
+
+  function cacheRequestUrl(namespace, id) {
+    return 'https://mneme.local/' + encodeURIComponent(namespace) + '/' + encodeURIComponent(id);
+  }
+
+  function toHex(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, '0');
+    }
+    return out;
+  }
+
+  async function sha256Hex(uint8Array) {
+    var digest = await crypto.subtle.digest('SHA-256', uint8Array);
+    return toHex(digest);
+  }
+
+  function hasKeySync(namespace, id) {
+    try {
+      return Boolean(localStorage.getItem(metaKey(namespace, id)));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markReadySync(namespace, id, sha256) {
+    try {
+      localStorage.setItem(metaKey(namespace, id), String(sha256 || 'ready').toLowerCase());
+    } catch (_) {
+      // Ignore storage quota errors in restricted privacy modes.
+    }
+  }
+
+  async function hasMatchingSha(namespace, id, expectedSha256) {
+    try {
+      var recorded = localStorage.getItem(metaKey(namespace, id));
+      if (!recorded || recorded !== String(expectedSha256).toLowerCase()) {
+        return false;
+      }
+      if (!('caches' in global)) {
+        return true;
+      }
+      var cache = await caches.open(CACHE_PREFIX + namespace);
+      var match = await cache.match(cacheRequestUrl(namespace, id));
+      return Boolean(match);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function abort(namespace, id) {
+    var key = namespace + '/' + id;
+    var controller = activeControllers.get(key);
+    if (controller) {
+      controller.abort();
+      activeControllers.delete(key);
+    }
+  }
+
+  async function remove(namespace, id) {
+    abort(namespace, id);
+    try {
+      localStorage.removeItem(metaKey(namespace, id));
+    } catch (_) {}
+    if ('caches' in global) {
+      try {
+        var cache = await caches.open(CACHE_PREFIX + namespace);
+        await cache.delete(cacheRequestUrl(namespace, id));
+      } catch (_) {}
+    }
+  }
+
+  async function downloadAndStore(namespace, id, url, expectedSha256, expectedSize, onProgress) {
+    var key = namespace + '/' + id;
+    abort(namespace, id);
+    var controller = new AbortController();
+    activeControllers.set(key, controller);
+
+    try {
+      var response = await fetch(url, {
+        mode: 'cors',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error('HTTP ' + response.status + ' for ' + url);
+      }
+
+      var headerLen = Number(response.headers.get('content-length') || 0);
+      var total = expectedSize > 0 ? expectedSize : headerLen;
+      var chunks = [];
+      var received = 0;
+
+      if (response.body && response.body.getReader) {
+        var reader = response.body.getReader();
+        while (true) {
+          var step = await reader.read();
+          if (step.done) break;
+          chunks.push(step.value);
+          received += step.value.byteLength;
+          if (typeof onProgress === 'function') {
+            onProgress(received, total);
+          }
+        }
+      } else {
+        var buf = new Uint8Array(await response.arrayBuffer());
+        chunks.push(buf);
+        received = buf.byteLength;
+        if (typeof onProgress === 'function') {
+          onProgress(received, total || received);
+        }
+      }
+
+      var combined = new Uint8Array(received);
+      var offset = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        combined.set(chunks[i], offset);
+        offset += chunks[i].byteLength;
+      }
+
+      var actualSha = await sha256Hex(combined);
+      var targetSha = String(expectedSha256).toLowerCase();
+      if (actualSha !== targetSha || (expectedSize > 0 && received !== expectedSize)) {
+        throw new Error('MNEME_HASH_MISMATCH:' + actualSha);
+      }
+
+      if ('caches' in global) {
+        var cache = await caches.open(CACHE_PREFIX + namespace);
+        await cache.put(
+          cacheRequestUrl(namespace, id),
+          new Response(combined, {
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Mneme-Sha256': actualSha,
+            },
+          })
+        );
+      }
+      markReadySync(namespace, id, actualSha);
+      return actualSha;
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('MNEME_CANCELED');
+      }
+      throw err;
+    } finally {
+      if (activeControllers.get(key) === controller) {
+        activeControllers.delete(key);
+      }
+    }
+  }
+
+  async function readGunzipped(namespace, id) {
+    if (!('caches' in global)) return null;
+    var cache = await caches.open(CACHE_PREFIX + namespace);
+    var match = await cache.match(cacheRequestUrl(namespace, id));
+    if (!match) return null;
+
+    if (typeof DecompressionStream === 'function' && match.body) {
+      var decompressedStream = match.body.pipeThrough(new DecompressionStream('gzip'));
+      var buffer = await new Response(decompressedStream).arrayBuffer();
+      return new Uint8Array(buffer);
+    }
+    var raw = await match.arrayBuffer();
+    return new Uint8Array(raw);
+  }
+
+  global.MnemeWebStorage = {
+    hasKeySync: hasKeySync,
+    markReadySync: markReadySync,
+    hasMatchingSha: hasMatchingSha,
+    downloadAndStore: downloadAndStore,
+    readGunzipped: readGunzipped,
+    remove: remove,
+    abort: abort,
+  };
+})(window);
