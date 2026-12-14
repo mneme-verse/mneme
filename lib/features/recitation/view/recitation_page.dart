@@ -12,22 +12,25 @@ import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
-/// Live recitation page: microphone capture, offline streaming
-/// transcription, and word feedback against the corpus.
+/// Live recitation page: microphone capture, offline transcription,
+/// and word feedback against the corpus.
 ///
 class RecitationPage extends StatefulWidget {
   /// Creates live recitation. [driver] injects a session driver;
-  /// production builds one from the installed speech model on first
-  /// build.
-  const RecitationPage({this.driver, super.key});
+  /// production builds one from the installed speech model for [language]
+  /// on first build.
+  const RecitationPage({this.language, this.driver, super.key});
+
+  /// Active corpus language used to pick the installed speech model.
+  final String? language;
 
   /// Prebuilt session driver, null when the page must build its own.
   final RecitationDriver? driver;
 
   /// Opens live recitation.
-  static Route<void> route({RecitationDriver? driver}) {
+  static Route<void> route({String? language, RecitationDriver? driver}) {
     return MaterialPageRoute<void>(
-      builder: (_) => RecitationPage(driver: driver),
+      builder: (_) => RecitationPage(language: language, driver: driver),
     );
   }
 
@@ -48,13 +51,11 @@ class _RecitationPageState extends State<RecitationPage> {
     _cubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
     );
+    final modelId = speechModelIdForLanguage(widget.language ?? '');
     _driver =
         widget.driver ??
         RecitationDriver(
-          modelPath: context
-              .read<ResourceRepository>()
-              .modelFile(defaultSpeechModelId)
-              .path,
+          modelPath: context.read<ResourceRepository>().modelFile(modelId).path,
         );
     _driver.onTranscript = _cubit.onTranscript;
     // Mid-take engine or microphone failures tear the take down inside

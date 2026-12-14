@@ -40,17 +40,37 @@ int transcribe_open(const char *path, const void *load_params,
     *out_session = (void *)0x2;
     return 0;
   }
+  if (strstr(path, "offline") != NULL) {
+    *out_session = (void *)0x3;
+    return 0;
+  }
   *out_session = (void *)0x1;
   return 0;
 }
 
 void transcribe_session_free(void *session) { (void)session; }
 
+int transcribe_run(void *session, const float *pcm, int n_samples,
+                   const void *params) {
+  (void)params;
+  if (session == NULL || pcm == NULL || n_samples <= 0) return 1;
+  fed_samples += n_samples;
+  return 0;
+}
+
+const char *transcribe_full_text(const void *session) {
+  static const char offline_text[] = "stub offline transcript";
+  static const char empty[] = "";
+  if (session == NULL) return empty;
+  return offline_text;
+}
+
 int transcribe_stream_begin(void *session, const void *run_params,
                             const void *stream_params) {
   (void)run_params;
   (void)stream_params;
   if (session == NULL) return 1;
+  if (session == (void *)0x3) return 2;
   revision_counter++;
   return 0;
 }

@@ -56,21 +56,34 @@ class TranscribeEngine {
   final TranscribeBindings Function() _open;
   late final TranscribeBindings _bindings;
   late final ffi.Pointer<ffi.Void> _session;
+  final List<Float32List> _bufferedChunks = [];
+  var _bufferedSamples = 0;
   var _active = false;
+  var _buffered = false;
   var _disposed = false;
 
   /// Library version, for diagnostics.
   String get version => _bindings.version();
 
-  /// Begins a streaming run with library defaults.
+  /// Begins a transcription run with library defaults.
+  ///
+  /// Streaming models start a native stream; offline-only models (where
+  /// `transcribe_stream_begin` returns `TRANSCRIBE_ERR_NOT_IMPLEMENTED`)
+  /// buffer fed PCM and transcribe in one offline pass on [finalize].
   void begin() {
     _requireLive();
     final status = _bindings.streamBegin(_session);
-    if (status != TranscribeBindings.statusOk) {
+    if (status == TranscribeBindings.statusOk) {
+      _buffered = false;
+    } else if (status == TranscribeBindings.statusNotImplemented) {
+      _buffered = true;
+    } else {
       throw TranscribeEngineException(
         'cannot begin stream: ${_describe(status)}',
       );
     }
+    _bufferedChunks.clear();
+    _bufferedSamples = 0;
     _active = true;
   }
 
@@ -78,6 +91,11 @@ class TranscribeEngine {
   void feed(Float32List pcm) {
     _requireLive();
     if (!_active || pcm.isEmpty) return;
+    if (_buffered) {
+      _bufferedChunks.add(Float32List.fromList(pcm));
+      _bufferedSamples += pcm.length;
+      return;
+    }
     final status = _bindings.streamFeed(_session, pcm);
     if (status != TranscribeBindings.statusOk) {
       throw TranscribeEngineException(
@@ -87,9 +105,11 @@ class TranscribeEngine {
   }
 
   /// Current authoritative transcript snapshot.
+  ///
+  /// Returns an empty string for offline-only models until [finalize].
   String text() {
     _requireLive();
-    if (!_active) return '';
+    if (!_active || _buffered) return '';
     return _bindings.streamText(_session);
   }
 
@@ -97,8 +117,20 @@ class TranscribeEngine {
   String finalize() {
     _requireLive();
     if (!_active) return '';
-    final status = _bindings.streamFinalize(_session);
     _active = false;
+    if (_buffered) {
+      final pcm = _takeBufferedPcm();
+      _buffered = false;
+      if (pcm.isEmpty) return '';
+      final status = _bindings.run(_session, pcm);
+      if (status != TranscribeBindings.statusOk) {
+        throw TranscribeEngineException(
+          'cannot transcribe audio: ${_describe(status)}',
+        );
+      }
+      return _bindings.fullText(_session);
+    }
+    final status = _bindings.streamFinalize(_session);
     if (status != TranscribeBindings.statusOk) {
       throw TranscribeEngineException(
         'cannot finalize stream: ${_describe(status)}',
@@ -107,11 +139,26 @@ class TranscribeEngine {
     return _bindings.streamText(_session);
   }
 
+  Float32List _takeBufferedPcm() {
+    final out = Float32List(_bufferedSamples);
+    var offset = 0;
+    for (final chunk in _bufferedChunks) {
+      out.setAll(offset, chunk);
+      offset += chunk.length;
+    }
+    _bufferedChunks.clear();
+    _bufferedSamples = 0;
+    return out;
+  }
+
   /// Frees the session and its owned model. Idempotent.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     _active = false;
+    _buffered = false;
+    _bufferedChunks.clear();
+    _bufferedSamples = 0;
     _bindings.freeSession(_session);
   }
 

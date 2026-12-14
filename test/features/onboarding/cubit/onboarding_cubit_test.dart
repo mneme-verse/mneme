@@ -734,6 +734,71 @@ void main() {
       await second;
       expect(cubit.state.phase, OnboardingPhase.completed);
     });
+
+    test(
+      'selects GigaAM-v4 for Russian and Nemotron for English by default',
+      () async {
+        final requestedUrls = <String>[];
+        final manifestBody = utf8.encode(
+          json.encode({
+            'ru': {
+              'file': 'ru.db.gz',
+              'name': 'Русский',
+              'size': corpusBytes.length,
+              'sha256': corpusSha256,
+              'version': '1.0+2',
+              'schema_version': 2,
+            },
+            'en': {
+              'file': 'en.db.gz',
+              'name': 'English',
+              'size': corpusBytes.length,
+              'sha256': corpusSha256,
+              'version': '1.0+2',
+              'schema_version': 2,
+            },
+          }),
+        );
+        final client = MockClient((request) async {
+          final url = request.url.toString();
+          requestedUrls.add(url);
+          if (url == manifestUrl.toString()) {
+            return http.Response.bytes(manifestBody, 200);
+          }
+          if (url.endsWith('.db.gz')) {
+            return http.Response.bytes(corpusBytes, 200);
+          }
+          // Stop after capturing the requested speech model URL without
+          // allocating hundreds of megabytes in memory.
+          return http.Response('stop', 404);
+        });
+        final cubit = OnboardingCubit(
+          resources: ResourceRepository(
+            modelDir: _tempDir('models'),
+            corpusDir: _tempDir('corpora'),
+            client: client,
+          ),
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+          ),
+          wakeLock: FakeWakeLock(),
+        );
+        addTearDown(cubit.close);
+
+        await expectLater(
+          cubit.selectLanguage('ru'),
+          throwsA(isA<Exception>()),
+        );
+        expect(requestedUrls.last, speechModelForLanguage('ru').url);
+
+        await expectLater(
+          cubit.selectLanguage('en'),
+          throwsA(isA<Exception>()),
+        );
+        expect(requestedUrls.last, speechModelForLanguage('en').url);
+      },
+    );
   });
 }
 

@@ -90,6 +90,24 @@ void main() {
       expect(bindings.streamText(ffi.nullptr), isEmpty);
     });
 
+    test('offline round trip returns the stub offline transcript', () {
+      final (status, session) = bindings.openSession('offline.gguf');
+      expect(status, TranscribeBindings.statusOk);
+      expect(session, isNot(ffi.nullptr));
+      addTearDown(() => bindings.freeSession(session));
+
+      expect(
+        bindings.streamBegin(session),
+        TranscribeBindings.statusNotImplemented,
+      );
+      expect(
+        bindings.run(session, Float32List(160)),
+        TranscribeBindings.statusOk,
+      );
+      expect(bindings.fullText(session), 'stub offline transcript');
+      expect(bindings.fullText(ffi.nullptr), isEmpty);
+    });
+
     test('streamText surfaces non-OK accessor status instead of empty', () {
       final (status, session) = bindings.openSession('bad-text.gguf');
       expect(status, TranscribeBindings.statusOk);

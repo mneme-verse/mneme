@@ -186,5 +186,72 @@ void main() {
       expect(engine.dispose, returnsNormally);
       verify(() => bindings.freeSession(any())).called(1);
     });
+
+    test(
+      'non-streaming model buffers PCM and runs offline inference on finalize',
+      () {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        when(() => bindings.run(any(), any())).thenReturn(0);
+        when(() => bindings.fullText(any())).thenReturn('привет мир');
+
+        final engine = openEngine()..begin();
+        final first = Float32List.fromList([0.25, -0.25]);
+        final second = Float32List.fromList([0.5]);
+        engine.feed(first);
+        // Mutating the caller buffer after feed must not alter buffered audio.
+        first[0] = 0;
+        engine.feed(second);
+
+        expect(engine.text(), isEmpty);
+        verifyNever(() => bindings.streamFeed(any(), any()));
+        verifyNever(() => bindings.streamText(any()));
+
+        expect(engine.finalize(), 'привет мир');
+        verifyNever(() => bindings.streamFinalize(any()));
+        final captured = verify(
+          () => bindings.run(any(), captureAny()),
+        ).captured;
+        expect(captured.single, Float32List.fromList([0.25, -0.25, 0.5]));
+        verify(() => bindings.fullText(any())).called(1);
+        expect(engine.text(), isEmpty);
+        engine.dispose();
+      },
+    );
+
+    test('non-streaming finalize with no audio skips native run', () {
+      when(
+        () => bindings.streamBegin(any()),
+      ).thenReturn(TranscribeBindings.statusNotImplemented);
+
+      final engine = openEngine()..begin();
+      expect(engine.finalize(), isEmpty);
+      verifyNever(() => bindings.run(any(), any()));
+      engine.dispose();
+    });
+
+    test('non-streaming run failure throws with status text', () {
+      when(
+        () => bindings.streamBegin(any()),
+      ).thenReturn(TranscribeBindings.statusNotImplemented);
+      when(() => bindings.run(any(), any())).thenReturn(8);
+      when(() => bindings.statusString(any())).thenReturn('backend');
+
+      final engine = openEngine()
+        ..begin()
+        ..feed(Float32List.fromList([0.1, 0.2]));
+      expect(
+        engine.finalize,
+        throwsA(
+          isA<TranscribeEngineException>().having(
+            (e) => e.message,
+            'message',
+            contains('backend'),
+          ),
+        ),
+      );
+      engine.dispose();
+    });
   });
 }

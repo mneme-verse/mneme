@@ -81,9 +81,7 @@ void main() {
     testWidgets('returns to onboarding after a corpus bump', (
       tester,
     ) async {
-      final model = lockedSpeechModels.firstWhere(
-        (m) => m.id == defaultSpeechModelId,
-      );
+      final model = speechModelForLanguage('en');
       SharedPreferences.setMockInitialValues({
         'onboarding_completed': true,
         'selected_language': 'en',
@@ -92,6 +90,48 @@ void main() {
         'installed_model_sha256': model.sha256,
       });
       final harness = _AppHarness()..installGateFiles(language: 'en');
+
+      await tester.pumpWidget(harness.build());
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Language'), findsOneWidget);
+      expect(harness.openedLanguages, isEmpty);
+    });
+
+    testWidgets('opens Russian database when GigaAM-v4 is installed', (
+      tester,
+    ) async {
+      final model = speechModelForLanguage('ru');
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'ru',
+        'installed_corpus_version': corpusDataVersion,
+        'installed_model_id': model.id,
+        'installed_model_sha256': model.sha256,
+      });
+      final harness = _AppHarness()
+        ..installGateFiles(language: 'ru', modelId: model.id);
+
+      await tester.pumpWidget(harness.build());
+      await tester.pumpAndSettle();
+
+      expect(harness.openedLanguages, ['ru']);
+      expect(find.text('Select Language'), findsNothing);
+    });
+
+    testWidgets('returns Russian user to onboarding when old model installed', (
+      tester,
+    ) async {
+      final oldModel = speechModelForLanguage('en');
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'ru',
+        'installed_corpus_version': corpusDataVersion,
+        'installed_model_id': oldModel.id,
+        'installed_model_sha256': oldModel.sha256,
+      });
+      final harness = _AppHarness()
+        ..installGateFiles(language: 'ru', modelId: oldModel.id);
 
       await tester.pumpWidget(harness.build());
       await tester.pumpAndSettle();
