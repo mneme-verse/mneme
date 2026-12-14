@@ -55,9 +55,7 @@ class _RecitationPageState extends State<RecitationPage> {
               .modelFile(defaultSpeechModelId)
               .path,
         );
-    _driver.onTranscript = (text) {
-      unawaited(_cubit.onTranscript(text));
-    };
+    _driver.onTranscript = _cubit.onTranscript;
     // Mid-take engine or microphone failures tear the take down inside
     // the driver; render them instead of freezing on Listening.
     _driver.onError = (error) {

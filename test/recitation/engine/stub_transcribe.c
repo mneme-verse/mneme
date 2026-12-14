@@ -36,6 +36,10 @@ int transcribe_open(const char *path, const void *load_params,
     *out_session = NULL;
     return 3;
   }
+  if (strstr(path, "bad-text") != NULL) {
+    *out_session = (void *)0x2;
+    return 0;
+  }
   *out_session = (void *)0x1;
   return 0;
 }
@@ -74,12 +78,37 @@ int transcribe_stream_revision(void *session) {
   return revision_counter;
 }
 
+void transcribe_stream_text_init(stub_stream_text *out) {
+  if (out == NULL) return;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = sizeof(*out);
+}
+
 int transcribe_stream_get_text(void *session, stub_stream_text *out) {
   static const char text[] = "stub transcript";
-  if (session == NULL || out == NULL) return 1;
-  out->struct_size = sizeof(stub_stream_text);
+  static const char empty[] = "";
+  if (out == NULL) return 1;
+  // Mirrors upstream check_struct_size(out->struct_size, k_min_stream_text_size):
+  // uninitialized or truncated structs must be rejected.
+  if (out->struct_size < sizeof(stub_stream_text)) return 2;
+  if (session == (void *)0x2) return 8;
+  if (session == NULL) {
+    out->full_text = empty;
+    out->full_text_bytes = 0;
+    out->committed_text = empty;
+    out->committed_text_bytes = 0;
+    out->tentative_text = empty;
+    out->tentative_text_bytes = 0;
+    out->raw_tentative_start_bytes = 0;
+    return 0;
+  }
   out->full_text = text;
   out->full_text_bytes = sizeof(text) - 1;
+  out->committed_text = text;
+  out->committed_text_bytes = sizeof(text) - 1;
+  out->tentative_text = empty;
+  out->tentative_text_bytes = 0;
+  out->raw_tentative_start_bytes = sizeof(text) - 1;
   return 0;
 }
 

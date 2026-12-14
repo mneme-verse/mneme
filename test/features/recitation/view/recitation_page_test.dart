@@ -214,6 +214,41 @@ void main() {
       expect(find.byIcon(Icons.mic), findsOneWidget);
     });
 
+    testWidgets('final transcript emitted on stop stays visible', (
+      tester,
+    ) async {
+      // Simulate a streaming model that buffers until finalize(): empty
+      // while listening, then returns the full transcript when stopped.
+      var finalized = false;
+      when(() => bindings.streamFinalize(any())).thenAnswer((_) {
+        finalized = true;
+        return 0;
+      });
+      when(
+        () => bindings.streamText(any()),
+      ).thenAnswer((_) => finalized ? 'Once upon a midnight dreary' : '');
+
+      final driver = openDriver();
+      addTearDown(driver.dispose);
+      await pumpPage(tester, driver);
+      await tester.tap(find.byIcon(Icons.mic));
+      await tester.pump();
+
+      audio.pushChunk(pcm16(1600));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('midnight dreary'), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.stop));
+      await tester.tap(find.byIcon(Icons.stop));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.mic), findsOneWidget);
+      expect(find.textContaining('midnight dreary'), findsOneWidget);
+      expect(find.textContaining('The Raven'), findsOneWidget);
+    });
+
     testWidgets('unexpected start failure renders and recovers', (
       tester,
     ) async {

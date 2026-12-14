@@ -47,13 +47,19 @@ jobs:
         with:
           submodules: recursive
 
-      - name: 🤖 Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: ☕ Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '17'
 
       - name: 🗣️ Build transcribe.cpp for arm64
         run: |
-          sdkmanager --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-24" 2>&1 | tail -n 1
-          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-24" 2>&1 | tail -n 1
+          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/28.2.13676358"
           # Android builds go through a wrapper (tool/cmake) that forces
           # plain .so names: versioned files never reach the APK and the
           # loader resolves each dependency by exact filename. Desktop
@@ -99,11 +105,6 @@ jobs:
           test "$count" -ge 4 || { echo "::error::expected at least 4 staged libs, got $count:$staged"; exit 1; }
           cp /tmp/transcribe-jni/*.so* android/app/src/main/jniLibs/arm64-v8a/
           ls -la android/app/src/main/jniLibs/arm64-v8a/
-      - name: ☕ Setup Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: zulu
-          java-version: '17'
 
       - name: 🐦 Setup Flutter
         uses: subosito/flutter-action@v2.23.0

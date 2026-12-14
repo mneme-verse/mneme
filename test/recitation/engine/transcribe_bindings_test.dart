@@ -89,5 +89,22 @@ void main() {
     test('null session text is empty', () {
       expect(bindings.streamText(ffi.nullptr), isEmpty);
     });
+
+    test('streamText surfaces non-OK accessor status instead of empty', () {
+      final (status, session) = bindings.openSession('bad-text.gguf');
+      expect(status, TranscribeBindings.statusOk);
+      addTearDown(() => bindings.freeSession(session));
+
+      expect(
+        () => bindings.streamText(session),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('transcribe_stream_get_text failed'),
+          ),
+        ),
+      );
+    });
   });
 }
