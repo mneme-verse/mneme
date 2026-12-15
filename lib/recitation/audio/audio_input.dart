@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:record/record.dart';
@@ -33,27 +34,53 @@ class RecordAudioInput implements AudioInput {
     : _recorder = recorder ?? AudioRecorder();
 
   final AudioRecorder _recorder;
+  StreamSubscription<RecordState>? _stateSubscription;
+  var _capturing = false;
 
   @override
   Future<bool> ensurePermission() => _recorder.hasPermission();
 
   @override
-  Future<Stream<Uint8List>> startPcm16() {
-    return _recorder.startStream(
+  Future<Stream<Uint8List>> startPcm16() async {
+    await _stateSubscription?.cancel();
+    _stateSubscription = null;
+    final stream = await _recorder.startStream(
       const RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: 16000,
         numChannels: 1,
         audioInterruption: AudioInterruptionMode.none,
-        audioRouteChange: AudioRouteChangeMode.follow,
       ),
     );
+    _capturing = true;
+    _stateSubscription = _recorder.onStateChanged().listen((state) {
+      if (_capturing && state == RecordState.pause) {
+        unawaited(_resumeBestEffort());
+      }
+    });
+    return stream;
+  }
+
+  Future<void> _resumeBestEffort() async {
+    try {
+      await _recorder.resume();
+    } on Object catch (_) {}
   }
 
   @override
-  Future<void> stop() => _recorder.stop();
+  Future<void> stop() async {
+    _capturing = false;
+    await _stateSubscription?.cancel();
+    _stateSubscription = null;
+    await _recorder.stop();
+  }
 
   @override
-  void dispose() => _recorder.dispose();
+  void dispose() {
+    _capturing = false;
+    unawaited(_stateSubscription?.cancel());
+    _stateSubscription = null;
+    unawaited(_recorder.dispose());
+  }
 }
 // coverage:ignore-end
