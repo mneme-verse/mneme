@@ -100,27 +100,27 @@ void main() {
         (tokenIndex: 8, verdict: WordVerdict.pending, heard: null),
       ];
 
-      final evals = evaluateRecitationChunks(
+      final evaluations = evaluateRecitationChunks(
         normalized: normalized,
         feedback: feedback,
       );
 
-      expect(evals, hasLength(4));
-      expect(evals[0].status, StudyChunkStatus.mistake);
-      expect(evals[0].wrongWords, 1);
-      expect(evals[0].wasAttempted, isTrue);
-      expect(evals[0].mistakes, [(tokenIndex: 1, heard: 'bad')]);
+      expect(evaluations, hasLength(4));
+      expect(evaluations[0].status, StudyChunkStatus.mistake);
+      expect(evaluations[0].wrongWords, 1);
+      expect(evaluations[0].wasAttempted, isTrue);
+      expect(evaluations[0].mistakes, [(tokenIndex: 1, heard: 'bad')]);
 
-      expect(evals[1].status, StudyChunkStatus.mastered);
-      expect(evals[1].score, 1.0);
-      expect(evals[1].wasAttempted, isTrue);
+      expect(evaluations[1].status, StudyChunkStatus.mastered);
+      expect(evaluations[1].score, 1.0);
+      expect(evaluations[1].wasAttempted, isTrue);
 
-      expect(evals[2].status, StudyChunkStatus.unlearned);
-      expect(evals[2].pendingWords, 1);
-      expect(evals[2].wasAttempted, isTrue);
+      expect(evaluations[2].status, StudyChunkStatus.unlearned);
+      expect(evaluations[2].pendingWords, 1);
+      expect(evaluations[2].wasAttempted, isTrue);
 
-      expect(evals[3].status, StudyChunkStatus.unlearned);
-      expect(evals[3].wasAttempted, isFalse);
+      expect(evaluations[3].status, StudyChunkStatus.unlearned);
+      expect(evaluations[3].wasAttempted, isFalse);
     });
   });
 

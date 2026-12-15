@@ -240,30 +240,30 @@ void main() {
     test(
       'migrates v1 study database to v2 creating study_chunks table',
       () async {
-        final raw = sqlite3.sqlite3.openInMemory();
-        raw.execute('''
-        CREATE TABLE study_cards (
-          id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-          poem_key TEXT NOT NULL UNIQUE,
-          state INTEGER NOT NULL,
-          step INTEGER NULL,
-          stability REAL NULL,
-          difficulty REAL NULL,
-          due_millis INTEGER NOT NULL,
-          last_review_millis INTEGER NULL
-        );
-      ''');
-        raw.execute('''
-        CREATE TABLE study_review_logs (
-          id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-          card_id INTEGER NOT NULL REFERENCES study_cards (id),
-          rating INTEGER NOT NULL,
-          review_millis INTEGER NOT NULL,
-          review_duration_millis INTEGER NULL,
-          UNIQUE (card_id, review_millis)
-        );
-      ''');
-        raw.execute('PRAGMA user_version = 1;');
+        final raw = sqlite3.sqlite3.openInMemory()
+          ..execute('''
+          CREATE TABLE study_cards (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            poem_key TEXT NOT NULL UNIQUE,
+            state INTEGER NOT NULL,
+            step INTEGER NULL,
+            stability REAL NULL,
+            difficulty REAL NULL,
+            due_millis INTEGER NOT NULL,
+            last_review_millis INTEGER NULL
+          );
+        ''')
+          ..execute('''
+          CREATE TABLE study_review_logs (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            card_id INTEGER NOT NULL REFERENCES study_cards (id),
+            rating INTEGER NOT NULL,
+            review_millis INTEGER NOT NULL,
+            review_duration_millis INTEGER NULL,
+            UNIQUE (card_id, review_millis)
+          );
+        ''')
+          ..execute('PRAGMA user_version = 1;');
 
         final migrated = StudyDatabase(NativeDatabase.opened(raw));
         addTearDown(migrated.close);
