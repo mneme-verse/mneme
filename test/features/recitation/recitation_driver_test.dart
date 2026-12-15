@@ -5,8 +5,10 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
+import 'package:mneme/recitation/audio/background_recitation_service.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
+import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
 
 class MockBindings extends Mock implements TranscribeBindings {}
@@ -501,7 +503,243 @@ void main() {
         );
       },
     );
+
+    test(
+      'acquires wake lock and background service on start and releases after '
+      'stop finalization',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        final finalizeGate = Completer<String>();
+        final wakeLock = _FakeWakeLock();
+        final backgroundService = _FakeBackgroundRecitationService();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: transcripts.add,
+          audio: audio,
+          wakeLock: wakeLock,
+          backgroundService: backgroundService,
+          openEngine: (path) => TranscribeEngine(
+            path,
+            open: () => bindings,
+            runOffline: (session, pcm) => finalizeGate.future,
+          ),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        expect(wakeLock.held, isTrue);
+        expect(wakeLock.acquires, 1);
+        expect(backgroundService.running, isTrue);
+        expect(backgroundService.starts, 1);
+
+        audio.pushChunk(pcm16([100, 200]));
+        await Future<void>.delayed(Duration.zero);
+
+        final stopping = driver.stop();
+        await Future<void>.delayed(Duration.zero);
+        // Keep-awake guards stay active while offline finalization is running.
+        expect(wakeLock.held, isTrue);
+        expect(backgroundService.running, isTrue);
+
+        finalizeGate.complete('final text');
+        await stopping;
+        expect(wakeLock.held, isFalse);
+        expect(wakeLock.releases, 1);
+        expect(backgroundService.running, isFalse);
+        expect(backgroundService.stops, 1);
+      },
+    );
+
+    test(
+      'does not acquire wake lock or background service when permission denied',
+      () async {
+        audio.permission = false;
+        final wakeLock = _FakeWakeLock();
+        final backgroundService = _FakeBackgroundRecitationService();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          audio: audio,
+          wakeLock: wakeLock,
+          backgroundService: backgroundService,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+
+        await expectLater(
+          driver.start(),
+          throwsA(isA<RecitationPermissionDenied>()),
+        );
+        expect(wakeLock.acquires, 0);
+        expect(backgroundService.starts, 0);
+
+        await driver.dispose();
+        expect(wakeLock.releases, 0);
+        expect(backgroundService.stops, 0);
+      },
+    );
+
+    test(
+      'releases wake lock and background service when start fails',
+      () async {
+        when(() => bindings.streamBegin(any())).thenReturn(1);
+        when(() => bindings.statusString(1)).thenReturn('begin failed');
+        final wakeLock = _FakeWakeLock();
+        final backgroundService = _FakeBackgroundRecitationService();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          audio: audio,
+          wakeLock: wakeLock,
+          backgroundService: backgroundService,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await expectLater(
+          driver.start(),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+        expect(wakeLock.held, isFalse);
+        expect(wakeLock.releases, 1);
+        expect(backgroundService.running, isFalse);
+        expect(backgroundService.stops, 1);
+      },
+    );
+
+    test(
+      'releases wake lock and background service on mid-take error',
+      () async {
+        final errors = <Object>[];
+        final wakeLock = _FakeWakeLock();
+        final backgroundService = _FakeBackgroundRecitationService();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onError: errors.add,
+          audio: audio,
+          wakeLock: wakeLock,
+          backgroundService: backgroundService,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        expect(wakeLock.held, isTrue);
+        expect(backgroundService.running, isTrue);
+
+        audio.controller.addError(StateError('mic disconnected'));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(errors, hasLength(1));
+        expect(wakeLock.held, isFalse);
+        expect(wakeLock.releases, 1);
+        expect(backgroundService.running, isFalse);
+        expect(backgroundService.stops, 1);
+      },
+    );
+
+    test(
+      'releases wake lock and background service when disposed mid-take',
+      () async {
+        final wakeLock = _FakeWakeLock();
+        final backgroundService = _FakeBackgroundRecitationService();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          audio: audio,
+          wakeLock: wakeLock,
+          backgroundService: backgroundService,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+
+        await driver.start();
+        expect(wakeLock.held, isTrue);
+        expect(backgroundService.running, isTrue);
+
+        await driver.dispose();
+        expect(wakeLock.held, isFalse);
+        expect(wakeLock.releases, 1);
+        expect(backgroundService.running, isFalse);
+        expect(backgroundService.stops, 1);
+      },
+    );
+
+    test(
+      'ignores wake lock and background service failures best-effort',
+      () async {
+        final wakeLock = _FakeWakeLock(throwOnCall: true);
+        final backgroundService = _FakeBackgroundRecitationService(
+          throwOnCall: true,
+        );
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: transcripts.add,
+          audio: audio,
+          wakeLock: wakeLock,
+          backgroundService: backgroundService,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        expect(driver.isListening, isTrue);
+        audio.pushChunk(pcm16([1, 2, 3, 4]));
+        await Future<void>.delayed(Duration.zero);
+        expect(transcripts, ['heard words']);
+
+        await driver.stop();
+        expect(driver.isListening, isFalse);
+        expect(wakeLock.acquires, 1);
+        expect(wakeLock.releases, 1);
+        expect(backgroundService.starts, 1);
+        expect(backgroundService.stops, 1);
+      },
+    );
   });
+}
+
+class _FakeWakeLock implements DeviceWakeLock {
+  _FakeWakeLock({this.throwOnCall = false});
+
+  final bool throwOnCall;
+  int acquires = 0;
+  int releases = 0;
+  bool held = false;
+
+  @override
+  Future<void> acquire() async {
+    acquires++;
+    if (throwOnCall) throw StateError('wake lock unavailable');
+    held = true;
+  }
+
+  @override
+  Future<void> release() async {
+    releases++;
+    if (throwOnCall) throw StateError('wake lock release failed');
+    held = false;
+  }
+}
+
+class _FakeBackgroundRecitationService implements BackgroundRecitationService {
+  _FakeBackgroundRecitationService({this.throwOnCall = false});
+
+  final bool throwOnCall;
+  int starts = 0;
+  int stops = 0;
+  bool running = false;
+
+  @override
+  Future<void> start({required String title, required String text}) async {
+    starts++;
+    if (throwOnCall) throw StateError('foreground service unavailable');
+    running = true;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    if (throwOnCall) throw StateError('foreground service stop failed');
+    running = false;
+  }
 }
 
 class _MultiTakeAudioInput implements AudioInput {
