@@ -45,6 +45,7 @@ class RecordAudioInput implements AudioInput {
         sampleRate: 16000,
         numChannels: 1,
         audioInterruption: AudioInterruptionMode.none,
+        audioRouteChange: AudioRouteChangeMode.follow,
       ),
     );
   }

@@ -123,5 +123,31 @@ void main() {
       vad.reset();
       expect(resets, 1);
     });
+
+    test(
+      'caps adaptive noise floor so quiet speech does not silence later speech',
+      () {
+        final vad = VoiceActivityDetector(
+          frameSize: 16,
+          minSpeechFrames: 3,
+          minSilenceFrames: 2,
+          preRollFrames: 0,
+        );
+
+        // Background noise just below speechThreshold raises the adaptive
+        // noise floor, then quiet speech below the raised threshold would
+        // ratchet an uncapped floor upward until normal speech stops matching.
+        expect(vad.accept(_tone(16 * 60, 0.014)), isEmpty);
+        expect(vad.accept(_tone(16 * 60, 0.032)), isEmpty);
+        expect(vad.accept(_tone(16 * 60, 0.045)), isEmpty);
+
+        // Normal speech above maxNoiseFloor * noiseFloorRatio (0.05) still
+        // triggers detection and emits a segment on pause.
+        expect(vad.accept(_tone(16 * 4, 0.08)), isEmpty);
+        final segments = vad.accept(_silence(16 * 2));
+        expect(segments, hasLength(1));
+        expect(segments.single.length, 16 * 6);
+      },
+    );
   });
 }

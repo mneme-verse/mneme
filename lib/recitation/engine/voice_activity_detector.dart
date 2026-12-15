@@ -18,6 +18,7 @@ class VoiceActivityDetector {
     this.frameSize = 512,
     this.speechThreshold = 0.015,
     this.noiseFloorRatio = 2.5,
+    this.maxNoiseFloor = 0.02,
     this.probThreshold = 0.5,
     this.probNegThreshold = 0.35,
     this.minSpeechFrames = 8,
@@ -37,6 +38,10 @@ class VoiceActivityDetector {
 
   /// Multiplier over the adaptive background noise floor in energy mode.
   final double noiseFloorRatio;
+
+  /// Upper bound for the adaptive background noise floor in energy mode so
+  /// quiet speech cannot ratchet the threshold above normal voice levels.
+  final double maxNoiseFloor;
 
   /// Speech probability at or above which idle audio enters speech (Silero).
   final double probThreshold;
@@ -148,8 +153,10 @@ class VoiceActivityDetector {
       );
       isSpeech = energy >= threshold;
       if (!_inSpeech && !isSpeech) {
-        // Track steady background noise slowly when idle.
-        _noiseFloor = _noiseFloor * 0.95 + energy * 0.05;
+        // Track steady background noise slowly when idle, capped so quiet
+        // speech cannot ratchet the threshold above normal voice levels.
+        final clamped = math.min(energy, maxNoiseFloor);
+        _noiseFloor = _noiseFloor * 0.95 + clamped * 0.05;
       }
     }
 
