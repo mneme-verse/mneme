@@ -1,0 +1,61 @@
+# Web Deployment on Cloudflare Pages & R2
+
+Mneme Web compiles with Flutter Web and deploys to **Cloudflare Pages** (free tier), with full poem corpora and `sherpa-onnx` WASM streaming ASR models served from **Cloudflare R2** (10 GB free storage, zero egress fees). When R2 is not configured, the web app automatically falls back to the bundled demo seed corpus.
+
+## Site Layout & Version Switcher
+
+Every production deployment publishes a single Cloudflare Pages site containing:
+
+- `/` — redirects to `/latest/` (or `/main/` before the first web-enabled release tag)
+- `/latest/` — redirects to the newest web-enabled `v*` release
+- `/vX.Y.Z/` — each release tag built with `--base-href /vX.Y.Z/`
+- `/main/` — latest `main` branch built with `--base-href /main/`
+- `/versions.json`, `/switcher.js`, `/switcher.css` — floating version selector injected into every build
+- `/_headers` — sets `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` required for `sqlite3.wasm` OPFS and `sherpa-onnx` WASM workers
+
+Every pull request to `main` also deploys an isolated **staging preview** to Cloudflare Pages branch `pr-<number>` and posts/updates a PR comment with the preview URL.
+
+## One-Time Cloudflare Setup
+
+1. **Create a Cloudflare Pages project** (Direct Upload, e.g. `mneme`).
+2. **Create a Cloudflare R2 bucket** (e.g. `mneme-assets`) and enable a public domain or `r2.dev` URL.
+3. **Configure CORS on the R2 bucket** so browsers can fetch corpus packs and `sherpa-onnx` models:
+   ```json
+   [
+     {
+       "AllowedOrigins": ["https://*.pages.dev", "http://localhost:*"],
+       "AllowedMethods": ["GET", "HEAD"],
+       "AllowedHeaders": ["*"],
+       "ExposeHeaders": ["Content-Length", "Content-Range", "ETag"],
+       "MaxAgeSeconds": 86400
+     }
+   ]
+   ```
+4. **Create a Cloudflare API token** with:
+   - `Account` -> `Cloudflare Pages` -> `Edit`
+   - `Account` -> `Workers R2 Storage` -> `Edit`
+5. **Add GitHub Repository Secrets** (`Settings -> Secrets and variables -> Actions -> Secrets`):
+   - `CLOUDFLARE_API_TOKEN`
+   - `CLOUDFLARE_ACCOUNT_ID`
+6. **Add GitHub Repository Variables** (`Settings -> Secrets and variables -> Actions -> Variables`):
+   - `CLOUDFLARE_PAGES_PROJECT` (default: `mneme`)
+   - `CLOUDFLARE_R2_BUCKET` (e.g. `mneme-assets`)
+   - `MNEME_CORPUS_BASE_URL` (e.g. `https://<r2-public-host>/data-v1.0+2/`)
+   - `MNEME_SHERPA_MODELS_BASE_URL` (e.g. `https://<r2-public-host>/sherpa-models/`)
+   - `MNEME_WEB_PROD_URL` (e.g. `https://mneme.pages.dev`)
+7. **Populate R2 once** via `Actions -> web -> Run workflow`:
+   - Set `sync_r2_corpora` to `data-v1.0+2`
+   - Check `sync_r2_sherpa_models`
+
+## Local Web Development
+
+```sh
+# 1. Fetch sqlite3.wasm and drift_worker.js matching pubspec.lock
+bash tool/fetch_web_runtime.sh
+
+# 2. (Optional) Build sherpa-onnx WASM runtime (requires emsdk 4.0.23)
+bash tool/build_sherpa_wasm.sh web/sherpa
+
+# 3. Run or build (demo mode when MNEME_CORPUS_BASE_URL is omitted)
+flutter build web --release -t lib/main_production.dart --base-href /main/
+```

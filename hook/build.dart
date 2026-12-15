@@ -24,6 +24,7 @@ void main(List<String> args) async {
     // workflow sets MNEME_SKIP_NATIVE_HOOK); the host compile would
     // only waste release minutes.
     if (Platform.environment['MNEME_SKIP_NATIVE_HOOK'] == '1') return;
+    if (!input.config.buildCodeAssets) return;
     final logger = Logger('mneme')
       ..onRecord.listen((record) => stderr.writeln(record.message));
     if (input.config.code.targetOS != OS.linux) return;

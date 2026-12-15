@@ -9,7 +9,6 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
-import 'package:mneme/resources/resource_installer.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
@@ -797,6 +796,98 @@ void main() {
           throwsA(isA<Exception>()),
         );
         expect(requestedUrls.last, speechModelForLanguage('en').url);
+      },
+    );
+
+    test(
+      'Russian onboarding also installs Silero VAD v6.2 and honors cancel',
+      () async {
+        final ruModelBytes = Uint8List.fromList([1, 2, 3, 4]);
+        final ruModelHash = sha256.convert(ruModelBytes).toString();
+        final fakeRuModel = LockedResource(
+          id: russianSpeechModelId,
+          url: 'https://example.invalid/gigaam.gguf',
+          sha256: ruModelHash,
+          sizeBytes: ruModelBytes.length,
+        );
+        final vadBytes = Uint8List.fromList([5, 6, 7, 8]);
+        final vadHash = sha256.convert(vadBytes).toString();
+        final fakeVadModel = LockedResource(
+          id: sileroVadModelId,
+          url: 'https://example.invalid/silero-vad.gguf',
+          sha256: vadHash,
+          sizeBytes: vadBytes.length,
+        );
+        final manifestBody = utf8.encode(
+          json.encode({
+            'ru': {
+              'file': 'ru.db.gz',
+              'name': 'Русский',
+              'size': corpusBytes.length,
+              'sha256': corpusSha256,
+              'version': '1.0+2',
+              'schema_version': 2,
+            },
+          }),
+        );
+        final vadRequested = <String>[];
+        late OnboardingCubit cubit;
+
+        final client = MockClient((request) async {
+          final url = request.url.toString();
+          if (url == manifestUrl.toString()) {
+            return http.Response.bytes(manifestBody, 200);
+          }
+          if (url.endsWith('.db.gz')) {
+            return http.Response.bytes(corpusBytes, 200);
+          }
+          if (url == fakeRuModel.url) {
+            return http.Response.bytes(ruModelBytes, 200);
+          }
+          if (url == fakeVadModel.url) {
+            vadRequested.add(url);
+            return http.Response.bytes(vadBytes, 200);
+          }
+          return http.Response('unexpected', 404);
+        });
+
+        final modelDir = _tempDir('ru-vad-models');
+        final resources = ResourceRepository(
+          modelDir: modelDir,
+          corpusDir: _tempDir('ru-vad-corpora'),
+          client: client,
+        );
+        cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+          ),
+          speechModel: fakeRuModel,
+          vadModel: fakeVadModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+        );
+        addTearDown(cubit.close);
+
+        await cubit.selectLanguage('ru');
+        expect(cubit.state.phase, OnboardingPhase.completed);
+        expect(vadRequested, [fakeVadModel.url]);
+        expect(resources.modelFile(sileroVadModelId).existsSync(), isTrue);
+
+        // Cancel landing right after VAD install completes must still win.
+        resources.modelFile(sileroVadModelId).deleteSync();
+        final cancelSub = resources.states.listen((update) {
+          if (update.id == sileroVadModelId &&
+              update.phase == ResourcePhase.installed) {
+            cubit.cancel();
+          }
+        });
+        addTearDown(cancelSub.cancel);
+        await expectLater(
+          cubit.selectLanguage('ru'),
+          throwsA(isA<InstallCanceledException>()),
+        );
       },
     );
   });

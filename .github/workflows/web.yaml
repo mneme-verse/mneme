@@ -1,0 +1,291 @@
+# Web build, PR staging previews, multi-version Cloudflare Pages deployment,
+# and optional Cloudflare R2 asset sync.
+#
+# Required repository secrets for live Cloudflare deployment (builds and
+# artifact uploads still run without them):
+# - CLOUDFLARE_API_TOKEN (Cloudflare Pages:Edit, and R2:Edit for asset sync)
+# - CLOUDFLARE_ACCOUNT_ID
+#
+# Optional repository variables (Settings > Secrets and variables > Actions):
+# - CLOUDFLARE_PAGES_PROJECT (default: mneme)
+# - CLOUDFLARE_R2_BUCKET (e.g. mneme-assets; needed for R2 sync)
+# - MNEME_CORPUS_BASE_URL (e.g. https://assets.example.com/data-v1.0+2/)
+# - MNEME_SHERPA_MODELS_BASE_URL (e.g. https://assets.example.com/sherpa-models/)
+# - MNEME_WEB_PROD_URL (e.g. https://mneme.pages.dev; linked from PR staging)
+name: web
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      deploy_production:
+        description: 'Build and deploy multi-version production site to Cloudflare Pages'
+        required: false
+        default: true
+        type: boolean
+      sync_r2_corpora:
+        description: 'Sync corpus data release tag to Cloudflare R2 (e.g. data-v1.0+2; empty skips)'
+        required: false
+        default: ''
+        type: string
+      sync_r2_sherpa_models:
+        description: 'Sync sherpa-onnx streaming RU/EN models to Cloudflare R2'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  # Builds and deploys an isolated Cloudflare Pages preview for every PR,
+  # then posts/updates a comment with the live staging URL.
+  pr-staging:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🧪 Test web sherpa-onnx bridge
+        run: node --test test/web/sherpa_bridge_test.mjs
+
+      - name: ⚡ Cache sherpa-onnx WASM runtime
+        id: sherpa_cache
+        uses: actions/cache@v4
+        with:
+          path: web/sherpa/sherpa-onnx-*
+          key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
+
+      - name: 🗣️ Build sherpa-onnx WASM runtime
+        if: steps.sherpa_cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+          /tmp/emsdk/emsdk install 4.0.23
+          /tmp/emsdk/emsdk activate 4.0.23
+          # shellcheck disable=SC1091
+          source /tmp/emsdk/emsdk_env.sh
+          bash tool/build_sherpa_wasm.sh web/sherpa
+
+      - name: 🗄️ Fetch Drift Web runtime
+        run: bash tool/fetch_web_runtime.sh
+
+      - name: 🐦 Setup Flutter
+        uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.x'
+          channel: stable
+          cache: true
+
+      - name: 📦 Install Dependencies
+        run: flutter pub get
+
+      - name: 🌐 Build Flutter Web (PR staging)
+        env:
+          MNEME_SKIP_NATIVE_HOOK: '1'
+        run: |
+          flutter build web --release \
+            -t lib/main_staging.dart \
+            --base-href / \
+            --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
+            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+
+      - name: 🧩 Assemble PR staging site
+        run: |
+          python3 tool/assemble_web_site.py \
+            --mode staging \
+            --main-build build/web \
+            --output /tmp/mneme-staging \
+            --pr-number "${{ github.event.pull_request.number }}" \
+            --prod-url "${{ vars.MNEME_WEB_PROD_URL }}"
+
+      - name: 📤 Upload PR web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mneme-web-pr-${{ github.event.pull_request.number }}
+          path: /tmp/mneme-staging
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: 🚀 Deploy PR staging to Cloudflare Pages
+        id: cf_staging
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT_NAME: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'mneme' }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Skipping Cloudflare Pages staging deploy: secrets not configured."
+            exit 0
+          fi
+          output=$(npx --yes wrangler@4 pages deploy /tmp/mneme-staging \
+            --project-name="$PROJECT_NAME" \
+            --branch="pr-${{ github.event.pull_request.number }}" \
+            --commit-hash="${{ github.event.pull_request.head.sha }}" \
+            --commit-dirty=true 2>&1)
+          echo "$output"
+          url=$(echo "$output" | grep -Eo 'https://[a-zA-Z0-9.-]+\.pages\.dev' | tail -n 1 || true)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: 💬 Comment staging preview URL on PR
+        if: steps.cf_staging.outputs.url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGING_URL: ${{ steps.cf_staging.outputs.url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SHORT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- mneme-web-staging -->'
+          body="${marker}
+          ### 🌐 Web Staging Preview
+          - **Preview URL:** ${STAGING_URL}
+          - **Commit:** \`${SHORT_SHA:0:7}\`"
+          existing=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1 || true)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${existing}" \
+              -f body="$body" >/dev/null
+          else
+            gh api -X POST "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+              -f body="$body" >/dev/null
+          fi
+
+  # Builds main (/main/), downloads all web-enabled GitHub Release bundles
+  # (/vX.Y.Z/), generates /versions.json + switcher, and deploys production
+  # to Cloudflare Pages.
+  deploy-production:
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_call' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_production == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout (main)
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: ⚡ Cache sherpa-onnx WASM runtime
+        id: sherpa_cache
+        uses: actions/cache@v4
+        with:
+          path: web/sherpa/sherpa-onnx-*
+          key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
+
+      - name: 🗣️ Build sherpa-onnx WASM runtime
+        if: steps.sherpa_cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+          /tmp/emsdk/emsdk install 4.0.23
+          /tmp/emsdk/emsdk activate 4.0.23
+          # shellcheck disable=SC1091
+          source /tmp/emsdk/emsdk_env.sh
+          bash tool/build_sherpa_wasm.sh web/sherpa
+
+      - name: 🗄️ Fetch Drift Web runtime
+        run: bash tool/fetch_web_runtime.sh
+
+      - name: 🐦 Setup Flutter
+        uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.x'
+          channel: stable
+          cache: true
+
+      - name: 📦 Install Dependencies
+        run: flutter pub get
+
+      - name: 🌐 Build Flutter Web (main)
+        env:
+          MNEME_SKIP_NATIVE_HOOK: '1'
+        run: |
+          flutter build web --release \
+            -t lib/main_production.dart \
+            --base-href /main/ \
+            --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
+            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+
+      - name: 📦 Download web-enabled release bundles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/release-webs
+          tags=$(gh release list --limit 30 --json tagName --jq '.[].tagName | select(startswith("v"))')
+          for tag in $tags; do
+            asset="mneme-${tag}-web.tar.gz"
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq "$asset"; then
+              echo "Downloading $asset..."
+              gh release download "$tag" --pattern "$asset" --dir /tmp/release-webs --clobber
+            fi
+          done
+          ls -la /tmp/release-webs
+
+      - name: 🧩 Assemble multi-version site
+        run: |
+          python3 tool/assemble_web_site.py \
+            --mode production \
+            --main-build build/web \
+            --releases-dir /tmp/release-webs \
+            --output /tmp/mneme-site
+          cat /tmp/mneme-site/versions.json
+
+      - name: 📤 Upload production site artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mneme-web-site
+          path: /tmp/mneme-site
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: 🚀 Deploy production to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT_NAME: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'mneme' }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Skipping Cloudflare Pages production deploy: secrets not configured."
+            exit 0
+          fi
+          npx --yes wrangler@4 pages deploy /tmp/mneme-site \
+            --project-name="$PROJECT_NAME" \
+            --branch=main \
+            --commit-dirty=true
+
+  # Optional manual sync of corpus packs and sherpa-onnx models to Cloudflare R2.
+  sync-r2:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.sync_r2_corpora != '' || inputs.sync_r2_sherpa_models == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: ☁️ Sync assets to Cloudflare R2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          args=()
+          if [ -n "${{ inputs.sync_r2_corpora }}" ]; then
+            args+=(--corpora "${{ inputs.sync_r2_corpora }}")
+          fi
+          if [ "${{ inputs.sync_r2_sherpa_models }}" = "true" ]; then
+            args+=(--sherpa-models)
+          fi
+          bash tool/sync_r2_assets.sh "${args[@]}"

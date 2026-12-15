@@ -133,3 +133,102 @@ int transcribe_stream_get_text(void *session, stub_stream_text *out) {
 }
 
 int transcribe_fed_samples(void) { return fed_samples; }
+
+typedef struct {
+  uint64_t struct_size;
+  int32_t n_probs;
+  int64_t first_frame;
+  int32_t n_segments;
+} stub_vad_result;
+
+static float stub_vad_last_prob = 0.0f;
+static int32_t stub_vad_last_count = 0;
+
+int transcribe_model_load_file(const char *path, const void *params,
+                               void **out_model) {
+  (void)params;
+  if (path == NULL || strstr(path, "missing") != NULL) {
+    *out_model = NULL;
+    return 3;
+  }
+  if (strstr(path, "bad-vad-init") != NULL) {
+    *out_model = (void *)0x11;
+    return 0;
+  }
+  if (strstr(path, "bad-vad-res") != NULL) {
+    *out_model = (void *)0x12;
+    return 0;
+  }
+  *out_model = (void *)0x10;
+  return 0;
+}
+
+void transcribe_model_free(void *model) { (void)model; }
+
+int transcribe_vad_session_init(void *model, const void *params,
+                                void **out_session) {
+  (void)params;
+  if (model == NULL || model == (void *)0x11) {
+    *out_session = NULL;
+    return 4;
+  }
+  if (model == (void *)0x12) {
+    *out_session = (void *)0x22;
+    return 0;
+  }
+  *out_session = (void *)0x20;
+  return 0;
+}
+
+void transcribe_vad_session_free(void *session) { (void)session; }
+
+int transcribe_vad_stream_feed(void *session, const float *pcm, int n_samples) {
+  if (session == NULL || (n_samples > 0 && pcm == NULL) || n_samples < 0) {
+    return 1;
+  }
+  if (n_samples == 0) {
+    stub_vad_last_count = 0;
+    return 0;
+  }
+  float peak = 0.0f;
+  for (int i = 0; i < n_samples; ++i) {
+    float v = pcm[i] < 0 ? -pcm[i] : pcm[i];
+    if (v > peak) peak = v;
+  }
+  stub_vad_last_prob = peak >= 0.1f ? 0.9f : 0.05f;
+  stub_vad_last_count = 1;
+  return 0;
+}
+
+int transcribe_vad_stream_flush(void *session) {
+  if (session == NULL) return 1;
+  stub_vad_last_prob = 0.2f;
+  stub_vad_last_count = 1;
+  return 0;
+}
+
+void transcribe_vad_stream_reset(void *session) {
+  (void)session;
+  stub_vad_last_count = 0;
+}
+
+void transcribe_vad_result_init(stub_vad_result *out) {
+  if (out == NULL) return;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = sizeof(*out);
+}
+
+int transcribe_vad_get_result(const void *session, stub_vad_result *out) {
+  if (session == NULL || out == NULL) return 1;
+  if (out->struct_size < sizeof(stub_vad_result)) return 2;
+  if (session == (void *)0x22) return 8;
+  out->n_probs = stub_vad_last_count;
+  out->first_frame = 0;
+  out->n_segments = 0;
+  return 0;
+}
+
+const float *transcribe_vad_probs(const void *session) {
+  if (session == NULL || stub_vad_last_count <= 0) return NULL;
+  return &stub_vad_last_prob;
+}

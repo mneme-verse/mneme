@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
@@ -11,6 +12,7 @@ import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 
 /// Live recitation page: microphone capture, offline transcription,
 /// and word feedback against the corpus.
@@ -22,7 +24,8 @@ class RecitationPage extends StatefulWidget {
   const RecitationPage({this.language, this.modelId, this.driver, super.key});
 
   /// Active corpus language used to pick the installed speech model when
-  /// [modelId] is omitted.
+  /// [modelId] is omitted, and used by web `sherpa-onnx` to pick the
+  /// matching streaming model.
   final String? language;
 
   /// Explicit speech model identifier override matching the installed
@@ -66,7 +69,18 @@ class _RecitationPageState extends State<RecitationPage> {
     _driver =
         widget.driver ??
         RecitationDriver(
-          modelPath: context.read<ResourceRepository>().modelFile(modelId).path,
+          modelPath: resolveRecitationModelPath(
+            isWeb: kIsWeb,
+            language: widget.language,
+            nativeModelPath: () =>
+                context.read<ResourceRepository>().modelFile(modelId).path,
+          ),
+          vadModelPath: kIsWeb
+              ? null
+              : context
+                    .read<ResourceRepository>()
+                    .modelFile(sileroVadModelId)
+                    .path,
         );
     _driver.onTranscript = _cubit.onTranscript;
     // Mid-take engine or microphone failures tear the take down inside
