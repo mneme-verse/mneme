@@ -51,9 +51,9 @@ text = text.replace(
     '# Mneme loads streaming ONNX models dynamically via FS.writeFile',
 )
 # Export FS runtime method + MODULARIZE=1 + WASM_BIGINT=1 so the worker can
-# cleanly instantiate and drive both OnlineRecognizer and OfflineRecognizer
-# (needed for GigaAM v4 nemo_transducer).
-offline_exports = """  SherpaOnnxAcceptWaveformOffline
+# cleanly instantiate and drive OnlineRecognizer, OfflineRecognizer (GigaAM v4),
+# and Silero VAD (VoiceActivityDetector + CircularBuffer).
+extra_exports = """  SherpaOnnxAcceptWaveformOffline
   SherpaOnnxCreateOfflineRecognizer
   SherpaOnnxCreateOfflineStream
   SherpaOnnxDecodeMultipleOfflineStreams
@@ -64,12 +64,32 @@ offline_exports = """  SherpaOnnxAcceptWaveformOffline
   SherpaOnnxDestroyOfflineStreamResultJson
   SherpaOnnxGetOfflineStreamResult
   SherpaOnnxOfflineRecognizerSetConfig
+  SherpaOnnxCreateCircularBuffer
+  SherpaOnnxDestroyCircularBuffer
+  SherpaOnnxCircularBufferPush
+  SherpaOnnxCircularBufferGet
+  SherpaOnnxCircularBufferFree
+  SherpaOnnxCircularBufferPop
+  SherpaOnnxCircularBufferSize
+  SherpaOnnxCircularBufferHead
+  SherpaOnnxCircularBufferReset
+  SherpaOnnxCreateVoiceActivityDetector
+  SherpaOnnxDestroyVoiceActivityDetector
+  SherpaOnnxVoiceActivityDetectorAcceptWaveform
+  SherpaOnnxVoiceActivityDetectorEmpty
+  SherpaOnnxVoiceActivityDetectorDetected
+  SherpaOnnxVoiceActivityDetectorPop
+  SherpaOnnxVoiceActivityDetectorClear
+  SherpaOnnxVoiceActivityDetectorFront
+  SherpaOnnxDestroySpeechSegment
+  SherpaOnnxVoiceActivityDetectorReset
+  SherpaOnnxVoiceActivityDetectorFlush
   SherpaOnnxFileExists
 """
 if "SherpaOnnxCreateOfflineRecognizer" not in text:
     text = text.replace(
         "  SherpaOnnxGetOfflineStreamResultAsJson\n",
-        "  SherpaOnnxGetOfflineStreamResultAsJson\n" + offline_exports,
+        "  SherpaOnnxGetOfflineStreamResultAsJson\n" + extra_exports,
     )
 if "'FS'" not in text:
     text = text.replace(
@@ -118,6 +138,7 @@ cmake --build "$BUILD_DIR" --target sherpa-onnx-wasm-main-asr -j "$(nproc)"
 cp "$BUILD_DIR/bin/sherpa-onnx-wasm-main-asr.js" "$OUT_DIR/"
 cp "$BUILD_DIR/bin/sherpa-onnx-wasm-main-asr.wasm" "$OUT_DIR/"
 cp "$SRC_DIR/wasm/asr/sherpa-onnx-asr.js" "$OUT_DIR/"
+cp "$SRC_DIR/wasm/vad/sherpa-onnx-vad.js" "$OUT_DIR/"
 for extra in \
   "$SRC_DIR/wasm/asr/sherpa-onnx-online-stream.js" \
   "$SRC_DIR/wasm/nodejs/sherpa-onnx-online-stream.js"; do

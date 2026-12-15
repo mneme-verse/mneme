@@ -77,6 +77,8 @@ class TranscribeEngine {
       'mode': spec.mode,
       'modelType': spec.modelType,
       'featureDim': spec.featureDim,
+      if (spec.mode == 'offline')
+        'vadModelUrl': modelsBase.resolve('silero_vad.onnx').toString(),
       'encoderUrl': modelDirUrl.resolve(spec.encoder).toString(),
       'decoderUrl': modelDirUrl.resolve(spec.decoder).toString(),
       'joinerUrl': modelDirUrl.resolve(spec.joiner).toString(),

@@ -10,14 +10,20 @@
 'use strict';
 
 var MODEL_CACHE = 'mneme-sherpa-models-v1';
+var VAD_WINDOW_SIZE = 512;
 var wasmModule = null;
 var wasmLoadedFrom = null;
 var recognizer = null;
+var vad = null;
+var vadBuffer = null;
 var loadedModelId = null;
 var loadedMode = 'online';
+var loadedVadUrl = null;
+var vadAttemptedUrl = null;
 var stream = null;
 var offlineChunks = [];
 var offlineSampleCount = 0;
+var vadSegmentsText = [];
 var activeSessionId = null;
 var lastText = '';
 var messageQueue = Promise.resolve();
@@ -72,6 +78,11 @@ async function ensureWasmLoaded(wasmBaseUrl) {
   } catch (_) {
     // sherpa-onnx v2.0.4 defines OnlineStream inside sherpa-onnx-asr.js.
   }
+  try {
+    importScripts(base + 'sherpa-onnx-vad.js');
+  } catch (_) {
+    // Older WASM bundles without VAD fall back to whole-take offline decoding.
+  }
   importScripts(
     base + 'sherpa-onnx-asr.js',
     base + 'sherpa-onnx-wasm-main-asr.js'
@@ -92,6 +103,19 @@ async function ensureWasmLoaded(wasmBaseUrl) {
   return wasmModule;
 }
 
+function freeVad() {
+  if (vad) {
+    vad.free();
+    vad = null;
+  }
+  if (vadBuffer) {
+    vadBuffer.free();
+    vadBuffer = null;
+  }
+  loadedVadUrl = null;
+  vadAttemptedUrl = null;
+}
+
 function clearActiveStream() {
   if (stream) {
     stream.free();
@@ -99,13 +123,122 @@ function clearActiveStream() {
   }
   offlineChunks = [];
   offlineSampleCount = 0;
+  vadSegmentsText = [];
+  if (vad) {
+    vad.reset();
+  }
+  if (vadBuffer) {
+    vadBuffer.reset();
+  }
   activeSessionId = null;
+}
+
+function decodeOfflineSamples(samples) {
+  if (!samples || samples.length === 0) return '';
+  var offlineStream = recognizer.createStream();
+  try {
+    offlineStream.acceptWaveform(16000, samples);
+    recognizer.decode(offlineStream);
+    var offlineResult = recognizer.getResult(offlineStream);
+    return (
+      offlineResult && offlineResult.text ? String(offlineResult.text) : ''
+    ).trim();
+  } finally {
+    offlineStream.free();
+  }
+}
+
+function drainVadSegments(emitLive) {
+  var changed = false;
+  while (vad && !vad.isEmpty()) {
+    var segment = vad.front();
+    vad.pop();
+    if (!segment || !segment.samples || segment.samples.length === 0) {
+      continue;
+    }
+    var segText = decodeOfflineSamples(segment.samples);
+    if (segText) {
+      vadSegmentsText.push(segText);
+      changed = true;
+    }
+  }
+  if (changed) {
+    var joined = vadSegmentsText.join(' ');
+    if (joined !== lastText) {
+      lastText = joined;
+      if (emitLive) {
+        self.postMessage({
+          type: 'transcript',
+          sessionId: activeSessionId,
+          text: joined,
+        });
+      }
+    }
+  }
+}
+
+async function prepareVad(Module, vadModelUrl) {
+  if (
+    !vadModelUrl ||
+    typeof createVad !== 'function' ||
+    typeof CircularBuffer !== 'function'
+  ) {
+    freeVad();
+    vadAttemptedUrl = vadModelUrl || null;
+    return;
+  }
+  if (vad && vadBuffer && loadedVadUrl === vadModelUrl) {
+    return;
+  }
+  freeVad();
+  vadAttemptedUrl = vadModelUrl;
+  try {
+    ensureDir(Module.FS, '/models');
+    var vadBytes = await fetchCachedBytes(vadModelUrl);
+    Module.FS.writeFile('/models/silero_vad.onnx', vadBytes);
+    var vadConfig = {
+      sileroVad: {
+        model: '/models/silero_vad.onnx',
+        threshold: 0.5,
+        minSilenceDuration: 0.5,
+        minSpeechDuration: 0.25,
+        maxSpeechDuration: 15,
+        windowSize: VAD_WINDOW_SIZE,
+      },
+      tenVad: {
+        model: '',
+        threshold: 0.5,
+        minSilenceDuration: 0.5,
+        minSpeechDuration: 0.25,
+        maxSpeechDuration: 15,
+        windowSize: 256,
+      },
+      sampleRate: 16000,
+      numThreads: 1,
+      provider: 'cpu',
+      debug: 0,
+      bufferSizeInSeconds: 60,
+    };
+    vad = createVad(Module, vadConfig);
+    vadBuffer = new CircularBuffer(30 * 16000, Module);
+    loadedVadUrl = vadModelUrl;
+  } catch (err) {
+    console.warn('Silero VAD init failed, falling back to full-take decoding:', err);
+    freeVad();
+    vadAttemptedUrl = vadModelUrl;
+  }
 }
 
 async function prepareRecognizer(config) {
   var Module = await ensureWasmLoaded(config.wasmBaseUrl);
   var mode = config.mode === 'offline' ? 'offline' : 'online';
-  if (recognizer && loadedModelId === config.modelId && loadedMode === mode) {
+  var desiredVadUrl = mode === 'offline' ? config.vadModelUrl || null : null;
+  if (
+    recognizer &&
+    loadedModelId === config.modelId &&
+    loadedMode === mode &&
+    vadAttemptedUrl === desiredVadUrl
+  ) {
     return;
   }
 
@@ -165,7 +298,9 @@ async function prepareRecognizer(config) {
       maxActivePaths: 4,
     };
     recognizer = new OfflineRecognizer(offlineConfig, Module);
+    await prepareVad(Module, desiredVadUrl);
   } else {
+    freeVad();
     var onlineConfig = {
       featConfig: {
         sampleRate: 16000,
@@ -227,6 +362,16 @@ function feedSamples(sessionId, samples) {
   if (sessionId && activeSessionId && sessionId !== activeSessionId) return;
   if (loadedMode === 'offline') {
     if (!activeSessionId) return;
+    if (vad && vadBuffer) {
+      vadBuffer.push(samples);
+      while (vadBuffer.size() >= VAD_WINDOW_SIZE) {
+        var windowSamples = vadBuffer.get(vadBuffer.head(), VAD_WINDOW_SIZE);
+        vadBuffer.pop(VAD_WINDOW_SIZE);
+        vad.acceptWaveform(windowSamples);
+      }
+      drainVadSegments(true);
+      return;
+    }
     offlineChunks.push(samples);
     offlineSampleCount += samples.length;
     return;
@@ -255,7 +400,29 @@ function finalizeStream(sessionId) {
   }
 
   if (loadedMode === 'offline') {
-    if (!activeSessionId || offlineSampleCount === 0) {
+    if (!activeSessionId) {
+      clearActiveStream();
+      lastText = '';
+      return '';
+    }
+    if (vad && vadBuffer) {
+      try {
+        var remaining = vadBuffer.size();
+        if (remaining > 0) {
+          var tail = vadBuffer.get(vadBuffer.head(), remaining);
+          vadBuffer.pop(remaining);
+          vad.acceptWaveform(tail);
+        }
+        vad.flush();
+        drainVadSegments(false);
+        var vadFinalText = vadSegmentsText.join(' ').trim();
+        lastText = vadFinalText;
+        return vadFinalText;
+      } finally {
+        clearActiveStream();
+      }
+    }
+    if (offlineSampleCount === 0) {
       clearActiveStream();
       lastText = '';
       return '';
@@ -266,18 +433,11 @@ function finalizeStream(sessionId) {
       merged.set(offlineChunks[i], offset);
       offset += offlineChunks[i].length;
     }
-    var offlineStream = recognizer.createStream();
     try {
-      offlineStream.acceptWaveform(16000, merged);
-      recognizer.decode(offlineStream);
-      var offlineResult = recognizer.getResult(offlineStream);
-      var offlineText = (
-        offlineResult && offlineResult.text ? String(offlineResult.text) : ''
-      ).trim();
+      var offlineText = decodeOfflineSamples(merged);
       lastText = offlineText;
       return offlineText;
     } finally {
-      offlineStream.free();
       clearActiveStream();
     }
   }

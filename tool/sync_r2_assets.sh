@@ -104,6 +104,15 @@ if [ "$SYNC_MODELS" -eq 1 ]; then
       r2_put "sherpa-models/${model_id}/${fname}" "$src" "$ctype"
     done
   done
+
+  echo "Fetching silero_vad.onnx..."
+  curl -fsSL \
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx" \
+    -o "$WORK_DIR/silero_vad.onnx"
+  echo "Uploading sherpa-models/silero_vad.onnx to R2..."
+  r2_put "sherpa-models/silero_vad.onnx" \
+    "$WORK_DIR/silero_vad.onnx" \
+    "application/octet-stream"
 fi
 
 echo "R2 sync complete."
