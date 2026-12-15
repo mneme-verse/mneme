@@ -1,16 +1,24 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/engine/transcribe_engine.dart';
+import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
+import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_locks.dart';
+import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 
 /// How the chunk text is presented during active-recall review.
 enum ChunkDisplayMode {
@@ -28,8 +36,8 @@ enum ChunkDisplayMode {
 /// unlearned, or due).
 ///
 /// Supports active-recall hiding, inline previous-mistake highlighting,
-/// voice checking via [RecitationPage] in targeted chunk mode, and FSRS
-/// grading that smoothly advances through the queue.
+/// one-tap inline voice checking without navigating to another screen, and
+/// FSRS grading that smoothly advances through the queue.
 class ChunkReviewPage extends StatefulWidget {
   const ChunkReviewPage({
     required this.chunks,
@@ -74,10 +82,14 @@ class ChunkReviewPage extends StatefulWidget {
 
 class _ChunkReviewPageState extends State<ChunkReviewPage> {
   late final List<StudyChunkItem> _chunks;
+  late final RecitationCubit _recitationCubit;
+  RecitationDriver? _driver;
   late int _index;
   late ChunkDisplayMode _mode;
   bool _submitting = false;
   bool _dirty = false;
+  String? _voiceError;
+  RecitationStudySummary? _studySummary;
 
   @override
   void initState() {
@@ -85,6 +97,18 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _chunks = List<StudyChunkItem>.of(widget.chunks);
     _index = widget.initialIndex.clamp(0, _chunks.length - 1);
     _mode = _defaultMode(_chunks[_index]);
+    _recitationCubit = RecitationCubit(
+      poetryRepository: context.read<PoetryRepository>(),
+      target: _targetFor(_chunks[_index]),
+    );
+  }
+
+  @override
+  void dispose() {
+    final driver = _driver;
+    if (driver != null) unawaited(driver.dispose());
+    unawaited(_recitationCubit.close());
+    super.dispose();
   }
 
   ChunkDisplayMode _defaultMode(StudyChunkItem item) {
@@ -93,13 +117,133 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         : ChunkDisplayMode.hidden;
   }
 
+  RecitationTarget _targetFor(StudyChunkItem item) => RecitationTarget(
+    poemId: item.poemId,
+    poemKey: item.poemKey,
+    poemTitle: item.poemTitle,
+    poemAuthorNames: item.authorNames,
+    poemBody: item.poemBody,
+    startToken: item.startToken,
+    endToken: item.endToken,
+  );
+
   StudyChunkItem get _current => _chunks[_index];
+
+  RecitationDriver _ensureDriver() {
+    final existing = _driver;
+    if (existing != null) return existing;
+    final item = _current;
+    final modelId =
+        widget.speechModelId ?? speechModelIdForLanguage(item.language);
+    final driver =
+        (widget.recitationDriver ??
+              RecitationDriver(
+                modelPath: resolveRecitationModelPath(
+                  isWeb: kIsWeb,
+                  language: item.language,
+                  nativeModelPath: () => context
+                      .read<ResourceRepository>()
+                      .modelFile(modelId)
+                      .path,
+                ),
+                vadModelPath: kIsWeb
+                    ? null
+                    : context
+                          .read<ResourceRepository>()
+                          .modelFile(sileroVadModelId)
+                          .path,
+              ))
+          ..onTranscript = _recitationCubit.onTranscript
+          ..onError = (error) {
+            _recitationCubit.stop();
+            if (mounted) setState(() => _voiceError = '$error');
+          };
+    _driver = driver;
+    return driver;
+  }
+
+  Future<void> _startVoiceCheck() async {
+    setState(() {
+      _voiceError = null;
+      _studySummary = null;
+    });
+    final RecitationDriver driver;
+    try {
+      driver = _ensureDriver();
+    } on Object catch (e) {
+      setState(() => _voiceError = '$e');
+      return;
+    }
+    _recitationCubit.start();
+    try {
+      await driver.start();
+    } on RecitationPermissionDenied {
+      _recitationCubit.stop();
+      if (mounted) {
+        setState(() => _voiceError = 'Microphone permission denied');
+      }
+      return;
+    } on TranscribeEngineException catch (e) {
+      _recitationCubit.stop();
+      if (mounted) setState(() => _voiceError = e.message);
+      return;
+    } on Object catch (e) {
+      _recitationCubit.stop();
+      if (mounted) setState(() => _voiceError = '$e');
+      return;
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _stopVoiceCheck() async {
+    try {
+      await _driver?.stop();
+    } on Object catch (e) {
+      if (mounted) _voiceError = '$e';
+    }
+    if (!mounted) return;
+    _recitationCubit.stop();
+    await _persistVoiceCheck();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _persistVoiceCheck() async {
+    final located = _recitationCubit.state.located;
+    if (located == null || located.poemKey.isEmpty) return;
+    final study = context.read<StudyRepository>();
+    try {
+      final summary = await study.recordRecitation(
+        poemKey: located.poemKey,
+        normalizedText: located.normalizedText,
+        feedback: _recitationCubit.state.feedback,
+      );
+      final refreshed = await study.getChunkById(_current.chunkId);
+      if (!mounted) return;
+      _studySummary = summary;
+      _dirty = true;
+      if (refreshed != null) {
+        _chunks[_index] = _current.copyFromChunk(refreshed);
+        _mode = _chunks[_index].mistakes.isNotEmpty
+            ? ChunkDisplayMode.mistakes
+            : ChunkDisplayMode.revealed;
+      }
+    } on Object catch (e) {
+      if (mounted) _voiceError = '$e';
+    }
+  }
 
   Future<void> _grade(fsrs.Rating rating) async {
     if (_submitting) return;
+    final study = context.read<StudyRepository>();
     setState(() => _submitting = true);
+    if (_driver?.isListening ?? false) {
+      try {
+        await _driver?.stop();
+      } on Object catch (_) {}
+      _recitationCubit.stop();
+    }
     try {
-      await context.read<StudyRepository>().submitChunkReview(
+      await study.submitChunkReview(
         chunkId: _current.chunkId,
         rating: rating,
       );
@@ -109,8 +253,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         setState(() {
           _index++;
           _mode = _defaultMode(_chunks[_index]);
+          _voiceError = null;
+          _studySummary = null;
           _submitting = false;
         });
+        _recitationCubit.setTarget(_targetFor(_chunks[_index]));
       } else {
         Navigator.of(context).pop(true);
       }
@@ -119,36 +266,18 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     }
   }
 
-  Future<void> _checkByVoice() async {
-    final item = _current;
-    await Navigator.of(context).push(
-      RecitationPage.route(
-        language: item.language,
-        modelId: widget.speechModelId,
-        driver: widget.recitationDriver,
-        target: RecitationTarget(
-          poemId: item.poemId,
-          poemKey: item.poemKey,
-          poemTitle: item.poemTitle,
-          poemAuthorNames: item.authorNames,
-          poemBody: item.poemBody,
-          startToken: item.startToken,
-          endToken: item.endToken,
+  List<WordFeedback> _localFeedback(
+    List<WordFeedback> feedback,
+    int startToken,
+  ) {
+    return [
+      for (final word in feedback)
+        (
+          tokenIndex: word.tokenIndex - startToken,
+          verdict: word.verdict,
+          heard: word.heard,
         ),
-      ),
-    );
-    if (!mounted) return;
-    final refreshed = await context.read<StudyRepository>().getChunkById(
-      item.chunkId,
-    );
-    if (!mounted || refreshed == null) return;
-    _dirty = true;
-    setState(() {
-      _chunks[_index] = item.copyFromChunk(refreshed);
-      _mode = _chunks[_index].mistakes.isNotEmpty
-          ? ChunkDisplayMode.mistakes
-          : ChunkDisplayMode.revealed;
-    });
+    ];
   }
 
   @override
@@ -164,6 +293,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     );
     final normalizedChunk = normalizeRecitationText(chunkText);
     final hasMistakes = item.mistakes.isNotEmpty;
+    final isListening = _driver?.isListening ?? false;
+    final summary = _studySummary;
 
     return PopScope(
       canPop: false,
@@ -188,131 +319,280 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             ),
           ],
         ),
-        body: Column(
-          children: [
-            if (_chunks.length > 1)
-              LinearProgressIndicator(
-                value: (_index + 1) / _chunks.length,
-              ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Text(
-                    item.poemTitle,
-                    style: theme.textTheme.headlineSmall,
+        body: BlocBuilder<RecitationCubit, RecitationState>(
+          bloc: _recitationCubit,
+          builder: (context, recitationState) {
+            final error = _voiceError ?? recitationState.error?.toString();
+            return Column(
+              children: [
+                if (_chunks.length > 1)
+                  LinearProgressIndicator(
+                    value: (_index + 1) / _chunks.length,
                   ),
-                  if (item.authorNames.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      item.authorNames,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(20),
                     children: [
-                      Chip(
-                        label: Text(
-                          l10n.linesRange(item.startLine + 1, item.endLine + 1),
+                      Text(
+                        item.poemTitle,
+                        style: theme.textTheme.headlineSmall,
+                      ),
+                      if (item.authorNames.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          item.authorNames,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          Chip(
+                            label: Text(
+                              l10n.linesRange(
+                                item.startLine + 1,
+                                item.endLine + 1,
+                              ),
+                            ),
+                          ),
+                          if (item.status == StudyChunkStatus.mistake)
+                            Chip(
+                              key: const ValueKey('chunk-mistake-badge'),
+                              backgroundColor: theme.colorScheme.errorContainer,
+                              labelStyle: TextStyle(
+                                color: theme.colorScheme.onErrorContainer,
+                              ),
+                              label: Text(
+                                '${l10n.mistakesCount(item.wrongWordsCount)} · '
+                                '${(item.lastScore * 100).round()}%',
+                              ),
+                            )
+                          else if (item.status == StudyChunkStatus.unlearned)
+                            Chip(
+                              key: const ValueKey('chunk-unlearned-badge'),
+                              backgroundColor:
+                                  theme.colorScheme.secondaryContainer,
+                              labelStyle: TextStyle(
+                                color: theme.colorScheme.onSecondaryContainer,
+                              ),
+                              label: Text(l10n.studyTabUnlearned),
+                            ),
+                        ],
+                      ),
+                      if (error != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          error,
+                          key: const ValueKey('chunk-voice-error'),
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                      ],
+                      if (summary != null) ...[
+                        const SizedBox(height: 12),
+                        _ChunkSavedBanner(summary: summary),
+                      ],
+                      const SizedBox(height: 16),
+                      SegmentedButton<ChunkDisplayMode>(
+                        key: const ValueKey('chunk-display-mode'),
+                        segments: [
+                          ButtonSegment<ChunkDisplayMode>(
+                            value: ChunkDisplayMode.hidden,
+                            label: Text(l10n.hideText),
+                            icon: const Icon(Icons.visibility_off_outlined),
+                          ),
+                          if (hasMistakes)
+                            ButtonSegment<ChunkDisplayMode>(
+                              value: ChunkDisplayMode.mistakes,
+                              label: Text(l10n.showMistakes),
+                              icon: const Icon(Icons.error_outline),
+                            ),
+                          ButtonSegment<ChunkDisplayMode>(
+                            value: ChunkDisplayMode.revealed,
+                            label: Text(l10n.showText),
+                            icon: const Icon(Icons.visibility_outlined),
+                          ),
+                        ],
+                        selected: {_mode},
+                        onSelectionChanged: (selection) {
+                          setState(() => _mode = selection.first);
+                        },
+                      ),
+                      const SizedBox(height: 20),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: _ChunkContentBody(
+                            mode: _mode,
+                            isListening: isListening,
+                            chunkText: chunkText,
+                            normalizedChunk: normalizedChunk,
+                            item: item,
+                            hypothesis: recitationState.hypothesis,
+                            liveFeedback: recitationState.located == null
+                                ? null
+                                : _localFeedback(
+                                    recitationState.feedback,
+                                    item.startToken,
+                                  ),
+                          ),
                         ),
                       ),
-                      if (item.status == StudyChunkStatus.mistake)
-                        Chip(
-                          key: const ValueKey('chunk-mistake-badge'),
-                          backgroundColor: theme.colorScheme.errorContainer,
-                          labelStyle: TextStyle(
-                            color: theme.colorScheme.onErrorContainer,
+                      const SizedBox(height: 16),
+                      if (isListening)
+                        FilledButton.icon(
+                          key: const ValueKey('chunk-stop-voice'),
+                          onPressed: _stopVoiceCheck,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: theme.colorScheme.errorContainer,
+                            foregroundColor: theme.colorScheme.onErrorContainer,
                           ),
-                          label: Text(
-                            '${l10n.mistakesCount(item.wrongWordsCount)} · '
-                            '${(item.lastScore * 100).round()}%',
-                          ),
+                          icon: const Icon(Icons.stop),
+                          label: Text(l10n.stop),
                         )
-                      else if (item.status == StudyChunkStatus.unlearned)
-                        Chip(
-                          key: const ValueKey('chunk-unlearned-badge'),
-                          backgroundColor: theme.colorScheme.secondaryContainer,
-                          labelStyle: TextStyle(
-                            color: theme.colorScheme.onSecondaryContainer,
-                          ),
-                          label: Text(l10n.studyTabUnlearned),
+                      else
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('chunk-check-voice'),
+                          onPressed: _startVoiceCheck,
+                          icon: const Icon(Icons.mic),
+                          label: Text(l10n.checkByVoice),
                         ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  SegmentedButton<ChunkDisplayMode>(
-                    key: const ValueKey('chunk-display-mode'),
-                    segments: [
-                      ButtonSegment<ChunkDisplayMode>(
-                        value: ChunkDisplayMode.hidden,
-                        label: Text(l10n.hideText),
-                        icon: const Icon(Icons.visibility_off_outlined),
-                      ),
-                      if (hasMistakes)
-                        ButtonSegment<ChunkDisplayMode>(
-                          value: ChunkDisplayMode.mistakes,
-                          label: Text(l10n.showMistakes),
-                          icon: const Icon(Icons.error_outline),
-                        ),
-                      ButtonSegment<ChunkDisplayMode>(
-                        value: ChunkDisplayMode.revealed,
-                        label: Text(l10n.showText),
-                        icon: const Icon(Icons.visibility_outlined),
-                      ),
-                    ],
-                    selected: {_mode},
-                    onSelectionChanged: (selection) {
-                      setState(() => _mode = selection.first);
-                    },
-                  ),
-                  const SizedBox(height: 20),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: switch (_mode) {
-                        ChunkDisplayMode.hidden => Text(
-                          buildChunkHintText(chunkText),
-                          key: const ValueKey('chunk-hidden-text'),
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            height: 1.8,
-                          ),
-                        ),
-                        ChunkDisplayMode.mistakes => RecitationPoemText(
-                          normalizedText: normalizedChunk,
-                          feedback: buildChunkMistakeFeedback(
-                            startToken: item.startToken,
-                            endToken: item.endToken,
-                            mistakes: item.mistakes,
-                          ),
-                        ),
-                        ChunkDisplayMode.revealed => Text(
-                          chunkText,
-                          key: const ValueKey('chunk-revealed-text'),
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            height: 1.8,
-                          ),
-                        ),
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('chunk-check-voice'),
-                    onPressed: _checkByVoice,
-                    icon: const Icon(Icons.mic),
-                    label: Text(l10n.checkByVoice),
-                  ),
-                ],
-              ),
+                ),
+                _ChunkGradeBar(
+                  disabled: _submitting,
+                  onGrade: _grade,
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _ChunkContentBody extends StatelessWidget {
+  const _ChunkContentBody({
+    required this.mode,
+    required this.isListening,
+    required this.chunkText,
+    required this.normalizedChunk,
+    required this.item,
+    required this.hypothesis,
+    required this.liveFeedback,
+  });
+
+  final ChunkDisplayMode mode;
+  final bool isListening;
+  final String chunkText;
+  final NormalizedText normalizedChunk;
+  final StudyChunkItem item;
+  final String hypothesis;
+  final List<WordFeedback>? liveFeedback;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bodyStyle = theme.textTheme.bodyLarge?.copyWith(height: 1.8);
+
+    if (isListening && mode == ChunkDisplayMode.hidden) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            buildChunkHintText(chunkText),
+            key: const ValueKey('chunk-hidden-text'),
+            style: bodyStyle,
+          ),
+          const Divider(height: 24),
+          Text(
+            hypothesis.isEmpty ? context.l10n.listening : hypothesis,
+            key: const ValueKey('chunk-live-hypothesis'),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
-            _ChunkGradeBar(
-              disabled: _submitting,
-              onGrade: _grade,
+          ),
+        ],
+      );
+    }
+
+    if (isListening && liveFeedback != null) {
+      return RecitationPoemText(
+        normalizedText: normalizedChunk,
+        feedback: liveFeedback!,
+      );
+    }
+
+    return switch (mode) {
+      ChunkDisplayMode.hidden => Text(
+        buildChunkHintText(chunkText),
+        key: const ValueKey('chunk-hidden-text'),
+        style: bodyStyle,
+      ),
+      ChunkDisplayMode.mistakes => RecitationPoemText(
+        normalizedText: normalizedChunk,
+        feedback: buildChunkMistakeFeedback(
+          startToken: item.startToken,
+          endToken: item.endToken,
+          mistakes: item.mistakes,
+        ),
+      ),
+      ChunkDisplayMode.revealed => Text(
+        chunkText,
+        key: const ValueKey('chunk-revealed-text'),
+        style: bodyStyle,
+      ),
+    };
+  }
+}
+
+class _ChunkSavedBanner extends StatelessWidget {
+  const _ChunkSavedBanner({required this.summary});
+
+  final RecitationStudySummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = context.l10n;
+    final hasMistakes = summary.mistakeChunks > 0;
+    final label = hasMistakes
+        ? l10n.savedWithMistakes(summary.mistakeChunks)
+        : (summary.masteredChunks > 0
+              ? l10n.savedMastered(summary.masteredChunks)
+              : l10n.savedToStudy);
+    final background = hasMistakes
+        ? theme.colorScheme.errorContainer
+        : theme.colorScheme.secondaryContainer;
+    final foreground = hasMistakes
+        ? theme.colorScheme.onErrorContainer
+        : theme.colorScheme.onSecondaryContainer;
+    return DecoratedBox(
+      key: const ValueKey('chunk-study-saved'),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              hasMistakes ? Icons.warning_amber_rounded : Icons.check_circle,
+              size: 18,
+              color: foreground,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                style: theme.textTheme.labelLarge?.copyWith(color: foreground),
+              ),
             ),
           ],
         ),

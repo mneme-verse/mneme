@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
@@ -27,23 +29,33 @@ import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _MockBindings extends Mock implements TranscribeBindings {}
 
 class _MockStudyRepository extends Mock implements StudyRepository {}
 
+class _MockResourceRepository extends Mock implements ResourceRepository {}
+
 class _FakeAudioInput implements AudioInput {
-  final StreamController<Uint8List> controller = StreamController<Uint8List>();
+  final StreamController<Uint8List> controller =
+      StreamController<Uint8List>.broadcast();
+  bool permission = true;
+  Future<Stream<Uint8List>> Function()? startHook;
+  Future<void> Function()? stopHook;
 
   @override
-  Future<bool> ensurePermission() async => true;
+  Future<bool> ensurePermission() async => permission;
 
   @override
-  Future<Stream<Uint8List>> startPcm16() async => controller.stream;
+  Future<Stream<Uint8List>> startPcm16() async =>
+      startHook != null ? startHook!() : controller.stream;
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    await stopHook?.call();
+  }
 
   @override
   void dispose() {
@@ -277,33 +289,44 @@ void main() {
         );
         expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
 
-        // Check by voice -> opens targeted RecitationPage, recites cleanly,
-        // stops -> saves mastered chunk and refreshes ChunkReviewPage.
+        // One-tap inline voice check: starts listening immediately without
+        // pushing another screen.
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
-        expect(find.text('Two Stanzas'), findsOneWidget);
+        expect(find.byKey(const ValueKey('chunk-stop-voice')), findsOneWidget);
+        expect(find.text('Listening…'), findsOneWidget);
 
-        await tester.tap(find.byIcon(Icons.mic));
-        await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(Icons.stop));
+        expect(find.text('Alpha beta gamma'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
 
         expect(
-          find.byKey(const ValueKey('recitation-study-saved')),
+          find.byKey(const ValueKey('chunk-study-saved')),
           findsOneWidget,
         );
         expect(find.text('Saved · 1 chunks mastered'), findsOneWidget);
 
-        await tester.pageBack();
+        // Start listening again in revealed mode to exercise live feedback and
+        // grading while listening (auto-stops driver and advances to chunk 2).
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('recitation-poem-body')),
+          findsOneWidget,
+        );
 
-        // Chunk 1 refreshed to revealed mastered state; grade Good -> chunk 2.
         await tester.tap(find.text('Good'));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
         await tester.pumpAndSettle();
         expect(find.text('Chunk 2 of 2'), findsOneWidget);
 
@@ -311,6 +334,228 @@ void main() {
         await tester.pageBack();
         await tester.pumpAndSettle();
         expect(poppedResult, isTrue);
+      },
+    );
+
+    testWidgets(
+      'inline voice check records mistakes, partial takes, and surfaces errors',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final chunks = await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        final item = StudyChunkItem(
+          chunkId: chunks.first.id,
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          poemTitle: poem.title,
+          authorNames: poem.authorNames,
+          language: poem.language,
+          poemBody: poem.body,
+          chunkIndex: chunks.first.chunkIndex,
+          startToken: chunks.first.startToken,
+          endToken: chunks.first.endToken,
+          startLine: chunks.first.startLine,
+          endLine: chunks.first.endLine,
+          excerpt: chunks.first.excerpt,
+          status: StudyChunkStatus.fromValue(chunks.first.status),
+          wrongWordsCount: chunks.first.wrongWordsCount,
+          totalWordsCount: chunks.first.totalWordsCount,
+          lastScore: chunks.first.lastScore,
+          mistakes: const [],
+        );
+
+        // 1) Take with a mistake -> shows mistakes banner.
+        when(() => bindings.streamText(any())).thenReturn('Alpha wrong gamma');
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: [item],
+            recitationDriver: makeDriver(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Saved · 1 chunks with mistakes'), findsOneWidget);
+
+        // 2) Partial take -> shows generic saved banner.
+        when(() => bindings.streamText(any())).thenReturn('Alpha beta');
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Saved to spaced repetition'), findsOneWidget);
+
+        // 3) Permission denied -> shows error message.
+        audio.permission = false;
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        expect(find.text('Microphone permission denied'), findsOneWidget);
+        audio.permission = true;
+
+        // 4) Engine failure -> shows TranscribeEngineException message.
+        when(
+          () => bindings.openSession(any()),
+        ).thenReturn((8, ffi.nullptr));
+        when(() => bindings.statusString(any())).thenReturn('backend');
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('backend'), findsOneWidget);
+        when(
+          () => bindings.openSession(any()),
+        ).thenReturn((0, ffi.Pointer<ffi.Void>.fromAddress(1)));
+
+        // 5) Unexpected start error -> shows error.
+        audio.startHook = () => Future<Stream<Uint8List>>.error(
+          StateError('mic broken'),
+        );
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('mic broken'), findsOneWidget);
+        audio.startHook = null;
+
+        // 6) Mid-take stream error -> surfaces via driver.onError.
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        audio.controller.addError(StateError('stream died'));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('stream died'), findsOneWidget);
+
+        // 7) Stop error -> surfaces without crashing.
+        audio.stopHook = () => Future<void>.error(StateError('stop failed'));
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('stop failed'), findsOneWidget);
+        audio.stopHook = null;
+      },
+    );
+
+    testWidgets(
+      'ChunkReviewPage surfaces default driver and persist errors cleanly',
+      (tester) async {
+        final failingStudy = _MockStudyRepository();
+        when(
+          () => failingStudy.recordRecitation(
+            poemKey: any(named: 'poemKey'),
+            normalizedText: any(named: 'normalizedText'),
+            feedback: any(named: 'feedback'),
+          ),
+        ).thenThrow(Exception('persist failed'));
+
+        const item = StudyChunkItem(
+          chunkId: 1,
+          poemId: 1,
+          poemKey: 'test:two-stanzas',
+          poemTitle: 'Two Stanzas',
+          authorNames: 'Test Poet',
+          language: 'en',
+          poemBody: 'Alpha beta gamma',
+          chunkIndex: 0,
+          startToken: 0,
+          endToken: 3,
+          startLine: 0,
+          endLine: 0,
+          excerpt: 'Alpha beta gamma',
+          status: StudyChunkStatus.unlearned,
+          wrongWordsCount: 0,
+          totalWordsCount: 3,
+          lastScore: 0,
+          mistakes: [],
+        );
+
+        // Persist failure on stop.
+        await pumpApp(
+          tester,
+          ChunkReviewPage(chunks: const [item], recitationDriver: makeDriver()),
+          studyOverride: failingStudy,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('persist failed'), findsOneWidget);
+
+        // Missing ResourceRepository when no driver override is provided.
+        await pumpApp(
+          tester,
+          const ChunkReviewPage(key: ValueKey('no-driver'), chunks: [item]),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-voice-error')),
+          findsOneWidget,
+        );
+
+        // ResourceRepository provided: builds default RecitationDriver with
+        // modelPath and vadModelPath, then surfaces denied permission cleanly.
+        const recordChannel = MethodChannel('com.llfbandit.record/messages');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(recordChannel, (call) async {
+              if (call.method == 'hasPermission') return false;
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(recordChannel, null),
+        );
+        final resources = _MockResourceRepository();
+        when(() => resources.modelFile(any())).thenReturn(File('model.gguf'));
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider.value(value: poetry),
+              RepositoryProvider.value(value: study),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ChunkReviewPage(
+                key: ValueKey('default-driver'),
+                chunks: [item],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Microphone permission denied'), findsOneWidget);
       },
     );
 

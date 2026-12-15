@@ -130,7 +130,7 @@ class RecitationCubit extends Cubit<RecitationState> {
        super(const RecitationState.initial());
 
   final PoetryRepository _poetryRepository;
-  final RecitationTarget? _target;
+  RecitationTarget? _target;
 
   /// Monotonic id of the latest listening attempt. Retrieval is async, so
   /// a newer transcript (or [stop]/[start]) must invalidate results that
@@ -139,6 +139,13 @@ class RecitationCubit extends Cubit<RecitationState> {
 
   /// Normalized poem bodies by poem id, kept for the session.
   final _normalizedBodies = <int, NormalizedText>{};
+
+  /// Updates the focused practice target and resets the cubit to idle.
+  void setTarget(RecitationTarget target) {
+    _attempt++;
+    _target = target;
+    emit(const RecitationState.initial());
+  }
 
   /// Starts accepting transcripts, clearing any previous attempt.
   void start() {
