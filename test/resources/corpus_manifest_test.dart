@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -91,5 +92,63 @@ void main() {
       const CorpusManifestException('gone').toString(),
       contains('gone'),
     );
+  });
+
+  test('retries transient network and 503 errors before succeeding', () async {
+    var attempts = 0;
+    final client = CorpusManifestClient(
+      client: MockClient((request) async {
+        attempts++;
+        if (attempts == 1) {
+          throw http.ClientException('Connection closed while receiving data');
+        }
+        if (attempts == 2) {
+          return http.Response('unavailable', 503);
+        }
+        return http.Response(jsonEncode({'ru': entry(file: 'ru.db.gz')}), 200);
+      }),
+      retryDelay: (_) => Duration.zero,
+    );
+
+    final pack = await client.packFor('ru');
+    expect(pack.file, 'ru.db.gz');
+    expect(attempts, 3);
+  });
+
+  test('does not retry permanent 404 responses', () async {
+    var attempts = 0;
+    final client = CorpusManifestClient(
+      client: MockClient((request) async {
+        attempts++;
+        return http.Response('not found', 404);
+      }),
+      retryDelay: (_) => Duration.zero,
+    );
+
+    await expectLater(
+      client.packFor('ru'),
+      throwsA(isA<CorpusManifestException>()),
+    );
+    expect(attempts, 1);
+  });
+
+  test('retries TimeoutException and rethrows after maxRetries', () async {
+    var attempts = 0;
+    final client = CorpusManifestClient(
+      client: MockClient((request) async {
+        attempts++;
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        return http.Response(jsonEncode({'ru': entry(file: 'ru.db.gz')}), 200);
+      }),
+      maxRetries: 1,
+      retryDelay: (_) => Duration.zero,
+      requestTimeout: const Duration(milliseconds: 20),
+    );
+
+    await expectLater(
+      client.packFor('ru'),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(attempts, 2);
   });
 }

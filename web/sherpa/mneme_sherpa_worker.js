@@ -28,6 +28,40 @@ var activeSessionId = null;
 var lastText = '';
 var messageQueue = Promise.resolve();
 
+var MAX_FETCH_RETRIES = 3;
+
+function isTransientHttpStatus(status) {
+  return status === 408 || status === 429 || (status >= 500 && status < 600);
+}
+
+function delayMs(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function fetchResponseWithRetry(url) {
+  for (var attempt = 0; ; attempt++) {
+    try {
+      var response = await fetch(url, { mode: 'cors' });
+      if (response.ok) {
+        return response;
+      }
+      if (!isTransientHttpStatus(response.status) || attempt >= MAX_FETCH_RETRIES) {
+        throw new Error('Failed to fetch ' + url + ' (HTTP ' + response.status + ')');
+      }
+    } catch (err) {
+      if (
+        (err && err.message && err.message.indexOf('Failed to fetch ') === 0) ||
+        attempt >= MAX_FETCH_RETRIES
+      ) {
+        throw err;
+      }
+    }
+    await delayMs(1000 * Math.pow(2, attempt));
+  }
+}
+
 async function fetchCachedBytes(url) {
   if ('caches' in self) {
     var cache = await caches.open(MODEL_CACHE);
@@ -35,24 +69,42 @@ async function fetchCachedBytes(url) {
     if (cached) {
       return new Uint8Array(await cached.arrayBuffer());
     }
-    var response = await fetch(url, { mode: 'cors' });
-    if (!response.ok) {
-      throw new Error('Failed to fetch ' + url + ' (HTTP ' + response.status + ')');
+    for (var attempt = 0; ; attempt++) {
+      try {
+        var response = await fetchResponseWithRetry(url);
+        var copy = response.clone();
+        var bytes = new Uint8Array(await response.arrayBuffer());
+        try {
+          await cache.put(url, copy);
+        } catch (_) {
+          // Continue even if Cache Storage quota is full.
+        }
+        return bytes;
+      } catch (err) {
+        if (
+          (err && err.message && err.message.indexOf('Failed to fetch ') === 0) ||
+          attempt >= MAX_FETCH_RETRIES
+        ) {
+          throw err;
+        }
+        await delayMs(1000 * Math.pow(2, attempt));
+      }
     }
-    var copy = response.clone();
-    var bytes = new Uint8Array(await response.arrayBuffer());
+  }
+  for (var fallbackAttempt = 0; ; fallbackAttempt++) {
     try {
-      await cache.put(url, copy);
-    } catch (_) {
-      // Continue even if Cache Storage quota is full.
+      var fallback = await fetchResponseWithRetry(url);
+      return new Uint8Array(await fallback.arrayBuffer());
+    } catch (err) {
+      if (
+        (err && err.message && err.message.indexOf('Failed to fetch ') === 0) ||
+        fallbackAttempt >= MAX_FETCH_RETRIES
+      ) {
+        throw err;
+      }
+      await delayMs(1000 * Math.pow(2, fallbackAttempt));
     }
-    return bytes;
   }
-  var fallback = await fetch(url, { mode: 'cors' });
-  if (!fallback.ok) {
-    throw new Error('Failed to fetch ' + url + ' (HTTP ' + fallback.status + ')');
-  }
-  return new Uint8Array(await fallback.arrayBuffer());
 }
 
 function ensureDir(FS, path) {

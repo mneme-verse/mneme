@@ -17,10 +17,26 @@ class ResourceInstaller {
   ResourceInstaller({
     required http.Client client,
     required this.destinationDir,
+    this.maxRetries = 5,
+    this.retryDelay = defaultRetryDelay,
+    this.chunkTimeout = const Duration(seconds: 30),
   }) : _client = client;
 
   final http.Client _client;
   final Directory destinationDir;
+
+  /// Maximum consecutive retries without forward byte progress before failing.
+  final int maxRetries;
+
+  /// Backoff delay before retry `attempt` (0-indexed).
+  final Duration Function(int attempt) retryDelay;
+
+  /// Inactivity timeout for response headers and each streamed chunk.
+  final Duration chunkTimeout;
+
+  /// Exponential backoff: 1s, 2s, 4s, 8s, 16s.
+  static Duration defaultRetryDelay(int attempt) =>
+      Duration(seconds: 1 << attempt.clamp(0, 4));
 
   /// Installs a resource as `destinationDir/<id>` unless a file with the
   /// expected hash is already there.
@@ -44,38 +60,62 @@ class ResourceInstaller {
     await destinationDir.create(recursive: true);
     final partial = File('${destination.path}.part');
     // Resume interrupted downloads: a surviving `.part` file restarts the
-    // transfer where it stalled (screen lock, Doze, dead zone) instead of
-    // from zero. Both release CDNs honor Range; a server that answers 200
-    // restarts cleanly, and 416 (stale oversized part) does too.
-    final resumeFrom = _prefixLength(partial);
-    try {
-      return await _attemptInstall(
-        id: id,
-        url: url,
-        expectedSha256: expectedSha256,
-        expectedSize: expectedSize,
-        cancelToken: cancelToken,
-        onProgress: onProgress,
-        partial: partial,
-        destination: destination,
-        resumeFrom: resumeFrom,
-      );
-    } on _RestartCleanly {
-      // The prefix cannot be continued: wipe it and transfer once from
-      // zero. A second restart signal is a server failure, not a stale
-      // prefix, so it propagates.
-      if (partial.existsSync()) partial.deleteSync();
-      return _attemptInstall(
-        id: id,
-        url: url,
-        expectedSha256: expectedSha256,
-        expectedSize: expectedSize,
-        cancelToken: cancelToken,
-        onProgress: onProgress,
-        partial: partial,
-        destination: destination,
-        resumeFrom: 0,
-      );
+    // transfer where it stalled (app switch, screen lock, Doze, dead zone)
+    // instead of from zero. Both release CDNs honor Range; a server that
+    // answers 200 restarts cleanly, and 416 (stale oversized part) does too.
+    var consecutiveFailures = 0;
+    var restartedCleanly = false;
+    while (true) {
+      if (cancelToken?.isCanceled ?? false) {
+        throw InstallCanceledException(id);
+      }
+      final resumeFrom = _prefixLength(partial);
+      try {
+        return await _attemptInstall(
+          id: id,
+          url: url,
+          expectedSha256: expectedSha256,
+          expectedSize: expectedSize,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+          partial: partial,
+          destination: destination,
+          resumeFrom: resumeFrom,
+        );
+      } on _RestartCleanly {
+        // The prefix cannot be continued: wipe it and transfer once from
+        // zero. A second restart signal is a server failure, not a stale
+        // prefix, so it propagates.
+        if (restartedCleanly) {
+          throw HttpException('Server refused range resume for $url');
+        }
+        restartedCleanly = true;
+        if (partial.existsSync()) partial.deleteSync();
+      } catch (error) {
+        if (cancelToken?.isCanceled ?? false) {
+          throw InstallCanceledException(id);
+        }
+        if (!_isTransientError(error)) {
+          rethrow;
+        }
+        final afterFailure = _prefixLength(partial);
+        if (afterFailure > resumeFrom) {
+          // Forward progress was saved to `.part`; reset the stall budget
+          // so large multi-hundred-MB downloads survive multiple brief drops.
+          consecutiveFailures = 0;
+          restartedCleanly = false;
+        } else {
+          consecutiveFailures++;
+        }
+        if (consecutiveFailures > maxRetries) {
+          rethrow;
+        }
+        await _waitForRetry(
+          retryDelay(consecutiveFailures > 0 ? consecutiveFailures - 1 : 0),
+          id: id,
+          cancelToken: cancelToken,
+        );
+      }
     }
   }
 
@@ -104,13 +144,18 @@ class ResourceInstaller {
     );
 
     try {
-      final response = await _sendRange(url, resumeFrom);
+      final response = await _sendRange(url, resumeFrom).timeout(chunkTimeout);
       if (response.statusCode == 416 && resumeFrom > 0) {
         await response.stream.drain<void>();
         throw const _RestartCleanly();
       }
       if (response.statusCode != 200 && response.statusCode != 206) {
         await response.stream.drain<void>();
+        if (_isTransientStatus(response.statusCode)) {
+          throw _TransientHttpException(
+            'Unexpected status ${response.statusCode} for $url',
+          );
+        }
         throw HttpException(
           'Unexpected status ${response.statusCode} for $url',
         );
@@ -132,7 +177,7 @@ class ResourceInstaller {
           (response.statusCode == 206
               ? resumeFrom + (response.contentLength ?? 0)
               : response.contentLength ?? 0);
-      await for (final chunk in response.stream) {
+      await for (final chunk in response.stream.timeout(chunkTimeout)) {
         if (cancelToken?.isCanceled ?? false) {
           // The `await for` below cancels its subscription when this
           // throws; the stream must not be drained manually here.
@@ -265,6 +310,37 @@ class ResourceInstaller {
     }
     return collector.digest.toString() == expectedSha256.toLowerCase();
   }
+
+  bool _isTransientError(Object error) {
+    return error is http.ClientException ||
+        error is SocketException ||
+        error is TimeoutException ||
+        error is TlsException ||
+        error is _TransientHttpException;
+  }
+
+  bool _isTransientStatus(int statusCode) {
+    return statusCode == 408 ||
+        statusCode == 429 ||
+        (statusCode >= 500 && statusCode < 600);
+  }
+
+  Future<void> _waitForRetry(
+    Duration delay, {
+    required String id,
+    required InstallCancelToken? cancelToken,
+  }) async {
+    const step = Duration(milliseconds: 100);
+    var remaining = delay;
+    while (remaining > Duration.zero) {
+      if (cancelToken?.isCanceled ?? false) {
+        throw InstallCanceledException(id);
+      }
+      final slice = remaining < step ? remaining : step;
+      await Future<void>.delayed(slice);
+      remaining -= slice;
+    }
+  }
 }
 
 /// Collects the final [Digest] produced by a chunked hash conversion.
@@ -284,4 +360,9 @@ class _DigestCollector implements Sink<Digest> {
 /// it and transfers once from zero.
 class _RestartCleanly implements Exception {
   const _RestartCleanly();
+}
+
+/// Transient HTTP status (408, 429, 5xx) that can be retried.
+class _TransientHttpException extends HttpException {
+  const _TransientHttpException(super.message);
 }

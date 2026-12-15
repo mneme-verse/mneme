@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
+import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -890,7 +891,185 @@ void main() {
         );
       },
     );
+
+    test(
+      'starts background download service, reports progress, and stops it',
+      () async {
+        final service = _FakeBackgroundDownloadService();
+        final resources = ResourceRepository(
+          modelDir: _tempDir('bg-models'),
+          corpusDir: _tempDir('bg-corpora'),
+          client: fakeClient(),
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: fakeClient(),
+            manifestUrl: manifestUrl,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: service,
+        );
+        addTearDown(cubit.close);
+
+        await cubit.selectLanguage('ru');
+
+        expect(cubit.state.phase, OnboardingPhase.completed);
+        expect(service.starts, 1);
+        expect(service.updates, greaterThan(0));
+        expect(service.stops, 1);
+      },
+    );
+
+    test('stops background download service when installation fails', () async {
+      final service = _FakeBackgroundDownloadService();
+      final resources = ResourceRepository(
+        modelDir: _tempDir('bg-fail-models'),
+        corpusDir: _tempDir('bg-fail-corpora'),
+        client: fakeClient(manifestStatus: 404),
+      );
+      final cubit = OnboardingCubit(
+        resources: resources,
+        manifestClient: CorpusManifestClient(
+          client: fakeClient(manifestStatus: 404),
+          manifestUrl: manifestUrl,
+          retryDelay: (_) => Duration.zero,
+        ),
+        speechModel: fakeSpeechModel,
+        prefs: await SharedPreferences.getInstance(),
+        wakeLock: FakeWakeLock(),
+        backgroundDownloadService: service,
+      );
+      addTearDown(cubit.close);
+
+      await expectLater(
+        cubit.selectLanguage('ru'),
+        throwsA(isA<CorpusManifestException>()),
+      );
+
+      expect(cubit.state.phase, OnboardingPhase.failed);
+      expect(service.starts, 1);
+      expect(service.stops, 1);
+    });
+
+    test(
+      'throwing background download service never breaks onboarding',
+      () async {
+        final service = _FakeBackgroundDownloadService(
+          startThrows: true,
+          updateThrows: true,
+          stopThrows: true,
+        );
+        final resources = ResourceRepository(
+          modelDir: _tempDir('bg-throw-models'),
+          corpusDir: _tempDir('bg-throw-corpora'),
+          client: fakeClient(),
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: fakeClient(),
+            manifestUrl: manifestUrl,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: service,
+        );
+
+        await cubit.selectLanguage('ru');
+        expect(cubit.state.phase, OnboardingPhase.completed);
+        await cubit.close();
+        expect(service.starts, 1);
+        expect(service.updates, greaterThan(0));
+        expect(service.stops, greaterThanOrEqualTo(1));
+      },
+    );
+
+    test(
+      'close during pending background service start stops the service',
+      () async {
+        final gate = Completer<void>();
+        final service = _FakeBackgroundDownloadService(
+          startGate: () => gate.future,
+        );
+        final resources = ResourceRepository(
+          modelDir: _tempDir('bg-close-models'),
+          corpusDir: _tempDir('bg-close-corpora'),
+          client: fakeClient(),
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: fakeClient(),
+            manifestUrl: manifestUrl,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: service,
+        );
+
+        final pending = cubit.selectLanguage('ru');
+        await Future<void>.delayed(Duration.zero);
+        await cubit.close();
+        gate.complete();
+        await expectLater(pending, throwsA(isA<InstallCanceledException>()));
+        expect(service.stops, greaterThanOrEqualTo(2));
+      },
+    );
   });
+}
+
+class _FakeBackgroundDownloadService implements BackgroundDownloadService {
+  _FakeBackgroundDownloadService({
+    this.startGate,
+    this.startThrows = false,
+    this.updateThrows = false,
+    this.stopThrows = false,
+  });
+
+  final Future<void> Function()? startGate;
+  final bool startThrows;
+  final bool updateThrows;
+  final bool stopThrows;
+
+  int starts = 0;
+  int updates = 0;
+  int stops = 0;
+
+  @override
+  Future<void> start({
+    required String title,
+    required String text,
+    int receivedBytes = 0,
+    int totalBytes = 0,
+  }) async {
+    starts++;
+    if (startGate != null) {
+      await startGate!();
+    }
+    if (startThrows) throw Exception('start failed');
+  }
+
+  @override
+  Future<void> updateProgress({
+    required String title,
+    required String text,
+    required int receivedBytes,
+    required int totalBytes,
+  }) async {
+    updates++;
+    if (updateThrows) throw Exception('update failed');
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    if (stopThrows) throw Exception('stop failed');
+  }
 }
 
 Directory _tempDir(String prefix) {
