@@ -83,6 +83,61 @@ void main() {
         everyElement(WordVerdict.pending),
       );
     });
+
+    test('matches a single expected word split by an extra ASR space', () {
+      final result = alignRecitation(
+        expectedKeys: const ['я', 'вдали', 'увидел', 'берег'],
+        hypothesisKeys: const ['я', 'в', 'дали', 'увидел', 'берег'],
+      );
+
+      expect(result.extraWords, 0);
+      expect(result.matchedWords, 4);
+      expect(
+        result.words.map((word) => word.verdict),
+        everyElement(WordVerdict.correct),
+      );
+    });
+
+    test('matches two expected words merged by a missing ASR space', () {
+      final result = alignRecitation(
+        expectedKeys: const ['я', 'не', 'знаю', 'этой', 'дороги'],
+        hypothesisKeys: const ['я', 'незнаю', 'этой', 'дороги'],
+      );
+
+      expect(result.extraWords, 0);
+      expect(result.matchedWords, 5);
+      expect(
+        result.words.map((word) => word.verdict),
+        everyElement(WordVerdict.correct),
+      );
+    });
+
+    test('matches two adjacent words with a shifted ASR space', () {
+      final result = alignRecitation(
+        expectedKeys: const ['передо', 'мной', 'явилась', 'ты'],
+        hypothesisKeys: const ['перед', 'омной', 'явилась', 'ты'],
+      );
+
+      expect(result.extraWords, 0);
+      expect(result.matchedWords, 4);
+      expect(
+        result.words.map((word) => word.verdict),
+        everyElement(WordVerdict.correct),
+      );
+    });
+
+    test('keeps ending mismatches strict without false positives', () {
+      final result = alignRecitation(
+        expectedKeys: const ['я', 'помню', 'чудное', 'мгновенье'],
+        hypothesisKeys: const ['я', 'помню', 'чудная', 'мгновение'],
+      );
+
+      expect(result.matchedWords, 2);
+      expect(result.words[2].verdict, WordVerdict.wrong);
+      expect(result.words[2].heard, 'чудная');
+      expect(result.words[3].verdict, WordVerdict.wrong);
+      expect(result.words[3].heard, 'мгновение');
+    });
   });
 
   group('scoreRecitation and isLocated', () {
@@ -107,6 +162,16 @@ void main() {
           hypothesisKeys: const [],
         ),
         0,
+      );
+    });
+
+    test('clamps precision to 1.0 when merged tokens match two words', () {
+      expect(
+        scoreRecitation(
+          expectedKeys: const ['я', 'не', 'знаю'],
+          hypothesisKeys: const ['я', 'незнаю'],
+        ),
+        1.0,
       );
     });
 

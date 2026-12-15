@@ -17,16 +17,18 @@ Future<String> runOfflineInIsolate(
   ffi.Pointer<ffi.Void> session,
   Float32List pcm, {
   String? libraryPath,
+  List<String> vocabulary = const [],
 }) {
   final address = session.address;
   final transferred = TransferableTypedData.fromList([pcm]);
+  final terms = List<String>.unmodifiable(vocabulary);
   return Isolate.run(() {
     final bindings = libraryPath == null
         ? TranscribeBindings()
         : TranscribeBindings.fromLibrary(ffi.DynamicLibrary.open(libraryPath));
     final samples = transferred.materialize().asFloat32List();
     final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
-    final status = bindings.run(ptr, samples);
+    final status = bindings.run(ptr, samples, vocabulary: terms);
     if (status != TranscribeBindings.statusOk) {
       throw TranscribeEngineException(
         'cannot transcribe audio: ${bindings.statusString(status)}',
@@ -51,15 +53,20 @@ class TranscribeEngine {
   /// (such as Silero VAD v6.2); when present and loadable, offline-only
   /// models use native neural VAD probabilities, falling back to adaptive
   /// energy detection otherwise. [vad] overrides the detector in tests.
+  /// [vocabulary] optionally supplies reference-text terms for model-side
+  /// phrase boosting during offline `transcribe_run` calls.
   TranscribeEngine(
     String modelPath, {
     String? vadModelPath,
+    List<String> vocabulary = const [],
     TranscribeBindings Function()? open,
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
     VoiceActivityDetector? vad,
   }) : _open = open ?? TranscribeBindings.new,
-       _runOffline = runOffline ?? (open == null ? runOfflineInIsolate : null) {
+       _runOfflineOverride = runOffline,
+       _useIsolateOffline = runOffline == null && open == null,
+       _vocabulary = List<String>.unmodifiable(vocabulary) {
     try {
       _bindings = _open();
       // A missing native library reports as ArgumentError; catch it here
@@ -82,7 +89,9 @@ class TranscribeEngine {
 
   final TranscribeBindings Function() _open;
   final Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
-  _runOffline;
+  _runOfflineOverride;
+  final bool _useIsolateOffline;
+  List<String> _vocabulary;
   late final VoiceActivityDetector _vad;
   late final TranscribeBindings _bindings;
   late final ffi.Pointer<ffi.Void> _session;
@@ -238,12 +247,25 @@ class TranscribeEngine {
         });
   }
 
+  /// Updates reference-text vocabulary terms used for phrase boosting on
+  /// subsequent offline utterances.
+  void setVocabulary(List<String> vocabulary) {
+    _vocabulary = List<String>.unmodifiable(vocabulary);
+  }
+
   Future<String> _transcribeOfflineSegment(Float32List segment) async {
-    final runOffline = _runOffline;
-    if (runOffline != null) {
-      return runOffline(_session, segment);
+    final override = _runOfflineOverride;
+    if (override != null) {
+      return override(_session, segment);
     }
-    final status = _bindings.run(_session, segment);
+    if (_useIsolateOffline) {
+      // Production-only native library path; runOfflineInIsolate is covered
+      // directly in transcribe_bindings_test.dart.
+      // coverage:ignore-start
+      return runOfflineInIsolate(_session, segment, vocabulary: _vocabulary);
+      // coverage:ignore-end
+    }
+    final status = _bindings.run(_session, segment, vocabulary: _vocabulary);
     if (status != TranscribeBindings.statusOk) {
       throw TranscribeEngineException(
         'cannot transcribe audio: ${_describe(status)}',

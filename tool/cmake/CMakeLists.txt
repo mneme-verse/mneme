@@ -8,7 +8,39 @@ project(mneme_transcribe_android)
 if(NOT DEFINED TRANSCRIBE_SOURCE_DIR)
     message(FATAL_ERROR "Pass -DTRANSCRIBE_SOURCE_DIR=<transcribe.cpp checkout>")
 endif()
-add_subdirectory(${TRANSCRIBE_SOURCE_DIR} transcribe)
+
+# Apply local GigaAM phrase-boosting patch to a build-local copy so the
+# pinned third_party/transcribe.cpp submodule worktree stays clean.
+set(_mneme_patch "${CMAKE_CURRENT_LIST_DIR}/patches/gigaam-phrase-boost.patch")
+set(_mneme_patched_src "${CMAKE_BINARY_DIR}/transcribe-src")
+if(EXISTS "${_mneme_patch}")
+    file(REMOVE_RECURSE "${_mneme_patched_src}")
+    file(COPY "${TRANSCRIBE_SOURCE_DIR}/"
+         DESTINATION "${_mneme_patched_src}"
+         PATTERN ".git" EXCLUDE)
+    find_program(_patch_exe patch REQUIRED)
+    execute_process(
+        COMMAND "${_patch_exe}" -p1 -i "${_mneme_patch}"
+        WORKING_DIRECTORY "${_mneme_patched_src}"
+        RESULT_VARIABLE _patch_rc
+    )
+    if(NOT _patch_rc EQUAL 0)
+        message(FATAL_ERROR "Failed to apply ${_mneme_patch} (exit ${_patch_rc})")
+    endif()
+    set(_transcribe_src "${_mneme_patched_src}")
+else()
+    set(_transcribe_src "${TRANSCRIBE_SOURCE_DIR}")
+endif()
+
+add_subdirectory("${_transcribe_src}" transcribe)
+
+# The tree addresses its public headers via CMAKE_SOURCE_DIR, which is
+# this wrapper when nested: re-point the public include path at the
+# real tree (the dangling original entry is harmless).
+target_include_directories(
+    transcribe
+    PUBLIC
+        $<BUILD_INTERFACE:${_transcribe_src}/include>)
 
 # Android ships plain .so names: versioned files never reach the APK and
 # the loader resolves each dependency by exact filename. NO_SONAME alone
@@ -17,13 +49,6 @@ add_subdirectory(${TRANSCRIBE_SOURCE_DIR} transcribe)
 # in dependents as a basename). Desktop builds configure the tree
 # directly and keep versions.
 if(ANDROID)
-    # The tree addresses its public headers via CMAKE_SOURCE_DIR, which is
-    # this wrapper when nested: re-point the public include path at the
-    # real tree (the dangling original entry is harmless).
-    target_include_directories(
-        transcribe
-        PUBLIC
-            $<BUILD_INTERFACE:${TRANSCRIBE_SOURCE_DIR}/include>)
     foreach(_tgt transcribe ggml ggml-base ggml-cpu)
         if(TARGET ${_tgt})
             set_target_properties(

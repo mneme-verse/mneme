@@ -23,7 +23,8 @@
   ],
   "ignorePaths": [
     "**/*.g.dart",
-    "**/*.gen.dart"
+    "**/*.gen.dart",
+    "tool/cmake/patches/**"
   ],
   "ignoreRegExpList": [
     "/[\\u0400-\\u04FF]+/g"
@@ -48,6 +49,7 @@
     "datetimes",
     "Delente",
     "Deutsch",
+    "diarize",
     "embedder",
     "emsdk",
     "ETag",
@@ -108,6 +110,8 @@
     "RANSAC",
     "readelf",
     "resampler",
+    "resegment",
+    "resegmentation",
     "rnnt",
     "rominf",
     "Sabel",
@@ -122,6 +126,7 @@
     "Treebanks",
     "unorm",
     "Viterbi",
+    "vocab",
     "vosk",
     "wakelock",
     "WER",

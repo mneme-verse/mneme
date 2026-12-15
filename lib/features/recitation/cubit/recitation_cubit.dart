@@ -261,7 +261,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         : (hypothesisKeys.length < expectedKeys.length
               ? hypothesisKeys.length
               : expectedKeys.length);
-    final score = alignment.matchedWords / span;
+    final score = (alignment.matchedWords / span).clamp(0.0, 1.0);
     final wrongWords = alignment.words
         .where((word) => word.verdict == WordVerdict.wrong)
         .length;
@@ -327,7 +327,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         final span = hypothesisKeys.length < expectedKeys.length
             ? hypothesisKeys.length
             : expectedKeys.length;
-        final score = alignment.matchedWords / span;
+        final score = (alignment.matchedWords / span).clamp(0.0, 1.0);
         if (!isLocated(matchedWords: alignment.matchedWords, score: score)) {
           continue;
         }

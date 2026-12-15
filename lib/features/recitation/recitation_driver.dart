@@ -31,6 +31,7 @@ class RecitationDriver {
   RecitationDriver({
     required this.modelPath,
     this.vadModelPath,
+    List<String> vocabulary = const [],
     FutureOr<void> Function(String text)? onTranscript,
     void Function(Object error)? onError,
     AudioInput? audio,
@@ -38,9 +39,8 @@ class RecitationDriver {
   }) : onTranscript = onTranscript ?? _ignore,
        onError = onError ?? _ignoreError,
        _audio = audio ?? RecordAudioInput(),
-       _openEngine =
-           openEngine ??
-           ((path) => TranscribeEngine(path, vadModelPath: vadModelPath));
+       _vocabulary = List<String>.unmodifiable(vocabulary),
+       _openEngine = openEngine;
 
   /// Receives interim and final transcripts. Async listeners are awaited
   /// on [stop] so the final transcript settles before teardown finishes.
@@ -56,7 +56,8 @@ class RecitationDriver {
   final String? vadModelPath;
 
   final AudioInput _audio;
-  final TranscribeEngine Function(String) _openEngine;
+  final TranscribeEngine Function(String)? _openEngine;
+  List<String> _vocabulary;
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
@@ -70,6 +71,13 @@ class RecitationDriver {
 
   /// Drops errors when no owner is wired.
   static void _ignoreError(Object _) {}
+
+  /// Updates reference-text vocabulary terms for ASR phrase boosting on the
+  /// active and future takes.
+  void setVocabulary(List<String> vocabulary) {
+    _vocabulary = List<String>.unmodifiable(vocabulary);
+    _engine?.setVocabulary(_vocabulary);
+  }
 
   /// Whether a take is in progress.
   bool get isListening => _listening;
@@ -94,7 +102,13 @@ class RecitationDriver {
       if (!await _audio.ensurePermission()) {
         throw const RecitationPermissionDenied();
       }
-      final engine = _openEngine(modelPath);
+      final engine = _openEngine != null
+          ? _openEngine(modelPath)
+          : TranscribeEngine(
+              modelPath,
+              vadModelPath: vadModelPath,
+              vocabulary: _vocabulary,
+            );
       try {
         await engine.prepare();
         engine.begin();

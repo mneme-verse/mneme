@@ -49,6 +49,11 @@ class TranscribeBindings {
           ffi.Void Function(ffi.Pointer<ffi.Void>),
           void Function(ffi.Pointer<ffi.Void>)
         >('transcribe_session_free');
+    _runParamsInit = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<_RunParams>),
+          void Function(ffi.Pointer<_RunParams>)
+        >('transcribe_run_params_init');
     _run = _lib
         .lookupFunction<
           ffi.Int32 Function(
@@ -212,6 +217,7 @@ class TranscribeBindings {
   )
   _open;
   late final void Function(ffi.Pointer<ffi.Void>) _sessionFree;
+  late final void Function(ffi.Pointer<_RunParams>) _runParamsInit;
   late final int Function(
     ffi.Pointer<ffi.Void>,
     ffi.Pointer<ffi.Float>,
@@ -319,13 +325,41 @@ class TranscribeBindings {
   /// Frees a session (and its owned model). Null is a no-op upstream.
   void freeSession(ffi.Pointer<ffi.Void> session) => _sessionFree(session);
 
-  /// Runs offline transcription on 16 kHz mono float32 PCM with defaults.
-  int run(ffi.Pointer<ffi.Void> session, Float32List pcm) {
+  /// Runs offline transcription on 16 kHz mono float32 PCM.
+  ///
+  /// When [vocabulary] is non-empty, populates `transcribe_run_params` with
+  /// the terms for model-side phrase boosting (ignored safely by models that
+  /// do not support `TRANSCRIBE_FEATURE_VOCABULARY`).
+  int run(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm, {
+    List<String> vocabulary = const [],
+  }) {
     final ptr = calloc<ffi.Float>(pcm.length);
+    ffi.Pointer<_RunParams>? params;
+    ffi.Pointer<ffi.Pointer<Utf8>>? vocabPointers;
+    final nativeTerms = <ffi.Pointer<Utf8>>[];
     try {
       ptr.asTypedList(pcm.length).setAll(0, pcm);
-      return _run(session, ptr, pcm.length, ffi.nullptr);
+      if (vocabulary.isEmpty) {
+        return _run(session, ptr, pcm.length, ffi.nullptr);
+      }
+      params = calloc<_RunParams>();
+      _runParamsInit(params);
+      vocabPointers = calloc<ffi.Pointer<Utf8>>(vocabulary.length);
+      for (var i = 0; i < vocabulary.length; i++) {
+        final nativeTerm = vocabulary[i].toNativeUtf8();
+        nativeTerms.add(nativeTerm);
+        vocabPointers[i] = nativeTerm;
+      }
+      params.ref
+        ..vocabulary = vocabPointers
+        ..nVocabulary = vocabulary.length;
+      return _run(session, ptr, pcm.length, params.cast());
     } finally {
+      nativeTerms.forEach(calloc.free);
+      if (vocabPointers != null) calloc.free(vocabPointers);
+      if (params != null) calloc.free(params);
       calloc.free(ptr);
     }
   }
@@ -509,4 +543,52 @@ final class _VadResult extends ffi.Struct {
 
   @ffi.Int32()
   external int nSegments;
+}
+
+/// Full layout of `transcribe_run_params` from `include/transcribe.h`.
+///
+/// Always initialize via `transcribe_run_params_init` before overriding
+/// individual fields so `struct_size` and enum defaults match upstream.
+final class _RunParams extends ffi.Struct {
+  @ffi.Uint64()
+  external int structSize;
+
+  @ffi.Int32()
+  external int task;
+
+  @ffi.Int32()
+  external int timestamps;
+
+  @ffi.Int32()
+  external int pnc;
+
+  @ffi.Int32()
+  external int itn;
+
+  @ffi.Int32()
+  external int diarize;
+
+  external ffi.Pointer<Utf8> language;
+
+  external ffi.Pointer<Utf8> targetLanguage;
+
+  @ffi.Bool()
+  external bool keepSpecialTags;
+
+  external ffi.Pointer<ffi.Void> family;
+
+  @ffi.Int32()
+  external int specKDrafts;
+
+  external ffi.Pointer<ffi.Pointer<Utf8>> vocabulary;
+
+  @ffi.Int32()
+  external int nVocabulary;
+
+  external ffi.Pointer<Utf8> prompt;
+
+  external ffi.Pointer<Utf8> prefix;
+
+  @ffi.Int32()
+  external int transcriptStyle;
 }

@@ -108,6 +108,16 @@ void main() {
       );
       expect(bindings.fullText(session), 'stub offline transcript');
       expect(bindings.fullText(ffi.nullptr), isEmpty);
+
+      expect(
+        bindings.run(
+          session,
+          Float32List(160),
+          vocabulary: const ['чудное', 'мгновенье'],
+        ),
+        TranscribeBindings.statusOk,
+      );
+      expect(bindings.fullText(session), 'vocab:2:чудное');
     });
 
     test(
@@ -123,6 +133,14 @@ void main() {
           libraryPath: stubPath,
         );
         expect(text, 'stub offline transcript');
+
+        final boostedText = await runOfflineInIsolate(
+          session,
+          Float32List(160),
+          libraryPath: stubPath,
+          vocabulary: const ['мгновенье', 'чудное'],
+        );
+        expect(boostedText, 'vocab:2:мгновенье');
 
         await expectLater(
           runOfflineInIsolate(
