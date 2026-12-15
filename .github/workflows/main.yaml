@@ -36,8 +36,10 @@ jobs:
 
   # Builds a production arm64 APK (with native transcribe.cpp libraries)
   # on every PR and push to main, and uploads it as a workflow artifact
-  # for sideload testing without cutting a release. Uses an ephemeral
-  # debug keystore and never publishes a GitHub Release.
+  # for sideload testing without cutting a release. Signed with the stable
+  # release keystore (ephemeral key only for fork PRs, which get no
+  # secrets) so each APK installs over the previous one. Never publishes
+  # a GitHub Release.
   apk:
     runs-on: ubuntu-latest
     steps:
@@ -45,6 +47,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          # Full history and tags: versionCode is the commit count.
+          fetch-depth: 0
 
       - name: 🔍 Resolve transcribe.cpp revision
         id: transcribe_ref
@@ -129,20 +133,50 @@ jobs:
       - name: 📦 Install Dependencies
         run: flutter pub get
 
-      - name: 🔑 Ephemeral debug keystore
+      - name: 🔑 Keystore (stable secret, ephemeral for forks)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          SECRET_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD }}
         run: |
-          keytool -genkeypair \
-            -keystore /tmp/mneme-debug.keystore -alias mneme-debug \
-            -keyalg RSA -keysize 2048 -validity 90 \
-            -storepass mneme-debug -keypass mneme-debug \
-            -dname 'CN=Mneme ephemeral debug, OU=dev, O=mneme-verse'
+          # Secrets are withheld from fork PRs: fall back to a throwaway key
+          # so the build gate still runs. Such APKs cannot update installs.
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/mneme.keystore"
+            {
+              echo "ANDROID_KEYSTORE_ALIAS=$SECRET_ALIAS"
+              echo "ANDROID_KEYSTORE_PASSWORD=$SECRET_STORE_PASS"
+              echo "ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD=$SECRET_KEY_PASS"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::No stable keystore secret: APK is signed with an ephemeral key and will not install over existing builds."
+            keytool -genkeypair \
+              -keystore "$RUNNER_TEMP/mneme.keystore" -alias mneme-debug \
+              -keyalg RSA -keysize 2048 -validity 90 \
+              -storepass mneme-debug -keypass mneme-debug \
+              -dname 'CN=Mneme ephemeral debug, OU=dev, O=mneme-verse'
+            {
+              echo "ANDROID_KEYSTORE_ALIAS=mneme-debug"
+              echo "ANDROID_KEYSTORE_PASSWORD=mneme-debug"
+              echo "ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD=mneme-debug"
+            } >> "$GITHUB_ENV"
+          fi
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/mneme.keystore" >> "$GITHUB_ENV"
+
+      - name: 🔢 Resolve app version
+        run: |
+          # versionCode = commit count: grows with every commit on main, so
+          # each new APK installs over the previous one.
+          last_tag=$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || echo v0.0.0)
+          name="${last_tag#v}-dev.${GITHUB_SHA::7}"
+          code=$(git rev-list --count HEAD)
+          echo "BUILD_NAME=$name" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$code" >> "$GITHUB_ENV"
+          echo "versionName=$name versionCode=$code"
 
       - name: 🏗️ Build production APK
         env:
-          ANDROID_KEYSTORE_PATH: /tmp/mneme-debug.keystore
-          ANDROID_KEYSTORE_ALIAS: mneme-debug
-          ANDROID_KEYSTORE_PASSWORD: mneme-debug
-          ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD: mneme-debug
           # The NDK step (or cache) above already staged arm64 libs in jniLibs;
           # skip the host hook compile.
           MNEME_SKIP_NATIVE_HOOK: '1'
@@ -151,7 +185,7 @@ jobs:
           # The Flutter Gradle plugin force-enables R8 for release builds
           # (shouldShrinkResources defaults true); opt out until shrinking
           # proves itself in this gate without blocking releases.
-          flutter build apk --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false > /tmp/apk.log 2>&1
+          flutter build apk --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/apk.log 2>&1
           code=$?
           if [ $code -ne 0 ]; then
             detail=$(grep -A10 'What went wrong' /tmp/apk.log | head -n 25 | tr '\n' '|')
