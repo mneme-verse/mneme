@@ -144,7 +144,7 @@ void main() {
       'load reconciles stale chunks when poem stanza layout changes',
       () async {
         final poem = (await poetry.getPoemByKey('poetree:en:raven'))!;
-        // Seed stale chunks built from a different stanza split of the same poem.
+        // Seed stale chunks from a different stanza split of the same poem.
         await study.addPoemToStudy(
           poemKey: poem.poemKey,
           poemBody: 'Once upon\n\na midnight dreary...',
