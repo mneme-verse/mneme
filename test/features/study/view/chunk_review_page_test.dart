@@ -745,6 +745,38 @@ void main() {
       expect(find.text('Saved · 1 chunks with mistakes'), findsOneWidget);
     });
 
+    testWidgets('RecitationPage shows mastered banner when take is clean', (
+      tester,
+    ) async {
+      when(() => bindings.streamText(any())).thenReturn('Alpha beta gamma');
+      await pumpApp(
+        tester,
+        RecitationPage(
+          driver: makeDriver(),
+          target: const RecitationTarget(
+            poemId: 1,
+            poemKey: 'test:two-stanzas',
+            poemTitle: 'Two Stanzas',
+            poemBody: 'Alpha beta gamma',
+            startToken: 0,
+            endToken: 3,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.mic));
+      await tester.pumpAndSettle();
+      audio.controller.add(Uint8List(8));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.stop));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Saved · 1 chunks mastered'), findsOneWidget);
+    });
+
     testWidgets('RecitationPage shows generic saved banner for partial chunk', (
       tester,
     ) async {
