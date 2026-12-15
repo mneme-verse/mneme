@@ -69,10 +69,15 @@ void main() {
     test('webSherpaModelFor returns language spec or falls back to en', () {
       final ru = webSherpaModelFor('ru');
       expect(ru.language, 'ru');
+      expect(ru.mode, 'offline');
+      expect(ru.modelType, 'nemo_transducer');
+      expect(ru.featureDim, 64);
       expect(ru.files, [ru.encoder, ru.decoder, ru.joiner, ru.tokens]);
 
       final fallback = webSherpaModelFor('fr');
       expect(fallback.language, 'en');
+      expect(fallback.mode, 'online');
+      expect(fallback.featureDim, 80);
     });
 
     test('resolveRecitationModelPath switches between web and native', () {

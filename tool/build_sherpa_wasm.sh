@@ -50,7 +50,27 @@ text = text.replace(
     'string(APPEND MY_FLAGS "--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/assets@. ")',
     '# Mneme loads streaming ONNX models dynamically via FS.writeFile',
 )
-# Export FS runtime method + MODULARIZE=1 so the worker can cleanly instantiate
+# Export FS runtime method + MODULARIZE=1 + WASM_BIGINT=1 so the worker can
+# cleanly instantiate and drive both OnlineRecognizer and OfflineRecognizer
+# (needed for GigaAM v4 nemo_transducer).
+offline_exports = """  SherpaOnnxAcceptWaveformOffline
+  SherpaOnnxCreateOfflineRecognizer
+  SherpaOnnxCreateOfflineStream
+  SherpaOnnxDecodeMultipleOfflineStreams
+  SherpaOnnxDecodeOfflineStream
+  SherpaOnnxDestroyOfflineRecognizer
+  SherpaOnnxDestroyOfflineRecognizerResult
+  SherpaOnnxDestroyOfflineStream
+  SherpaOnnxDestroyOfflineStreamResultJson
+  SherpaOnnxGetOfflineStreamResult
+  SherpaOnnxOfflineRecognizerSetConfig
+  SherpaOnnxFileExists
+"""
+if "SherpaOnnxCreateOfflineRecognizer" not in text:
+    text = text.replace(
+        "  SherpaOnnxGetOfflineStreamResultAsJson\n",
+        "  SherpaOnnxGetOfflineStreamResultAsJson\n" + offline_exports,
+    )
 if "'FS'" not in text:
     text = text.replace(
         "'HEAPF64']",
@@ -59,7 +79,7 @@ if "'FS'" not in text:
 if "MODULARIZE=1" not in text:
     text = text.replace(
         'set(MY_FLAGS " -s FORCE_FILESYSTEM=1',
-        'set(MY_FLAGS " -s MODULARIZE=1 -s EXPORT_NAME=createSherpaOnnxAsrModule -s FORCE_FILESYSTEM=1',
+        'set(MY_FLAGS " -sWASM_BIGINT=1 -s MODULARIZE=1 -s EXPORT_NAME=createSherpaOnnxAsrModule -s FORCE_FILESYSTEM=1',
     )
 # Skip installing non-existent .data file
 text = text.replace(

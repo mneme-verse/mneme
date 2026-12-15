@@ -29,7 +29,7 @@ const webSpeechModelResource = LockedResource(
   sizeBytes: 1,
 );
 
-/// Streaming `sherpa-onnx` WASM model files for one language.
+/// `sherpa-onnx` WASM model files and recognizer settings for one language.
 class WebSherpaModelSpec {
   const WebSherpaModelSpec({
     required this.language,
@@ -38,6 +38,9 @@ class WebSherpaModelSpec {
     required this.decoder,
     required this.joiner,
     required this.tokens,
+    this.mode = 'online',
+    this.modelType = '',
+    this.featureDim = 80,
   });
 
   final String language;
@@ -47,18 +50,34 @@ class WebSherpaModelSpec {
   final String joiner;
   final String tokens;
 
+  /// Recognizer mode: `'online'` (streaming) or `'offline'` (buffered).
+  final String mode;
+
+  /// Upstream `sherpa-onnx` modelType (e.g. `'nemo_transducer'` for GigaAM).
+  final String modelType;
+
+  /// Mel filterbank dimension expected by the model (64 for GigaAM, 80 for
+  /// Zipformer).
+  final int featureDim;
+
   List<String> get files => [encoder, decoder, joiner, tokens];
 }
 
-/// Supported streaming Zipformer ONNX models for browser recitation.
+/// Supported ONNX models for browser recitation.
+///
+/// Russian uses GigaAM v4 (`nemo_transducer`, offline) for poetry accuracy;
+/// English uses streaming Zipformer.
 const Map<String, WebSherpaModelSpec> webSherpaModels = {
   'ru': WebSherpaModelSpec(
     language: 'ru',
-    id: 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16',
+    id: 'sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28',
     encoder: 'encoder.int8.onnx',
     decoder: 'decoder.onnx',
-    joiner: 'joiner.int8.onnx',
+    joiner: 'joiner.onnx',
     tokens: 'tokens.txt',
+    mode: 'offline',
+    modelType: 'nemo_transducer',
+    featureDim: 64,
   ),
   'en': WebSherpaModelSpec(
     language: 'en',

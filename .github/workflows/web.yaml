@@ -58,6 +58,9 @@ jobs:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
+      - name: 🧪 Test web sherpa-onnx bridge
+        run: node --test test/web/sherpa_bridge_test.mjs
+
       - name: ⚡ Cache sherpa-onnx WASM runtime
         id: sherpa_cache
         uses: actions/cache@v4

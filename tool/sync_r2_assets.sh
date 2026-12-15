@@ -78,7 +78,7 @@ fi
 
 if [ "$SYNC_MODELS" -eq 1 ]; then
   declare -A MODELS=(
-    ["sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"]="encoder.int8.onnx decoder.onnx joiner.int8.onnx tokens.txt"
+    ["sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"]="encoder.int8.onnx decoder.onnx joiner.onnx tokens.txt"
     ["sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06"]="encoder.onnx decoder.onnx joiner.onnx tokens.txt"
   )
 

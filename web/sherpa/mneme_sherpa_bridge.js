@@ -11,17 +11,19 @@
   var activeSessionId = null;
 
   function workerUrl() {
-    return new URL('sherpa/mneme_sherpa_worker.js', document.baseURI).toString();
+    var base = (global.document && global.document.baseURI) || 'http://localhost/';
+    return new URL('sherpa/mneme_sherpa_worker.js', base).toString();
   }
 
   function ensureWorker() {
     if (sharedWorker) return sharedWorker;
-    sharedWorker = new Worker(workerUrl());
+    sharedWorker = new global.Worker(workerUrl());
     sharedWorker.onmessage = function (event) {
       var msg = event.data || {};
       if (msg.type === 'transcript') {
-        if (activeSessionId && sessions.has(activeSessionId)) {
-          sessions.get(activeSessionId).text = msg.text || '';
+        var targetId = msg.sessionId || activeSessionId;
+        if (targetId && sessions.has(targetId)) {
+          sessions.get(targetId).text = msg.text || '';
         }
         return;
       }
@@ -56,14 +58,15 @@
   }
 
   function isAvailable() {
-    return typeof Worker === 'function' && typeof WebAssembly === 'object';
+    return typeof global.Worker === 'function' && typeof global.WebAssembly === 'object';
   }
 
   async function prepare(configJson) {
     var config = JSON.parse(configJson);
+    var base = (global.document && global.document.baseURI) || 'http://localhost/';
     // Resolve relative wasmBaseUrl against the document base href so subpaths
     // like /main/ and /v0.4.0/ locate their own sherpa/ runtime assets.
-    config.wasmBaseUrl = new URL(config.wasmBaseUrl || 'sherpa/', document.baseURI).toString();
+    config.wasmBaseUrl = new URL(config.wasmBaseUrl || 'sherpa/', base).toString();
     await request({ type: 'prepare', config: config });
     var sessionId = 'sherpa-' + nextSessionId++;
     sessions.set(sessionId, { text: '' });
@@ -76,7 +79,7 @@
     if (!session) return;
     session.text = '';
     activeSessionId = sessionId;
-    request({ type: 'begin' }).catch(function () {});
+    request({ type: 'begin', sessionId: sessionId }).catch(function () {});
   }
 
   function feed(sessionId, float32Pcm) {
@@ -84,7 +87,10 @@
     // Copy into an independent transferable buffer so Dart's typed view is untouched.
     var copy = new Float32Array(float32Pcm.length);
     copy.set(float32Pcm);
-    sharedWorker.postMessage({ type: 'feed', samples: copy }, [copy.buffer]);
+    sharedWorker.postMessage(
+      { type: 'feed', sessionId: sessionId, samples: copy },
+      [copy.buffer]
+    );
   }
 
   function getText(sessionId) {
@@ -95,7 +101,7 @@
   async function finalize(sessionId) {
     var session = sessions.get(sessionId);
     if (!session) return '';
-    var result = await request({ type: 'finalize' });
+    var result = await request({ type: 'finalize', sessionId: sessionId });
     session.text = result.text || '';
     return session.text;
   }
@@ -104,9 +110,9 @@
     sessions.delete(sessionId);
     if (activeSessionId === sessionId) {
       activeSessionId = null;
-      if (sharedWorker) {
-        request({ type: 'dispose' }).catch(function () {});
-      }
+    }
+    if (sharedWorker) {
+      request({ type: 'dispose', sessionId: sessionId }).catch(function () {});
     }
   }
 
@@ -119,4 +125,4 @@
     finalize: finalize,
     dispose: dispose,
   };
-})(window);
+})(typeof window !== 'undefined' ? window : globalThis);

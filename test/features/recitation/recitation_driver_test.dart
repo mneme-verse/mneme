@@ -364,5 +364,148 @@ void main() {
         verify(() => bindings.freeSession(any())).called(1);
       },
     );
+
+    test('supports a second take after stopping the first', () async {
+      final firstAudio = FakeAudioInput();
+      final secondAudio = FakeAudioInput();
+      var startCalls = 0;
+      final multiAudio = _MultiTakeAudioInput([firstAudio, secondAudio]);
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        onTranscript: transcripts.add,
+        audio: multiAudio,
+        openEngine: (path) {
+          startCalls++;
+          return TranscribeEngine(path, open: () => bindings);
+        },
+      );
+      addTearDown(driver.dispose);
+
+      await driver.start();
+      firstAudio.pushChunk(pcm16([100, 200]));
+      await Future<void>.delayed(Duration.zero);
+      await driver.stop();
+      expect(driver.isListening, isFalse);
+
+      when(() => bindings.streamText(any())).thenReturn('second take');
+      await driver.start();
+      expect(driver.isListening, isTrue);
+      secondAudio.pushChunk(pcm16([300, 400]));
+      await Future<void>.delayed(Duration.zero);
+      await driver.stop();
+
+      expect(startCalls, 2);
+      expect(transcripts, contains('heard words'));
+      expect(transcripts.last, 'second take');
+    });
+
+    test(
+      'start waits for an in-flight stop instead of dropping the second take',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        final firstAudio = FakeAudioInput();
+        final secondAudio = FakeAudioInput();
+        final multiAudio = _MultiTakeAudioInput([firstAudio, secondAudio]);
+        final finalizeGate = Completer<String>();
+        var take = 0;
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: transcripts.add,
+          audio: multiAudio,
+          openEngine: (path) {
+            take++;
+            final isFirst = take == 1;
+            return TranscribeEngine(
+              path,
+              open: () => bindings,
+              runOffline: (session, pcm) =>
+                  isFirst ? finalizeGate.future : Future.value('second final'),
+            );
+          },
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        firstAudio.pushChunk(pcm16([100, 200]));
+        await Future<void>.delayed(Duration.zero);
+
+        final stopping = driver.stop();
+        await Future<void>.delayed(Duration.zero);
+        final secondStart = driver.start();
+        final duplicateStart = driver.start();
+
+        finalizeGate.complete('first final');
+        await Future.wait([stopping, secondStart, duplicateStart]);
+
+        expect(driver.isListening, isTrue);
+        secondAudio.pushChunk(pcm16([300, 400]));
+        await Future<void>.delayed(Duration.zero);
+        await driver.stop();
+
+        expect(take, 2);
+        expect(
+          transcripts,
+          containsAllInOrder(['first final', 'second final']),
+        );
+      },
+    );
+
+    test(
+      'start exits cleanly when disposed while waiting for pending stop',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        final finalizeGate = Completer<String>();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: transcripts.add,
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(
+            path,
+            open: () => bindings,
+            runOffline: (session, pcm) => finalizeGate.future,
+          ),
+        );
+
+        await driver.start();
+        audio.pushChunk(pcm16([100, 200]));
+        await Future<void>.delayed(Duration.zero);
+
+        final stopping = driver.stop();
+        await Future<void>.delayed(Duration.zero);
+        final secondStart = driver.start();
+        await driver.dispose();
+        finalizeGate.completeError(StateError('stop failed'));
+        await expectLater(stopping, throwsStateError);
+        await secondStart;
+        expect(driver.isListening, isFalse);
+      },
+    );
   });
+}
+
+class _MultiTakeAudioInput implements AudioInput {
+  _MultiTakeAudioInput(this._takes);
+
+  final List<FakeAudioInput> _takes;
+  var _index = 0;
+
+  @override
+  Future<bool> ensurePermission() async => true;
+
+  @override
+  Future<Stream<Uint8List>> startPcm16() => _takes[_index++].startPcm16();
+
+  @override
+  Future<void> stop() => _takes[_index - 1].stop();
+
+  @override
+  void dispose() {
+    for (final take in _takes) {
+      take.dispose();
+    }
+  }
 }

@@ -1,7 +1,12 @@
-// Dedicated Web Worker running sherpa-onnx WebAssembly streaming ASR.
+// Dedicated Web Worker running sherpa-onnx WebAssembly ASR (both online
+// streaming transducers and offline NeMo transducers such as GigaAM v4).
 // Downloads and caches language-specific ONNX models from Cloudflare R2 in
 // Cache Storage, mounts them into Emscripten's virtual FS, and decodes 16 kHz
 // mono float32 PCM chunks off the main thread.
+//
+// All incoming messages are strictly serialized through `messageQueue` and
+// tagged with `sessionId` so a delayed `dispose` from a finished take can
+// never free a newer take's stream.
 'use strict';
 
 var MODEL_CACHE = 'mneme-sherpa-models-v1';
@@ -9,8 +14,13 @@ var wasmModule = null;
 var wasmLoadedFrom = null;
 var recognizer = null;
 var loadedModelId = null;
+var loadedMode = 'online';
 var stream = null;
+var offlineChunks = [];
+var offlineSampleCount = 0;
+var activeSessionId = null;
 var lastText = '';
+var messageQueue = Promise.resolve();
 
 async function fetchCachedBytes(url) {
   if ('caches' in self) {
@@ -82,16 +92,24 @@ async function ensureWasmLoaded(wasmBaseUrl) {
   return wasmModule;
 }
 
-async function prepareRecognizer(config) {
-  var Module = await ensureWasmLoaded(config.wasmBaseUrl);
-  if (recognizer && loadedModelId === config.modelId) {
-    return;
-  }
-
+function clearActiveStream() {
   if (stream) {
     stream.free();
     stream = null;
   }
+  offlineChunks = [];
+  offlineSampleCount = 0;
+  activeSessionId = null;
+}
+
+async function prepareRecognizer(config) {
+  var Module = await ensureWasmLoaded(config.wasmBaseUrl);
+  var mode = config.mode === 'offline' ? 'offline' : 'online';
+  if (recognizer && loadedModelId === config.modelId && loadedMode === mode) {
+    return;
+  }
+
+  clearActiveStream();
   if (recognizer) {
     recognizer.free();
     recognizer = null;
@@ -122,62 +140,98 @@ async function prepareRecognizer(config) {
     Module.FS.writeFile(modelDir + '/' + fileName, fileBytes);
   }
 
-  var recognizerConfig = {
-    featConfig: {
-      sampleRate: 16000,
-      featureDim: 80,
-    },
-    modelConfig: {
-      transducer: {
-        encoder: modelDir + '/encoder.onnx',
-        decoder: modelDir + '/decoder.onnx',
-        joiner: modelDir + '/joiner.onnx',
-      },
-      paraformer: { encoder: '', decoder: '' },
-      zipformer2Ctc: { model: '' },
-      nemoCtc: { model: '' },
-      toneCtc: { model: '' },
-      tokens: modelDir + '/tokens.txt',
-      numThreads: 1,
-      provider: 'cpu',
-      debug: 0,
-      modelType: '',
-      modelingUnit: '',
-      bpeVocab: '',
-    },
-    decodingMethod: 'greedy_search',
-    maxActivePaths: 4,
-    enableEndpoint: 0,
-    rule1MinTrailingSilence: 2.4,
-    rule2MinTrailingSilence: 1.2,
-    rule3MinUtteranceLength: 20,
-    hotwordsFile: '',
-    hotwordsScore: 1.5,
-    ctcFstDecoderConfig: { graph: '', maxActive: 3000 },
-    ruleFsts: '',
-    ruleFars: '',
-    blankPenalty: 0,
-    hr: { dictDir: '', lexicon: '', ruleFsts: '' },
-  };
+  var featureDim = Number(config.featureDim) || 80;
+  var modelType = config.modelType || '';
 
-  recognizer = createOnlineRecognizer(Module, recognizerConfig);
+  if (mode === 'offline') {
+    var offlineConfig = {
+      featConfig: {
+        sampleRate: 16000,
+        featureDim: featureDim,
+      },
+      modelConfig: {
+        transducer: {
+          encoder: modelDir + '/encoder.onnx',
+          decoder: modelDir + '/decoder.onnx',
+          joiner: modelDir + '/joiner.onnx',
+        },
+        tokens: modelDir + '/tokens.txt',
+        numThreads: 1,
+        provider: 'cpu',
+        debug: 0,
+        modelType: modelType,
+      },
+      decodingMethod: 'greedy_search',
+      maxActivePaths: 4,
+    };
+    recognizer = new OfflineRecognizer(offlineConfig, Module);
+  } else {
+    var onlineConfig = {
+      featConfig: {
+        sampleRate: 16000,
+        featureDim: featureDim,
+      },
+      modelConfig: {
+        transducer: {
+          encoder: modelDir + '/encoder.onnx',
+          decoder: modelDir + '/decoder.onnx',
+          joiner: modelDir + '/joiner.onnx',
+        },
+        paraformer: { encoder: '', decoder: '' },
+        zipformer2Ctc: { model: '' },
+        nemoCtc: { model: '' },
+        toneCtc: { model: '' },
+        tokens: modelDir + '/tokens.txt',
+        numThreads: 1,
+        provider: 'cpu',
+        debug: 0,
+        modelType: modelType,
+        modelingUnit: '',
+        bpeVocab: '',
+      },
+      decodingMethod: 'greedy_search',
+      maxActivePaths: 4,
+      enableEndpoint: 0,
+      rule1MinTrailingSilence: 2.4,
+      rule2MinTrailingSilence: 1.2,
+      rule3MinUtteranceLength: 20,
+      hotwordsFile: '',
+      hotwordsScore: 1.5,
+      ctcFstDecoderConfig: { graph: '', maxActive: 3000 },
+      ruleFsts: '',
+      ruleFars: '',
+      blankPenalty: 0,
+      hr: { dictDir: '', lexicon: '', ruleFsts: '' },
+    };
+    recognizer = createOnlineRecognizer(Module, onlineConfig);
+  }
+
   loadedModelId = config.modelId;
+  loadedMode = mode;
 }
 
-function beginStream() {
+function beginStream(sessionId) {
   if (!recognizer) {
     throw new Error('Recognizer not prepared');
   }
-  if (stream) {
-    stream.free();
-    stream = null;
+  clearActiveStream();
+  if (loadedMode === 'online') {
+    stream = recognizer.createStream();
   }
-  stream = recognizer.createStream();
+  activeSessionId = sessionId || null;
   lastText = '';
 }
 
-function feedSamples(samples) {
-  if (!recognizer || !stream || !samples || samples.length === 0) return;
+function feedSamples(sessionId, samples) {
+  if (!recognizer || !samples || samples.length === 0) return;
+  if (sessionId && activeSessionId && sessionId !== activeSessionId) return;
+  if (loadedMode === 'offline') {
+    if (!activeSessionId) return;
+    offlineChunks.push(samples);
+    offlineSampleCount += samples.length;
+    return;
+  }
+  if (!stream) return;
   stream.acceptWaveform(16000, samples);
   while (recognizer.isReady(stream)) {
     recognizer.decode(stream);
@@ -186,12 +240,49 @@ function feedSamples(samples) {
   var text = (result && result.text ? String(result.text) : '').trim();
   if (text !== lastText) {
     lastText = text;
-    self.postMessage({ type: 'transcript', text: text });
+    self.postMessage({
+      type: 'transcript',
+      sessionId: activeSessionId,
+      text: text,
+    });
   }
 }
 
-function finalizeStream() {
-  if (!recognizer || !stream) return lastText;
+function finalizeStream(sessionId) {
+  if (!recognizer) return lastText;
+  if (sessionId && activeSessionId && sessionId !== activeSessionId) {
+    return '';
+  }
+
+  if (loadedMode === 'offline') {
+    if (!activeSessionId || offlineSampleCount === 0) {
+      clearActiveStream();
+      lastText = '';
+      return '';
+    }
+    var merged = new Float32Array(offlineSampleCount);
+    var offset = 0;
+    for (var i = 0; i < offlineChunks.length; i++) {
+      merged.set(offlineChunks[i], offset);
+      offset += offlineChunks[i].length;
+    }
+    var offlineStream = recognizer.createStream();
+    try {
+      offlineStream.acceptWaveform(16000, merged);
+      recognizer.decode(offlineStream);
+      var offlineResult = recognizer.getResult(offlineStream);
+      var offlineText = (
+        offlineResult && offlineResult.text ? String(offlineResult.text) : ''
+      ).trim();
+      lastText = offlineText;
+      return offlineText;
+    } finally {
+      offlineStream.free();
+      clearActiveStream();
+    }
+  }
+
+  if (!stream) return lastText;
   // Append 0.6s of trailing silence so the streaming Zipformer flushes the
   // final words cleanly.
   stream.acceptWaveform(16000, new Float32Array(9600));
@@ -201,14 +292,21 @@ function finalizeStream() {
   }
   var result = recognizer.getResult(stream);
   var text = (result && result.text ? String(result.text) : '').trim();
-  stream.free();
-  stream = null;
+  clearActiveStream();
   lastText = text;
   return text;
 }
 
-self.onmessage = async function (event) {
-  var msg = event.data || {};
+function disposeStream(sessionId) {
+  if (sessionId && activeSessionId && sessionId !== activeSessionId) {
+    // Late dispose from an older take: never tear down the active session.
+    return;
+  }
+  clearActiveStream();
+  lastText = '';
+}
+
+async function handleMessage(msg) {
   var id = msg.id;
   try {
     switch (msg.type) {
@@ -217,22 +315,18 @@ self.onmessage = async function (event) {
         self.postMessage({ id: id, ok: true });
         break;
       case 'begin':
-        beginStream();
+        beginStream(msg.sessionId);
         self.postMessage({ id: id, ok: true });
         break;
       case 'feed':
-        feedSamples(msg.samples);
+        feedSamples(msg.sessionId, msg.samples);
         break;
       case 'finalize':
-        var finalText = finalizeStream();
+        var finalText = finalizeStream(msg.sessionId);
         self.postMessage({ id: id, ok: true, text: finalText });
         break;
       case 'dispose':
-        if (stream) {
-          stream.free();
-          stream = null;
-        }
-        lastText = '';
+        disposeStream(msg.sessionId);
         self.postMessage({ id: id, ok: true });
         break;
       default:
@@ -245,4 +339,11 @@ self.onmessage = async function (event) {
       error: err && err.message ? err.message : String(err),
     });
   }
+}
+
+self.onmessage = function (event) {
+  var msg = event.data || {};
+  messageQueue = messageQueue.then(function () {
+    return handleMessage(msg);
+  });
 };

@@ -54,6 +54,7 @@ class RecitationDriver {
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
+  var _starting = false;
   var _disposed = false;
   String? _lastText;
   Future<void>? _stopping;
@@ -70,46 +71,61 @@ class RecitationDriver {
   /// Starts a take: opens the engine session, begins the stream, and
   /// subscribes to microphone PCM. Throws [RecitationPermissionDenied]
   /// or [TranscribeEngineException].
+  ///
+  /// If a previous [stop] is still finalizing, waits for it to settle before
+  /// opening the next take instead of dropping the request.
   Future<void> start() async {
-    if (_listening || _stopping != null) return;
-    if (!await _audio.ensurePermission()) {
-      throw const RecitationPermissionDenied();
-    }
-    final engine = _openEngine(modelPath);
+    if (_listening || _starting || _disposed) return;
+    _starting = true;
     try {
-      await engine.prepare();
-      engine.begin();
-      final stream = await _audio.startPcm16();
-      _engine = engine;
-      _listening = true;
-      _lastText = null;
-      _subscription = stream.listen(
-        (chunk) {
-          try {
-            engine.feed(_toFloat32(chunk));
-            final text = engine.text();
-            // Skip repeated unchanged snapshots so rapid audio chunks do
-            // not repeatedly cancel in-flight passage lookups.
-            if (text != _lastText) {
-              _lastText = text;
-              final pending = onTranscript(text);
-              if (pending is Future<void>) unawaited(pending);
+      final pendingStop = _stopping;
+      if (pendingStop != null) {
+        try {
+          await pendingStop;
+        } on Object catch (_) {}
+      }
+      if (_listening || _disposed) return;
+      if (!await _audio.ensurePermission()) {
+        throw const RecitationPermissionDenied();
+      }
+      final engine = _openEngine(modelPath);
+      try {
+        await engine.prepare();
+        engine.begin();
+        final stream = await _audio.startPcm16();
+        _engine = engine;
+        _listening = true;
+        _lastText = null;
+        _subscription = stream.listen(
+          (chunk) {
+            try {
+              engine.feed(_toFloat32(chunk));
+              final text = engine.text();
+              // Skip repeated unchanged snapshots so rapid audio chunks do
+              // not repeatedly cancel in-flight passage lookups.
+              if (text != _lastText) {
+                _lastText = text;
+                final pending = onTranscript(text);
+                if (pending is Future<void>) unawaited(pending);
+              }
+            } on Object catch (error) {
+              // A broken engine must surface, not stall the take: tear it
+              // down and report. Never rethrow into the stream (unhandled),
+              // and the guard in [_fail] keeps the report singular.
+              unawaited(_fail(error));
             }
-          } on Object catch (error) {
-            // A broken engine must surface, not stall the take: tear it
-            // down and report. Never rethrow into the stream (unhandled),
-            // and the guard in [_fail] keeps the report singular.
+          },
+          onError: (Object error) {
+            // A dying microphone stalls the take the same way: surface it.
             unawaited(_fail(error));
-          }
-        },
-        onError: (Object error) {
-          // A dying microphone stalls the take the same way: surface it.
-          unawaited(_fail(error));
-        },
-      );
-    } catch (_) {
-      engine.dispose();
-      rethrow;
+          },
+        );
+      } catch (_) {
+        engine.dispose();
+        rethrow;
+      }
+    } finally {
+      _starting = false;
     }
   }
 
