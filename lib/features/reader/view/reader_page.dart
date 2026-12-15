@@ -2,12 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
+import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
-/// Distraction-free poem page. In review mode a grade row records an FSRS
-/// rating and closes the page.
+/// Distraction-free poem page. Offers adding the poem to spaced repetition and
+/// launching recitation; in review mode a grade row records an FSRS rating and
+/// closes the page.
 class ReaderPage extends StatelessWidget {
   const ReaderPage({required this.poemId, this.reviewMode = false, super.key});
 
@@ -24,12 +27,20 @@ class ReaderPage extends StatelessWidget {
     );
   }
 
+  StudyRepository? _maybeReadStudy(BuildContext context) {
+    try {
+      return context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
       create: (context) => ReaderCubit(
         context.read<PoetryRepository>(),
-        reviewMode ? context.read<StudyRepository>() : null,
+        reviewMode ? context.read<StudyRepository>() : _maybeReadStudy(context),
         // ignore: discarded_futures -- fire and forget
       )..load(poemId),
       child: ReaderView(reviewMode: reviewMode),
@@ -46,11 +57,51 @@ class ReaderView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(),
-      body: BlocBuilder<ReaderCubit, ReaderState>(
-        builder: (context, state) {
-          return switch (state) {
+    return BlocBuilder<ReaderCubit, ReaderState>(
+      builder: (context, state) {
+        final loaded = state is ReaderLoaded ? state : null;
+        return Scaffold(
+          appBar: AppBar(
+            actions: [
+              if (loaded != null && !reviewMode) ...[
+                IconButton(
+                  key: const ValueKey('reader-study-button'),
+                  tooltip: loaded.isInStudy
+                      ? context.l10n.inStudy
+                      : context.l10n.addToStudy,
+                  icon: Icon(
+                    loaded.isInStudy
+                        ? Icons.bookmark_added
+                        : Icons.bookmark_add_outlined,
+                  ),
+                  onPressed: loaded.isInStudy
+                      ? null
+                      : () => _addToStudy(context),
+                ),
+                IconButton(
+                  key: const ValueKey('reader-recite-button'),
+                  tooltip: context.l10n.recite,
+                  icon: const Icon(Icons.mic),
+                  onPressed: () {
+                    final poem = loaded.poem;
+                    Navigator.of(context).push(
+                      RecitationPage.route(
+                        language: poem.language,
+                        target: RecitationTarget(
+                          poemId: poem.id,
+                          poemKey: poem.poemKey,
+                          poemTitle: poem.title,
+                          poemAuthorNames: poem.authorNames,
+                          poemBody: poem.body,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+          body: switch (state) {
             ReaderInitial() || ReaderLoading() => const Center(
               child: CircularProgressIndicator(),
             ),
@@ -60,7 +111,7 @@ class ReaderView extends StatelessWidget {
             ReaderError(:final message) => Center(
               child: Text(message),
             ),
-            ReaderLoaded(:final poem) => ListView(
+            ReaderLoaded(:final poem, :final isInStudy) => ListView(
               padding: const EdgeInsets.all(24),
               children: [
                 Text(
@@ -72,6 +123,17 @@ class ReaderView extends StatelessWidget {
                   poem.authorNames,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+                if (isInStudy && !reviewMode) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Chip(
+                      key: const ValueKey('reader-in-study-chip'),
+                      avatar: const Icon(Icons.school, size: 16),
+                      label: Text(context.l10n.inStudy),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 24),
                 Text(
                   poem.body,
@@ -85,10 +147,19 @@ class ReaderView extends StatelessWidget {
                 ],
               ],
             ),
-          };
-        },
-      ),
+          },
+        );
+      },
     );
+  }
+
+  Future<void> _addToStudy(BuildContext context) async {
+    final added = await context.read<ReaderCubit>().addToStudy();
+    if (added && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.addedToStudy)),
+      );
+    }
   }
 
   /// Grades the loaded poem and closes the page with `true`.

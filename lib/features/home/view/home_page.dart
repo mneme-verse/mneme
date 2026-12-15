@@ -103,7 +103,9 @@ class _HomeViewState extends State<HomeView> {
           ),
           IconButton(
             icon: const Icon(Icons.school),
-            onPressed: () => Navigator.of(context).push(StudyPage.route()),
+            onPressed: () => Navigator.of(context).push(
+              StudyPage.route(speechModelId: widget.speechModelId),
+            ),
           ),
           IconButton(
             icon: const Icon(Icons.mic),

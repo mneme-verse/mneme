@@ -21,15 +21,42 @@ class LocatedPassage {
     required this.normalizedText,
     required this.startToken,
     required this.endToken,
+    this.poemKey = '',
     this.poemAuthorNames = '',
   });
 
   final int poemId;
+  final String poemKey;
   final String poemTitle;
   final String poemAuthorNames;
   final NormalizedText normalizedText;
   final int startToken;
   final int endToken;
+}
+
+/// Optional target poem or chunk for focused recitation practice.
+///
+/// When supplied to [RecitationCubit], transcripts align directly against
+/// `[startToken, endToken)` (or the whole poem when bounds are omitted)
+/// instead of searching the corpus via FTS.
+class RecitationTarget {
+  const RecitationTarget({
+    required this.poemId,
+    required this.poemKey,
+    required this.poemTitle,
+    required this.poemBody,
+    this.poemAuthorNames = '',
+    this.startToken,
+    this.endToken,
+  });
+
+  final int poemId;
+  final String poemKey;
+  final String poemTitle;
+  final String poemAuthorNames;
+  final String poemBody;
+  final int? startToken;
+  final int? endToken;
 }
 
 /// Typed recitation state.
@@ -95,11 +122,15 @@ class RecitationState {
 /// against the best candidate window. A null [RecitationState.located] is an
 /// honest uncertainty signal, not a failure.
 class RecitationCubit extends Cubit<RecitationState> {
-  RecitationCubit({required PoetryRepository poetryRepository})
-    : _poetryRepository = poetryRepository,
-      super(const RecitationState.initial());
+  RecitationCubit({
+    required PoetryRepository poetryRepository,
+    RecitationTarget? target,
+  }) : _poetryRepository = poetryRepository,
+       _target = target,
+       super(const RecitationState.initial());
 
   final PoetryRepository _poetryRepository;
+  RecitationTarget? _target;
 
   /// Monotonic id of the latest listening attempt. Retrieval is async, so
   /// a newer transcript (or [stop]/[start]) must invalidate results that
@@ -108,6 +139,13 @@ class RecitationCubit extends Cubit<RecitationState> {
 
   /// Normalized poem bodies by poem id, kept for the session.
   final _normalizedBodies = <int, NormalizedText>{};
+
+  /// Updates the focused practice target and resets the cubit to idle.
+  void setTarget(RecitationTarget target) {
+    _attempt++;
+    _target = target;
+    emit(const RecitationState.initial());
+  }
 
   /// Starts accepting transcripts, clearing any previous attempt.
   void start() {
@@ -140,6 +178,21 @@ class RecitationCubit extends Cubit<RecitationState> {
           feedback: const [],
           extraWords: 0,
           score: 0,
+        ),
+      );
+      return;
+    }
+
+    final target = _target;
+    if (target != null) {
+      final located = _alignTarget(target, hypothesisKeys);
+      emit(
+        state.copyWith(
+          hypothesis: text,
+          located: located.passage,
+          feedback: located.feedback,
+          extraWords: located.extraWords,
+          score: located.score,
         ),
       );
       return;
@@ -180,6 +233,63 @@ class RecitationCubit extends Cubit<RecitationState> {
       }
       emit(state.copyWith(hypothesis: text, error: error));
     }
+  }
+
+  /// Aligns [hypothesisKeys] directly against a fixed [RecitationTarget].
+  _Located _alignTarget(
+    RecitationTarget target,
+    List<String> hypothesisKeys,
+  ) {
+    final normalized = _normalizedBodies.putIfAbsent(
+      target.poemId,
+      () => normalizeRecitationText(target.poemBody),
+    );
+    final start = (target.startToken ?? 0).clamp(0, normalized.tokens.length);
+    final end = (target.endToken ?? normalized.tokens.length).clamp(
+      start,
+      normalized.tokens.length,
+    );
+    final expectedKeys = [
+      for (var i = start; i < end; i++) normalized.tokens[i].key,
+    ];
+    final alignment = alignRecitation(
+      expectedKeys: expectedKeys,
+      hypothesisKeys: hypothesisKeys,
+    );
+    final span = expectedKeys.isEmpty
+        ? hypothesisKeys.length
+        : (hypothesisKeys.length < expectedKeys.length
+              ? hypothesisKeys.length
+              : expectedKeys.length);
+    final score = alignment.matchedWords / span;
+    final wrongWords = alignment.words
+        .where((word) => word.verdict == WordVerdict.wrong)
+        .length;
+    return _Located(
+      passage: LocatedPassage(
+        poemId: target.poemId,
+        poemKey: target.poemKey,
+        poemTitle: target.poemTitle,
+        poemAuthorNames: target.poemAuthorNames,
+        normalizedText: normalized,
+        startToken: start,
+        endToken: end,
+      ),
+      feedback: [
+        for (final word in alignment.words)
+          (
+            tokenIndex: word.tokenIndex + start,
+            verdict: word.verdict,
+            heard: word.heard,
+          ),
+      ],
+      extraWords: alignment.extraWords,
+      score: score,
+      matchedWords: alignment.matchedWords,
+      wrongWords: wrongWords,
+      poemId: target.poemId,
+      passageId: 0,
+    );
   }
 
   /// Selects the best alignment of [hypothesisKeys] across [candidates].
@@ -238,6 +348,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         best = _Located(
           passage: LocatedPassage(
             poemId: candidate.poemId,
+            poemKey: candidate.poemKey,
             poemTitle: candidate.poemTitle,
             poemAuthorNames: candidate.poemAuthorNames,
             normalizedText: normalized,

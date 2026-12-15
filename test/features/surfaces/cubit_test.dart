@@ -74,6 +74,7 @@ void main() {
       'grade records the rating for the loaded poem',
       build: () {
         study = MockStudyRepository();
+        when(() => study.isStudyingPoem(any())).thenAnswer((_) async => false);
         when(
           () => study.submitReview(
             poemKey: any(named: 'poemKey'),
@@ -105,6 +106,50 @@ void main() {
           rating: fsrs.Rating.good,
         ),
       ).called(1),
+    );
+
+    blocTest<ReaderCubit, ReaderState>(
+      'addToStudy enrolls the loaded poem and emits isInStudy true',
+      build: () {
+        study = MockStudyRepository();
+        when(() => study.isStudyingPoem(any())).thenAnswer((_) async => false);
+        when(
+          () => study.addPoemToStudy(
+            poemKey: any(named: 'poemKey'),
+            poemBody: any(named: 'poemBody'),
+          ),
+        ).thenAnswer((_) async => const []);
+        return ReaderCubit(repo, study);
+      },
+      act: (cubit) async {
+        await cubit.load(1);
+        await cubit.addToStudy();
+      },
+      expect: () => [
+        const ReaderLoading(),
+        isA<ReaderLoaded>().having((s) => s.isInStudy, 'isInStudy', isFalse),
+        isA<ReaderLoaded>().having((s) => s.isInStudy, 'isInStudy', isTrue),
+      ],
+      verify: (_) => verify(
+        () => study.addPoemToStudy(
+          poemKey: 'poetree:en:raven',
+          poemBody: any(named: 'poemBody'),
+        ),
+      ).called(1),
+    );
+
+    blocTest<ReaderCubit, ReaderState>(
+      'addToStudy without a study repository is a no-op',
+      build: () => ReaderCubit(repo),
+      act: (cubit) async {
+        await cubit.load(1);
+        final added = await cubit.addToStudy();
+        expect(added, isFalse);
+      },
+      expect: () => [
+        const ReaderLoading(),
+        isA<ReaderLoaded>(),
+      ],
     );
 
     blocTest<ReaderCubit, ReaderState>(

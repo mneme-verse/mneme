@@ -1,5 +1,5 @@
 import 'package:bloc_test/bloc_test.dart';
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -143,6 +143,63 @@ void main() {
       await tester.tap(find.text('Good'));
       verify(() => cubit.grade(fsrs.Rating.good)).called(1);
     });
+
+    testWidgets('add to study button enrolls poem and shows confirmation', (
+      tester,
+    ) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = await PoetryRepository(db).getPoemById(1);
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem!),
+      );
+      when(() => cubit.addToStudy()).thenAnswer((_) async => true);
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: const ReaderView(reviewMode: false),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-study-button')));
+      await tester.pump();
+      verify(() => cubit.addToStudy()).called(1);
+      expect(find.text('Added to spaced repetition'), findsOneWidget);
+    });
+
+    testWidgets('shows in study chip when poem is already enrolled', (
+      tester,
+    ) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = await PoetryRepository(db).getPoemById(1);
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem!, isInStudy: true),
+      );
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: const ReaderView(reviewMode: false),
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('reader-in-study-chip')),
+        findsOneWidget,
+      );
+      final button = tester.widget<IconButton>(
+        find.byKey(const ValueKey('reader-study-button')),
+      );
+      expect(button.onPressed, isNull);
+    });
   });
 
   group('SearchView', () {
@@ -252,6 +309,7 @@ void main() {
       when(cubit.load).thenAnswer((_) async {});
       final study = MockStudyRepository();
       registerFallbackValue(fsrs.Rating.good);
+      when(() => study.isStudyingPoem(any())).thenAnswer((_) async => true);
       when(
         () => study.submitReview(
           poemKey: any(named: 'poemKey'),
@@ -302,6 +360,7 @@ void main() {
       final poetry = PoetryRepository(db);
       final StudyCubit cubit = MockStudyCubit();
       final study = MockStudyRepository();
+      when(() => study.isStudyingPoem(any())).thenAnswer((_) async => true);
       when(
         () => study.submitReview(
           poemKey: any(named: 'poemKey'),

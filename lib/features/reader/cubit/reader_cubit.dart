@@ -21,10 +21,13 @@ class ReaderLoading extends ReaderState {
 
 /// Poem ready to display.
 class ReaderLoaded extends ReaderState {
-  const ReaderLoaded(this.poem);
+  const ReaderLoaded(this.poem, {this.isInStudy = false});
 
   /// The displayed poem.
   final Poem poem;
+
+  /// Whether this poem is enrolled in spaced repetition.
+  final bool isInStudy;
 }
 
 /// The requested poem does not exist.
@@ -40,8 +43,8 @@ class ReaderError extends ReaderState {
   final String message;
 }
 
-/// Loads one poem for distraction-free reading and, in review mode,
-/// records an FSRS grade for it.
+/// Loads one poem for distraction-free reading, lets the learner enroll it in
+/// spaced repetition, and in review mode records an FSRS grade for it.
 class ReaderCubit extends Cubit<ReaderState> {
   ReaderCubit(this._poetry, [this._study]) : super(const ReaderInitial());
 
@@ -57,11 +60,29 @@ class ReaderCubit extends Cubit<ReaderState> {
       if (poem == null) {
         emit(const ReaderMissing());
       } else {
-        emit(ReaderLoaded(poem));
+        final study = _study;
+        final inStudy =
+            study != null && await study.isStudyingPoem(poem.poemKey);
+        emit(ReaderLoaded(poem, isInStudy: inStudy));
       }
     } on Object catch (e) {
       emit(ReaderError(e.toString()));
     }
+  }
+
+  /// Adds the loaded poem and its chunks to spaced repetition.
+  ///
+  /// No-op when no study repository is wired or the poem is not loaded.
+  Future<bool> addToStudy() async {
+    final current = state;
+    final study = _study;
+    if (current is! ReaderLoaded || study == null) return false;
+    await study.addPoemToStudy(
+      poemKey: current.poem.poemKey,
+      poemBody: current.poem.body,
+    );
+    emit(ReaderLoaded(current.poem, isInStudy: true));
+    return true;
   }
 
   /// Records [rating] for the loaded poem. No-op without a study repository.

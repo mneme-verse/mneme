@@ -117,7 +117,7 @@ class PoetryRepository {
     if (terms.isEmpty) return [];
     const sql = '''
       SELECT p.id AS passage_id, p.poem_id, p.start_token, p.end_token,
-        poems.title, poems.author_names, poems.body
+        poems.poem_key, poems.title, poems.author_names, poems.body
       FROM passages_fts
       JOIN poem_passages p ON p.id = passages_fts.rowid
       JOIN poems ON poems.id = p.poem_id
@@ -140,6 +140,7 @@ class PoetryRepository {
         RecitationCandidate(
           passageId: row.read<int>('passage_id'),
           poemId: row.read<int>('poem_id'),
+          poemKey: row.read<String>('poem_key'),
           poemTitle: row.read<String>('title'),
           poemAuthorNames: row.read<String>('author_names'),
           poemBody: row.read<String>('body'),
@@ -204,11 +205,13 @@ class RecitationCandidate {
     required this.poemBody,
     required this.startToken,
     required this.endToken,
+    this.poemKey = '',
     this.poemAuthorNames = '',
   });
 
   final int passageId;
   final int poemId;
+  final String poemKey;
   final String poemTitle;
   final String poemAuthorNames;
   final String poemBody;

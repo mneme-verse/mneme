@@ -133,5 +133,125 @@
                 "type": "String"
             }
         }
+    },
+    "addToStudy": "Add to study",
+    "@addToStudy": {
+        "description": "Action to add a poem to spaced repetition"
+    },
+    "inStudy": "In study",
+    "@inStudy": {
+        "description": "Label when a poem is already in spaced repetition"
+    },
+    "addedToStudy": "Added to spaced repetition",
+    "@addedToStudy": {
+        "description": "Confirmation snackbar when adding a poem to study"
+    },
+    "savedToStudy": "Saved to spaced repetition",
+    "@savedToStudy": {
+        "description": "Confirmation banner after recording a recitation"
+    },
+    "savedWithMistakes": "Saved · {count} chunks with mistakes",
+    "@savedWithMistakes": {
+        "description": "Confirmation banner when recitation had chunks with mistakes",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "savedMastered": "Saved · {count} chunks mastered",
+    "@savedMastered": {
+        "description": "Confirmation banner when recitation mastered chunks cleanly",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "studyTabDue": "Due",
+    "@studyTabDue": {
+        "description": "Due reviews tab label"
+    },
+    "studyTabMistakes": "Mistakes",
+    "@studyTabMistakes": {
+        "description": "Chunks with mistakes tab label"
+    },
+    "studyTabUnlearned": "Unlearned",
+    "@studyTabUnlearned": {
+        "description": "Unlearned chunks tab label"
+    },
+    "noMistakeChunks": "No chunks with mistakes",
+    "@noMistakeChunks": {
+        "description": "Empty state for mistakes tab"
+    },
+    "noUnlearnedChunks": "No unlearned chunks",
+    "@noUnlearnedChunks": {
+        "description": "Empty state for unlearned tab"
+    },
+    "nothingDueHint": "Recite a poem or add one from the reader to start spaced repetition.",
+    "@nothingDueHint": {
+        "description": "Helpful hint shown when the study queue is empty"
+    },
+    "startPractice": "Practice all ({count})",
+    "@startPractice": {
+        "description": "Button to start a review session over all chunks in the active tab",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "linesRange": "Lines {start}–{end}",
+    "@linesRange": {
+        "description": "One-based line range label for a chunk",
+        "placeholders": {
+            "start": {
+                "type": "int"
+            },
+            "end": {
+                "type": "int"
+            }
+        }
+    },
+    "mistakesCount": "{count} mistakes",
+    "@mistakesCount": {
+        "description": "Mistake word count badge on a chunk",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "chunkReviewTitle": "Chunk {current} of {total}",
+    "@chunkReviewTitle": {
+        "description": "Progress title in chunk review session",
+        "placeholders": {
+            "current": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
+    },
+    "hideText": "Hide",
+    "@hideText": {
+        "description": "Mode to hide chunk text except first-word cues"
+    },
+    "showMistakes": "Mistakes",
+    "@showMistakes": {
+        "description": "Mode to highlight previous recitation mistakes"
+    },
+    "showText": "Reveal",
+    "@showText": {
+        "description": "Mode to reveal full chunk text"
+    },
+    "checkByVoice": "Check by voice",
+    "@checkByVoice": {
+        "description": "Button to recite and check a chunk with speech recognition"
+    },
+    "openFullPoem": "Full poem",
+    "@openFullPoem": {
+        "description": "Button to open the full poem in the reader"
     }
 }

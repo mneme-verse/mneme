@@ -5,6 +5,9 @@ import 'package:drift/drift.dart';
 import 'package:drift/src/remote/communication.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/study_database.dart';
+import 'package:mneme/recitation/matcher.dart';
+import 'package:mneme/recitation/normalized_text.dart';
+import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:sqlite3/common.dart';
 
 /// SQLITE_BUSY: a concurrent transaction holds the write lock.
@@ -200,7 +203,7 @@ class StudyRepository {
     return (card: result.card, log: result.reviewLog);
   }
 
-  Future<fsrs.Card> _getOrCreateCard(String poemKey) async {
+  Future<fsrs.Card> _getOrCreateCard(String poemKey, {DateTime? now}) async {
     final existing =
         await (_db.select(_db.studyCards)..where(
               (row) => row.poemKey.equals(poemKey),
@@ -208,7 +211,7 @@ class StudyRepository {
             .getSingleOrNull();
     if (existing != null) return _toCard(existing);
 
-    final now = DateTime.now().toUtc();
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
     try {
       final id = await _db
           .into(_db.studyCards)
@@ -216,10 +219,10 @@ class StudyRepository {
             StudyCardsCompanion.insert(
               poemKey: poemKey,
               state: fsrs.State.learning.value,
-              dueMillis: now.millisecondsSinceEpoch,
+              dueMillis: at.millisecondsSinceEpoch,
             ),
           );
-      return fsrs.Card(cardId: id, due: now);
+      return fsrs.Card(cardId: id, due: at);
     } on Exception catch (error) {
       // A concurrent creation won the poem key: use its card.
       if (_sqliteExtendedCode(error) != _sqliteConstraintUnique) rethrow;
@@ -257,4 +260,438 @@ class StudyRepository {
     ),
     reviewDuration: row.reviewDurationMillis,
   );
+
+  fsrs.Card _chunkToCard(StudyChunk row) => fsrs.Card(
+    cardId: row.id,
+    state: fsrs.State.fromValue(row.state),
+    step: row.step,
+    stability: row.stability,
+    difficulty: row.difficulty,
+    due: DateTime.fromMillisecondsSinceEpoch(row.dueMillis, isUtc: true),
+    lastReview: row.lastReviewMillis == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(
+            row.lastReviewMillis!,
+            isUtc: true,
+          ),
+  );
+
+  /// Whether [poemKey] already has a spaced-repetition card.
+  Future<bool> isStudyingPoem(String poemKey) async {
+    final row = await (_db.select(
+      _db.studyCards,
+    )..where((card) => card.poemKey.equals(poemKey))).getSingleOrNull();
+    return row != null;
+  }
+
+  /// Adds [poemKey] to spaced repetition and creates `unlearned` chunk entries
+  /// for each stanza/chunk of [poemBody] that does not already exist.
+  ///
+  /// Existing chunk progress is preserved.
+  Future<List<StudyChunk>> addPoemToStudy({
+    required String poemKey,
+    required String poemBody,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    return _db.transaction(() async {
+      await _getOrCreateCard(poemKey, now: at);
+      final normalized = normalizeRecitationText(poemBody);
+      final chunks = splitPoemIntoChunks(normalized);
+      final atMillis = at.millisecondsSinceEpoch;
+      for (final chunk in chunks) {
+        await _db
+            .into(_db.studyChunks)
+            .insert(
+              StudyChunksCompanion.insert(
+                poemKey: poemKey,
+                chunkIndex: chunk.index,
+                startToken: chunk.startToken,
+                endToken: chunk.endToken,
+                startLine: chunk.startLine,
+                endLine: chunk.endLine,
+                excerpt: chunk.excerpt,
+                status: StudyChunkStatus.unlearned.value,
+                totalWordsCount: chunk.tokenCount,
+                state: fsrs.State.learning.value,
+                dueMillis: atMillis,
+                updatedAtMillis: atMillis,
+              ),
+              mode: InsertMode.insertOrIgnore,
+            );
+      }
+      return chunksForPoem(poemKey);
+    });
+  }
+
+  /// Records a completed recitation attempt into spaced repetition.
+  ///
+  /// Ensures [poemKey] has a `StudyCards` row and updates per-chunk status:
+  /// - chunks with wrong/skipped/substituted words become `mistake` (due now),
+  /// - cleanly recited chunks become `mastered` and advance via FSRS,
+  /// - partially recited or untouched new chunks become `unlearned`.
+  Future<RecitationStudySummary> recordRecitation({
+    required String poemKey,
+    required NormalizedText normalizedText,
+    required List<WordFeedback> feedback,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    return _db.transaction(() async {
+      final existed = await isStudyingPoem(poemKey);
+      final poemCard = await _getOrCreateCard(poemKey, now: at);
+      final evaluations = evaluateRecitationChunks(
+        normalized: normalizedText,
+        feedback: feedback,
+      );
+      var mistakeChunks = 0;
+      var unlearnedChunks = 0;
+      var masteredChunks = 0;
+
+      for (final eval in evaluations) {
+        final chunk = eval.chunk;
+        final existing =
+            await (_db.select(_db.studyChunks)..where(
+                  (row) =>
+                      row.poemKey.equals(poemKey) &
+                      row.startToken.equals(chunk.startToken) &
+                      row.endToken.equals(chunk.endToken),
+                ))
+                .getSingleOrNull();
+
+        if (!eval.wasAttempted) {
+          if (existing == null) {
+            await _db
+                .into(_db.studyChunks)
+                .insert(
+                  StudyChunksCompanion.insert(
+                    poemKey: poemKey,
+                    chunkIndex: chunk.index,
+                    startToken: chunk.startToken,
+                    endToken: chunk.endToken,
+                    startLine: chunk.startLine,
+                    endLine: chunk.endLine,
+                    excerpt: chunk.excerpt,
+                    status: StudyChunkStatus.unlearned.value,
+                    totalWordsCount: chunk.tokenCount,
+                    state: fsrs.State.learning.value,
+                    dueMillis: atMillis,
+                    updatedAtMillis: atMillis,
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+            unlearnedChunks++;
+          }
+          continue;
+        }
+
+        if (eval.status == StudyChunkStatus.mistake) {
+          mistakeChunks++;
+          final mistakesJson = encodeMistakesJson(eval.mistakes);
+          if (existing == null) {
+            await _db
+                .into(_db.studyChunks)
+                .insert(
+                  StudyChunksCompanion.insert(
+                    poemKey: poemKey,
+                    chunkIndex: chunk.index,
+                    startToken: chunk.startToken,
+                    endToken: chunk.endToken,
+                    startLine: chunk.startLine,
+                    endLine: chunk.endLine,
+                    excerpt: chunk.excerpt,
+                    status: StudyChunkStatus.mistake.value,
+                    wrongWordsCount: Value(eval.wrongWords),
+                    totalWordsCount: chunk.tokenCount,
+                    lastScore: Value(eval.score),
+                    lastMistakesJson: Value(mistakesJson),
+                    state: fsrs.State.learning.value,
+                    dueMillis: atMillis,
+                    lastReviewMillis: Value(atMillis),
+                    updatedAtMillis: atMillis,
+                  ),
+                );
+          } else {
+            final reviewed = _scheduler.reviewCard(
+              _chunkToCard(existing),
+              fsrs.Rating.again,
+              reviewDateTime: at,
+            );
+            await (_db.update(
+              _db.studyChunks,
+            )..where((row) => row.id.equals(existing.id))).write(
+              StudyChunksCompanion(
+                status: Value(StudyChunkStatus.mistake.value),
+                wrongWordsCount: Value(eval.wrongWords),
+                lastScore: Value(eval.score),
+                lastMistakesJson: Value(mistakesJson),
+                state: Value(reviewed.card.state.value),
+                step: Value(reviewed.card.step),
+                stability: Value(reviewed.card.stability),
+                difficulty: Value(reviewed.card.difficulty),
+                dueMillis: Value(atMillis),
+                lastReviewMillis: Value(atMillis),
+                updatedAtMillis: Value(atMillis),
+              ),
+            );
+          }
+        } else if (eval.status == StudyChunkStatus.mastered) {
+          masteredChunks++;
+          final baseCard = existing != null
+              ? _chunkToCard(existing)
+              : fsrs.Card(cardId: 0, due: at);
+          final reviewed = _scheduler.reviewCard(
+            baseCard,
+            fsrs.Rating.good,
+            reviewDateTime: at,
+          );
+          if (existing == null) {
+            await _db
+                .into(_db.studyChunks)
+                .insert(
+                  StudyChunksCompanion.insert(
+                    poemKey: poemKey,
+                    chunkIndex: chunk.index,
+                    startToken: chunk.startToken,
+                    endToken: chunk.endToken,
+                    startLine: chunk.startLine,
+                    endLine: chunk.endLine,
+                    excerpt: chunk.excerpt,
+                    status: StudyChunkStatus.mastered.value,
+                    wrongWordsCount: const Value(0),
+                    totalWordsCount: chunk.tokenCount,
+                    lastScore: Value(eval.score),
+                    state: reviewed.card.state.value,
+                    step: Value(reviewed.card.step),
+                    stability: Value(reviewed.card.stability),
+                    difficulty: Value(reviewed.card.difficulty),
+                    dueMillis: reviewed.card.due.millisecondsSinceEpoch,
+                    lastReviewMillis: Value(atMillis),
+                    updatedAtMillis: atMillis,
+                  ),
+                );
+          } else {
+            await (_db.update(
+              _db.studyChunks,
+            )..where((row) => row.id.equals(existing.id))).write(
+              StudyChunksCompanion(
+                status: Value(StudyChunkStatus.mastered.value),
+                wrongWordsCount: const Value(0),
+                lastScore: Value(eval.score),
+                lastMistakesJson: const Value(null),
+                state: Value(reviewed.card.state.value),
+                step: Value(reviewed.card.step),
+                stability: Value(reviewed.card.stability),
+                difficulty: Value(reviewed.card.difficulty),
+                dueMillis: Value(reviewed.card.due.millisecondsSinceEpoch),
+                lastReviewMillis: Value(atMillis),
+                updatedAtMillis: Value(atMillis),
+              ),
+            );
+          }
+        } else {
+          unlearnedChunks++;
+          if (existing == null) {
+            await _db
+                .into(_db.studyChunks)
+                .insert(
+                  StudyChunksCompanion.insert(
+                    poemKey: poemKey,
+                    chunkIndex: chunk.index,
+                    startToken: chunk.startToken,
+                    endToken: chunk.endToken,
+                    startLine: chunk.startLine,
+                    endLine: chunk.endLine,
+                    excerpt: chunk.excerpt,
+                    status: StudyChunkStatus.unlearned.value,
+                    wrongWordsCount: const Value(0),
+                    totalWordsCount: chunk.tokenCount,
+                    lastScore: Value(eval.score),
+                    state: fsrs.State.learning.value,
+                    dueMillis: atMillis,
+                    updatedAtMillis: atMillis,
+                  ),
+                );
+          } else {
+            await (_db.update(
+              _db.studyChunks,
+            )..where((row) => row.id.equals(existing.id))).write(
+              StudyChunksCompanion(
+                status: Value(StudyChunkStatus.unlearned.value),
+                wrongWordsCount: const Value(0),
+                lastScore: Value(eval.score),
+                lastMistakesJson: const Value(null),
+                dueMillis: Value(atMillis),
+                updatedAtMillis: Value(atMillis),
+              ),
+            );
+          }
+        }
+      }
+
+      if (mistakeChunks > 0 && poemCard.due.isAfter(at)) {
+        await (_db.update(
+          _db.studyCards,
+        )..where((row) => row.id.equals(poemCard.cardId))).write(
+          StudyCardsCompanion(dueMillis: Value(atMillis)),
+        );
+      }
+
+      return RecitationStudySummary(
+        addedPoem: !existed,
+        mistakeChunks: mistakeChunks,
+        unlearnedChunks: unlearnedChunks,
+        masteredChunks: masteredChunks,
+      );
+    });
+  }
+
+  /// Queries study chunks filtered by optional [status] and [dueOnly].
+  Future<List<StudyChunk>> studyChunks({
+    StudyChunkStatus? status,
+    bool dueOnly = false,
+    DateTime? asOf,
+    int limit = 100,
+  }) async {
+    final at = (asOf ?? DateTime.now().toUtc()).toUtc();
+    final query = _db.select(_db.studyChunks);
+    if (status != null) {
+      query.where((row) => row.status.equals(status.value));
+    }
+    if (dueOnly) {
+      query.where(
+        (row) => row.dueMillis.isSmallerOrEqualValue(at.millisecondsSinceEpoch),
+      );
+    }
+    if (status == StudyChunkStatus.mistake) {
+      query.orderBy([
+        (row) => OrderingTerm.desc(row.wrongWordsCount),
+        (row) => OrderingTerm.asc(row.dueMillis),
+        (row) => OrderingTerm.asc(row.chunkIndex),
+      ]);
+    } else {
+      query.orderBy([
+        (row) => OrderingTerm.asc(row.dueMillis),
+        (row) => OrderingTerm.asc(row.poemKey),
+        (row) => OrderingTerm.asc(row.chunkIndex),
+      ]);
+    }
+    query.limit(limit);
+    return query.get();
+  }
+
+  /// Returns all study chunks for [poemKey] in poem order.
+  Future<List<StudyChunk>> chunksForPoem(String poemKey) {
+    return (_db.select(_db.studyChunks)
+          ..where((row) => row.poemKey.equals(poemKey))
+          ..orderBy([(row) => OrderingTerm.asc(row.chunkIndex)]))
+        .get();
+  }
+
+  /// Returns one study chunk by id, or null if absent.
+  Future<StudyChunk?> getChunkById(int id) {
+    return (_db.select(
+      _db.studyChunks,
+    )..where((row) => row.id.equals(id))).getSingleOrNull();
+  }
+
+  /// Applies an FSRS [rating] to the chunk with [chunkId] and updates its
+  /// status and next due date.
+  Future<StudyChunk> submitChunkReview({
+    required int chunkId,
+    required fsrs.Rating rating,
+    DateTime? reviewDateTime,
+  }) {
+    final at = (reviewDateTime ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).getSingle();
+      await _getOrCreateCard(existing.poemKey);
+
+      final reviewed = _scheduler.reviewCard(
+        _chunkToCard(existing),
+        rating,
+        reviewDateTime: at,
+      );
+      final currentStatus = StudyChunkStatus.fromValue(existing.status);
+      final StudyChunkStatus nextStatus;
+      final int nextDueMillis;
+      final int nextWrongWords;
+      final String? nextMistakesJson;
+      final double nextScore;
+
+      switch (rating) {
+        case fsrs.Rating.again:
+          nextStatus = currentStatus == StudyChunkStatus.mistake
+              ? StudyChunkStatus.mistake
+              : StudyChunkStatus.unlearned;
+          nextDueMillis = atMillis;
+          nextWrongWords = existing.wrongWordsCount;
+          nextMistakesJson = existing.lastMistakesJson;
+          nextScore = existing.lastScore;
+        case fsrs.Rating.hard:
+          nextStatus = currentStatus == StudyChunkStatus.mastered
+              ? StudyChunkStatus.mastered
+              : StudyChunkStatus.unlearned;
+          nextDueMillis = reviewed.card.due.millisecondsSinceEpoch;
+          nextWrongWords = existing.wrongWordsCount;
+          nextMistakesJson = existing.lastMistakesJson;
+          nextScore = existing.lastScore;
+        case fsrs.Rating.good:
+        case fsrs.Rating.easy:
+          nextStatus = StudyChunkStatus.mastered;
+          nextDueMillis = reviewed.card.due.millisecondsSinceEpoch;
+          nextWrongWords = 0;
+          nextMistakesJson = null;
+          nextScore = 1;
+      }
+
+      await (_db.update(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).write(
+        StudyChunksCompanion(
+          status: Value(nextStatus.value),
+          wrongWordsCount: Value(nextWrongWords),
+          lastMistakesJson: Value(nextMistakesJson),
+          lastScore: Value(nextScore),
+          state: Value(reviewed.card.state.value),
+          step: Value(reviewed.card.step),
+          stability: Value(reviewed.card.stability),
+          difficulty: Value(reviewed.card.difficulty),
+          dueMillis: Value(nextDueMillis),
+          lastReviewMillis: Value(atMillis),
+          updatedAtMillis: Value(atMillis),
+        ),
+      );
+
+      return (_db.select(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).getSingle();
+    });
+  }
+}
+
+/// Outcome of recording a recitation attempt into spaced repetition.
+class RecitationStudySummary {
+  const RecitationStudySummary({
+    required this.addedPoem,
+    required this.mistakeChunks,
+    required this.unlearnedChunks,
+    required this.masteredChunks,
+  });
+
+  /// True when this recitation created a new poem card in spaced repetition.
+  final bool addedPoem;
+
+  /// Number of attempted chunks recorded with mistakes.
+  final int mistakeChunks;
+
+  /// Number of newly added or partially recited unlearned chunks.
+  final int unlearnedChunks;
+
+  /// Number of chunks recited cleanly and scheduled via FSRS.
+  final int masteredChunks;
 }
