@@ -53,8 +53,7 @@ const minLocatedWords = 3;
 const minLocatedScore = 0.5;
 
 // Scaled DP costs (x10) so exact 1:1 matches strictly beat word-boundary
-// re-segmentations, while substitution still ties delete + insert
-// (20 == 10 + 10).
+// shifts, while substitution still ties delete + insert (20 == 10 + 10).
 const _costExact = 0;
 const _costCompoundExact = 1;
 const _costResegmentExact = 2;

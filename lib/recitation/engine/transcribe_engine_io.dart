@@ -259,6 +259,9 @@ class TranscribeEngine {
       return override(_session, segment);
     }
     if (_useIsolateOffline) {
+      // Production-only native library path; runOfflineInIsolate is covered
+      // directly in transcribe_bindings_test.dart.
+      // coverage:ignore-line
       return runOfflineInIsolate(_session, segment, vocabulary: _vocabulary);
     }
     final status = _bindings.run(_session, segment, vocabulary: _vocabulary);

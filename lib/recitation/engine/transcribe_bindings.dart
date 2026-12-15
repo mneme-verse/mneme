@@ -337,7 +337,7 @@ class TranscribeBindings {
   }) {
     final ptr = calloc<ffi.Float>(pcm.length);
     ffi.Pointer<_RunParams>? params;
-    ffi.Pointer<ffi.Pointer<Utf8>>? vocabPtrs;
+    ffi.Pointer<ffi.Pointer<Utf8>>? vocabPointers;
     final nativeTerms = <ffi.Pointer<Utf8>>[];
     try {
       ptr.asTypedList(pcm.length).setAll(0, pcm);
@@ -346,19 +346,19 @@ class TranscribeBindings {
       }
       params = calloc<_RunParams>();
       _runParamsInit(params);
-      vocabPtrs = calloc<ffi.Pointer<Utf8>>(vocabulary.length);
+      vocabPointers = calloc<ffi.Pointer<Utf8>>(vocabulary.length);
       for (var i = 0; i < vocabulary.length; i++) {
         final nativeTerm = vocabulary[i].toNativeUtf8();
         nativeTerms.add(nativeTerm);
-        vocabPtrs[i] = nativeTerm;
+        vocabPointers[i] = nativeTerm;
       }
       params.ref
-        ..vocabulary = vocabPtrs
+        ..vocabulary = vocabPointers
         ..nVocabulary = vocabulary.length;
       return _run(session, ptr, pcm.length, params.cast());
     } finally {
       nativeTerms.forEach(calloc.free);
-      if (vocabPtrs != null) calloc.free(vocabPtrs);
+      if (vocabPointers != null) calloc.free(vocabPointers);
       if (params != null) calloc.free(params);
       calloc.free(ptr);
     }
