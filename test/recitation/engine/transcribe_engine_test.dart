@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
+import 'package:mneme/recitation/engine/voice_activity_detector.dart';
 import 'package:mocktail/mocktail.dart';
 
 class MockBindings extends Mock implements TranscribeBindings {}
@@ -31,10 +32,12 @@ void main() {
   TranscribeEngine openEngine({
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
+    VoiceActivityDetector? vad,
   }) => TranscribeEngine(
     'model.gguf',
     open: () => bindings,
     runOffline: runOffline,
+    vad: vad,
   );
 
   group('TranscribeEngine', () {
@@ -285,5 +288,172 @@ void main() {
       expect(await pending, 'deferred result');
       verify(() => bindings.freeSession(any())).called(1);
     });
+
+    test(
+      'non-streaming model with VAD streams segments live and serializes runs',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+
+        Float32List speech(int n) {
+          final out = Float32List(n);
+          for (var i = 0; i < n; i++) {
+            out[i] = i.isEven ? 0.25 : -0.25;
+          }
+          return out;
+        }
+
+        final silence = Float32List(16 * 4);
+        var activeRuns = 0;
+        var maxConcurrent = 0;
+        var callCount = 0;
+        final firstGate = Completer<String>();
+        final secondGate = Completer<String>();
+        final thirdGate = Completer<String>();
+
+        final engine =
+            openEngine(
+                vad: VoiceActivityDetector(
+                  frameSize: 16,
+                  minSpeechFrames: 2,
+                  minSilenceFrames: 2,
+                  preRollFrames: 0,
+                ),
+                runOffline: (session, pcm) {
+                  callCount++;
+                  activeRuns++;
+                  if (activeRuns > maxConcurrent) maxConcurrent = activeRuns;
+                  final future = switch (callCount) {
+                    1 => firstGate.future,
+                    2 => secondGate.future,
+                    _ => thirdGate.future,
+                  };
+                  return future.whenComplete(() => activeRuns--);
+                },
+              )
+              ..begin()
+              // Leading silence does not trigger inference.
+              ..feed(silence);
+        expect(callCount, 0);
+        expect(engine.text(), isEmpty);
+
+        // Segment 1 (speech + pause) starts immediately in background.
+        engine
+          ..feed(speech(16 * 3))
+          ..feed(silence);
+        expect(callCount, 1);
+
+        // Segment 2 arrives while Segment 1 is still running -> queued,
+        // never overlapping on the single-threaded session.
+        engine
+          ..feed(speech(16 * 3))
+          ..feed(silence);
+        expect(callCount, 1);
+
+        firstGate.complete('мороз и солнце');
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.text(), 'мороз и солнце');
+        expect(callCount, 2);
+
+        secondGate.complete('день чудесный');
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.text(), 'мороз и солнце день чудесный');
+
+        // Segment 3 (in-progress speech) flushed on finalize.
+        engine.feed(speech(16 * 3));
+        final finalFuture = engine.finalize();
+        thirdGate.complete('ещё ты дремлешь');
+        expect(
+          await finalFuture,
+          'мороз и солнце день чудесный ещё ты дремлешь',
+        );
+        expect(maxConcurrent, 1);
+        engine.dispose();
+      },
+    );
+
+    test(
+      'non-streaming mid-take background error surfaces on next feed',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+
+        Float32List speech(int n) => Float32List(n)..fillRange(0, n, 0.25);
+        final engine =
+            openEngine(
+                vad: VoiceActivityDetector(
+                  frameSize: 16,
+                  minSpeechFrames: 2,
+                  minSilenceFrames: 2,
+                  preRollFrames: 0,
+                ),
+                runOffline: (session, pcm) async {
+                  throw const TranscribeEngineException('worker failed');
+                },
+              )
+              ..begin()
+              ..feed(speech(16 * 3))
+              ..feed(Float32List(16 * 3));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+          () => engine.feed(Float32List(16)),
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('worker failed'),
+            ),
+          ),
+        );
+        engine.dispose();
+      },
+    );
+
+    test(
+      'dispose mid-take skips queued VAD segments and defers freeSession',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+
+        Float32List speech(int n) => Float32List(n)..fillRange(0, n, 0.25);
+        final silence = Float32List(16 * 3);
+        final firstGate = Completer<String>();
+        var calls = 0;
+
+        final engine =
+            openEngine(
+                vad: VoiceActivityDetector(
+                  frameSize: 16,
+                  minSpeechFrames: 2,
+                  minSilenceFrames: 2,
+                  preRollFrames: 0,
+                ),
+                runOffline: (session, pcm) {
+                  calls++;
+                  return firstGate.future;
+                },
+              )
+              ..begin()
+              // Queue two segments back-to-back while the first is running.
+              ..feed(speech(16 * 3))
+              ..feed(silence)
+              ..feed(speech(16 * 3))
+              ..feed(silence);
+        expect(calls, 1);
+
+        engine.dispose();
+        verifyNever(() => bindings.freeSession(any()));
+
+        firstGate.complete('ignored');
+        await Future<void>.delayed(Duration.zero);
+        // Queued second segment was skipped after dispose, and session freed.
+        expect(calls, 1);
+        verify(() => bindings.freeSession(any())).called(1);
+      },
+    );
   });
 }

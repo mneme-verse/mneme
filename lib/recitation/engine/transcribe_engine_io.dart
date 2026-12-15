@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
+import 'package:mneme/recitation/engine/voice_activity_detector.dart';
 
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 
@@ -46,13 +47,17 @@ class TranscribeEngine {
   /// constructor (tests pass fakes without native code). [runOffline]
   /// overrides how offline-only models run `transcribe_run`; production
   /// runs offline inference on a worker isolate via [runOfflineInIsolate].
+  /// [vad] overrides the voice activity detector used to segment audio for
+  /// offline-only models.
   TranscribeEngine(
     String modelPath, {
     TranscribeBindings Function()? open,
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
+    VoiceActivityDetector? vad,
   }) : _open = open ?? TranscribeBindings.new,
-       _runOffline = runOffline ?? (open == null ? runOfflineInIsolate : null) {
+       _runOffline = runOffline ?? (open == null ? runOfflineInIsolate : null),
+       _vad = vad ?? VoiceActivityDetector() {
     try {
       _bindings = _open();
       // A missing native library reports as ArgumentError; catch it here
@@ -75,13 +80,15 @@ class TranscribeEngine {
   final TranscribeBindings Function() _open;
   final Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
   _runOffline;
+  final VoiceActivityDetector _vad;
   late final TranscribeBindings _bindings;
   late final ffi.Pointer<ffi.Void> _session;
-  final List<Float32List> _bufferedChunks = [];
-  var _bufferedSamples = 0;
+  final List<String> _committedSegments = [];
+  Future<void> _offlineQueue = Future<void>.value();
+  var _inFlightJobs = 0;
+  (Object, StackTrace)? _offlineError;
   var _active = false;
   var _buffered = false;
-  var _finalizing = false;
   var _disposePending = false;
   var _disposed = false;
 
@@ -96,7 +103,8 @@ class TranscribeEngine {
   ///
   /// Streaming models start a native stream; offline-only models (where
   /// `transcribe_stream_begin` returns `TRANSCRIBE_ERR_NOT_IMPLEMENTED`)
-  /// buffer fed PCM and transcribe in one offline pass on [finalize].
+  /// segment speech via [_vad] and transcribe utterances incrementally in the
+  /// background, flushing any remaining speech on [finalize].
   void begin() {
     _requireLive();
     final status = _bindings.streamBegin(_session);
@@ -109,8 +117,9 @@ class TranscribeEngine {
         'cannot begin stream: ${_describe(status)}',
       );
     }
-    _bufferedChunks.clear();
-    _bufferedSamples = 0;
+    _vad.reset();
+    _committedSegments.clear();
+    _offlineError = null;
     _active = true;
   }
 
@@ -119,8 +128,12 @@ class TranscribeEngine {
     _requireLive();
     if (!_active || pcm.isEmpty) return;
     if (_buffered) {
-      _bufferedChunks.add(Float32List.fromList(pcm));
-      _bufferedSamples += pcm.length;
+      final pendingError = _offlineError;
+      if (pendingError != null) {
+        _offlineError = null;
+        Error.throwWithStackTrace(pendingError.$1, pendingError.$2);
+      }
+      _vad.accept(pcm).forEach(_enqueueOfflineSegment);
       return;
     }
     final status = _bindings.streamFeed(_session, pcm);
@@ -133,42 +146,36 @@ class TranscribeEngine {
 
   /// Current authoritative transcript snapshot.
   ///
-  /// Returns an empty string for offline-only models until [finalize].
+  /// For offline-only models, returns all VAD-segmented utterances decoded so
+  /// far during the take.
   String text() {
     _requireLive();
-    if (!_active || _buffered) return '';
+    if (!_active) return '';
+    if (_buffered) return _committedSegments.join(' ');
     return _bindings.streamText(_session);
   }
 
   /// Ends input, flushes remaining text, and returns the final transcript.
   ///
-  /// Offline-only models run inference off the UI isolate so stopping a
-  /// recording does not stall rendering.
+  /// Offline-only models flush any in-progress speech segment and await the
+  /// serialized worker queue so stopping a recording does not stall rendering.
   Future<String> finalize() async {
     _requireLive();
     if (!_active) return '';
     _active = false;
     if (_buffered) {
-      final pcm = _takeBufferedPcm();
       _buffered = false;
-      if (pcm.isEmpty) return '';
-      final runOffline = _runOffline;
-      if (runOffline != null) {
-        _finalizing = true;
-        try {
-          return await runOffline(_session, pcm);
-        } finally {
-          _finalizing = false;
-          if (_disposePending) _freeSession();
-        }
+      final tail = _vad.flush();
+      if (tail != null && tail.isNotEmpty) {
+        _enqueueOfflineSegment(tail, isFinal: true);
       }
-      final status = _bindings.run(_session, pcm);
-      if (status != TranscribeBindings.statusOk) {
-        throw TranscribeEngineException(
-          'cannot transcribe audio: ${_describe(status)}',
-        );
-      }
-      return _bindings.fullText(_session);
+      await _offlineQueue;
+      final error = _offlineError;
+      _offlineError = null;
+      final result = _committedSegments.join(' ');
+      _committedSegments.clear();
+      if (error != null) Error.throwWithStackTrace(error.$1, error.$2);
+      return result;
     }
     final status = _bindings.streamFinalize(_session);
     if (status != TranscribeBindings.statusOk) {
@@ -179,30 +186,57 @@ class TranscribeEngine {
     return _bindings.streamText(_session);
   }
 
-  Float32List _takeBufferedPcm() {
-    final out = Float32List(_bufferedSamples);
-    var offset = 0;
-    for (final chunk in _bufferedChunks) {
-      out.setAll(offset, chunk);
-      offset += chunk.length;
+  void _enqueueOfflineSegment(Float32List segment, {bool isFinal = false}) {
+    _inFlightJobs++;
+    final previous = _offlineQueue;
+    Future<void> run() async {
+      if (_disposed && !isFinal) return;
+      final text = await _transcribeOfflineSegment(segment);
+      final trimmed = text.trim();
+      if (trimmed.isNotEmpty) {
+        _committedSegments.add(trimmed);
+      }
     }
-    _bufferedChunks.clear();
-    _bufferedSamples = 0;
-    return out;
+
+    final job = _inFlightJobs == 1 ? run() : previous.then((_) => run());
+    _offlineQueue = job
+        .catchError((Object error, StackTrace stack) {
+          _offlineError ??= (error, stack);
+        })
+        .whenComplete(() {
+          _inFlightJobs--;
+          if (_inFlightJobs == 0 && _disposePending) {
+            _freeSession();
+          }
+        });
+  }
+
+  Future<String> _transcribeOfflineSegment(Float32List segment) async {
+    final runOffline = _runOffline;
+    if (runOffline != null) {
+      return runOffline(_session, segment);
+    }
+    final status = _bindings.run(_session, segment);
+    if (status != TranscribeBindings.statusOk) {
+      throw TranscribeEngineException(
+        'cannot transcribe audio: ${_describe(status)}',
+      );
+    }
+    return _bindings.fullText(_session);
   }
 
   /// Frees the session and its owned model. Idempotent.
   ///
-  /// If an offline [finalize] call is still running on a worker isolate,
+  /// If an offline inference call is still running on a worker isolate,
   /// defers native teardown until that call completes.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     _active = false;
     _buffered = false;
-    _bufferedChunks.clear();
-    _bufferedSamples = 0;
-    if (_finalizing) {
+    _vad.reset();
+    _committedSegments.clear();
+    if (_inFlightJobs > 0) {
       _disposePending = true;
       return;
     }
