@@ -4,17 +4,21 @@
 # (plus its SHA-256) to the GitHub Release for that tag. App release tags
 # (`v*`) and corpus data tags (`data-v*`) stay separate.
 #
-# Signing: while no stable release keystore exists, the APK is signed with
-# an ephemeral debug key generated inside the run. Such artifacts are for
-# sideload testing only: they carry no stable update identity and must
-# never be presented as the production release. To cut a stable release,
-# set these repository secrets (Settings > Secrets > Actions) and retag:
+# Signing: the APK is signed with the stable release keystore from these
+# repository secrets (Settings > Secrets > Actions). A stable certificate
+# plus a monotonically growing versionCode is what lets a new APK install
+# over the previous one without uninstalling. The job fails if the
+# secrets are missing rather than publishing an APK that cannot update.
 # - ANDROID_KEYSTORE_BASE64: base64 of the stable release keystore. Never
 #   commit the keystore or regenerate it casually: Android treats a new
 #   certificate as a different app identity.
 # - ANDROID_KEYSTORE_ALIAS
 # - ANDROID_KEYSTORE_PASSWORD
 # - ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD
+#
+# Versioning: versionName comes from the tag (v1.2.3 -> 1.2.3) and
+# versionCode is the commit count of the tagged commit, so every later
+# build on main gets a larger versionCode than the one before it.
 #
 # Corpus data: run this workflow manually with a language to build its
 # `.db.gz` pack (tool/builder.dart) and publish it to the `data-v*`
@@ -46,6 +50,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          # Full history: versionCode is the commit count.
+          fetch-depth: 0
 
       - name: ☕ Setup Java
         uses: actions/setup-java@v5
@@ -127,45 +133,36 @@ jobs:
       - name: 📦 Install Dependencies
         run: flutter pub get
 
-      - name: 🔑 Keystore (stable secret or ephemeral debug)
+      - name: 🔑 Stable release keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          SECRET_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
-          SECRET_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > android/app/release.keystore
-            echo "KEYSTORE_PATH=${{ github.workspace }}/android/app/release.keystore" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=$SECRET_ALIAS" >> "$GITHUB_ENV"
-            echo "KEY_STORE_PASS=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
-            echo "KEY_KEY_PASS=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
-            echo "APK_LABEL=signed" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair \
-              -keystore /tmp/mneme-debug.keystore -alias mneme-debug \
-              -keyalg RSA -keysize 2048 -validity 90 \
-              -storepass mneme-debug -keypass mneme-debug \
-              -dname 'CN=Mneme ephemeral debug, OU=dev, O=mneme-verse'
-            echo "KEYSTORE_PATH=/tmp/mneme-debug.keystore" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=mneme-debug" >> "$GITHUB_ENV"
-            echo "KEY_STORE_PASS=mneme-debug" >> "$GITHUB_ENV"
-            echo "KEY_KEY_PASS=mneme-debug" >> "$GITHUB_ENV"
-            echo "APK_LABEL=debug-signed" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set: an APK signed with any other key cannot update installed builds."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+
+      - name: 🔢 Resolve app version
+        run: |
+          name="${GITHUB_REF_NAME#v}"
+          code=$(git rev-list --count HEAD)
+          echo "BUILD_NAME=$name" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$code" >> "$GITHUB_ENV"
+          echo "versionName=$name versionCode=$code"
 
       - name: 🏗️ Build production APK
         env:
-          ANDROID_KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
-          ANDROID_KEYSTORE_ALIAS: ${{ env.KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ env.KEY_STORE_PASS }}
-          ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD: ${{ env.KEY_KEY_PASS }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD }}
           # The NDK step above already staged arm64 libs in jniLibs; skip
           # the host hook compile.
           MNEME_SKIP_NATIVE_HOOK: '1'
         run: |
           set +e
-          flutter build apk --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false > /tmp/apk.log 2>&1
+          flutter build apk --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/apk.log 2>&1
           code=$?
           if [ $code -ne 0 ]; then
             detail=$(grep -A10 'What went wrong' /tmp/apk.log | head -n 25 | tr '\n' '|')
@@ -190,19 +187,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           src=build/app/outputs/flutter-apk/app-production-release.apk
-          out="mneme-${GITHUB_REF_NAME}-production-${APK_LABEL}.apk"
+          out="mneme-${GITHUB_REF_NAME}-production-arm64.apk"
           cp "$src" "$out"
           sha256sum "$out" | tee "$out.sha256"
-          if [ "$APK_LABEL" = "debug-signed" ]; then
-            notes='Sideload testing only: ephemeral debug signature, no stable update identity. Not the production release.'
-            prerelease='--prerelease'
-          else
-            notes='Production release APK with SHA-256 checksum.'
-            prerelease=''
-          fi
-          # shellcheck disable=SC2086
+          notes='Production release APK with SHA-256 checksum. Installs over any earlier build signed with the stable release key.'
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$notes" $prerelease
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$notes"
           gh release upload "$GITHUB_REF_NAME" "$out" "$out.sha256" --clobber
 
   corpus-data:
