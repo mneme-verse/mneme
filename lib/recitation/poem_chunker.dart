@@ -90,16 +90,8 @@ class ChunkRecitationEvaluation {
   final bool wasAttempted;
 }
 
-/// Maximum number of lines kept in a single stanza before subdividing into
-/// smaller memorization chunks.
-const maxLinesPerChunk = 8;
-
-/// Target line count when subdividing a long continuous stanza.
-const subdividedChunkLines = 4;
-
-/// Splits [normalized] into memorization chunks by blank-line stanzas,
-/// subdividing stanzas longer than [maxLinesPerChunk] into groups of
-/// [subdividedChunkLines] lines.
+/// Splits [normalized] into memorization chunks by blank-line stanzas from the
+/// corpus, keeping each stanza intact regardless of line count.
 ///
 /// Returns an empty list for poems with no tokens.
 List<PoemChunk> splitPoemIntoChunks(NormalizedText normalized) {
@@ -107,40 +99,18 @@ List<PoemChunk> splitPoemIntoChunks(NormalizedText normalized) {
   if (tokens.isEmpty) return const [];
 
   final original = normalized.original;
-  // First group tokens by blank-line separated stanzas.
-  final stanzaRanges = <(int, int)>[];
+  final chunks = <PoemChunk>[];
   var stanzaStart = 0;
   for (var i = 1; i < tokens.length; i++) {
     final gap = original.substring(tokens[i - 1].end, tokens[i].start);
     if (_hasBlankLine(gap)) {
-      stanzaRanges.add((stanzaStart, i));
+      chunks.add(_buildChunk(chunks.length, normalized, stanzaStart, i));
       stanzaStart = i;
     }
   }
-  stanzaRanges.add((stanzaStart, tokens.length));
-
-  final chunks = <PoemChunk>[];
-  for (final (start, end) in stanzaRanges) {
-    final firstLine = tokens[start].lineIndex;
-    final lastLine = tokens[end - 1].lineIndex;
-    final lineSpan = lastLine - firstLine + 1;
-    if (lineSpan <= maxLinesPerChunk) {
-      chunks.add(_buildChunk(chunks.length, normalized, start, end));
-      continue;
-    }
-    // Subdivide long continuous stanzas into 4-line chunks.
-    var subStart = start;
-    var subFirstLine = firstLine;
-    for (var i = start + 1; i < end; i++) {
-      final line = tokens[i].lineIndex;
-      if (line - subFirstLine >= subdividedChunkLines) {
-        chunks.add(_buildChunk(chunks.length, normalized, subStart, i));
-        subStart = i;
-        subFirstLine = line;
-      }
-    }
-    chunks.add(_buildChunk(chunks.length, normalized, subStart, end));
-  }
+  chunks.add(
+    _buildChunk(chunks.length, normalized, stanzaStart, tokens.length),
+  );
   return chunks;
 }
 

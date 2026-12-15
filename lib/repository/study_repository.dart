@@ -287,7 +287,8 @@ class StudyRepository {
   /// Adds [poemKey] to spaced repetition and creates `unlearned` chunk entries
   /// for each stanza/chunk of [poemBody] that does not already exist.
   ///
-  /// Existing chunk progress is preserved.
+  /// Existing chunk progress is preserved for matching stanzas; obsolete chunks
+  /// whose boundaries no longer match [poemBody] are removed.
   Future<List<StudyChunk>> addPoemToStudy({
     required String poemKey,
     required String poemBody,
@@ -299,7 +300,58 @@ class StudyRepository {
       final normalized = normalizeRecitationText(poemBody);
       final chunks = splitPoemIntoChunks(normalized);
       final atMillis = at.millisecondsSinceEpoch;
-      for (final chunk in chunks) {
+      await _reconcileChunks(poemKey, chunks, atMillis);
+      return chunksForPoem(poemKey);
+    });
+  }
+
+  /// Reconciles stored chunks for [poemKey] against the current stanza
+  /// boundaries of [poemBody].
+  ///
+  /// Removes obsolete chunks whose `(startToken, endToken)` no longer match
+  /// [splitPoemIntoChunks], updates line/index metadata on surviving chunks
+  /// (preserving their FSRS progress), and inserts any newly formed stanzas
+  /// as `unlearned`. Returns true if any row was modified.
+  Future<bool> syncPoemChunks({
+    required String poemKey,
+    required String poemBody,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    final chunks = splitPoemIntoChunks(normalizeRecitationText(poemBody));
+    return _db.transaction(() async {
+      final existing = await chunksForPoem(poemKey);
+      if (existing.isEmpty) return false;
+      return _reconcileChunks(poemKey, chunks, at.millisecondsSinceEpoch);
+    });
+  }
+
+  Future<bool> _reconcileChunks(
+    String poemKey,
+    List<PoemChunk> chunks,
+    int atMillis,
+  ) async {
+    final existing = await chunksForPoem(poemKey);
+    final existingBySpan = <(int, int), StudyChunk>{
+      for (final row in existing) (row.startToken, row.endToken): row,
+    };
+    final validSpans = <(int, int)>{
+      for (final chunk in chunks) (chunk.startToken, chunk.endToken),
+    };
+    var changed = false;
+
+    for (final row in existing) {
+      if (!validSpans.contains((row.startToken, row.endToken))) {
+        await (_db.delete(
+          _db.studyChunks,
+        )..where((r) => r.id.equals(row.id))).go();
+        changed = true;
+      }
+    }
+
+    for (final chunk in chunks) {
+      final match = existingBySpan[(chunk.startToken, chunk.endToken)];
+      if (match == null) {
         await _db
             .into(_db.studyChunks)
             .insert(
@@ -319,9 +371,24 @@ class StudyRepository {
               ),
               mode: InsertMode.insertOrIgnore,
             );
+        changed = true;
+      } else if (match.chunkIndex != chunk.index ||
+          match.startLine != chunk.startLine ||
+          match.endLine != chunk.endLine) {
+        await (_db.update(
+          _db.studyChunks,
+        )..where((r) => r.id.equals(match.id))).write(
+          StudyChunksCompanion(
+            chunkIndex: Value(chunk.index),
+            startLine: Value(chunk.startLine),
+            endLine: Value(chunk.endLine),
+            excerpt: Value(chunk.excerpt),
+          ),
+        );
+        changed = true;
       }
-      return chunksForPoem(poemKey);
-    });
+    }
+    return changed;
   }
 
   /// Records a completed recitation attempt into spaced repetition.
@@ -345,6 +412,18 @@ class StudyRepository {
         normalized: normalizedText,
         feedback: feedback,
       );
+      final validSpans = <(int, int)>{
+        for (final eval in evaluations)
+          (eval.chunk.startToken, eval.chunk.endToken),
+      };
+      final existingRows = await chunksForPoem(poemKey);
+      for (final row in existingRows) {
+        if (!validSpans.contains((row.startToken, row.endToken))) {
+          await (_db.delete(
+            _db.studyChunks,
+          )..where((r) => r.id.equals(row.id))).go();
+        }
+      }
       var mistakeChunks = 0;
       var unlearnedChunks = 0;
       var masteredChunks = 0;

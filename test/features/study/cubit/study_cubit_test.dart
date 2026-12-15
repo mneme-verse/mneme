@@ -139,5 +139,26 @@ void main() {
       expect(copied.wrongWordsCount, 0);
       expect(copied.mistakes, isEmpty);
     });
+
+    test(
+      'load reconciles stale chunks when poem stanza layout changes',
+      () async {
+        final poem = (await poetry.getPoemByKey('poetree:en:raven'))!;
+        // Seed stale chunks built from a different stanza split of the same poem.
+        await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: 'Once upon\n\na midnight dreary...',
+        );
+        expect(await study.chunksForPoem(poem.poemKey), hasLength(2));
+
+        final cubit = StudyCubit(study, poetry);
+        addTearDown(cubit.close);
+        await cubit.load();
+
+        final loaded = cubit.state as StudyLoaded;
+        expect(loaded.unlearnedChunks, hasLength(1));
+        expect(await study.chunksForPoem(poem.poemKey), hasLength(1));
+      },
+    );
   });
 }

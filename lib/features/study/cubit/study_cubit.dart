@@ -179,13 +179,38 @@ class StudyCubit extends Cubit<StudyState> {
         return poem;
       }
 
-      final dueChunkRows = await _study.studyChunks(dueOnly: true);
-      final mistakeRows = await _study.studyChunks(
+      var dueChunkRows = await _study.studyChunks(dueOnly: true);
+      var mistakeRows = await _study.studyChunks(
         status: StudyChunkStatus.mistake,
       );
-      final unlearnedRows = await _study.studyChunks(
+      var unlearnedRows = await _study.studyChunks(
         status: StudyChunkStatus.unlearned,
       );
+      final chunkPoemKeys = <String>{
+        for (final row in dueChunkRows) row.poemKey,
+        for (final row in mistakeRows) row.poemKey,
+        for (final row in unlearnedRows) row.poemKey,
+      };
+      var syncedAny = false;
+      for (final poemKey in chunkPoemKeys) {
+        final poem = await resolvePoem(poemKey);
+        if (poem == null) continue;
+        if (await _study.syncPoemChunks(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        )) {
+          syncedAny = true;
+        }
+      }
+      if (syncedAny) {
+        dueChunkRows = await _study.studyChunks(dueOnly: true);
+        mistakeRows = await _study.studyChunks(
+          status: StudyChunkStatus.mistake,
+        );
+        unlearnedRows = await _study.studyChunks(
+          status: StudyChunkStatus.unlearned,
+        );
+      }
       final keys = await _study.duePoemKeys();
 
       Future<List<StudyChunkItem>> mapChunks(List<StudyChunk> rows) async {

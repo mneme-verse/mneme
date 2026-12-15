@@ -276,5 +276,92 @@ void main() {
         expect(chunks, hasLength(2));
       },
     );
+
+    test(
+      'syncPoemChunks reconciles stale chunks and preserves surviving progress',
+      () async {
+        // Returns false when poem has no chunks yet.
+        expect(
+          await repo.syncPoemChunks(
+            poemKey: 'poem:none',
+            poemBody: 'One two',
+            now: t0,
+          ),
+          isFalse,
+        );
+
+        // Start with 3 stanzas (tokens: 0..2, 2..4, 4..6).
+        const oldBody = 'Alpha beta\n\nGamma delta\n\nEpsilon zeta';
+        final initial = await repo.addPoemToStudy(
+          poemKey: 'poem:sync',
+          poemBody: oldBody,
+          now: t0,
+        );
+        expect(initial, hasLength(3));
+        // Mark the third stanza mastered so we can verify progress survives
+        // when its chunkIndex/startLine shift after earlier stanzas merge.
+        await repo.submitChunkReview(
+          chunkId: initial[2].id,
+          rating: fsrs.Rating.good,
+          reviewDateTime: t0,
+        );
+
+        // New corpus merges first two stanzas into one (0..4) and keeps the
+        // third stanza (4..6) at a shifted chunkIndex/lineIndex.
+        const newBody = 'Alpha beta\nGamma delta\n\nEpsilon zeta';
+        final changed = await repo.syncPoemChunks(
+          poemKey: 'poem:sync',
+          poemBody: newBody,
+          now: t0,
+        );
+        expect(changed, isTrue);
+
+        final synced = await repo.chunksForPoem('poem:sync');
+        expect(synced, hasLength(2));
+        expect((synced[0].startToken, synced[0].endToken), (0, 4));
+        expect(synced[0].status, 'unlearned');
+        expect((synced[1].startToken, synced[1].endToken), (4, 6));
+        expect(synced[1].chunkIndex, 1);
+        expect(synced[1].startLine, 3);
+        expect(synced[1].status, 'mastered');
+
+        // Second sync is a no-op.
+        expect(
+          await repo.syncPoemChunks(
+            poemKey: 'poem:sync',
+            poemBody: newBody,
+            now: t0,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('recordRecitation prunes obsolete chunks from prior layout', () async {
+      await repo.addPoemToStudy(
+        poemKey: 'poem:reconcile',
+        poemBody: 'One two\n\nThree four',
+        now: t0,
+      );
+      expect(await repo.chunksForPoem('poem:reconcile'), hasLength(2));
+
+      final merged = normalizeRecitationText('One two\nThree four');
+      await repo.recordRecitation(
+        poemKey: 'poem:reconcile',
+        normalizedText: merged,
+        feedback: const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+        ],
+        now: t0,
+      );
+
+      final after = await repo.chunksForPoem('poem:reconcile');
+      expect(after, hasLength(1));
+      expect((after.single.startToken, after.single.endToken), (0, 4));
+      expect(after.single.status, 'mastered');
+    });
   });
 }
