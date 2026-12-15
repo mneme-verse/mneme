@@ -13,9 +13,9 @@ Uri corpusReleaseBase(String tag) => Uri.parse(
 /// and published by `tool/publish_data.dart` as release `data-v<version>`.
 /// Both tools read this constant, so the client default below can never
 /// drift from the publisher tag.
-const corpusDataVersion = '1.0+2';
+const corpusDataVersion = '1.0+3';
 
-/// Release tag for a corpus data version, e.g. `data-v1.0+2`. App releases
+/// Release tag for a corpus data version, e.g. `data-v1.0+3`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
 /// versioning.
 String corpusReleaseTagFor(String version) => 'data-v$version';

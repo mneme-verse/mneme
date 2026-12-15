@@ -832,13 +832,30 @@ Map<String, dynamic>? extractPoemData(
     final bodyData = data['body'] as List<dynamic>?;
     if (bodyData == null || bodyData.isEmpty) return null;
 
-    // Keep every original line, including blank ones, so offsets computed
-    // later remain aligned with the source text.
+    // Preserve every original line and insert blank lines between consecutive
+    // PoeTree stanzas (`id_stanza`) so stanza boundaries survive into display
+    // and memorization chunking.
     final lines = <String>[];
+    Object? previousStanzaId;
+    var hasPreviousStanzaId = false;
     for (final line in bodyData) {
       if (line is! Map<String, dynamic>) continue;
       final text = line['text'] as String?;
-      if (text != null) lines.add(text);
+      if (text == null) continue;
+      final stanzaId = line['id_stanza'];
+      if (hasPreviousStanzaId &&
+          stanzaId != null &&
+          stanzaId != previousStanzaId &&
+          lines.isNotEmpty &&
+          lines.last.trim().isNotEmpty &&
+          text.trim().isNotEmpty) {
+        lines.add('');
+      }
+      lines.add(text);
+      if (stanzaId != null) {
+        previousStanzaId = stanzaId;
+        hasPreviousStanzaId = true;
+      }
     }
     if (lines.isEmpty) return null;
 

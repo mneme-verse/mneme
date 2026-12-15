@@ -50,17 +50,20 @@ void main() {
     });
 
     test(
-      'subdivides continuous stanzas longer than 8 lines into 4-line chunks',
+      'keeps long stanzas intact without subdividing into 4-line chunks',
       () {
-        final body = [
-          for (var i = 1; i <= 10; i++) 'Line $i word here',
+        final firstStanza = [
+          for (var i = 1; i <= 14; i++) 'Line $i word here',
         ].join('\n');
+        final secondStanza = [
+          for (var i = 15; i <= 19; i++) 'Line $i word here',
+        ].join('\n');
+        final body = '$firstStanza\n\n$secondStanza';
         final chunks = splitPoemIntoChunks(normalizeRecitationText(body));
 
-        expect(chunks, hasLength(3));
-        expect((chunks[0].startLine, chunks[0].endLine), (0, 3));
-        expect((chunks[1].startLine, chunks[1].endLine), (4, 7));
-        expect((chunks[2].startLine, chunks[2].endLine), (8, 9));
+        expect(chunks, hasLength(2));
+        expect((chunks[0].startLine, chunks[0].endLine), (0, 13));
+        expect((chunks[1].startLine, chunks[1].endLine), (15, 19));
       },
     );
   });

@@ -133,6 +133,74 @@ void main() {
       expect(first!['poemKey'], isNot(variant!['poemKey']));
       expect(twin!['poemKey'], first['poemKey']);
     });
+
+    test('inserts blank lines between PoeTree id_stanza boundaries', () {
+      final json = {
+        'id': 42,
+        'title': 'Stanza Poem',
+        'author': {'name': 'Author'},
+        'body': [
+          {'id_stanza': 1, 'text': 'Stanza one line one'},
+          {'id_stanza': 1, 'text': 'Stanza one line two'},
+          {'id_stanza': 2, 'text': 'Stanza two line one'},
+          {'id_stanza': 2, 'text': 'Stanza two line two'},
+          {'id_stanza': 2, 'text': 'Stanza two line three'},
+          {'id_stanza': 3, 'text': 'Stanza three line one'},
+        ],
+      };
+
+      final result = extractPoemData(json, 'ru');
+
+      expect(result, isNotNull);
+      expect(
+        result!['body'],
+        'Stanza one line one\n'
+        'Stanza one line two\n\n'
+        'Stanza two line one\n'
+        'Stanza two line two\n'
+        'Stanza two line three\n\n'
+        'Stanza three line one',
+      );
+    });
+
+    test(
+      'does not duplicate blank lines already present between stanzas',
+      () {
+        final json = {
+          'title': 'Spaced Poem',
+          'author': {'name': 'Author'},
+          'body': [
+            {'id_stanza': 1, 'text': 'First'},
+            {'id_stanza': 1, 'text': ''},
+            {'id_stanza': 2, 'text': 'Second'},
+            {'id_stanza': 3, 'text': ''},
+            {'id_stanza': 3, 'text': 'Third'},
+          ],
+        };
+
+        final result = extractPoemData(json, 'en');
+
+        expect(result, isNotNull);
+        expect(result!['body'], 'First\n\nSecond\n\nThird');
+      },
+    );
+
+    test('keeps lines together when id_stanza is null or omitted', () {
+      final json = {
+        'title': 'No Stanza IDs',
+        'author': {'name': 'Author'},
+        'body': [
+          {'id_stanza': null, 'text': 'Line 1'},
+          {'text': 'Line 2'},
+          {'id_stanza': null, 'text': 'Line 3'},
+        ],
+      };
+
+      final result = extractPoemData(json, 'en');
+
+      expect(result, isNotNull);
+      expect(result!['body'], 'Line 1\nLine 2\nLine 3');
+    });
   });
 
   group('PoeTreeBuilder', () {
