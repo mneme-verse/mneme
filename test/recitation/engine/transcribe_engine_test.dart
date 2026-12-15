@@ -455,5 +455,90 @@ void main() {
         verify(() => bindings.freeSession(any())).called(1);
       },
     );
+
+    test(
+      'native Silero VAD scores frames, resets on begin, and frees on dispose',
+      () async {
+        final vadModel = ffi.Pointer<ffi.Void>.fromAddress(0x10);
+        final vadSession = ffi.Pointer<ffi.Void>.fromAddress(0x20);
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        when(
+          () => bindings.openVadSession('silero.gguf'),
+        ).thenReturn((TranscribeBindings.statusOk, vadModel, vadSession));
+        when(() => bindings.vadStreamReset(vadSession)).thenReturn(null);
+        when(
+          () => bindings.freeVadSession(vadModel, vadSession),
+        ).thenReturn(null);
+
+        // 8 voiced frames (0.9) + 16 silent frames (0.05) + 1 error frame
+        var frameIdx = 0;
+        when(() => bindings.vadStreamFeed(vadSession, any())).thenAnswer((_) {
+          final i = frameIdx++;
+          if (i < 8) {
+            return (TranscribeBindings.statusOk, Float32List.fromList([0.9]));
+          }
+          if (i == 8) {
+            return (1, Float32List(0));
+          }
+          return (TranscribeBindings.statusOk, Float32List.fromList([0.05]));
+        });
+
+        final decoded = <int>[];
+        final engine =
+            TranscribeEngine(
+                'model.gguf',
+                vadModelPath: 'silero.gguf',
+                open: () => bindings,
+                runOffline: (session, pcm) async {
+                  decoded.add(pcm.length);
+                  return 'привет';
+                },
+              )
+              ..begin()
+              ..feed(Float32List(512 * 24));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(decoded, hasLength(1));
+        expect(engine.text(), 'привет');
+        expect(await engine.finalize(), 'привет');
+
+        engine.dispose();
+        verify(
+          () => bindings.vadStreamReset(vadSession),
+        ).called(greaterThan(0));
+        verify(() => bindings.freeVadSession(vadModel, vadSession)).called(1);
+      },
+    );
+
+    test(
+      'falls back to energy VAD when native Silero VAD fails to open',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        when(() => bindings.openVadSession('missing.gguf')).thenReturn((
+          3,
+          ffi.nullptr,
+          ffi.nullptr,
+        ));
+        when(() => bindings.run(any(), any())).thenReturn(0);
+        when(() => bindings.fullText(any())).thenReturn('fallback text');
+
+        final engine =
+            TranscribeEngine(
+                'model.gguf',
+                vadModelPath: 'missing.gguf',
+                open: () => bindings,
+              )
+              ..begin()
+              ..feed(Float32List.fromList([0.25, -0.25]));
+
+        expect(await engine.finalize(), 'fallback text');
+        engine.dispose();
+        verifyNever(() => bindings.freeVadSession(any(), any()));
+      },
+    );
   });
 }

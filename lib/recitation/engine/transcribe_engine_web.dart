@@ -32,7 +32,10 @@ external void _jsDispose(JSString sessionId);
 /// Browser streaming transcription engine backed by `sherpa-onnx` WebAssembly
 /// running inside a dedicated Web Worker.
 class TranscribeEngine {
-  TranscribeEngine(this._modelPath);
+  // Web loads silero_vad.onnx directly from R2 in the worker; vadModelPath is
+  // accepted for constructor parity with the native engine.
+  // ignore: avoid_unused_constructor_parameters
+  TranscribeEngine(this._modelPath, {String? vadModelPath});
 
   final String _modelPath;
   String? _sessionId;

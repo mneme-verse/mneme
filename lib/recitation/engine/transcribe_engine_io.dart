@@ -47,17 +47,19 @@ class TranscribeEngine {
   /// constructor (tests pass fakes without native code). [runOffline]
   /// overrides how offline-only models run `transcribe_run`; production
   /// runs offline inference on a worker isolate via [runOfflineInIsolate].
-  /// [vad] overrides the voice activity detector used to segment audio for
-  /// offline-only models.
+  /// [vadModelPath] optionally points to a `transcribe.cpp` VAD GGUF model
+  /// (such as Silero VAD v6.2); when present and loadable, offline-only
+  /// models use native neural VAD probabilities, falling back to adaptive
+  /// energy detection otherwise. [vad] overrides the detector in tests.
   TranscribeEngine(
     String modelPath, {
+    String? vadModelPath,
     TranscribeBindings Function()? open,
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
     VoiceActivityDetector? vad,
   }) : _open = open ?? TranscribeBindings.new,
-       _runOffline = runOffline ?? (open == null ? runOfflineInIsolate : null),
-       _vad = vad ?? VoiceActivityDetector() {
+       _runOffline = runOffline ?? (open == null ? runOfflineInIsolate : null) {
     try {
       _bindings = _open();
       // A missing native library reports as ArgumentError; catch it here
@@ -75,14 +77,17 @@ class TranscribeEngine {
       );
     }
     _session = session;
+    _vad = vad ?? _initVad(vadModelPath);
   }
 
   final TranscribeBindings Function() _open;
   final Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
   _runOffline;
-  final VoiceActivityDetector _vad;
+  late final VoiceActivityDetector _vad;
   late final TranscribeBindings _bindings;
   late final ffi.Pointer<ffi.Void> _session;
+  ffi.Pointer<ffi.Void> _vadModel = ffi.nullptr;
+  ffi.Pointer<ffi.Void> _vadSession = ffi.nullptr;
   final List<String> _committedSegments = [];
   Future<void> _offlineQueue = Future<void>.value();
   var _inFlightJobs = 0;
@@ -91,6 +96,28 @@ class TranscribeEngine {
   var _buffered = false;
   var _disposePending = false;
   var _disposed = false;
+
+  VoiceActivityDetector _initVad(String? vadModelPath) {
+    if (vadModelPath == null || vadModelPath.isEmpty) {
+      return VoiceActivityDetector();
+    }
+    final (status, model, session) = _bindings.openVadSession(vadModelPath);
+    if (status != TranscribeBindings.statusOk || session == ffi.nullptr) {
+      return VoiceActivityDetector();
+    }
+    _vadModel = model;
+    _vadSession = session;
+    return VoiceActivityDetector(
+      scoreFrame: (frame) {
+        final (feedStatus, probs) = _bindings.vadStreamFeed(session, frame);
+        if (feedStatus != TranscribeBindings.statusOk || probs.isEmpty) {
+          return 0;
+        }
+        return probs.last;
+      },
+      onReset: () => _bindings.vadStreamReset(session),
+    );
+  }
 
   /// Library version, for diagnostics.
   String get version => _bindings.version();
@@ -245,6 +272,11 @@ class TranscribeEngine {
 
   void _freeSession() {
     _disposePending = false;
+    if (_vadSession != ffi.nullptr || _vadModel != ffi.nullptr) {
+      _bindings.freeVadSession(_vadModel, _vadSession);
+      _vadSession = ffi.nullptr;
+      _vadModel = ffi.nullptr;
+    }
     _bindings.freeSession(_session);
   }
 

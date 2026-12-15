@@ -30,6 +30,7 @@ class RecitationDriver {
   /// microphone failure; without it the take would stall silently.
   RecitationDriver({
     required this.modelPath,
+    this.vadModelPath,
     FutureOr<void> Function(String text)? onTranscript,
     void Function(Object error)? onError,
     AudioInput? audio,
@@ -37,7 +38,9 @@ class RecitationDriver {
   }) : onTranscript = onTranscript ?? _ignore,
        onError = onError ?? _ignoreError,
        _audio = audio ?? RecordAudioInput(),
-       _openEngine = openEngine ?? TranscribeEngine.new;
+       _openEngine =
+           openEngine ??
+           ((path) => TranscribeEngine(path, vadModelPath: vadModelPath));
 
   /// Receives interim and final transcripts. Async listeners are awaited
   /// on [stop] so the final transcript settles before teardown finishes.
@@ -48,6 +51,9 @@ class RecitationDriver {
 
   /// Model file fed to the native session.
   final String modelPath;
+
+  /// Optional native VAD model file (e.g. Silero VAD v6.2) for offline models.
+  final String? vadModelPath;
 
   final AudioInput _audio;
   final TranscribeEngine Function(String) _openEngine;

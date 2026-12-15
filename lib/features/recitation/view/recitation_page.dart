@@ -75,6 +75,12 @@ class _RecitationPageState extends State<RecitationPage> {
             nativeModelPath: () =>
                 context.read<ResourceRepository>().modelFile(modelId).path,
           ),
+          vadModelPath: kIsWeb
+              ? null
+              : context
+                    .read<ResourceRepository>()
+                    .modelFile(sileroVadModelId)
+                    .path,
         );
     _driver.onTranscript = _cubit.onTranscript;
     // Mid-take engine or microphone failures tear the take down inside

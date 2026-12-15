@@ -484,6 +484,23 @@ void main() {
         expect(driver.isListening, isFalse);
       },
     );
+
+    test(
+      'default engine factory forwards vadModelPath and surfaces missing lib',
+      () async {
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          vadModelPath: 'silero.gguf',
+          audio: audio,
+        );
+        addTearDown(driver.dispose);
+
+        await expectLater(
+          driver.start(),
+          throwsA(isA<TranscribeEngineUnavailable>()),
+        );
+      },
+    );
   });
 }
 

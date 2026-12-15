@@ -2,31 +2,47 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Adaptive energy-based Voice Activity Detector for 16 kHz mono float32 PCM.
+/// Voice Activity Detector for 16 kHz mono float32 PCM.
 ///
 /// Segments continuous microphone audio into speech utterances separated by
 /// natural pauses so offline-only native models (such as GigaAM v4) can
 /// transcribe stanza-by-stanza in the background and skip silence.
+///
+/// When `scoreFrame` is provided (e.g. backed by native Silero VAD v6.2 from
+/// `transcribe.cpp`), frame classification uses neural speech probabilities
+/// with Silero hysteresis ([probThreshold] / [probNegThreshold]). Otherwise
+/// falls back to adaptive RMS energy detection.
 class VoiceActivityDetector {
   /// Creates a VAD configured for 16 kHz mono float32 PCM.
   VoiceActivityDetector({
     this.frameSize = 512,
     this.speechThreshold = 0.015,
     this.noiseFloorRatio = 2.5,
+    this.probThreshold = 0.5,
+    this.probNegThreshold = 0.35,
     this.minSpeechFrames = 8,
     this.minSilenceFrames = 16,
     this.preRollFrames = 8,
     this.maxSpeechFrames = 468,
-  });
+    double Function(Float32List frame)? scoreFrame,
+    void Function()? onReset,
+  }) : _scoreFrame = scoreFrame,
+       _onReset = onReset;
 
   /// Samples per analysis frame (512 samples = 32 ms at 16 kHz).
   final int frameSize;
 
-  /// Minimum RMS energy required to classify a frame as speech.
+  /// Minimum RMS energy required to classify a frame as speech in energy mode.
   final double speechThreshold;
 
-  /// Multiplier over the adaptive background noise floor.
+  /// Multiplier over the adaptive background noise floor in energy mode.
   final double noiseFloorRatio;
+
+  /// Speech probability at or above which idle audio enters speech (Silero).
+  final double probThreshold;
+
+  /// Speech probability below which active speech becomes silence (Silero).
+  final double probNegThreshold;
 
   /// Minimum voiced frames before a segment is emitted (~256 ms).
   final int minSpeechFrames;
@@ -40,6 +56,9 @@ class VoiceActivityDetector {
 
   /// Maximum frames in a single segment before forcing a split (~15 s).
   final int maxSpeechFrames;
+
+  final double Function(Float32List frame)? _scoreFrame;
+  final void Function()? _onReset;
 
   final List<double> _pendingSamples = [];
   final ListQueue<Float32List> _preRoll = ListQueue<Float32List>();
@@ -112,12 +131,27 @@ class VoiceActivityDetector {
     _processedFrames = 0;
     _emittedAny = false;
     _noiseFloor = 0.002;
+    _onReset?.call();
   }
 
   Float32List? _processFrame(Float32List frame) {
-    final energy = _rms(frame);
-    final threshold = math.max(speechThreshold, _noiseFloor * noiseFloorRatio);
-    final isSpeech = energy >= threshold;
+    final scorer = _scoreFrame;
+    final bool isSpeech;
+    if (scorer != null) {
+      final prob = scorer(frame);
+      isSpeech = _inSpeech ? prob >= probNegThreshold : prob >= probThreshold;
+    } else {
+      final energy = _rms(frame);
+      final threshold = math.max(
+        speechThreshold,
+        _noiseFloor * noiseFloorRatio,
+      );
+      isSpeech = energy >= threshold;
+      if (!_inSpeech && !isSpeech) {
+        // Track steady background noise slowly when idle.
+        _noiseFloor = _noiseFloor * 0.95 + energy * 0.05;
+      }
+    }
 
     if (!_inSpeech) {
       if (isSpeech) {
@@ -129,8 +163,6 @@ class VoiceActivityDetector {
           ..add(frame);
         _preRoll.clear();
       } else {
-        // Track steady background noise slowly when idle.
-        _noiseFloor = _noiseFloor * 0.95 + energy * 0.05;
         _preRoll.addLast(frame);
         while (_preRoll.length > preRollFrames) {
           _preRoll.removeFirst();

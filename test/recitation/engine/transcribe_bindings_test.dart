@@ -162,5 +162,68 @@ void main() {
         ),
       );
     });
+
+    test('streaming VAD round trip returns frame probabilities', () {
+      final (status, model, session) = bindings.openVadSession('silero.gguf');
+      expect(status, TranscribeBindings.statusOk);
+      expect(model, isNot(ffi.nullptr));
+      expect(session, isNot(ffi.nullptr));
+      addTearDown(() => bindings.freeVadSession(model, session));
+
+      final speech = Float32List(512)..fillRange(0, 512, 0.5);
+      final (s1, p1) = bindings.vadStreamFeed(session, speech);
+      expect(s1, TranscribeBindings.statusOk);
+      expect(p1, hasLength(1));
+      expect(p1.first, closeTo(0.9, 1e-5));
+
+      final (s2, p2) = bindings.vadStreamFeed(session, Float32List(512));
+      expect(s2, TranscribeBindings.statusOk);
+      expect(p2.first, closeTo(0.05, 1e-5));
+
+      final (s3, p3) = bindings.vadStreamFeed(session, Float32List(0));
+      expect(s3, TranscribeBindings.statusOk);
+      expect(p3, isEmpty);
+
+      final (sf, pf) = bindings.vadStreamFlush(session);
+      expect(sf, TranscribeBindings.statusOk);
+      expect(pf.first, closeTo(0.2, 1e-5));
+
+      bindings.vadStreamReset(session);
+    });
+
+    test('VAD open, feed, flush, and result error paths return status', () {
+      final (sMiss, mMiss, vMiss) = bindings.openVadSession('missing.gguf');
+      expect(sMiss, 3);
+      expect(mMiss, ffi.nullptr);
+      expect(vMiss, ffi.nullptr);
+
+      final (sInit, mInit, vInit) = bindings.openVadSession(
+        'bad-vad-init.gguf',
+      );
+      expect(sInit, 4);
+      expect(mInit, ffi.nullptr);
+      expect(vInit, ffi.nullptr);
+
+      final (sFeedErr, pFeedErr) = bindings.vadStreamFeed(
+        ffi.nullptr,
+        Float32List(4),
+      );
+      expect(sFeedErr, 1);
+      expect(pFeedErr, isEmpty);
+
+      final (sFlushErr, pFlushErr) = bindings.vadStreamFlush(ffi.nullptr);
+      expect(sFlushErr, 1);
+      expect(pFlushErr, isEmpty);
+
+      final (sResOpen, mRes, vRes) = bindings.openVadSession(
+        'bad-vad-res.gguf',
+      );
+      expect(sResOpen, TranscribeBindings.statusOk);
+      addTearDown(() => bindings.freeVadSession(mRes, vRes));
+
+      final (sResErr, pResErr) = bindings.vadStreamFeed(vRes, Float32List(4));
+      expect(sResErr, 8);
+      expect(pResErr, isEmpty);
+    });
   });
 }

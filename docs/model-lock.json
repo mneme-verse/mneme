@@ -60,6 +60,31 @@
         "Published port WER gates are English, not Russian poetry; Russian accuracy must be measured on held-out human audio.",
         "No claimed native Latin support; Latin passages must be evaluated against confirmed Russian reading variants."
       ]
+    },
+    {
+      "id": "silero-vad-v6.2-f32",
+      "role": "vad",
+      "url": "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+      "sha256": "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+      "size_bytes": 1241056,
+      "format": "gguf",
+      "quantization": "F32",
+      "languages": [],
+      "streaming": true,
+      "license": {
+        "name": "MIT",
+        "url": "https://github.com/snakers4/silero-vad",
+        "text_file": "docs/licenses/MIT.txt"
+      },
+      "upstream_base_model": {
+        "id": "snakers4/silero-vad",
+        "url": "https://github.com/snakers4/silero-vad",
+        "revision": "5cd7945",
+        "license": "MIT"
+      },
+      "notes": [
+        "Native streaming voice activity detector (512-sample / 32 ms frames at 16 kHz) used to segment speech for offline ASR models such as GigaAM-v4."
+      ]
     }
   ],
   "verification": {

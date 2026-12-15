@@ -122,6 +122,76 @@ class TranscribeBindings {
           ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>),
           int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>)
         >('transcribe_stream_get_text');
+    _modelLoadFile = _lib
+        .lookupFunction<
+          ffi.Int32 Function(
+            ffi.Pointer<Utf8>,
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Pointer<ffi.Void>>,
+          ),
+          int Function(
+            ffi.Pointer<Utf8>,
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Pointer<ffi.Void>>,
+          )
+        >('transcribe_model_load_file');
+    _modelFree = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<ffi.Void>),
+          void Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_model_free');
+    _vadSessionInit = _lib
+        .lookupFunction<
+          ffi.Int32 Function(
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Pointer<ffi.Void>>,
+          ),
+          int Function(
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Pointer<ffi.Void>>,
+          )
+        >('transcribe_vad_session_init');
+    _vadSessionFree = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<ffi.Void>),
+          void Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_vad_session_free');
+    _vadStreamFeed = _lib
+        .lookupFunction<
+          ffi.Int32 Function(
+            ffi.Pointer<ffi.Void>,
+            ffi.Pointer<ffi.Float>,
+            ffi.Int32,
+          ),
+          int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Float>, int)
+        >('transcribe_vad_stream_feed');
+    _vadStreamFlush = _lib
+        .lookupFunction<
+          ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+          int Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_vad_stream_flush');
+    _vadStreamReset = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<ffi.Void>),
+          void Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_vad_stream_reset');
+    _vadResultInit = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<_VadResult>),
+          void Function(ffi.Pointer<_VadResult>)
+        >('transcribe_vad_result_init');
+    _vadGetResult = _lib
+        .lookupFunction<
+          ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_VadResult>),
+          int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_VadResult>)
+        >('transcribe_vad_get_result');
+    _vadProbs = _lib
+        .lookupFunction<
+          ffi.Pointer<ffi.Float> Function(ffi.Pointer<ffi.Void>),
+          ffi.Pointer<ffi.Float> Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_vad_probs');
   }
 
   /// Status code for success; every other code is a failure.
@@ -170,6 +240,28 @@ class TranscribeBindings {
   late final void Function(ffi.Pointer<_StreamText>) _streamTextInit;
   late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>)
   _streamGetText;
+  late final int Function(
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Pointer<ffi.Void>>,
+  )
+  _modelLoadFile;
+  late final void Function(ffi.Pointer<ffi.Void>) _modelFree;
+  late final int Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Pointer<ffi.Void>>,
+  )
+  _vadSessionInit;
+  late final void Function(ffi.Pointer<ffi.Void>) _vadSessionFree;
+  late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Float>, int)
+  _vadStreamFeed;
+  late final int Function(ffi.Pointer<ffi.Void>) _vadStreamFlush;
+  late final void Function(ffi.Pointer<ffi.Void>) _vadStreamReset;
+  late final void Function(ffi.Pointer<_VadResult>) _vadResultInit;
+  late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_VadResult>)
+  _vadGetResult;
+  late final ffi.Pointer<ffi.Float> Function(ffi.Pointer<ffi.Void>) _vadProbs;
 
   /// Opens the platform library; throws [ArgumentError] when absent from
   /// every candidate location.
@@ -288,6 +380,91 @@ class TranscribeBindings {
       calloc.free(text);
     }
   }
+
+  /// Opens a streaming VAD model and session (e.g. Silero VAD v6.2).
+  ///
+  /// On failure returns `(status, nullptr, nullptr)` without leaking the
+  /// loaded model. Always pair a successful open with [freeVadSession].
+  (int, ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Void>) openVadSession(
+    String modelPath,
+  ) {
+    final path = modelPath.toNativeUtf8();
+    final outModel = calloc<ffi.Pointer<ffi.Void>>();
+    final outSession = calloc<ffi.Pointer<ffi.Void>>();
+    try {
+      final loadStatus = _modelLoadFile(path, ffi.nullptr, outModel);
+      final model = outModel.value;
+      if (loadStatus != statusOk || model == ffi.nullptr) {
+        return (loadStatus, ffi.nullptr, ffi.nullptr);
+      }
+      final initStatus = _vadSessionInit(model, ffi.nullptr, outSession);
+      final session = outSession.value;
+      if (initStatus != statusOk || session == ffi.nullptr) {
+        _modelFree(model);
+        return (initStatus, ffi.nullptr, ffi.nullptr);
+      }
+      return (statusOk, model, session);
+    } finally {
+      calloc
+        ..free(path)
+        ..free(outModel)
+        ..free(outSession);
+    }
+  }
+
+  /// Frees a VAD session and its underlying model in safe teardown order.
+  void freeVadSession(
+    ffi.Pointer<ffi.Void> model,
+    ffi.Pointer<ffi.Void> session,
+  ) {
+    _vadSessionFree(session);
+    _modelFree(model);
+  }
+
+  /// Feeds 16 kHz mono float32 PCM into a streaming VAD session and returns
+  /// `(status, frameProbabilities)` for frames judged during this call.
+  (int, Float32List) vadStreamFeed(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm,
+  ) {
+    final ptr = calloc<ffi.Float>(pcm.length);
+    try {
+      ptr.asTypedList(pcm.length).setAll(0, pcm);
+      final status = _vadStreamFeed(session, ptr, pcm.length);
+      if (status != statusOk) return (status, Float32List(0));
+      return _readVadProbs(session);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  /// Flushes leftover audio in a streaming VAD session and returns any final
+  /// frame probabilities.
+  (int, Float32List) vadStreamFlush(ffi.Pointer<ffi.Void> session) {
+    final status = _vadStreamFlush(session);
+    if (status != statusOk) return (status, Float32List(0));
+    return _readVadProbs(session);
+  }
+
+  /// Resets the streaming VAD state for a fresh take.
+  void vadStreamReset(ffi.Pointer<ffi.Void> session) =>
+      _vadStreamReset(session);
+
+  (int, Float32List) _readVadProbs(ffi.Pointer<ffi.Void> session) {
+    final result = calloc<_VadResult>();
+    try {
+      _vadResultInit(result);
+      final status = _vadGetResult(session, result);
+      if (status != statusOk) return (status, Float32List(0));
+      final count = result.ref.nProbs;
+      if (count <= 0) return (statusOk, Float32List(0));
+      final probsPtr = _vadProbs(session);
+      if (probsPtr == ffi.nullptr) return (statusOk, Float32List(0));
+      return (statusOk, Float32List.fromList(probsPtr.asTypedList(count)));
+    } finally {
+      calloc.free(result);
+    }
+  }
 }
 
 /// Full layout of `transcribe_stream_text` from `transcribe.h`.
@@ -317,4 +494,19 @@ final class _StreamText extends ffi.Struct {
 
   @ffi.Uint64()
   external int rawTentativeStartBytes;
+}
+
+/// Full layout of `transcribe_vad_result` from `include/transcribe/vad.h`.
+final class _VadResult extends ffi.Struct {
+  @ffi.Uint64()
+  external int structSize;
+
+  @ffi.Int32()
+  external int nProbs;
+
+  @ffi.Int64()
+  external int firstFrame;
+
+  @ffi.Int32()
+  external int nSegments;
 }

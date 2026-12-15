@@ -100,5 +100,28 @@ void main() {
             ..reset();
       expect(vad.flush(), isNull);
     });
+
+    test('uses neural scoreFrame with Silero hysteresis and onReset', () {
+      var resets = 0;
+      // Probabilities: idle(0.1), speech(0.8), hysteresis-hold(0.4 >= 0.35),
+      // speech(0.7), silence(0.2), silence(0.1).
+      final probs = [0.1, 0.8, 0.4, 0.7, 0.2, 0.1];
+      var idx = 0;
+      final vad = VoiceActivityDetector(
+        frameSize: 16,
+        minSpeechFrames: 3,
+        minSilenceFrames: 2,
+        preRollFrames: 1,
+        scoreFrame: (_) => probs[idx++],
+        onReset: () => resets++,
+      );
+
+      final segments = vad.accept(_silence(16 * probs.length));
+      expect(segments, hasLength(1));
+      // 1 pre-roll + 3 speech (0.8, 0.4, 0.7) + 2 silence = 6 frames.
+      expect(segments.single.length, 16 * 6);
+      vad.reset();
+      expect(resets, 1);
+    });
   });
 }

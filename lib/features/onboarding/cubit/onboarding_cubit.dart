@@ -81,17 +81,20 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     required ResourceRepository resources,
     required CorpusManifestClient manifestClient,
     LockedResource? speechModel,
+    LockedResource? vadModel,
     SharedPreferences? prefs,
     DeviceWakeLock? wakeLock,
   }) : _resources = resources,
        _manifestClient = manifestClient,
        _speechModelOverride = speechModel,
+       _vadModel = vadModel ?? sileroVadModel,
        _prefs = prefs,
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
        super(const OnboardingState.languageSelection());
   final ResourceRepository _resources;
   final CorpusManifestClient _manifestClient;
   final LockedResource? _speechModelOverride;
+  final LockedResource _vadModel;
   final SharedPreferences? _prefs;
   final DeviceWakeLock _wakeLock;
   _OnboardingRun? _run;
@@ -135,7 +138,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       if (state.phase != OnboardingPhase.installing) return;
       emit(
         state.copyWith(
-          resource: update.id == model.id
+          resource: update.id == model.id || update.id == sileroVadModel.id
               ? OnboardingResource.speechModel
               : OnboardingResource.corpus,
           receivedBytes: update.receivedBytes,
@@ -197,6 +200,13 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       // persist completion for a superseded run.
       if (run.token.isCanceled) throw InstallCanceledException(model.id);
 
+      if (model.id == russianSpeechModelId) {
+        await _resources.installSpeechModel(_vadModel);
+        if (run.token.isCanceled) {
+          throw InstallCanceledException(_vadModel.id);
+        }
+      }
+
       final prefs = await _resolvePrefs();
       await prefs.setString('selected_language', language);
       // Installed versions, checked on relaunch without network: a corpus
@@ -240,7 +250,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     // model is either the injected override or the language's locked model.
     _resources
       ..cancel('$language.db.gz')
-      ..cancel(_modelFor(language).id);
+      ..cancel(_modelFor(language).id)
+      ..cancel(sileroVadModel.id);
   }
 
   /// Returns to language selection after a failure.

@@ -49,7 +49,22 @@ const List<LockedResource> lockedSpeechModels = [
     sha256: 'b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c',
     sizeBytes: 751094240,
   ),
+  sileroVadModel,
 ];
+
+/// Locked Silero VAD v6.2 model for native streaming speech segmentation.
+const LockedResource sileroVadModel = LockedResource(
+  id: sileroVadModelId,
+  url:
+      'https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/'
+      'resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/'
+      'silero-vad-v6.2-F32.gguf',
+  sha256: '0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6',
+  sizeBytes: 1241056,
+);
+
+/// Identifier for the locked Silero VAD v6.2 model.
+const String sileroVadModelId = 'silero-vad-v6.2-f32';
 
 /// The multilingual streaming model installed for languages without a
 /// dedicated override.
@@ -78,4 +93,5 @@ LockedResource speechModelForLanguage(String language) {
 const Map<String, String> speechModelLicenseFiles = {
   'gigaam-v4-e2e-rnnt-q8_0': 'MIT',
   'nemotron-3.5-asr-streaming-0.6b-q8_0': 'OpenMDW-1.1',
+  sileroVadModelId: 'MIT',
 };
