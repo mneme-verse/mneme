@@ -381,6 +381,58 @@ void main() {
       );
       expect(requests, 1);
     });
+
+    test('defaultRetryDelay backs off exponentially and caps at 16s', () {
+      expect(
+        ResourceInstaller.defaultRetryDelay(0),
+        const Duration(seconds: 1),
+      );
+      expect(
+        ResourceInstaller.defaultRetryDelay(2),
+        const Duration(seconds: 4),
+      );
+      expect(
+        ResourceInstaller.defaultRetryDelay(10),
+        const Duration(seconds: 16),
+      );
+    });
+
+    test('already-canceled token aborts before sending a request', () async {
+      final token = InstallCancelToken()..cancel();
+      await expectLater(
+        installer.install(
+          'pre-canceled.bin',
+          Uri.parse(packUrl('pre-canceled.bin')),
+          shaOf(payload),
+          cancelToken: token,
+        ),
+        throwsA(isA<InstallCanceledException>()),
+      );
+      expect(requests, 0);
+    });
+
+    test('repeated invalid range responses fail instead of looping', () async {
+      handler = (request) async {
+        requests++;
+        return http.StreamedResponse(
+          Stream.value(payload),
+          206,
+          contentLength: payload.length,
+          headers: const {'content-range': 'bytes 999-1000/2000'},
+        );
+      };
+      File('${dir.path}/bad-range.bin.part').writeAsBytesSync([1, 2, 3]);
+
+      await expectLater(
+        installer.install(
+          'bad-range.bin',
+          Uri.parse(packUrl('bad-range.bin')),
+          shaOf(payload),
+        ),
+        throwsA(isA<HttpException>()),
+      );
+      expect(requests, 2);
+    });
   });
   test(
     'cancellation keeps the partial download for resume',

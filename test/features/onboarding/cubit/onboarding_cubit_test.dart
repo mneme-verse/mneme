@@ -953,10 +953,89 @@ void main() {
       expect(service.starts, 1);
       expect(service.stops, 1);
     });
+
+    test(
+      'throwing background download service never breaks onboarding',
+      () async {
+        final service = _FakeBackgroundDownloadService(
+          startThrows: true,
+          updateThrows: true,
+          stopThrows: true,
+        );
+        final resources = ResourceRepository(
+          modelDir: _tempDir('bg-throw-models'),
+          corpusDir: _tempDir('bg-throw-corpora'),
+          client: fakeClient(),
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: fakeClient(),
+            manifestUrl: manifestUrl,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: service,
+        );
+
+        await cubit.selectLanguage('ru');
+        expect(cubit.state.phase, OnboardingPhase.completed);
+        await cubit.close();
+        expect(service.starts, 1);
+        expect(service.updates, greaterThan(0));
+        expect(service.stops, greaterThanOrEqualTo(1));
+      },
+    );
+
+    test(
+      'close during pending background service start stops the service',
+      () async {
+        final gate = Completer<void>();
+        final service = _FakeBackgroundDownloadService(
+          startGate: () => gate.future,
+        );
+        final resources = ResourceRepository(
+          modelDir: _tempDir('bg-close-models'),
+          corpusDir: _tempDir('bg-close-corpora'),
+          client: fakeClient(),
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: fakeClient(),
+            manifestUrl: manifestUrl,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: service,
+        );
+
+        final pending = cubit.selectLanguage('ru');
+        await Future<void>.delayed(Duration.zero);
+        await cubit.close();
+        gate.complete();
+        await expectLater(pending, throwsA(isA<InstallCanceledException>()));
+        expect(service.stops, greaterThanOrEqualTo(2));
+      },
+    );
   });
 }
 
 class _FakeBackgroundDownloadService implements BackgroundDownloadService {
+  _FakeBackgroundDownloadService({
+    this.startGate,
+    this.startThrows = false,
+    this.updateThrows = false,
+    this.stopThrows = false,
+  });
+
+  final Future<void> Function()? startGate;
+  final bool startThrows;
+  final bool updateThrows;
+  final bool stopThrows;
+
   int starts = 0;
   int updates = 0;
   int stops = 0;
@@ -969,6 +1048,10 @@ class _FakeBackgroundDownloadService implements BackgroundDownloadService {
     int totalBytes = 0,
   }) async {
     starts++;
+    if (startGate != null) {
+      await startGate!();
+    }
+    if (startThrows) throw Exception('start failed');
   }
 
   @override
@@ -979,11 +1062,13 @@ class _FakeBackgroundDownloadService implements BackgroundDownloadService {
     required int totalBytes,
   }) async {
     updates++;
+    if (updateThrows) throw Exception('update failed');
   }
 
   @override
   Future<void> stop() async {
     stops++;
+    if (stopThrows) throw Exception('stop failed');
   }
 }
 

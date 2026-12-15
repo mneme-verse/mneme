@@ -330,12 +330,6 @@ class ResourceInstaller {
     required String id,
     required InstallCancelToken? cancelToken,
   }) async {
-    if (delay <= Duration.zero) {
-      if (cancelToken?.isCanceled ?? false) {
-        throw InstallCanceledException(id);
-      }
-      return;
-    }
     const step = Duration(milliseconds: 100);
     var remaining = delay;
     while (remaining > Duration.zero) {
@@ -345,9 +339,6 @@ class ResourceInstaller {
       final slice = remaining < step ? remaining : step;
       await Future<void>.delayed(slice);
       remaining -= slice;
-    }
-    if (cancelToken?.isCanceled ?? false) {
-      throw InstallCanceledException(id);
     }
   }
 }

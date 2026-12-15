@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -129,5 +130,25 @@ void main() {
       throwsA(isA<CorpusManifestException>()),
     );
     expect(attempts, 1);
+  });
+
+  test('retries TimeoutException and rethrows after maxRetries', () async {
+    var attempts = 0;
+    final client = CorpusManifestClient(
+      client: MockClient((request) async {
+        attempts++;
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        return http.Response(jsonEncode({'ru': entry(file: 'ru.db.gz')}), 200);
+      }),
+      maxRetries: 1,
+      retryDelay: (_) => Duration.zero,
+      requestTimeout: const Duration(milliseconds: 20),
+    );
+
+    await expectLater(
+      client.packFor('ru'),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(attempts, 2);
   });
 }
