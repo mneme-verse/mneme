@@ -40,3 +40,66 @@ class StudyReviewLogs extends Table {
     'UNIQUE (card_id, review_millis)',
   ];
 }
+
+/// Spaced repetition state for one poem chunk (stanza or line group).
+///
+/// Tracks FSRS scheduling, mistake counts, last word-level mistakes, and
+/// learning status (`mistake`, `unlearned`, `mastered`) independently per
+/// chunk so learners can drill problem stanzas and unlearned sections.
+class StudyChunks extends Table {
+  IntColumn get id => integer().autoIncrement()();
+
+  /// Stable poem identity matching `StudyCards.poemKey`.
+  TextColumn get poemKey => text().withLength(min: 1, max: 256)();
+
+  /// Zero-based chunk index within the poem.
+  IntColumn get chunkIndex => integer()();
+
+  /// Inclusive start token index in the normalized poem.
+  IntColumn get startToken => integer()();
+
+  /// Exclusive end token index in the normalized poem.
+  IntColumn get endToken => integer()();
+
+  /// Zero-based inclusive first line index.
+  IntColumn get startLine => integer()();
+
+  /// Zero-based inclusive last line index.
+  IntColumn get endLine => integer()();
+
+  /// Short opening line preview of the chunk.
+  TextColumn get excerpt => text()();
+
+  /// Learning status: `mistake`, `unlearned`, or `mastered`.
+  TextColumn get status => text()();
+
+  /// Number of wrong/skipped/substituted words in the latest attempt.
+  IntColumn get wrongWordsCount => integer().withDefault(const Constant(0))();
+
+  /// Total words in this chunk.
+  IntColumn get totalWordsCount => integer()();
+
+  /// Accuracy of the latest attempt in [0.0, 1.0].
+  RealColumn get lastScore => real().withDefault(const Constant(0))();
+
+  /// Compact JSON of the latest word mistakes, null when none.
+  TextColumn get lastMistakesJson => text().nullable()();
+
+  /// FSRS `State` value.
+  IntColumn get state => integer()();
+  IntColumn get step => integer().nullable()();
+  RealColumn get stability => real().nullable()();
+  RealColumn get difficulty => real().nullable()();
+
+  /// UTC epoch milliseconds when this chunk is next due for review.
+  IntColumn get dueMillis => integer()();
+  IntColumn get lastReviewMillis => integer().nullable()();
+
+  /// UTC epoch milliseconds of the latest update to this chunk.
+  IntColumn get updatedAtMillis => integer()();
+
+  @override
+  List<String> get customConstraints => [
+    'UNIQUE (poem_key, start_token, end_token)',
+  ];
+}

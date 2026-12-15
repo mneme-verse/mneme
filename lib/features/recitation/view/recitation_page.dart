@@ -10,6 +10,7 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -17,11 +18,20 @@ import 'package:mneme/resources/web_config.dart';
 /// Live recitation page: microphone capture, offline transcription,
 /// and word feedback against the corpus.
 ///
+/// When a [StudyRepository] is available in the widget tree, stopping a
+/// located take automatically records the poem and chunk outcomes into
+/// spaced repetition.
 class RecitationPage extends StatefulWidget {
   /// Creates live recitation. [driver] injects a session driver;
   /// production builds one from [modelId] or the installed speech model
   /// for [language] on first build.
-  const RecitationPage({this.language, this.modelId, this.driver, super.key});
+  const RecitationPage({
+    this.language,
+    this.modelId,
+    this.driver,
+    this.target,
+    super.key,
+  });
 
   /// Active corpus language used to pick the installed speech model when
   /// [modelId] is omitted, and used by web `sherpa-onnx` to pick the
@@ -35,15 +45,23 @@ class RecitationPage extends StatefulWidget {
   /// Prebuilt session driver, null when the page must build its own.
   final RecitationDriver? driver;
 
+  /// Optional target poem or chunk for focused checking without FTS search.
+  final RecitationTarget? target;
+
   /// Opens live recitation.
-  static Route<void> route({
+  static Route<bool> route({
     String? language,
     String? modelId,
     RecitationDriver? driver,
+    RecitationTarget? target,
   }) {
-    return MaterialPageRoute<void>(
-      builder: (_) =>
-          RecitationPage(language: language, modelId: modelId, driver: driver),
+    return MaterialPageRoute<bool>(
+      builder: (_) => RecitationPage(
+        language: language,
+        modelId: modelId,
+        driver: driver,
+        target: target,
+      ),
     );
   }
 
@@ -54,7 +72,9 @@ class RecitationPage extends StatefulWidget {
 class _RecitationPageState extends State<RecitationPage> {
   late final RecitationCubit _cubit;
   late final RecitationDriver _driver;
+  StudyRepository? _study;
   String? _error;
+  RecitationStudySummary? _studySummary;
 
   @override
   void initState() {
@@ -63,7 +83,9 @@ class _RecitationPageState extends State<RecitationPage> {
     // fixed for the page lifetime, so no didChangeDependencies tracking.
     _cubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
+      target: widget.target,
     );
+    _study = _maybeReadStudy(context);
     final modelId =
         widget.modelId ?? speechModelIdForLanguage(widget.language ?? '');
     _driver =
@@ -91,6 +113,14 @@ class _RecitationPageState extends State<RecitationPage> {
     };
   }
 
+  StudyRepository? _maybeReadStudy(BuildContext context) {
+    try {
+      return context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   void dispose() {
     unawaited(_driver.dispose());
@@ -102,7 +132,10 @@ class _RecitationPageState extends State<RecitationPage> {
   /// Unexpected driver failures (platform plugin errors, recorder
   /// faults) render like the known permission and engine cases.
   Future<void> _start() async {
-    setState(() => _error = null);
+    setState(() {
+      _error = null;
+      _studySummary = null;
+    });
     _cubit.start();
     try {
       await _driver.start();
@@ -122,8 +155,8 @@ class _RecitationPageState extends State<RecitationPage> {
     if (mounted) setState(() {});
   }
 
-  /// Stops the take, keeping the last attempt visible. A failing stop
-  /// still idles the cubit and renders instead of crashing.
+  /// Stops the take, keeping the last attempt visible, and persists the
+  /// located recitation into spaced repetition when available.
   Future<void> _stop() async {
     try {
       await _driver.stop();
@@ -132,7 +165,26 @@ class _RecitationPageState extends State<RecitationPage> {
     }
     if (!mounted) return;
     _cubit.stop();
-    setState(() {});
+    await _recordToStudy();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _recordToStudy() async {
+    final study = _study;
+    final located = _cubit.state.located;
+    if (study == null || located == null || located.poemKey.isEmpty) return;
+    try {
+      final summary = await study.recordRecitation(
+        poemKey: located.poemKey,
+        normalizedText: located.normalizedText,
+        feedback: _cubit.state.feedback,
+      );
+      if (mounted) {
+        _studySummary = summary;
+      }
+    } on Object catch (e) {
+      if (mounted) _error = '$e';
+    }
   }
 
   @override
@@ -142,6 +194,8 @@ class _RecitationPageState extends State<RecitationPage> {
       child: _RecitationView(
         error: _error,
         isListening: _driver.isListening,
+        studySummary: _studySummary,
+        target: widget.target,
         onStart: _start,
         onStop: _stop,
       ),
@@ -154,6 +208,8 @@ class _RecitationView extends StatelessWidget {
   const _RecitationView({
     required this.error,
     required this.isListening,
+    required this.studySummary,
+    required this.target,
     required this.onStart,
     required this.onStop,
   });
@@ -164,6 +220,12 @@ class _RecitationView extends StatelessWidget {
   /// Whether a take is in progress.
   final bool isListening;
 
+  /// Outcome of saving the completed take into spaced repetition, if any.
+  final RecitationStudySummary? studySummary;
+
+  /// Target poem/chunk when practicing a specific passage.
+  final RecitationTarget? target;
+
   /// Starts a take.
   final Future<void> Function() onStart;
 
@@ -173,6 +235,7 @@ class _RecitationView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final summary = studySummary;
     return Scaffold(
       appBar: AppBar(title: Text(context.l10n.recite)),
       body: BlocBuilder<RecitationCubit, RecitationState>(
@@ -192,6 +255,11 @@ class _RecitationView extends StatelessWidget {
                           error,
                           style: TextStyle(color: theme.colorScheme.error),
                         ),
+                      ),
+                    if (summary != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: _StudySavedBanner(summary: summary),
                       ),
                     if (located != null) ...[
                       Text(
@@ -224,7 +292,22 @@ class _RecitationView extends StatelessWidget {
                           color: theme.colorScheme.onSurfaceVariant,
                           height: 1.6,
                         ),
+                      )
+                    else if (target != null) ...[
+                      Text(
+                        target!.poemTitle,
+                        style: theme.textTheme.headlineSmall,
                       ),
+                      if (target!.poemAuthorNames.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          target!.poemAuthorNames,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),
@@ -236,6 +319,57 @@ class _RecitationView extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// Banner confirming that the finished take was saved to spaced repetition.
+class _StudySavedBanner extends StatelessWidget {
+  const _StudySavedBanner({required this.summary});
+
+  final RecitationStudySummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = context.l10n;
+    final hasMistakes = summary.mistakeChunks > 0;
+    final label = hasMistakes
+        ? l10n.savedWithMistakes(summary.mistakeChunks)
+        : (summary.masteredChunks > 0
+              ? l10n.savedMastered(summary.masteredChunks)
+              : l10n.savedToStudy);
+    final background = hasMistakes
+        ? theme.colorScheme.errorContainer
+        : theme.colorScheme.secondaryContainer;
+    final foreground = hasMistakes
+        ? theme.colorScheme.onErrorContainer
+        : theme.colorScheme.onSecondaryContainer;
+    return DecoratedBox(
+      key: const ValueKey('recitation-study-saved'),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              hasMistakes ? Icons.warning_amber_rounded : Icons.check_circle,
+              size: 18,
+              color: foreground,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                style: theme.textTheme.labelLarge?.copyWith(color: foreground),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -3,14 +3,24 @@ import 'package:mneme/db/study_tables.dart';
 
 part 'study_database.g.dart';
 
-/// Private study database: FSRS cards and review logs.
+/// Private study database: FSRS cards, review logs, and chunk progress.
 ///
 /// Separate file from any downloadable corpus pack; keyed by stable poem
 /// keys so history survives corpus replacement.
-@DriftDatabase(tables: [StudyCards, StudyReviewLogs])
+@DriftDatabase(tables: [StudyCards, StudyReviewLogs, StudyChunks])
 class StudyDatabase extends _$StudyDatabase {
   StudyDatabase(super.e);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onCreate: (m) => m.createAll(),
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        await m.createTable(studyChunks);
+      }
+    },
+  );
 }
