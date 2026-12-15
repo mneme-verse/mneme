@@ -3,7 +3,9 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/audio/audio_input.dart';
+import 'package:mneme/recitation/audio/background_recitation_service.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
+import 'package:mneme/resources/wake_lock.dart';
 
 /// Microphone permission was denied.
 class RecitationPermissionDenied implements Exception {
@@ -17,13 +19,16 @@ class RecitationPermissionDenied implements Exception {
 /// Drives one recitation take: microphone permission, PCM16 capture,
 /// native streaming transcription, and transcript delivery.
 ///
-/// The driver owns the engine session and the recorder subscription;
-/// callers forward [onTranscript] text into the scoring cubit and call
-/// [stop] for the final transcript. [dispose] always releases native
-/// memory, even mid-take.
+/// The driver owns the engine session, the recorder subscription, and
+/// best-effort keep-awake guards (screen wake lock + Android microphone
+/// foreground service) so screen dimming or locking does not interrupt
+/// capture or recognition. Callers forward [onTranscript] text into the
+/// scoring cubit and call [stop] for the final transcript. [dispose]
+/// always releases native memory and keep-awake guards, even mid-take.
 class RecitationDriver {
-  /// Creates a driver for [modelPath]. [openEngine] and [audio] inject
-  /// fakes so takes run in unit tests without a microphone or library.
+  /// Creates a driver for [modelPath]. [openEngine], [audio], [wakeLock],
+  /// and [backgroundService] inject fakes so takes run in unit tests
+  /// without a microphone, platform channels, or native library.
   /// [onTranscript] receives interim and final transcripts; it is
   /// settable so owners can rewire delivery after construction.
   /// [onError] reports a take torn down by a mid-take engine or
@@ -36,11 +41,19 @@ class RecitationDriver {
     void Function(Object error)? onError,
     AudioInput? audio,
     TranscribeEngine Function(String modelPath)? openEngine,
+    DeviceWakeLock? wakeLock,
+    BackgroundRecitationService? backgroundService,
   }) : onTranscript = onTranscript ?? _ignore,
        onError = onError ?? _ignoreError,
        _audio = audio ?? RecordAudioInput(),
        _vocabulary = List<String>.unmodifiable(vocabulary),
-       _openEngine = openEngine;
+       _openEngine = openEngine,
+       _wakeLock = wakeLock ?? const WakelockPlusDevice(),
+       _backgroundService =
+           backgroundService ?? const PlatformBackgroundRecitationService();
+
+  static const _notificationTitle = 'Mneme';
+  static const _notificationText = 'Listening to recitation…';
 
   /// Receives interim and final transcripts. Async listeners are awaited
   /// on [stop] so the final transcript settles before teardown finishes.
@@ -57,12 +70,15 @@ class RecitationDriver {
 
   final AudioInput _audio;
   final TranscribeEngine Function(String)? _openEngine;
+  final DeviceWakeLock _wakeLock;
+  final BackgroundRecitationService _backgroundService;
   List<String> _vocabulary;
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
   var _starting = false;
   var _disposed = false;
+  var _keepAliveActive = false;
   String? _lastText;
   Future<void>? _stopping;
 
@@ -110,6 +126,7 @@ class RecitationDriver {
               vocabulary: _vocabulary,
             );
       try {
+        await _acquireKeepAlive();
         await engine.prepare();
         engine.begin();
         final stream = await _audio.startPcm16();
@@ -142,11 +159,39 @@ class RecitationDriver {
         );
       } catch (_) {
         engine.dispose();
+        await _releaseKeepAlive();
         rethrow;
       }
     } finally {
       _starting = false;
     }
+  }
+
+  /// Acquires keep-awake guards (microphone foreground service + screen wake
+  /// lock). Best-effort: never fail a take if a platform plugin rejects them.
+  Future<void> _acquireKeepAlive() async {
+    _keepAliveActive = true;
+    try {
+      await _backgroundService.start(
+        title: _notificationTitle,
+        text: _notificationText,
+      );
+    } on Object catch (_) {}
+    try {
+      await _wakeLock.acquire();
+    } on Object catch (_) {}
+  }
+
+  /// Releases keep-awake guards if held by this driver. Best-effort.
+  Future<void> _releaseKeepAlive() async {
+    if (!_keepAliveActive) return;
+    _keepAliveActive = false;
+    try {
+      await _wakeLock.release();
+    } on Object catch (_) {}
+    try {
+      await _backgroundService.stop();
+    } on Object catch (_) {}
   }
 
   /// Tears a broken take down and reports the failure through [onError].
@@ -171,6 +216,7 @@ class RecitationDriver {
     try {
       engine?.dispose();
     } on Object catch (_) {}
+    await _releaseKeepAlive();
     onError(error);
   }
 
@@ -195,11 +241,15 @@ class RecitationDriver {
     _listening = false;
     _lastText = null;
     try {
-      await _subscription?.cancel();
-      _subscription = null;
-      await _audio.stop();
+      try {
+        await _subscription?.cancel();
+        _subscription = null;
+        await _audio.stop();
+      } finally {
+        await _releaseEngine();
+      }
     } finally {
-      await _releaseEngine();
+      await _releaseKeepAlive();
     }
   }
 
@@ -228,6 +278,7 @@ class RecitationDriver {
     _audio.dispose();
     _engine?.dispose();
     _engine = null;
+    await _releaseKeepAlive();
   }
 
   /// Converts little-endian PCM16 bytes to normalized float32 samples.

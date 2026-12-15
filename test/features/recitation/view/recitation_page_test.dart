@@ -13,12 +13,34 @@ import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
+import 'package:mneme/recitation/audio/background_recitation_service.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
 
 class MockBindings extends Mock implements TranscribeBindings {}
+
+class _NoopWakeLock implements DeviceWakeLock {
+  const _NoopWakeLock();
+
+  @override
+  Future<void> acquire() async {}
+
+  @override
+  Future<void> release() async {}
+}
+
+class _NoopBackgroundRecitationService implements BackgroundRecitationService {
+  const _NoopBackgroundRecitationService();
+
+  @override
+  Future<void> start({required String title, required String text}) async {}
+
+  @override
+  Future<void> stop() async {}
+}
 
 /// Scripted microphone for page takes.
 class FakeAudioInput implements AudioInput {
@@ -100,6 +122,8 @@ void main() {
     onTranscript: (_) {},
     audio: audio,
     openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+    wakeLock: const _NoopWakeLock(),
+    backgroundService: const _NoopBackgroundRecitationService(),
   );
 
   Future<void> pumpPage(WidgetTester tester, RecitationDriver driver) {
@@ -445,6 +469,8 @@ void main() {
             open: () => bindings,
             runOffline: (session, pcm) => finalizeGate.future,
           ),
+          wakeLock: const _NoopWakeLock(),
+          backgroundService: const _NoopBackgroundRecitationService(),
         );
         addTearDown(driver.dispose);
 

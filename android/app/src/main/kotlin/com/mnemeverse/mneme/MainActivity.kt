@@ -59,9 +59,41 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            RECITATION_SERVICE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    val title = call.argument<String>("title") ?: "Mneme"
+                    val text = call.argument<String>("text") ?: "Listening to recitation…"
+                    try {
+                        RecitationForegroundService.start(
+                            applicationContext,
+                            title,
+                            text,
+                        )
+                    } catch (_: Exception) {
+                        // Best-effort: e.g. Android 12+ background start restriction.
+                    }
+                    result.success(null)
+                }
+                "stop" -> {
+                    try {
+                        RecitationForegroundService.stop(applicationContext)
+                    } catch (_: Exception) {
+                        // Best-effort stop.
+                    }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     companion object {
         private const val DOWNLOAD_SERVICE_CHANNEL = "com.mnemeverse.mneme/download_service"
+        private const val RECITATION_SERVICE_CHANNEL = "com.mnemeverse.mneme/recitation_service"
     }
 }

@@ -22,6 +22,7 @@ import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
+import 'package:mneme/recitation/audio/background_recitation_service.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
@@ -30,9 +31,30 @@ import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _MockBindings extends Mock implements TranscribeBindings {}
+
+class _NoopWakeLock implements DeviceWakeLock {
+  const _NoopWakeLock();
+
+  @override
+  Future<void> acquire() async {}
+
+  @override
+  Future<void> release() async {}
+}
+
+class _NoopBackgroundRecitationService implements BackgroundRecitationService {
+  const _NoopBackgroundRecitationService();
+
+  @override
+  Future<void> start({required String title, required String text}) async {}
+
+  @override
+  Future<void> stop() async {}
+}
 
 class _MockStudyRepository extends Mock implements StudyRepository {}
 
@@ -118,6 +140,8 @@ void main() {
     modelPath: 'model.gguf',
     audio: audio,
     openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+    wakeLock: const _NoopWakeLock(),
+    backgroundService: const _NoopBackgroundRecitationService(),
   );
 
   Future<void> pumpApp(
