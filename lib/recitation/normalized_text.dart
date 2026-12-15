@@ -94,3 +94,45 @@ String _comparisonKey(String surface) {
         "'",
       );
 }
+
+/// Extracts unique vocabulary terms from [text] within optional token bounds
+/// `[startToken, endToken)` for ASR phrase boosting.
+///
+/// Preserves order of appearance, lowercases display surfaces (keeping native
+/// orthography such as `ё`), drops 1-character words (which cannot form
+/// multi-piece phrase-boost matches), and caps the list at [maxTerms].
+List<String> extractRecitationVocabulary(
+  String text, {
+  int? startToken,
+  int? endToken,
+  int maxTerms = 256,
+}) {
+  return extractVocabularyFromNormalized(
+    normalizeRecitationText(text),
+    startToken: startToken,
+    endToken: endToken,
+    maxTerms: maxTerms,
+  );
+}
+
+/// Extracts unique vocabulary terms from an already-[normalized] poem within
+/// optional token bounds `[startToken, endToken)`.
+List<String> extractVocabularyFromNormalized(
+  NormalizedText normalized, {
+  int? startToken,
+  int? endToken,
+  int maxTerms = 256,
+}) {
+  final tokens = normalized.tokens;
+  if (tokens.isEmpty || maxTerms <= 0) return const [];
+  final start = (startToken ?? 0).clamp(0, tokens.length);
+  final end = (endToken ?? tokens.length).clamp(start, tokens.length);
+  final seen = <String>{};
+  final terms = <String>[];
+  for (var i = start; i < end && terms.length < maxTerms; i++) {
+    final surface = tokens[i].surface.toLowerCase();
+    if (surface.length < 2) continue;
+    if (seen.add(surface)) terms.add(surface);
+  }
+  return List.unmodifiable(terms);
+}

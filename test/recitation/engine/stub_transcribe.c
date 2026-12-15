@@ -4,9 +4,30 @@
 // bindings to call through: canned version/status strings, a fake
 // session handle, a revision counter, and a fixed transcript. It
 // validates signatures and struct layout, not recognition behavior.
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+
+typedef struct {
+  uint64_t struct_size;
+  int32_t task;
+  int32_t timestamps;
+  int32_t pnc;
+  int32_t itn;
+  int32_t diarize;
+  const char *language;
+  const char *target_language;
+  bool keep_special_tags;
+  const void *family;
+  int32_t spec_k_drafts;
+  const char *const *vocabulary;
+  int32_t n_vocabulary;
+  const char *prompt;
+  const char *prefix;
+  int32_t transcript_style;
+} stub_run_params;
 
 typedef struct {
   uint64_t struct_size;
@@ -21,6 +42,8 @@ typedef struct {
 
 static int revision_counter = 0;
 static int fed_samples = 0;
+static char last_vocab_first[64] = "";
+static int last_vocab_count = 0;
 
 const char *transcribe_version(void) { return "test-stub"; }
 
@@ -50,18 +73,42 @@ int transcribe_open(const char *path, const void *load_params,
 
 void transcribe_session_free(void *session) { (void)session; }
 
+void transcribe_run_params_init(stub_run_params *params) {
+  if (params == NULL) return;
+  memset(params, 0, sizeof(*params));
+  params->struct_size = sizeof(*params);
+  params->spec_k_drafts = -1;
+}
+
 int transcribe_run(void *session, const float *pcm, int n_samples,
-                   const void *params) {
-  (void)params;
+                   const stub_run_params *params) {
   if (session == NULL || pcm == NULL || n_samples <= 0) return 1;
+  last_vocab_count = 0;
+  last_vocab_first[0] = '\0';
+  if (params != NULL) {
+    if (params->struct_size < sizeof(stub_run_params)) return 2;
+    if (params->n_vocabulary > 0 && params->vocabulary != NULL &&
+        params->vocabulary[0] != NULL) {
+      last_vocab_count = params->n_vocabulary;
+      strncpy(last_vocab_first, params->vocabulary[0],
+              sizeof(last_vocab_first) - 1);
+      last_vocab_first[sizeof(last_vocab_first) - 1] = '\0';
+    }
+  }
   fed_samples += n_samples;
   return 0;
 }
 
 const char *transcribe_full_text(const void *session) {
   static const char offline_text[] = "stub offline transcript";
+  static char vocab_text[128];
   static const char empty[] = "";
   if (session == NULL) return empty;
+  if (last_vocab_count > 0) {
+    snprintf(vocab_text, sizeof(vocab_text), "vocab:%d:%s", last_vocab_count,
+             last_vocab_first);
+    return vocab_text;
+  }
   return offline_text;
 }
 

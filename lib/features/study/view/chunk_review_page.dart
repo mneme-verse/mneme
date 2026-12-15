@@ -174,6 +174,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       setState(() => _voiceError = '$e');
       return;
     }
+    final item = _current;
+    driver.setVocabulary(
+      extractRecitationVocabulary(
+        item.poemBody,
+        startToken: item.startToken,
+        endToken: item.endToken,
+      ),
+    );
     _recitationCubit.start();
     try {
       await driver.start();

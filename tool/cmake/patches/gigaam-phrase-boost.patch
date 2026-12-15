@@ -1,0 +1,306 @@
+diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
+index 0aa81bb9..3d71d4ce 100644
+--- a/src/arch/gigaam/decoder.cpp
++++ b/src/arch/gigaam/decoder.cpp
+@@ -14,6 +14,7 @@
+ #include "gigaam.h"
+ #include "transcribe-debug.h"
+ #include "transcribe-log.h"
++#include "transcribe-phrase-boost.h"
+ #include "weights.h"
+ 
+ #if TRANSCRIBE_HAS_BLAS
+@@ -28,6 +29,7 @@
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
++#include <limits>
+ #include <vector>
+ 
+ namespace transcribe::gigaam {
+@@ -340,13 +342,36 @@ static void joint_argmax_span(const HostDecoderWeights & h,
+ //
+ // Returns the emitted token sequence (excluding blanks) and the
+ // per-token encoder frame indices.
+-transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+-                                     const GigaamHParams &      hp,
+-                                     const float *              encoded,
+-                                     int                        T_enc,
+-                                     int                        max_symbols_per_step,
+-                                     std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames) {
++static int biased_argmax_row(const float *                   row,
++                             int                             n_class,
++                             int                             blank_id,
++                             const transcribe::PhraseBoost * boost,
++                             int                             boost_state,
++                             std::vector<float> &            scratch) {
++    scratch.assign(row, row + n_class);
++    boost->apply(boost_state, scratch.data(), n_class, blank_id);
++    if (blank_id >= 0 && blank_id < n_class) {
++        scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
++    }
++    int   best   = 0;
++    float best_v = scratch[0];
++    for (int c = 1; c < n_class; ++c) {
++        if (scratch[c] > best_v) {
++            best_v = scratch[c];
++            best   = c;
++        }
++    }
++    return best;
++}
++
++transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      host,
++                                     const GigaamHParams &           hp,
++                                     const float *                   encoded,
++                                     int                             T_enc,
++                                     int                             max_symbols_per_step,
++                                     std::vector<int> &              out_tokens,
++                                     std::vector<int> &              out_frames,
++                                     const transcribe::PhraseBoost * boost) {
+     out_tokens.clear();
+     out_frames.clear();
+ 
+@@ -390,6 +415,9 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+     std::vector<float> span_join;
+     std::vector<float> span_logits;
+     std::vector<int>   span_tokens;
++    std::vector<float> boost_scratch;
++    const bool         use_boost   = (boost != nullptr && !boost->empty());
++    int                boost_state = transcribe::PhraseBoost::root;
+ 
+     bool fresh = true;  // first step uses zero input + zero state (reference predict(None, None))
+ 
+@@ -440,6 +468,11 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+         // Commit the first token and candidate predictor state at its frame.
+         t += offset;
+         int tok = span_tokens[offset];
++        if (use_boost) {
++            const float * row = span_logits.data() + static_cast<size_t>(offset) * n_class;
++            tok               = biased_argmax_row(row, n_class, blank_id, boost, boost_state, boost_scratch);
++            boost_state       = boost->next(boost_state, tok);
++        }
+         out_tokens.push_back(tok);
+         out_frames.push_back(t);
+         h_cur           = h_next;
+@@ -463,6 +496,10 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+                 // predictor state. The next frame can reuse h_next.
+                 break;
+             }
++            if (use_boost) {
++                tok         = biased_argmax_row(logits.data(), n_class, blank_id, boost, boost_state, boost_scratch);
++                boost_state = boost->next(boost_state, tok);
++            }
+             // A token commits the candidate state and invalidates the cache.
+             out_tokens.push_back(tok);
+             out_frames.push_back(t);
+diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
+index dd980c46..1b896bb8 100644
+--- a/src/arch/gigaam/decoder.h
++++ b/src/arch/gigaam/decoder.h
+@@ -7,6 +7,10 @@
+ #include <cstdint>
+ #include <vector>
+ 
++namespace transcribe {
++class PhraseBoost;
++}  // namespace transcribe
++
+ namespace transcribe::gigaam {
+ 
+ struct GigaamHParams;
+@@ -51,8 +55,9 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+                                      const float *              encoded,
+                                      int                        T_enc,
+                                      int                        max_symbols_per_step,
+-                                     std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames);
++                                     std::vector<int> &              out_tokens,
++                                     std::vector<int> &              out_frames,
++                                     const transcribe::PhraseBoost * boost = nullptr);
+ 
+ // CTC greedy decode. `encoded` matches the RNN-T layout
+ // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
+diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
+index 3815b839..376fc785 100644
+--- a/src/arch/gigaam/gigaam.h
++++ b/src/arch/gigaam/gigaam.h
+@@ -14,6 +14,7 @@
+ #include "transcribe-backend.h"
+ #include "transcribe-load-common.h"
+ #include "transcribe-model.h"
++#include "transcribe-phrase-boost.h"
+ #include "transcribe-session.h"
+ #include "transcribe-tokenizer.h"
+ #include "weights.h"
+@@ -73,6 +74,10 @@ struct GigaamSession final : public transcribe_session {
+     std::vector<float> mel_win;  // windowed encode: one window's mel slice
+     std::vector<float> enc_host;
+ 
++    // Cached phrase-boost automaton for the last non-empty vocabulary list.
++    std::vector<std::string> boost_terms;
++    transcribe::PhraseBoost  boost;
++
+     GigaamSession() = default;
+     ~GigaamSession() override;
+     void on_scratch_released() noexcept override;
+diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
+index ac6270a4..f32fbecb 100644
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -20,6 +20,7 @@
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
++#include "transcribe-prompting.h"
+ #include "weights.h"
+ 
+ #include <algorithm>
+@@ -128,6 +129,9 @@ transcribe_status load_header(Loader &                             loader,
+         m->caps.supports_language_detect = false;
+     }
+ 
++    // Vocabulary phrase boosting applies to greedy RNN-T decoding.
++    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->hparams.head_kind == HeadKind::RNNT);
++
+     // Long audio is windowed internally (plan_windows): no practical limit.
+     m->caps.max_audio_ms = 0;
+ 
+@@ -499,12 +503,101 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
+ // `dec.enc_out` dump for the batch parity gate: -1 (single-shot) writes
+ // `dec.enc_out`, b >= 0 writes `dec.enc_out.b{b}`. Shared by run() and
+ // run_batch_encode().
+-transcribe_status decode_and_populate(GigaamSession * gc,
+-                                      GigaamModel *   gm,
+-                                      const float *   encoded,
+-                                      int             T_enc,
+-                                      int             d_enc,
+-                                      int             utt_index) {
++
++// Logit bonus per matched vocabulary token after a term's first, in
++// natural-log units (matches parakeet's phrase-boosting tuning).
++constexpr float kVocabularyBoost = 3.0f;
++
++// Flips the case of the first ASCII or Russian Cyrillic UTF-8 letter so
++// sentence-initial words match in addition to lowercased terms.
++static std::string flip_first_letter(const std::string & term) {
++    std::string out = transcribe::prompting::strip(term);
++    if (out.empty()) {
++        return "";
++    }
++    const unsigned char c0 = static_cast<unsigned char>(out[0]);
++    if (c0 >= 'a' && c0 <= 'z') {
++        out[0] = static_cast<char>(c0 - 'a' + 'A');
++        return out;
++    }
++    if (c0 >= 'A' && c0 <= 'Z') {
++        out[0] = static_cast<char>(c0 - 'A' + 'a');
++        return out;
++    }
++    if (out.size() >= 2 && (c0 == 0xD0 || c0 == 0xD1)) {
++        const unsigned char c1 = static_cast<unsigned char>(out[1]);
++        const uint32_t      cp = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
++        uint32_t            flipped = 0;
++        if (cp >= 0x0410 && cp <= 0x042F) {
++            flipped = cp + 0x20;  // А-Я -> а-я
++        } else if (cp >= 0x0430 && cp <= 0x044F) {
++            flipped = cp - 0x20;  // а-я -> А-Я
++        } else if (cp == 0x0401) {
++            flipped = 0x0451;     // Ё -> ё
++        } else if (cp == 0x0451) {
++            flipped = 0x0401;     // ё -> Ё
++        }
++        if (flipped != 0) {
++            out[0] = static_cast<char>(0xC0 | (flipped >> 6));
++            out[1] = static_cast<char>(0x80 | (flipped & 0x3F));
++            return out;
++        }
++    }
++    return "";
++}
++
++static const transcribe::PhraseBoost * vocabulary_boost(GigaamSession *               gc,
++                                                        const GigaamModel *           gm,
++                                                        const transcribe_run_params * params) {
++    std::vector<std::string> terms = transcribe::prompting::terms(params);
++    if (terms.empty() || gm->hparams.head_kind != HeadKind::RNNT) {
++        return nullptr;
++    }
++    if (terms != gc->boost_terms || gc->boost.empty()) {
++        std::vector<std::vector<int32_t>> phrases;
++        for (const std::string & term : terms) {
++            std::vector<int32_t> ids;
++            if (gm->tok.encode_sentencepiece_bpe(term, ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
++                TRANSCRIBE_OK) {
++                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
++                        "gigaam: this tokenizer cannot encode vocabulary terms; ignoring them");
++                return nullptr;
++            }
++            bool unknown = false;
++            for (const int32_t id : ids) {
++                unknown = unknown || gm->tok.is_unknown(id);
++            }
++            if (unknown) {
++                continue;
++            }
++            phrases.push_back(std::move(ids));
++
++            const std::string flipped = flip_first_letter(term);
++            if (!flipped.empty() &&
++                gm->tok.encode_sentencepiece_bpe(flipped, ids, 0, -1,
++                                                 /*remove_extra_whitespaces=*/true) == TRANSCRIBE_OK) {
++                bool flipped_unknown = false;
++                for (const int32_t id : ids) {
++                    flipped_unknown = flipped_unknown || gm->tok.is_unknown(id);
++                }
++                if (!flipped_unknown) {
++                    phrases.push_back(std::move(ids));
++                }
++            }
++        }
++        gc->boost.build(phrases, kVocabularyBoost);
++        gc->boost_terms = std::move(terms);
++    }
++    return gc->boost.empty() ? nullptr : &gc->boost;
++}
++
++transcribe_status decode_and_populate(GigaamSession *                 gc,
++                                      GigaamModel *                   gm,
++                                      const float *                   encoded,
++                                      int                             T_enc,
++                                      int                             d_enc,
++                                      int                             utt_index,
++                                      const transcribe::PhraseBoost * boost = nullptr) {
+     const int64_t t_dec_start = ggml_time_us();
+ 
+     // Per-utterance encoder-output dump (single-shot == reference; batched ==
+@@ -524,7 +617,7 @@ transcribe_status decode_and_populate(GigaamSession * gc,
+ 
+     if (gm->hparams.head_kind == HeadKind::RNNT) {
+         if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
+-                                         tokens, frames);
++                                         tokens, frames, boost);
+             st != TRANSCRIBE_OK) {
+             return st;
+         }
+@@ -656,7 +749,8 @@ transcribe_status run(transcribe_session *          session,
+                                              static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
+                                              "decoder.rnnt.encoded");
+         }
+-        return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1);
++        const transcribe::PhraseBoost * boost = vocabulary_boost(gc, gm, params);
++        return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1, boost);
+     }
+ 
+     const int64_t      t_enc_start = ggml_time_us();
+@@ -708,7 +802,8 @@ transcribe_status run(transcribe_session *          session,
+     gc->t_encode_us = ggml_time_us() - t_enc_start;
+     gc->enc_host    = std::move(stitched);
+ 
+-    return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1);
++    const transcribe::PhraseBoost * boost = vocabulary_boost(gc, gm, params);
++    return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1, boost);
+ }
+ 
+ // Offline batch (transcribe_run_batch): B utterances through ONE Conformer

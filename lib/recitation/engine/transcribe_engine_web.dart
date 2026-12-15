@@ -32,10 +32,15 @@ external void _jsDispose(JSString sessionId);
 /// Browser streaming transcription engine backed by `sherpa-onnx` WebAssembly
 /// running inside a dedicated Web Worker.
 class TranscribeEngine {
-  // Web loads silero_vad.onnx directly from R2 in the worker; vadModelPath is
-  // accepted for constructor parity with the native engine.
-  // ignore: avoid_unused_constructor_parameters
-  TranscribeEngine(this._modelPath, {String? vadModelPath});
+  TranscribeEngine(
+    this._modelPath, {
+    // Web loads silero_vad.onnx directly from R2 in the worker.
+    // ignore: avoid_unused_constructor_parameters
+    String? vadModelPath,
+    // Phrase boosting is native-only; kept for constructor parity.
+    // ignore: avoid_unused_constructor_parameters
+    List<String> vocabulary = const [],
+  });
 
   final String _modelPath;
   String? _sessionId;
@@ -43,6 +48,9 @@ class TranscribeEngine {
   var _disposed = false;
 
   String get version => 'sherpa-onnx-wasm';
+
+  /// No-op on web (phrase boosting is native-only for now).
+  void setVocabulary(List<String> vocabulary) {}
 
   String get _language {
     if (_modelPath.startsWith('sherpa-onnx:')) {

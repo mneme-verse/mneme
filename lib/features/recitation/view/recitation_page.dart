@@ -9,6 +9,7 @@ import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
+import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -88,6 +89,14 @@ class _RecitationPageState extends State<RecitationPage> {
     _study = _maybeReadStudy(context);
     final modelId =
         widget.modelId ?? speechModelIdForLanguage(widget.language ?? '');
+    final target = widget.target;
+    final initialVocabulary = target == null
+        ? const <String>[]
+        : extractRecitationVocabulary(
+            target.poemBody,
+            startToken: target.startToken,
+            endToken: target.endToken,
+          );
     _driver =
         widget.driver ??
         RecitationDriver(
@@ -103,8 +112,23 @@ class _RecitationPageState extends State<RecitationPage> {
                     .read<ResourceRepository>()
                     .modelFile(sileroVadModelId)
                     .path,
+          vocabulary: initialVocabulary,
         );
-    _driver.onTranscript = _cubit.onTranscript;
+    if (widget.driver != null && initialVocabulary.isNotEmpty) {
+      _driver.setVocabulary(initialVocabulary);
+    }
+    var boostedPoemId = target?.poemId;
+    _driver.onTranscript = (text) async {
+      await _cubit.onTranscript(text);
+      if (target != null) return;
+      final located = _cubit.state.located;
+      if (located != null && located.poemId != boostedPoemId) {
+        boostedPoemId = located.poemId;
+        _driver.setVocabulary(
+          extractVocabularyFromNormalized(located.normalizedText),
+        );
+      }
+    };
     // Mid-take engine or microphone failures tear the take down inside
     // the driver; render them instead of freezing on Listening.
     _driver.onError = (error) {
