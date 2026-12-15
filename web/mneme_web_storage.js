@@ -86,6 +86,81 @@
     }
   }
 
+  var MAX_RETRIES = 3;
+
+  function isTransientStatus(status) {
+    return status === 408 || status === 429 || (status >= 500 && status < 600);
+  }
+
+  function waitWithAbort(ms, signal) {
+    return new Promise(function (resolve, reject) {
+      if (signal && signal.aborted) {
+        var abortErr = new Error('MNEME_CANCELED');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+        return;
+      }
+      var timer = setTimeout(function () {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      function onAbort() {
+        clearTimeout(timer);
+        var abortErr = new Error('MNEME_CANCELED');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+      }
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+  }
+
+  async function fetchOnce(url, expectedSize, signal, onProgress) {
+    var response = await fetch(url, {
+      mode: 'cors',
+      signal: signal,
+    });
+    if (!response.ok) {
+      var httpErr = new Error('HTTP ' + response.status + ' for ' + url);
+      httpErr.httpStatus = response.status;
+      throw httpErr;
+    }
+
+    var headerLen = Number(response.headers.get('content-length') || 0);
+    var total = expectedSize > 0 ? expectedSize : headerLen;
+    var chunks = [];
+    var received = 0;
+
+    if (response.body && response.body.getReader) {
+      var reader = response.body.getReader();
+      while (true) {
+        var step = await reader.read();
+        if (step.done) break;
+        chunks.push(step.value);
+        received += step.value.byteLength;
+        if (typeof onProgress === 'function') {
+          onProgress(received, total);
+        }
+      }
+    } else {
+      var buf = new Uint8Array(await response.arrayBuffer());
+      chunks.push(buf);
+      received = buf.byteLength;
+      if (typeof onProgress === 'function') {
+        onProgress(received, total || received);
+      }
+    }
+
+    var combined = new Uint8Array(received);
+    var offset = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      combined.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+    return { bytes: combined, received: received };
+  }
+
   async function downloadAndStore(namespace, id, url, expectedSha256, expectedSize, onProgress) {
     var key = namespace + '/' + id;
     abort(namespace, id);
@@ -93,45 +168,26 @@
     activeControllers.set(key, controller);
 
     try {
-      var response = await fetch(url, {
-        mode: 'cors',
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        throw new Error('HTTP ' + response.status + ' for ' + url);
-      }
-
-      var headerLen = Number(response.headers.get('content-length') || 0);
-      var total = expectedSize > 0 ? expectedSize : headerLen;
-      var chunks = [];
-      var received = 0;
-
-      if (response.body && response.body.getReader) {
-        var reader = response.body.getReader();
-        while (true) {
-          var step = await reader.read();
-          if (step.done) break;
-          chunks.push(step.value);
-          received += step.value.byteLength;
-          if (typeof onProgress === 'function') {
-            onProgress(received, total);
+      var transfer;
+      for (var attempt = 0; ; attempt++) {
+        try {
+          transfer = await fetchOnce(url, expectedSize, controller.signal, onProgress);
+          break;
+        } catch (err) {
+          if (controller.signal.aborted || (err && err.name === 'AbortError')) {
+            throw err;
           }
-        }
-      } else {
-        var buf = new Uint8Array(await response.arrayBuffer());
-        chunks.push(buf);
-        received = buf.byteLength;
-        if (typeof onProgress === 'function') {
-          onProgress(received, total || received);
+          var status = err && err.httpStatus;
+          var retryable = status ? isTransientStatus(status) : true;
+          if (!retryable || attempt >= MAX_RETRIES) {
+            throw err;
+          }
+          await waitWithAbort(1000 * Math.pow(2, attempt), controller.signal);
         }
       }
 
-      var combined = new Uint8Array(received);
-      var offset = 0;
-      for (var i = 0; i < chunks.length; i++) {
-        combined.set(chunks[i], offset);
-        offset += chunks[i].byteLength;
-      }
+      var combined = transfer.bytes;
+      var received = transfer.received;
 
       var actualSha = await sha256Hex(combined);
       var targetSha = String(expectedSha256).toLowerCase();

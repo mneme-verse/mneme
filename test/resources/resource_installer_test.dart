@@ -204,6 +204,183 @@ void main() {
       expect(installed.readAsBytesSync(), payload);
       expect(requests, 2);
     });
+
+    test(
+      'connection closed mid-stream automatically retries and resumes',
+      () async {
+        final half = payload.length ~/ 2;
+        handler = (request) async {
+          if (requests == 0) {
+            requests++;
+            return http.StreamedResponse(
+              (() async* {
+                yield payload.sublist(0, half);
+                throw http.ClientException(
+                  'Connection closed while receiving data',
+                  request.url,
+                );
+              })(),
+              200,
+              contentLength: payload.length,
+            );
+          }
+          return rangeHandler(request);
+        };
+        final retryingInstaller = ResourceInstaller(
+          client: _ScriptedClient((request) => handler(request)),
+          destinationDir: dir,
+          retryDelay: (_) => Duration.zero,
+        );
+
+        final installed = await retryingInstaller.install(
+          'app-switch.bin',
+          Uri.parse(packUrl('app-switch.bin')),
+          shaOf(payload),
+          expectedSize: payload.length,
+        );
+
+        expect(installed.readAsBytesSync(), payload);
+        expect(requests, 2);
+        expect(File('${dir.path}/app-switch.bin.part').existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'forward progress resets retry budget across multiple drops',
+      () async {
+        final chunkSize = payload.length ~/ 4;
+        handler = (request) async {
+          requests++;
+          final range = request.headers['Range'];
+          final start = range == null
+              ? 0
+              : int.parse(range.split('=')[1].split('-')[0]);
+          final end = (start + chunkSize).clamp(0, payload.length);
+          final isLast = end >= payload.length;
+          return http.StreamedResponse(
+            (() async* {
+              yield payload.sublist(start, end);
+              if (!isLast) {
+                throw const SocketException('Connection reset by peer');
+              }
+            })(),
+            start == 0 ? 200 : 206,
+            contentLength: payload.length - start,
+            headers: start == 0
+                ? const {}
+                : {
+                    'content-range':
+                        'bytes $start-${payload.length - 1}/${payload.length}',
+                  },
+          );
+        };
+        final retryingInstaller = ResourceInstaller(
+          client: _ScriptedClient((request) => handler(request)),
+          destinationDir: dir,
+          maxRetries: 1,
+          retryDelay: (_) => Duration.zero,
+        );
+
+        final installed = await retryingInstaller.install(
+          'multi-drop.bin',
+          Uri.parse(packUrl('multi-drop.bin')),
+          shaOf(payload),
+          expectedSize: payload.length,
+        );
+
+        expect(installed.readAsBytesSync(), payload);
+        expect(requests, 4);
+      },
+    );
+
+    test('transient 503 and chunk timeout retry and succeed', () async {
+      handler = (request) async {
+        requests++;
+        if (requests == 1) {
+          return _bytesResponse([], status: 503, contentLength: 0);
+        }
+        if (requests == 2) {
+          return http.StreamedResponse(
+            (() async* {
+              await Future<void>.delayed(const Duration(milliseconds: 200));
+              yield payload;
+            })(),
+            200,
+            contentLength: payload.length,
+          );
+        }
+        return _bytesResponse(payload);
+      };
+      final retryingInstaller = ResourceInstaller(
+        client: _ScriptedClient((request) => handler(request)),
+        destinationDir: dir,
+        retryDelay: (_) => Duration.zero,
+        chunkTimeout: const Duration(milliseconds: 50),
+      );
+
+      final installed = await retryingInstaller.install(
+        'flaky-503.bin',
+        Uri.parse(packUrl('flaky-503.bin')),
+        shaOf(payload),
+      );
+
+      expect(installed.readAsBytesSync(), payload);
+      expect(requests, 3);
+    });
+
+    test(
+      'fails after maxRetries consecutive failures without progress',
+      () async {
+        handler = (request) async {
+          requests++;
+          throw http.ClientException('Connection closed while receiving data');
+        };
+        final retryingInstaller = ResourceInstaller(
+          client: _ScriptedClient((request) => handler(request)),
+          destinationDir: dir,
+          maxRetries: 2,
+          retryDelay: (_) => Duration.zero,
+        );
+
+        await expectLater(
+          retryingInstaller.install(
+            'dead.bin',
+            Uri.parse(packUrl('dead.bin')),
+            shaOf(payload),
+          ),
+          throwsA(isA<http.ClientException>()),
+        );
+        expect(requests, 3);
+      },
+    );
+
+    test('cancel during retry backoff aborts immediately', () async {
+      handler = (request) async {
+        requests++;
+        throw http.ClientException('Connection closed while receiving data');
+      };
+      final token = InstallCancelToken();
+      final retryingInstaller = ResourceInstaller(
+        client: _ScriptedClient((request) => handler(request)),
+        destinationDir: dir,
+        retryDelay: (_) => const Duration(seconds: 5),
+      );
+
+      final pending = retryingInstaller.install(
+        'cancel-backoff.bin',
+        Uri.parse(packUrl('cancel-backoff.bin')),
+        shaOf(payload),
+        cancelToken: token,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      token.cancel();
+
+      await expectLater(
+        pending,
+        throwsA(isA<InstallCanceledException>()),
+      );
+      expect(requests, 1);
+    });
   });
   test(
     'cancellation keeps the partial download for resume',

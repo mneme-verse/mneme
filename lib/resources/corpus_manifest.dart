@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -55,6 +56,9 @@ class CorpusManifestClient {
   CorpusManifestClient({
     http.Client? client,
     Uri? manifestUrl,
+    this.maxRetries = 3,
+    this.retryDelay = defaultRetryDelay,
+    this.requestTimeout = const Duration(seconds: 15),
   }) : _client = client ?? http.Client(),
        manifestUrl =
            manifestUrl ??
@@ -63,13 +67,26 @@ class CorpusManifestClient {
   final http.Client _client;
   final Uri manifestUrl;
 
+  /// Maximum retries for transient network or 5xx/408/429 responses.
+  final int maxRetries;
+
+  /// Backoff delay before retry `attempt` (0-indexed).
+  final Duration Function(int attempt) retryDelay;
+
+  /// Timeout for each manifest HTTP GET attempt.
+  final Duration requestTimeout;
+
+  /// Exponential backoff: 1s, 2s, 4s.
+  static Duration defaultRetryDelay(int attempt) =>
+      Duration(seconds: 1 << attempt.clamp(0, 3));
+
   /// Returns the pack entry for [language].
   ///
   /// Throws [CorpusManifestException] for missing entries or entries that
   /// violate the schema-two contract (`sha256` hex, positive size,
   /// `schema_version` 2, file exactly `<language>.db.gz`).
   Future<CorpusPackInfo> packFor(String language) async {
-    final response = await _client.get(manifestUrl);
+    final response = await _fetchManifest();
     if (response.statusCode != 200) {
       throw CorpusManifestException(
         'manifest fetch failed: HTTP ${response.statusCode}',
@@ -137,4 +154,29 @@ class CorpusManifestClient {
 
   /// Download URL for [pack] inside the same release as the manifest.
   Uri packUrl(CorpusPackInfo pack) => manifestUrl.resolve(pack.file);
+
+  Future<http.Response> _fetchManifest() async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final response = await _client.get(manifestUrl).timeout(requestTimeout);
+        if (!_isTransientStatus(response.statusCode) || attempt >= maxRetries) {
+          return response;
+        }
+      } on http.ClientException {
+        if (attempt >= maxRetries) rethrow;
+      } on TimeoutException {
+        if (attempt >= maxRetries) rethrow;
+      }
+      final delay = retryDelay(attempt);
+      if (delay > Duration.zero) {
+        await Future<void>.delayed(delay);
+      }
+    }
+  }
+
+  bool _isTransientStatus(int statusCode) {
+    return statusCode == 408 ||
+        statusCode == 429 ||
+        (statusCode >= 500 && statusCode < 600);
+  }
 }
