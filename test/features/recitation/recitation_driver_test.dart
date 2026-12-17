@@ -277,6 +277,30 @@ void main() {
       verify(() => bindings.freeSession(any())).called(1);
     });
 
+    test(
+      'unexpected microphone stream close tears the take down and reports',
+      () async {
+        final errors = <Object>[];
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: transcripts.add,
+          onError: errors.add,
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+        await driver.start();
+        await audio.controller.close();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(driver.isListening, isFalse);
+        expect(errors.single, isA<StateError>());
+        expect(transcripts, isEmpty);
+        expect(audio.stops, 1);
+        verifyNever(() => bindings.streamFinalize(any()));
+        verify(() => bindings.freeSession(any())).called(1);
+      },
+    );
+
     test('failing recorder stop still releases the session', () async {
       audio.stopHook = () => throw StateError('stop stuck');
       final driver = openDriver();

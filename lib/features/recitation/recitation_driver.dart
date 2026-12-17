@@ -156,6 +156,13 @@ class RecitationDriver {
             // A dying microphone stalls the take the same way: surface it.
             unawaited(_fail(error));
           },
+          onDone: () {
+            // If the recorder closes the stream mid-take, tear down instead of
+            // stalling silently in the listening state.
+            unawaited(
+              _fail(StateError('Audio input stream ended unexpectedly')),
+            );
+          },
         );
       } catch (_) {
         engine.dispose();
