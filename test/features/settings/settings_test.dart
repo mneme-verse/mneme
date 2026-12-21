@@ -219,6 +219,49 @@ void main() {
       expect(cubit.state.selectedModelId, russianSpeechModelId);
       await cubit.close();
     });
+
+    test(
+      'on web switches selection without downloading or touching gate prefs',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'installed_model_id': 'sherpa-onnx-wasm-streaming',
+          'installed_model_sha256': '0' * 64,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        String? changedTo;
+        final cubit = SettingsCubit(
+          language: 'ru',
+          resources: resources,
+          prefs: prefs,
+          isWeb: true,
+          onModelChanged: (id) => changedTo = id,
+        );
+
+        await cubit.load();
+        expect(cubit.state.isWeb, isTrue);
+        expect(cubit.state.selectedModelId, russianSpeechModelId);
+        expect(cubit.state.models.every((m) => m.isInstalled), isTrue);
+
+        await cubit.selectModel(tinyAsrEnRuUkModelId);
+
+        expect(cubit.state.selectedModelId, tinyAsrEnRuUkModelId);
+        expect(changedTo, tinyAsrEnRuUkModelId);
+        expect(
+          prefs.getString(selectedSpeechModelPrefKey),
+          tinyAsrEnRuUkModelId,
+        );
+        expect(
+          prefs.getString('installed_model_id'),
+          'sherpa-onnx-wasm-streaming',
+        );
+        expect(
+          prefs.getString('installed_model_sha256'),
+          '0' * 64,
+        );
+        verifyNever(() => resources.installSpeechModel(any()));
+        await cubit.close();
+      },
+    );
   });
 
   group('SettingsPage', () {
@@ -393,6 +436,74 @@ void main() {
 
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
+    });
+
+    testWidgets('on web allows switching models and shows WebAssembly labels', (
+      tester,
+    ) async {
+      final prefs = await SharedPreferences.getInstance();
+      String? changedTo;
+
+      await tester.pumpWidget(
+        RepositoryProvider<ResourceRepository>.value(
+          value: resources,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SettingsPage(
+              language: 'ru',
+              prefs: prefs,
+              isWeb: true,
+              onModelChanged: (id) => changedTo = id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Models are downloaded and cached in your browser on first use.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('GigaAM v4'), findsOneWidget);
+      expect(
+        find.text('High accuracy Russian & English (WebAssembly)'),
+        findsOneWidget,
+      );
+      expect(find.text('WebAssembly'), findsNWidgets(2));
+
+      await tester.tap(
+        find.byKey(const ValueKey('speech-model-$tinyAsrEnRuUkModelId')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(changedTo, tinyAsrEnRuUkModelId);
+      verifyNever(() => resources.installSpeechModel(any()));
+
+      await tester.pumpWidget(
+        RepositoryProvider<ResourceRepository>.value(
+          value: resources,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SettingsPage(
+              key: const ValueKey('web-settings-en'),
+              language: 'en',
+              prefs: prefs,
+              isWeb: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Zipformer EN (sherpa-onnx)'), findsOneWidget);
+      expect(
+        find.text('Streaming English model (WebAssembly)'),
+        findsOneWidget,
+      );
     });
   });
 }

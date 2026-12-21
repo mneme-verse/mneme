@@ -11,9 +11,11 @@ import 'package:http/testing.dart';
 import 'package:mneme/app/app.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -289,6 +291,94 @@ void main() {
       expect(harness.openedLanguages, ['en']);
       expect(find.text('Select Language'), findsNothing);
     });
+
+    testWidgets(
+      'restores tinyasr on web gate relaunch without re-onboarding',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': webSpeechModelResource.id,
+          'installed_model_sha256': webSpeechModelResource.sha256,
+          selectedSpeechModelPrefKey: tinyAsrEnRuUkModelId,
+        });
+        final harness = _AppHarness()
+          ..installGateFiles(
+            language: 'ru',
+            modelId: webSpeechModelResource.id,
+          );
+
+        await tester.pumpWidget(
+          harness.build(speechModel: webSpeechModelResource),
+        );
+        await tester.pumpAndSettle();
+
+        expect(harness.openedLanguages, ['ru']);
+        expect(find.text('Select Language'), findsNothing);
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        expect(home.speechModelId, tinyAsrEnRuUkModelId);
+      },
+    );
+
+    testWidgets(
+      'web onboarding opens with language default model instead of gate id',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final packBytes = Uint8List.fromList(
+          List<int>.generate(256, (i) => i % 251),
+        );
+        final client = MockClient((request) async {
+          final url = request.url.toString();
+          if (url == 'https://example.test/manifest.json') {
+            return http.Response(
+              jsonEncode({
+                'en': {
+                  'file': 'en.db.gz',
+                  'sha256': sha256.convert(packBytes).toString(),
+                  'size': packBytes.length,
+                  'version': '1.0+2',
+                  'schema_version': 2,
+                },
+              }),
+              200,
+            );
+          }
+          if (url == 'https://example.test/en.db.gz') {
+            return http.Response.bytes(packBytes, 200);
+          }
+          if (url == webSpeechModelResource.url) {
+            return http.Response.bytes(Uint8List(1), 200);
+          }
+          return http.Response('not found', 404);
+        });
+        final harness = _AppHarness();
+        await tester.pumpWidget(
+          harness.buildWithResources(
+            resources: _WebGateResourceRepository(
+              modelDir: harness.modelDir,
+              corpusDir: harness.corpusDir,
+              client: client,
+            ),
+            speechModel: webSpeechModelResource,
+            client: client,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('English'));
+        for (var i = 0; i < 30 && harness.openedLanguages.isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 200)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(harness.openedLanguages, ['en']);
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        expect(home.speechModelId, defaultSpeechModelId);
+      },
+    );
   });
 }
 
@@ -307,17 +397,31 @@ class _AppHarness {
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
   }) {
+    return buildWithResources(
+      resources: ResourceRepository(
+        modelDir: modelDir,
+        corpusDir: corpusDir,
+        client: client,
+      ),
+      speechModel: speechModel,
+      client: client,
+      manifestUrl: manifestUrl,
+    );
+  }
+
+  Widget buildWithResources({
+    required ResourceRepository resources,
+    LockedResource? speechModel,
+    http.Client? client,
+    String manifestUrl = 'https://example.test/manifest.json',
+  }) {
     return App(
       databaseOpener: (language) {
         final db = AppDatabase(NativeDatabase.memory());
         openedLanguages.add(language);
         return db;
       },
-      resources: ResourceRepository(
-        modelDir: modelDir,
-        corpusDir: corpusDir,
-        client: client,
-      ),
+      resources: resources,
       manifestClient: CorpusManifestClient(
         client: client,
         manifestUrl: Uri.parse(manifestUrl),
@@ -334,5 +438,19 @@ class _AppHarness {
       '${modelDir.path}/${modelId ?? defaultSpeechModelId}',
     ).writeAsStringSync('gate');
     File('${corpusDir.path}/$language.db.gz').writeAsStringSync('gate');
+  }
+}
+
+class _WebGateResourceRepository extends ResourceRepository {
+  _WebGateResourceRepository({
+    required super.modelDir,
+    required super.corpusDir,
+    super.client,
+  });
+
+  @override
+  Future<File> installSpeechModel(LockedResource model) async {
+    final file = modelFile(model.id)..writeAsStringSync('web-gate');
+    return file;
   }
 }

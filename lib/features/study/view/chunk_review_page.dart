@@ -145,6 +145,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 modelPath: resolveRecitationModelPath(
                   isWeb: kIsWeb,
                   language: item.language,
+                  modelId: modelId,
                   nativeModelPath: () => context
                       .read<ResourceRepository>()
                       .modelFile(modelId)

@@ -20,6 +20,13 @@ const webSherpaModelsBaseUrl = String.fromEnvironment(
   'MNEME_SHERPA_MODELS_BASE_URL',
 );
 
+/// Compile-time base URL for the `tinyasr` WebAssembly runtime assets
+/// (`tinyasr.wasm`). Defaults to `tinyasr/` relative to the app.
+const webTinyAsrWasmBaseUrl = String.fromEnvironment(
+  'MNEME_TINYASR_WASM_BASE_URL',
+  defaultValue: 'tinyasr/',
+);
+
 /// Synthetic speech model descriptor used during web onboarding so browsers
 /// never download the 750 MB native GGUF model meant for `transcribe.cpp`.
 const webSpeechModelResource = LockedResource(
@@ -141,16 +148,30 @@ Uri resolveSherpaWasmBaseUrl({
   return normalizeBaseUrl(wasmBaseUrl) ?? Uri.parse('sherpa/');
 }
 
+/// Resolves the base URL for `tinyasr` WASM runtime assets.
+Uri resolveTinyAsrWasmBaseUrl({
+  String wasmBaseUrl = webTinyAsrWasmBaseUrl,
+}) {
+  return normalizeBaseUrl(wasmBaseUrl) ?? Uri.parse('tinyasr/');
+}
+
 /// Resolves the model identifier passed to `RecitationDriver`.
 ///
-/// On web, encodes the active language (`sherpa-onnx:<lang>`) so the
-/// `sherpa-onnx` WASM bridge selects the matching streaming model. On native,
-/// delegates to [nativeModelPath] for the installed GGUF file path.
+/// On web, encodes the selected engine and active language (`tinyasr:<lang>`
+/// when [modelId] is a `tinyasr` model, or `sherpa-onnx:<lang>` otherwise).
+/// On native, delegates to [nativeModelPath] for the installed model file path.
 String resolveRecitationModelPath({
   required bool isWeb,
   required String Function() nativeModelPath,
   String? language,
+  String? modelId,
 }) {
-  if (isWeb) return 'sherpa-onnx:${language ?? 'en'}';
+  if (isWeb) {
+    final lang = language ?? 'en';
+    if (modelId != null && isTinyAsrModelId(modelId)) {
+      return 'tinyasr:$lang';
+    }
+    return 'sherpa-onnx:$lang';
+  }
   return nativeModelPath();
 }

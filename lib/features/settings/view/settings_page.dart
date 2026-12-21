@@ -17,6 +17,7 @@ class SettingsPage extends StatelessWidget {
     this.initialModelId,
     this.prefs,
     this.onModelChanged,
+    this.isWeb = kIsWeb,
     super.key,
   });
 
@@ -24,12 +25,14 @@ class SettingsPage extends StatelessWidget {
   final String? initialModelId;
   final SharedPreferences? prefs;
   final void Function(String modelId)? onModelChanged;
+  final bool isWeb;
 
   static Route<void> route({
     required String language,
     String? initialModelId,
     SharedPreferences? prefs,
     void Function(String modelId)? onModelChanged,
+    bool isWeb = kIsWeb,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => SettingsPage(
@@ -37,6 +40,7 @@ class SettingsPage extends StatelessWidget {
         initialModelId: initialModelId,
         prefs: prefs,
         onModelChanged: onModelChanged,
+        isWeb: isWeb,
       ),
     );
   }
@@ -51,6 +55,7 @@ class SettingsPage extends StatelessWidget {
           initialModelId: initialModelId,
           prefs: prefs,
           onModelChanged: onModelChanged,
+          isWeb: isWeb,
         );
         unawaited(cubit.load());
         return cubit;
@@ -81,9 +86,7 @@ class SettingsView extends StatelessWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
-              // Web-only notice; VM tests run with kIsWeb == false.
-              // coverage:ignore-start
-              if (kIsWeb)
+              if (state.isWeb)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Text(
@@ -93,7 +96,6 @@ class SettingsView extends StatelessWidget {
                     ),
                   ),
                 ),
-              // coverage:ignore-end
               if (state.error != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -114,16 +116,15 @@ class SettingsView extends StatelessWidget {
                 _ModelOptionTile(
                   option: option,
                   selectedModelId: state.selectedModelId,
+                  isWeb: state.isWeb,
                   downloadingModelId: state.downloadingModelId,
                   receivedBytes: state.receivedBytes,
                   totalBytes: state.totalBytes,
-                  onSelect: kIsWeb
-                      ? null
-                      : () => unawaited(
-                          context.read<SettingsCubit>().selectModel(
-                            option.resource.id,
-                          ),
-                        ),
+                  onSelect: () => unawaited(
+                    context.read<SettingsCubit>().selectModel(
+                      option.resource.id,
+                    ),
+                  ),
                   onCancel: () =>
                       context.read<SettingsCubit>().cancelDownload(),
                 ),
@@ -134,19 +135,30 @@ class SettingsView extends StatelessWidget {
     );
   }
 
-  static String _modelTitle(AppLocalizations l10n, String id) {
+  static String _modelTitle(
+    AppLocalizations l10n,
+    String id, {
+    required bool isWeb,
+  }) {
     return switch (id) {
       russianSpeechModelId => l10n.modelGigaAmName,
-      defaultSpeechModelId => l10n.modelNemotronName,
+      defaultSpeechModelId =>
+        isWeb ? l10n.modelSherpaZipformerEnName : l10n.modelNemotronName,
       tinyAsrEnRuUkModelId => l10n.modelTinyAsrName,
       _ => id,
     };
   }
 
-  static String _modelDescription(AppLocalizations l10n, String id) {
+  static String _modelDescription(
+    AppLocalizations l10n,
+    String id, {
+    required bool isWeb,
+  }) {
     return switch (id) {
-      russianSpeechModelId => l10n.modelGigaAmDesc,
-      defaultSpeechModelId => l10n.modelNemotronDesc,
+      russianSpeechModelId =>
+        isWeb ? l10n.modelGigaAmWebDesc : l10n.modelGigaAmDesc,
+      defaultSpeechModelId =>
+        isWeb ? l10n.modelSherpaZipformerEnDesc : l10n.modelNemotronDesc,
       tinyAsrEnRuUkModelId => l10n.modelTinyAsrDesc,
       _ => '',
     };
@@ -167,6 +179,7 @@ class _ModelOptionTile extends StatelessWidget {
   const _ModelOptionTile({
     required this.option,
     required this.selectedModelId,
+    required this.isWeb,
     required this.downloadingModelId,
     required this.receivedBytes,
     required this.totalBytes,
@@ -176,10 +189,11 @@ class _ModelOptionTile extends StatelessWidget {
 
   final SpeechModelOption option;
   final String selectedModelId;
+  final bool isWeb;
   final String? downloadingModelId;
   final int receivedBytes;
   final int totalBytes;
-  final VoidCallback? onSelect;
+  final VoidCallback onSelect;
   final VoidCallback onCancel;
 
   @override
@@ -189,13 +203,15 @@ class _ModelOptionTile extends StatelessWidget {
     final isSelected = id == selectedModelId;
     final isThisDownloading = id == downloadingModelId;
     final isAnyDownloading = downloadingModelId != null;
-    final title = SettingsView._modelTitle(l10n, id);
-    final desc = SettingsView._modelDescription(l10n, id);
-    final statusLabel = isThisDownloading
-        ? l10n.speechModelDownloading
-        : (option.isInstalled
-              ? l10n.speechModelInstalled
-              : l10n.speechModelNotInstalled);
+    final title = SettingsView._modelTitle(l10n, id, isWeb: isWeb);
+    final desc = SettingsView._modelDescription(l10n, id, isWeb: isWeb);
+    final statusLabel = isWeb
+        ? l10n.speechModelWebReady
+        : (isThisDownloading
+              ? l10n.speechModelDownloading
+              : (option.isInstalled
+                    ? l10n.speechModelInstalled
+                    : l10n.speechModelNotInstalled));
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),

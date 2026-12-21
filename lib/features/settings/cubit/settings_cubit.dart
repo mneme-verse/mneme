@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -32,6 +33,7 @@ class SettingsState {
     required this.language,
     required this.models,
     required this.selectedModelId,
+    this.isWeb = false,
     this.downloadingModelId,
     this.receivedBytes = 0,
     this.totalBytes = 0,
@@ -41,6 +43,7 @@ class SettingsState {
   final String language;
   final List<SpeechModelOption> models;
   final String selectedModelId;
+  final bool isWeb;
   final String? downloadingModelId;
   final int receivedBytes;
   final int totalBytes;
@@ -62,6 +65,7 @@ class SettingsState {
       language: language,
       models: models ?? this.models,
       selectedModelId: selectedModelId ?? this.selectedModelId,
+      isWeb: isWeb,
       downloadingModelId: clearDownloading
           ? null
           : (downloadingModelId ?? this.downloadingModelId),
@@ -96,18 +100,21 @@ class SettingsCubit extends Cubit<SettingsState> {
     String? initialModelId,
     SharedPreferences? prefs,
     void Function(String modelId)? onModelChanged,
+    bool isWeb = kIsWeb,
   }) : _language = language,
        _resources = resources,
        _prefs = prefs,
        _onModelChanged = onModelChanged,
+       _isWeb = isWeb,
        super(
          SettingsState(
            language: language,
+           isWeb: isWeb,
            models: [
              for (final model in availableSpeechModelsForLanguage(language))
                SpeechModelOption(
                  resource: model,
-                 isInstalled: _isModelReady(resources, model.id),
+                 isInstalled: _isModelReady(resources, model.id, isWeb: isWeb),
                ),
            ],
            selectedModelId:
@@ -119,10 +126,16 @@ class SettingsCubit extends Cubit<SettingsState> {
   final ResourceRepository _resources;
   final SharedPreferences? _prefs;
   final void Function(String modelId)? _onModelChanged;
+  final bool _isWeb;
   StreamSubscription<ResourceState>? _subscription;
   var _canceled = false;
 
-  static bool _isModelReady(ResourceRepository resources, String modelId) {
+  static bool _isModelReady(
+    ResourceRepository resources,
+    String modelId, {
+    required bool isWeb,
+  }) {
+    if (isWeb) return true;
     if (!resources.isModelPresent(modelId)) return false;
     final vad = requiredVadModelFor(modelId);
     if (vad != null && !resources.isModelPresent(vad.id)) return false;
@@ -153,14 +166,14 @@ class SettingsCubit extends Cubit<SettingsState> {
     final model = speechModelById(modelId);
     if (model == null) return;
     if (modelId == state.selectedModelId &&
-        _isModelReady(_resources, modelId)) {
+        _isModelReady(_resources, modelId, isWeb: _isWeb)) {
       return;
     }
 
     _canceled = false;
     final vadModel = requiredVadModelFor(model.id);
 
-    if (_isModelReady(_resources, model.id)) {
+    if (_isModelReady(_resources, model.id, isWeb: _isWeb)) {
       await _persistSelection(model);
       if (isClosed) return;
       emit(
@@ -258,8 +271,10 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> _persistSelection(LockedResource model) async {
     final prefs = await _resolvePrefs();
     await prefs.setString(selectedSpeechModelPrefKey, model.id);
-    await prefs.setString('installed_model_id', model.id);
-    await prefs.setString('installed_model_sha256', model.sha256);
+    if (!_isWeb) {
+      await prefs.setString('installed_model_id', model.id);
+      await prefs.setString('installed_model_sha256', model.sha256);
+    }
   }
 
   List<SpeechModelOption> _buildOptions() {
@@ -267,7 +282,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       for (final model in availableSpeechModelsForLanguage(_language))
         SpeechModelOption(
           resource: model,
-          isInstalled: _isModelReady(_resources, model.id),
+          isInstalled: _isModelReady(_resources, model.id, isWeb: _isWeb),
         ),
     ];
   }

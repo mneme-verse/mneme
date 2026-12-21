@@ -115,6 +115,7 @@ class _RecitationPageState extends State<RecitationPage> {
           modelPath: resolveRecitationModelPath(
             isWeb: kIsWeb,
             language: widget.language,
+            modelId: modelId,
             nativeModelPath: () =>
                 context.read<ResourceRepository>().modelFile(modelId).path,
           ),

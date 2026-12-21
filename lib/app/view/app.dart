@@ -14,6 +14,7 @@ import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Opens the corpus database for [language]. The app owns the returned
@@ -83,6 +84,7 @@ class _AppState extends State<App> {
     // the user back through onboarding, which reinstalls. Install verified
     // the hashes; presence plus matching versions is a sufficient offline
     // launch gate.
+    final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
     final model = language == null
         ? null
         : widget.speechModel ??
@@ -104,7 +106,10 @@ class _AppState extends State<App> {
       setState(() => _mode = _onboarding);
       return;
     }
-    _openLanguage(language, speechModelId: model.id);
+    final activeModelId = isWebSpeechGate
+        ? resolveSelectedSpeechModelId(prefs, language)
+        : model.id;
+    _openLanguage(language, speechModelId: activeModelId);
   }
 
   void _openLanguage(String language, {required String speechModelId}) {
@@ -120,8 +125,11 @@ class _AppState extends State<App> {
   }
 
   void _onOnboardingCompleted(String language) {
-    final model = widget.speechModel ?? speechModelForLanguage(language);
-    _openLanguage(language, speechModelId: model.id);
+    final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
+    final activeModelId = isWebSpeechGate
+        ? speechModelIdForLanguage(language)
+        : (widget.speechModel ?? speechModelForLanguage(language)).id;
+    _openLanguage(language, speechModelId: activeModelId);
   }
 
   void _onSpeechModelChanged(String modelId) {
