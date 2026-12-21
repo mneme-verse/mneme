@@ -20,6 +20,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import socketserver
 import sqlite3
 import sys
@@ -41,6 +42,22 @@ POEM_BODY = (
     "Over many a quaint and curious volume of forgotten lore"
 )
 FIXTURE_WAV = Path(__file__).resolve().parent / "fixtures" / "the_raven_en.wav"
+CORPUS_MANIFEST_DART = (
+    Path(__file__).resolve().parents[2]
+    / "lib"
+    / "resources"
+    / "corpus_manifest.dart"
+)
+
+
+def read_corpus_data_version() -> str:
+    text = CORPUS_MANIFEST_DART.read_text(encoding="utf-8")
+    match = re.search(r"const\s+corpusDataVersion\s*=\s*'([^']+)'", text)
+    if not match:
+        raise RuntimeError(
+            f"Could not parse corpusDataVersion from {CORPUS_MANIFEST_DART}"
+        )
+    return match.group(1)
 
 
 def ensure_models(models_dir: Path) -> None:
@@ -136,8 +153,12 @@ def build_test_corpus_gz() -> tuple[bytes, dict]:
             "INSERT INTO passages_fts (rowid, search_text) VALUES (1, ?)",
             (search_text,),
         )
+        corpus_version = read_corpus_data_version()
         cur.execute("INSERT INTO metadata (key, value) VALUES ('language', 'en')")
-        cur.execute("INSERT INTO metadata (key, value) VALUES ('version', '1.0+2')")
+        cur.execute(
+            "INSERT INTO metadata (key, value) VALUES ('version', ?)",
+            (corpus_version,),
+        )
         conn.commit()
         conn.close()
 
@@ -151,7 +172,7 @@ def build_test_corpus_gz() -> tuple[bytes, dict]:
             "file": "en.db.gz",
             "sha256": hashlib.sha256(gz_bytes).hexdigest(),
             "size": len(gz_bytes),
-            "version": "1.0+2",
+            "version": corpus_version,
             "schema_version": 2,
         }
     }

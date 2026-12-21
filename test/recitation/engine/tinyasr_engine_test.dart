@@ -295,7 +295,12 @@ void main() {
         contextText: 'Line one',
         openTinyAsr: () => bindings,
       );
-      await wrapped.prepare();
+      final progressEvents = <TranscribePrepareProgress>[];
+      await wrapped.prepare(onProgress: progressEvents.add);
+      expect(
+        progressEvents.single.stage,
+        TranscribePrepareStage.loading,
+      );
       expect(await wrapped.finalize(), '');
       wrapped.begin();
       verify(
