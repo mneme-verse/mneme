@@ -201,12 +201,12 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       } else if (_serviceOwner == null) {
         await _stopBackgroundService();
       }
-    } on Exception catch (_) {}
+    } on Object catch (_) {}
 
     // Hold the device awake for the whole install: multi-hundred-megabyte
     // downloads stall when the screen locks. Best-effort: onboarding must
     // never fail because the lock is unavailable (desktop shells, broken
-    // plugins).
+    // plugins, or browser wake lock rejections).
     try {
       await _wakeLock.acquire();
       if (!run.token.isCanceled && identical(_run, run)) {
@@ -219,7 +219,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       }
       // A lock that cannot be held is not an install failure; the
       // transfer still resumes where it stalled.
-    } on Exception catch (_) {}
+    } on Object catch (_) {}
     try {
       final pack = await _manifestClient.packFor(language);
       if (run.token.isCanceled) throw InstallCanceledException(pack.file);
@@ -339,13 +339,13 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     try {
       await _wakeLock.release();
       // A lock that cannot be released is not an install failure.
-    } on Exception catch (_) {}
+    } on Object catch (_) {}
   }
 
   Future<void> _stopBackgroundService() async {
     try {
       await _backgroundDownloadService.stop();
-    } on Exception catch (_) {}
+    } on Object catch (_) {}
   }
 
   Future<void> _updateBackgroundProgress({
@@ -360,7 +360,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         receivedBytes: receivedBytes,
         totalBytes: totalBytes,
       );
-    } on Exception catch (_) {}
+    } on Object catch (_) {}
   }
 
   String _resourceNotificationText(OnboardingResource resource) {

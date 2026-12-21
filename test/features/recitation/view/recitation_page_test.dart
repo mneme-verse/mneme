@@ -496,5 +496,80 @@ void main() {
         verify(() => bindings.freeSession(any())).called(1);
       },
     );
+
+    testWidgets(
+      'shows prepare progress bar and live audio level meter on RecitationPage',
+      (tester) async {
+        final driver = openDriver();
+        addTearDown(driver.dispose);
+
+        await pumpPage(tester, driver);
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('recitation-audio-level')),
+          findsOneWidget,
+        );
+
+        // Emit prepare progress snapshots directly through driver callbacks.
+        driver.onPrepareProgress?.call(
+          const TranscribePrepareProgress(
+            stage: TranscribePrepareStage.loading,
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+          findsOneWidget,
+        );
+        expect(find.text('Loading speech model…'), findsOneWidget);
+
+        driver.onPrepareProgress?.call(
+          const TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Downloading speech model…'), findsOneWidget);
+
+        driver.onPrepareProgress?.call(
+          const TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+            receivedBytes: 10 * 1024 * 1024,
+            totalBytes: 32 * 1024 * 1024,
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.text('Downloading speech model · 10 of 32 MB'),
+          findsOneWidget,
+        );
+        final progressBar = tester.widget<LinearProgressIndicator>(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+        );
+        expect(progressBar.value, closeTo(10 / 32, 0.001));
+
+        // Clear prepare progress and confirm audio level meter updates.
+        driver.onPrepareProgress?.call(null);
+        await tester.pump();
+        driver.onAudioLevel?.call(0.6);
+        await tester.pump();
+        final levelBar = tester.widget<LinearProgressIndicator>(
+          find.byKey(const ValueKey('recitation-audio-level')),
+        );
+        expect(levelBar.value, closeTo(0.6, 0.001));
+
+        // Mid-take error resets audio level and prepare progress cleanly.
+        driver.onError(const TranscribeEngineException('mic lost'));
+        await tester.pump();
+        expect(find.textContaining('mic lost'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+          findsNothing,
+        );
+      },
+    );
   });
 }

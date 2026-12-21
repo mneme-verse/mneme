@@ -416,3 +416,13 @@ test('offline GigaAM v4 with Silero VAD skips silence, streams segments live, an
   assert.deepEqual(freedStreams, [1, 2, 3]);
   assert.ok(vadStats.resets >= 2);
 });
+
+test('prepare reports downloading and loading progress events', async () => {
+  const { bridge, config } = createHarness();
+  const events = [];
+  await bridge.prepare(config, (raw) => {
+    events.push(JSON.parse(raw));
+  });
+  assert.ok(events.some((e) => e.stage === 'downloading' && e.totalBytes > 0));
+  assert.ok(events.some((e) => e.stage === 'loading'));
+});

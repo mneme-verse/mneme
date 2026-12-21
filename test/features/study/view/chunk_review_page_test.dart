@@ -512,14 +512,46 @@ void main() {
         );
 
         // Persist failure on stop.
+        final driver = makeDriver();
         await pumpApp(
           tester,
-          ChunkReviewPage(chunks: const [item], recitationDriver: makeDriver()),
+          ChunkReviewPage(chunks: const [item], recitationDriver: driver),
           studyOverride: failingStudy,
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-audio-level')), findsOneWidget);
+        driver.onPrepareProgress?.call(
+          const TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+            receivedBytes: 4 * 1024 * 1024,
+            totalBytes: 16 * 1024 * 1024,
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('chunk-prepare-progress')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Downloading speech model · 4 of 16 MB'),
+          findsOneWidget,
+        );
+        driver.onPrepareProgress?.call(null);
+        await tester.pump();
+        driver.onAudioLevel?.call(0.5);
+        await tester.pump();
+        expect(
+          tester
+              .widget<LinearProgressIndicator>(
+                find.byKey(const ValueKey('chunk-audio-level')),
+              )
+              .value,
+          closeTo(0.5, 0.001),
+        );
+        driver.onAudioLevel?.call(0);
+        await tester.pump();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));

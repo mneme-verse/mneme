@@ -9,6 +9,7 @@
   var sharedWorker = null;
   var pending = new Map();
   var activeSessionId = null;
+  var activePrepareProgress = null;
 
   function workerUrl() {
     var base = (global.document && global.document.baseURI) || 'http://localhost/';
@@ -24,6 +25,20 @@
         var targetId = msg.sessionId || activeSessionId;
         if (targetId && sessions.has(targetId)) {
           sessions.get(targetId).text = msg.text || '';
+        }
+        return;
+      }
+      if (msg.type === 'progress') {
+        if (activePrepareProgress) {
+          try {
+            activePrepareProgress(
+              JSON.stringify({
+                stage: msg.stage || 'downloading',
+                receivedBytes: msg.receivedBytes || 0,
+                totalBytes: msg.totalBytes || 0,
+              })
+            );
+          } catch (_) {}
         }
         return;
       }
@@ -61,13 +76,18 @@
     return typeof global.Worker === 'function' && typeof global.WebAssembly === 'object';
   }
 
-  async function prepare(configJson) {
+  async function prepare(configJson, onProgress) {
     var config = JSON.parse(configJson);
     var base = (global.document && global.document.baseURI) || 'http://localhost/';
     // Resolve relative wasmBaseUrl against the document base href so subpaths
     // like /main/ and /v0.4.0/ locate their own sherpa/ runtime assets.
     config.wasmBaseUrl = new URL(config.wasmBaseUrl || 'sherpa/', base).toString();
-    await request({ type: 'prepare', config: config });
+    activePrepareProgress = typeof onProgress === 'function' ? onProgress : null;
+    try {
+      await request({ type: 'prepare', config: config });
+    } finally {
+      activePrepareProgress = null;
+    }
     var sessionId = 'sherpa-' + nextSessionId++;
     sessions.set(sessionId, { text: '' });
     activeSessionId = sessionId;

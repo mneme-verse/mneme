@@ -321,5 +321,25 @@
     "modelGigaAmWebDesc": "High accuracy Russian & English (WebAssembly)",
     "@modelGigaAmWebDesc": {
         "description": "Description for GigaAM v4 web model"
+    },
+    "preparingSpeechModel": "Loading speech model…",
+    "@preparingSpeechModel": {
+        "description": "Status label while initializing the speech model in memory"
+    },
+    "downloadingSpeechModel": "Downloading speech model…",
+    "@downloadingSpeechModel": {
+        "description": "Status label while downloading the speech model without a known total size"
+    },
+    "downloadingSpeechModelProgress": "Downloading speech model · {received} of {total} MB",
+    "@downloadingSpeechModelProgress": {
+        "description": "Status label showing downloaded megabytes for the speech model",
+        "placeholders": {
+            "received": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
     }
 }

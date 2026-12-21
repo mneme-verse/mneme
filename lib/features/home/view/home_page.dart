@@ -120,18 +120,21 @@ class _HomeViewState extends State<HomeView> {
         title: Text(context.l10n.authors),
         actions: [
           IconButton(
+            tooltip: context.l10n.search,
             icon: const Icon(Icons.search),
             onPressed: () => Navigator.of(context).push(
               SearchPage.route(activeLanguages: [widget.language]),
             ),
           ),
           IconButton(
+            tooltip: context.l10n.review,
             icon: const Icon(Icons.school),
             onPressed: () => Navigator.of(context).push(
               StudyPage.route(speechModelId: widget.speechModelId),
             ),
           ),
           IconButton(
+            tooltip: context.l10n.recite,
             icon: const Icon(Icons.mic),
             onPressed: () => Navigator.of(context).push(
               RecitationPage.route(

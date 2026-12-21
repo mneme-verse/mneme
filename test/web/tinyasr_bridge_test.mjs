@@ -274,12 +274,23 @@ test('isAvailable checks Worker and WebAssembly', () => {
 
 test('prepare, begin (beam=0), context biasing, events, finalize, and dispose', async () => {
   const { bridge, config, mock } = createHarness();
+  const progressEvents = [];
 
-  const s1 = await bridge.prepare(config);
+  const s1 = await bridge.prepare(config, (raw) => {
+    progressEvents.push(JSON.parse(raw));
+  });
   assert.equal(mock.getLoadCalls(), 1);
   assert.equal(
     mock.fetchedUrls[0],
     'https://mneme.test/main/tinyasr/tinyasr.wasm',
+  );
+  assert.ok(
+    progressEvents.some((e) => e.stage === 'downloading' && e.totalBytes > 0),
+    `expected downloading event, got ${JSON.stringify(progressEvents)}`,
+  );
+  assert.ok(
+    progressEvents.some((e) => e.stage === 'loading'),
+    `expected loading event, got ${JSON.stringify(progressEvents)}`,
   );
 
   bridge.begin(s1);

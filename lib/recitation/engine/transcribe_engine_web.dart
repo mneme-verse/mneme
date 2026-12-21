@@ -4,16 +4,21 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
+import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/web_config.dart';
 
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
+export 'package:mneme/recitation/engine/transcribe_progress.dart';
 
 @JS('MnemeSherpaAsr.isAvailable')
 external JSBoolean _jsIsAvailable();
 
 @JS('MnemeSherpaAsr.prepare')
-external JSPromise<JSString> _jsPrepare(JSString configJson);
+external JSPromise<JSString> _jsPrepare(
+  JSString configJson,
+  JSFunction? onProgress,
+);
 
 @JS('MnemeSherpaAsr.begin')
 external void _jsBegin(JSString sessionId);
@@ -34,7 +39,10 @@ external void _jsDispose(JSString sessionId);
 external JSBoolean _tinyIsAvailable();
 
 @JS('MnemeTinyAsr.prepare')
-external JSPromise<JSString> _tinyPrepare(JSString configJson);
+external JSPromise<JSString> _tinyPrepare(
+  JSString configJson,
+  JSFunction? onProgress,
+);
 
 @JS('MnemeTinyAsr.begin')
 external void _tinyBegin(JSString sessionId);
@@ -127,11 +135,33 @@ class TranscribeEngine {
   }
 
   /// Loads the selected WASM runtime and model files inside a Web Worker.
-  Future<void> prepare() async {
+  Future<void> prepare({
+    void Function(TranscribePrepareProgress progress)? onProgress,
+  }) async {
     _requireLive();
     if (_sessionId != null) return;
+    onProgress?.call(
+      const TranscribePrepareProgress(
+        stage: TranscribePrepareStage.downloading,
+      ),
+    );
+    final jsProgress = onProgress == null
+        ? null
+        : ((JSString payload) {
+            final map = jsonDecode(payload.toDart) as Map<String, dynamic>;
+            final stage = map['stage'] == 'loading'
+                ? TranscribePrepareStage.loading
+                : TranscribePrepareStage.downloading;
+            onProgress(
+              TranscribePrepareProgress(
+                stage: stage,
+                receivedBytes: (map['receivedBytes'] as num?)?.toInt() ?? 0,
+                totalBytes: (map['totalBytes'] as num?)?.toInt() ?? 0,
+              ),
+            );
+          }).toJS;
     if (_isTinyAsr) {
-      await _prepareTinyAsr();
+      await _prepareTinyAsr(jsProgress);
       return;
     }
     if (!_jsIsAvailable().toDart) {
@@ -166,7 +196,10 @@ class TranscribeEngine {
     };
 
     try {
-      final id = (await _jsPrepare(jsonEncode(config).toJS).toDart).toDart;
+      final id = (await _jsPrepare(
+        jsonEncode(config).toJS,
+        jsProgress,
+      ).toDart).toDart;
       if (_disposed) {
         _jsDispose(id.toJS);
         throw const TranscribeEngineException('engine is disposed');
@@ -181,7 +214,7 @@ class TranscribeEngine {
     }
   }
 
-  Future<void> _prepareTinyAsr() async {
+  Future<void> _prepareTinyAsr(JSFunction? jsProgress) async {
     if (!_tinyIsAvailable().toDart) {
       throw const TranscribeEngineUnavailable(
         'tinyasr WASM bridge is not loaded on this page',
@@ -200,7 +233,10 @@ class TranscribeEngine {
     };
 
     try {
-      final id = (await _tinyPrepare(jsonEncode(config).toJS).toDart).toDart;
+      final id = (await _tinyPrepare(
+        jsonEncode(config).toJS,
+        jsProgress,
+      ).toDart).toDart;
       if (_disposed) {
         _tinyDispose(id.toJS);
         throw const TranscribeEngineException('engine is disposed');

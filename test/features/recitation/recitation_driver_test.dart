@@ -727,7 +727,89 @@ void main() {
       expect(driver.isListening, isTrue);
       await driver.stop();
     });
+
+    test('reports prepare progress and RMS audio levels', () async {
+      final progressEvents = <TranscribePrepareProgress?>[];
+      final levels = <double>[];
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: audio,
+        openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        onPrepareProgress: progressEvents.add,
+        onAudioLevel: levels.add,
+        wakeLock: _FakeWakeLock(),
+        backgroundService: _FakeBackgroundRecitationService(),
+      );
+      addTearDown(driver.dispose);
+
+      final startFuture = driver.start();
+      expect(driver.isPreparing, isTrue);
+      await startFuture;
+      expect(driver.isPreparing, isFalse);
+      expect(progressEvents.first?.stage, TranscribePrepareStage.loading);
+      expect(progressEvents.last, isNull);
+
+      audio
+        ..pushChunk(Uint8List(0))
+        ..pushChunk(pcm16([16384, -16384, 16384, -16384]));
+      await Future<void>.delayed(Duration.zero);
+      expect(levels.first, 0);
+      expect(levels.last, greaterThan(0.5));
+
+      await driver.stop();
+      expect(levels.last, 0);
+    });
+
+    test('forwards engine.prepare onProgress callback', () async {
+      final events = <TranscribePrepareProgress?>[];
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: audio,
+        openEngine: _ProgressForwardingEngine.new,
+        onPrepareProgress: events.add,
+        wakeLock: _FakeWakeLock(),
+        backgroundService: _FakeBackgroundRecitationService(),
+      );
+      addTearDown(driver.dispose);
+
+      await driver.start();
+      expect(
+        events.any(
+          (e) =>
+              e?.stage == TranscribePrepareStage.downloading &&
+              e?.receivedBytes == 512 &&
+              e?.totalBytes == 1024,
+        ),
+        isTrue,
+      );
+      expect(events.last, isNull);
+    });
   });
+}
+
+class _ProgressForwardingEngine extends Fake implements TranscribeEngine {
+  _ProgressForwardingEngine(this._path);
+  final String _path;
+
+  @override
+  Future<void> prepare({
+    void Function(TranscribePrepareProgress progress)? onProgress,
+  }) async {
+    expect(_path, 'model.gguf');
+    onProgress?.call(
+      const TranscribePrepareProgress(
+        stage: TranscribePrepareStage.downloading,
+        receivedBytes: 512,
+        totalBytes: 1024,
+      ),
+    );
+  }
+
+  @override
+  void begin() {}
+
+  @override
+  void dispose() {}
 }
 
 class _FakeWakeLock implements DeviceWakeLock {

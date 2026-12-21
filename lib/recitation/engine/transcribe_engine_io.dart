@@ -6,11 +6,13 @@ import 'package:mneme/recitation/engine/tinyasr_bindings.dart';
 import 'package:mneme/recitation/engine/tinyasr_engine.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
+import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/recitation/engine/voice_activity_detector.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:path/path.dart' as p;
 
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
+export 'package:mneme/recitation/engine/transcribe_progress.dart';
 
 /// Returns true when [modelPath] refers to a `tinyasr` model file.
 bool isTinyAsrModelPath(String modelPath) {
@@ -170,9 +172,14 @@ class TranscribeEngine {
 
   /// Prepares asynchronous runtime assets before streaming begins.
   /// Native FFI sessions are ready at construction time.
-  Future<void> prepare() async {
+  Future<void> prepare({
+    void Function(TranscribePrepareProgress progress)? onProgress,
+  }) async {
     final tinyAsr = _tinyAsr;
     if (tinyAsr != null) {
+      onProgress?.call(
+        const TranscribePrepareProgress(stage: TranscribePrepareStage.loading),
+      );
       await tinyAsr.prepare();
     }
   }

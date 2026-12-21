@@ -77,6 +77,8 @@ class _RecitationPageState extends State<RecitationPage> {
   StudyRepository? _study;
   String? _error;
   RecitationStudySummary? _studySummary;
+  TranscribePrepareProgress? _prepareProgress;
+  double _audioLevel = 0;
 
   @override
   void initState() {
@@ -167,7 +169,23 @@ class _RecitationPageState extends State<RecitationPage> {
     // the driver; render them instead of freezing on Listening.
     _driver.onError = (error) {
       _cubit.stop();
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) {
+        setState(() {
+          _error = '$error';
+          _prepareProgress = null;
+          _audioLevel = 0;
+        });
+      }
+    };
+    _driver.onPrepareProgress = (progress) {
+      if (mounted) setState(() => _prepareProgress = progress);
+    };
+    _driver.onAudioLevel = (level) {
+      if (!mounted) return;
+      if (level == 0 && _audioLevel == 0) return;
+      if (level == 0 || (_audioLevel - level).abs() >= 0.02) {
+        setState(() => _audioLevel = level);
+      }
     };
   }
 
@@ -189,6 +207,9 @@ class _RecitationPageState extends State<RecitationPage> {
 
   @override
   void dispose() {
+    _driver
+      ..onPrepareProgress = null
+      ..onAudioLevel = null;
     unawaited(_driver.dispose());
     unawaited(_cubit.close());
     super.dispose();
@@ -198,27 +219,41 @@ class _RecitationPageState extends State<RecitationPage> {
   /// Unexpected driver failures (platform plugin errors, recorder
   /// faults) render like the known permission and engine cases.
   Future<void> _start() async {
+    if (_prepareProgress != null || _driver.isListening) return;
     setState(() {
       _error = null;
       _studySummary = null;
+      _audioLevel = 0;
+      _prepareProgress = const TranscribePrepareProgress(
+        stage: TranscribePrepareStage.loading,
+      );
     });
     _cubit.start();
     try {
       await _driver.start();
     } on RecitationPermissionDenied {
       _cubit.stop();
-      setState(() => _error = 'Microphone permission denied');
+      setState(() {
+        _error = 'Microphone permission denied';
+        _prepareProgress = null;
+      });
       return;
     } on TranscribeEngineException catch (e) {
       _cubit.stop();
-      setState(() => _error = e.message);
+      setState(() {
+        _error = e.message;
+        _prepareProgress = null;
+      });
       return;
     } on Object catch (e) {
       _cubit.stop();
-      setState(() => _error = '$e');
+      setState(() {
+        _error = '$e';
+        _prepareProgress = null;
+      });
       return;
     }
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _prepareProgress = null);
   }
 
   /// Stops the take, keeping the last attempt visible, and persists the
@@ -260,6 +295,8 @@ class _RecitationPageState extends State<RecitationPage> {
       child: _RecitationView(
         error: _error,
         isListening: _driver.isListening,
+        prepareProgress: _prepareProgress,
+        audioLevel: _audioLevel,
         studySummary: _studySummary,
         target: widget.target,
         onStart: _start,
@@ -274,6 +311,8 @@ class _RecitationView extends StatelessWidget {
   const _RecitationView({
     required this.error,
     required this.isListening,
+    required this.prepareProgress,
+    required this.audioLevel,
     required this.studySummary,
     required this.target,
     required this.onStart,
@@ -285,6 +324,12 @@ class _RecitationView extends StatelessWidget {
 
   /// Whether a take is in progress.
   final bool isListening;
+
+  /// Engine preparation progress while loading/downloading, null when idle.
+  final TranscribePrepareProgress? prepareProgress;
+
+  /// Live RMS microphone level in `0.0..1.0` while listening.
+  final double audioLevel;
 
   /// Outcome of saving the completed take into spaced repetition, if any.
   final RecitationStudySummary? studySummary;
@@ -379,6 +424,8 @@ class _RecitationView extends StatelessWidget {
               ),
               _RecitationControls(
                 isListening: isListening,
+                prepareProgress: prepareProgress,
+                audioLevel: audioLevel,
                 onStart: onStart,
                 onStop: onStop,
               ),
@@ -445,12 +492,20 @@ class _StudySavedBanner extends StatelessWidget {
 class _RecitationControls extends StatelessWidget {
   const _RecitationControls({
     required this.isListening,
+    required this.prepareProgress,
+    required this.audioLevel,
     required this.onStart,
     required this.onStop,
   });
 
   /// Whether a take is in progress.
   final bool isListening;
+
+  /// Engine preparation progress while loading/downloading, null when idle.
+  final TranscribePrepareProgress? prepareProgress;
+
+  /// Live RMS microphone level in `0.0..1.0` while listening.
+  final double audioLevel;
 
   /// Starts a take.
   final Future<void> Function() onStart;
@@ -461,6 +516,11 @@ class _RecitationControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l10n = context.l10n;
+    final progress = prepareProgress;
+    final prepareLabel = progress == null
+        ? null
+        : formatPrepareLabel(l10n, progress);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
@@ -470,39 +530,99 @@ class _RecitationControls extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Column(
-                mainAxisSize: MainAxisSize.min,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (progress != null)
+              LinearProgressIndicator(
+                key: const ValueKey('recitation-prepare-progress'),
+                value: progress.fraction,
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  if (isListening)
-                    FloatingActionButton(
-                      onPressed: onStop,
-                      backgroundColor: theme.colorScheme.errorContainer,
-                      foregroundColor: theme.colorScheme.onErrorContainer,
-                      child: const Icon(Icons.stop),
-                    )
-                  else
-                    FloatingActionButton(
-                      onPressed: onStart,
-                      child: const Icon(Icons.mic),
-                    ),
-                  const SizedBox(height: 8),
-                  Text(
-                    isListening ? context.l10n.listening : context.l10n.recite,
-                    style: theme.textTheme.labelLarge,
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (progress != null)
+                        FloatingActionButton(
+                          onPressed: null,
+                          tooltip: prepareLabel,
+                          child: const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          ),
+                        )
+                      else if (isListening)
+                        FloatingActionButton(
+                          onPressed: onStop,
+                          tooltip: l10n.stop,
+                          backgroundColor: theme.colorScheme.errorContainer,
+                          foregroundColor: theme.colorScheme.onErrorContainer,
+                          child: const Icon(Icons.stop),
+                        )
+                      else
+                        FloatingActionButton(
+                          onPressed: onStart,
+                          tooltip: l10n.recite,
+                          child: const Icon(Icons.mic),
+                        ),
+                      const SizedBox(height: 8),
+                      Text(
+                        prepareLabel ??
+                            (isListening ? l10n.listening : l10n.recite),
+                        style: theme.textTheme.labelLarge,
+                      ),
+                      if (isListening && progress == null) ...[
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: 140,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              key: const ValueKey('recitation-audio-level'),
+                              value: audioLevel,
+                              minHeight: 6,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
+}
+
+/// Formats a user-facing label for an active [TranscribePrepareProgress].
+String formatPrepareLabel(
+  AppLocalizations l10n,
+  TranscribePrepareProgress progress,
+) {
+  if (progress.stage == TranscribePrepareStage.downloading) {
+    if (progress.totalBytes > 0) {
+      const bytesPerMb = 1024 * 1024;
+      final totalMb = (progress.totalBytes / bytesPerMb).ceil().clamp(
+        1,
+        1 << 30,
+      );
+      final receivedMb = (progress.receivedBytes / bytesPerMb).round().clamp(
+        0,
+        totalMb,
+      );
+      return l10n.downloadingSpeechModelProgress(receivedMb, totalMb);
+    }
+    return l10n.downloadingSpeechModel;
+  }
+  return l10n.preparingSpeechModel;
 }
 
 /// Score and correct/wrong/pending tallies over the located window.
