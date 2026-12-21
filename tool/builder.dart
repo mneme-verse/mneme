@@ -16,6 +16,8 @@ import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 
+import 'author_names.dart';
+
 const _availableCorpora = ['cs', 'de', 'en', 'hu', 'no', 'pt', 'ru', 'sl'];
 const _filesPerHarvestIsolate = 500;
 const _dbInsertBatchSize = 2500;
@@ -185,6 +187,8 @@ class PoeTreeBuilder {
   PoeTreeBuilder({
     http.Client? client,
     this.dbOutputDir = 'assets/database',
+    this.authorNamesDir = defaultAuthorNamesDir,
+    this.authorOverridesPath = defaultAuthorOverridesPath,
     Future<void> Function(String, String)? zipExtractor,
     Future<void> Function(String)? compressor,
   }) : client = client ?? http.Client(),
@@ -193,6 +197,8 @@ class PoeTreeBuilder {
 
   final http.Client client;
   final String dbOutputDir;
+  final String authorNamesDir;
+  final String authorOverridesPath;
   final Future<void> Function(String, String) zipExtractor;
   final Future<void> Function(String) compressor;
 
@@ -482,6 +488,11 @@ class PoeTreeBuilder {
           .toList();
 
       // Author Registry state
+      final authorResolver = AuthorNameResolver.load(
+        langCode: langCode,
+        snapshotDir: authorNamesDir,
+        overridesPath: authorOverridesPath,
+      );
       final authorNameToId = <String, int>{};
       final authorIdToCount = <int, int>{};
       var nextAuthorId = 1;
@@ -538,14 +549,22 @@ class PoeTreeBuilder {
               p['id'] = poemId; // Assign manual ID
 
               final rawAuthors = p['raw_authors'] as List<String>;
-              // Denormalize author names for FTS (comma separated)
-              p['author_names'] = rawAuthors.join(', ');
+              final resolvedAuthors = <String>[];
+              final seenResolvedAuthors = <String>{};
+              for (final rawName in rawAuthors) {
+                final resolved = authorResolver.resolve(rawName);
+                if (seenResolvedAuthors.add(resolved)) {
+                  resolvedAuthors.add(resolved);
+                }
+              }
+              // Denormalize resolved author names for FTS (comma separated)
+              p['author_names'] = resolvedAuthors.join(', ');
 
               // We remove 'raw_authors' before insert to avoid SQL error?
               // Only if we pass the map directly. batchInsertPoems extracts
               // specific fields, so it's fine to keep extra fields in the map.
 
-              for (final authorName in rawAuthors) {
+              for (final authorName in resolvedAuthors) {
                 var authorId = authorNameToId[authorName];
                 if (authorId == null) {
                   authorId = nextAuthorId++;
