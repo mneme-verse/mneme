@@ -253,5 +253,57 @@
     "openFullPoem": "Full poem",
     "@openFullPoem": {
         "description": "Button to open the full poem in the reader"
+    },
+    "settings": "Settings",
+    "@settings": {
+        "description": "Title of the Settings screen"
+    },
+    "speechModel": "Speech recognition model",
+    "@speechModel": {
+        "description": "Section title for choosing the speech recognition model"
+    },
+    "speechModelInstalled": "Installed",
+    "@speechModelInstalled": {
+        "description": "Status label when a speech model is already downloaded"
+    },
+    "speechModelNotInstalled": "Not downloaded",
+    "@speechModelNotInstalled": {
+        "description": "Status label when a speech model has not been downloaded yet"
+    },
+    "speechModelDownloading": "Downloading…",
+    "@speechModelDownloading": {
+        "description": "Status label while downloading a speech model"
+    },
+    "speechModelDownloadFailed": "Download failed",
+    "@speechModelDownloadFailed": {
+        "description": "Error message when downloading a speech model fails"
+    },
+    "modelGigaAmName": "GigaAM v4",
+    "@modelGigaAmName": {
+        "description": "Display name for GigaAM v4 speech model"
+    },
+    "modelGigaAmDesc": "High accuracy Russian & English (offline, ~243 MB)",
+    "@modelGigaAmDesc": {
+        "description": "Description for GigaAM v4 speech model"
+    },
+    "modelNemotronName": "Nemotron 3.5",
+    "@modelNemotronName": {
+        "description": "Display name for Nemotron 3.5 speech model"
+    },
+    "modelNemotronDesc": "Streaming multilingual model (~716 MB)",
+    "@modelNemotronDesc": {
+        "description": "Description for Nemotron 3.5 speech model"
+    },
+    "modelTinyAsrName": "tinyasr (Zipformer)",
+    "@modelTinyAsrName": {
+        "description": "Display name for tinyasr speech model"
+    },
+    "modelTinyAsrDesc": "Lightweight streaming model (~32 MB)",
+    "@modelTinyAsrDesc": {
+        "description": "Description for tinyasr speech model"
+    },
+    "webModelSwitchNote": "Browser mode selects WebAssembly streaming models automatically.",
+    "@webModelSwitchNote": {
+        "description": "Informational note shown on web in the speech model settings section"
     }
 }

@@ -8,6 +8,7 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
@@ -134,7 +135,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (existing != null) return existing;
     final item = _current;
     final modelId =
-        widget.speechModelId ?? speechModelIdForLanguage(item.language);
+        widget.speechModelId ??
+        _maybeReadSelectedModel(context) ??
+        speechModelIdForLanguage(item.language);
+    final vadModel = requiredVadModelFor(modelId);
     final driver =
         (widget.recitationDriver ??
               RecitationDriver(
@@ -146,12 +150,13 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                       .modelFile(modelId)
                       .path,
                 ),
-                vadModelPath: kIsWeb
+                vadModelPath: kIsWeb || vadModel == null
                     ? null
                     : context
                           .read<ResourceRepository>()
-                          .modelFile(sileroVadModelId)
+                          .modelFile(vadModel.id)
                           .path,
+                language: item.language,
               ))
           ..onTranscript = _recitationCubit.onTranscript
           ..onError = (error) {
@@ -160,6 +165,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           };
     _driver = driver;
     return driver;
+  }
+
+  String? _maybeReadSelectedModel(BuildContext context) {
+    try {
+      return context.read<SelectedSpeechModel>().value;
+    } on ProviderNotFoundException {
+      return null;
+    }
   }
 
   Future<void> _startVoiceCheck() async {
@@ -175,13 +188,22 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       return;
     }
     final item = _current;
-    driver.setVocabulary(
-      extractRecitationVocabulary(
-        item.poemBody,
-        startToken: item.startToken,
-        endToken: item.endToken,
-      ),
-    );
+    driver
+      ..setVocabulary(
+        extractRecitationVocabulary(
+          item.poemBody,
+          startToken: item.startToken,
+          endToken: item.endToken,
+        ),
+      )
+      ..setContext(
+        title: item.poemTitle,
+        text: extractRecitationContextText(
+          item.poemBody,
+          startToken: item.startToken,
+          endToken: item.endToken,
+        ),
+      );
     _recitationCubit.start();
     try {
       await driver.start();

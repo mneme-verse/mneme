@@ -137,5 +137,39 @@ void main() {
       expect(token.start, 2);
       expect(text.substring(token.start, token.end), 'слово');
     });
+
+    test('extracts raw context text preserving casing and punctuation', () {
+      const text =
+          '  Скажи-ка, дядя, ведь недаром\nМосква, спалённая пожаром!  ';
+      expect(
+        extractRecitationContextText(text),
+        'Скажи-ка, дядя, ведь недаром\nМосква, спалённая пожаром!',
+      );
+      expect(
+        extractRecitationContextText(text, startToken: 0, endToken: 3),
+        'Скажи-ка, дядя',
+      );
+      final normalized = normalizeRecitationText(text);
+      expect(
+        extractContextTextFromNormalized(
+          normalized,
+          startToken: 5,
+          endToken: 99,
+        ),
+        'Москва, спалённая пожаром',
+      );
+      expect(
+        extractContextTextFromNormalized(
+          normalized,
+          startToken: 3,
+          endToken: 3,
+        ),
+        '',
+      );
+      expect(
+        extractRecitationContextText('!!!', startToken: 0, endToken: 1),
+        '',
+      );
+    });
   });
 }

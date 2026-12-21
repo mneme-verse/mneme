@@ -2,11 +2,23 @@ import 'dart:ffi' as ffi;
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/engine/tinyasr_bindings.dart';
+import 'package:mneme/recitation/engine/tinyasr_engine.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 import 'package:mneme/recitation/engine/voice_activity_detector.dart';
+import 'package:mneme/resources/resource_locks.dart';
+import 'package:path/path.dart' as p;
 
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
+
+/// Returns true when [modelPath] refers to a `tinyasr` model file.
+bool isTinyAsrModelPath(String modelPath) {
+  final base = p.basename(modelPath);
+  return isTinyAsrModelId(base) ||
+      base.endsWith('.tzf') ||
+      base.endsWith('.tzf.gz');
+}
 
 /// Runs offline transcription for [session] on a worker isolate so UI
 /// frames stay responsive during `transcribe_run`.
@@ -58,8 +70,12 @@ class TranscribeEngine {
   TranscribeEngine(
     String modelPath, {
     String? vadModelPath,
+    String? language,
     List<String> vocabulary = const [],
+    String? contextTitle,
+    String? contextText,
     TranscribeBindings Function()? open,
+    TinyAsrBindings Function()? openTinyAsr,
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
     VoiceActivityDetector? vad,
@@ -67,6 +83,26 @@ class TranscribeEngine {
        _runOfflineOverride = runOffline,
        _useIsolateOffline = runOffline == null && open == null,
        _vocabulary = List<String>.unmodifiable(vocabulary) {
+    if (open == null &&
+        runOffline == null &&
+        (openTinyAsr != null || isTinyAsrModelPath(modelPath))) {
+      if (vadModelPath == null || vadModelPath.isEmpty) {
+        throw const TranscribeEngineException(
+          'tinyasr requires a Silero VAD model path',
+        );
+      }
+      _tinyAsr = TinyAsrEngine(
+        modelPath,
+        vadModelPath: vadModelPath,
+        language: language,
+        vocabulary: _vocabulary,
+        contextTitle: contextTitle,
+        contextText: contextText,
+        open: openTinyAsr,
+      );
+      return;
+    }
+    _tinyAsr = null;
     try {
       _bindings = _open();
       // A missing native library reports as ArgumentError; catch it here
@@ -92,6 +128,7 @@ class TranscribeEngine {
   _runOfflineOverride;
   final bool _useIsolateOffline;
   List<String> _vocabulary;
+  late final TinyAsrEngine? _tinyAsr;
   late final VoiceActivityDetector _vad;
   late final TranscribeBindings _bindings;
   late final ffi.Pointer<ffi.Void> _session;
@@ -129,11 +166,16 @@ class TranscribeEngine {
   }
 
   /// Library version, for diagnostics.
-  String get version => _bindings.version();
+  String get version => _tinyAsr?.version ?? _bindings.version();
 
   /// Prepares asynchronous runtime assets before streaming begins.
   /// Native FFI sessions are ready at construction time.
-  Future<void> prepare() async {}
+  Future<void> prepare() async {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      await tinyAsr.prepare();
+    }
+  }
 
   /// Begins a transcription run with library defaults.
   ///
@@ -142,6 +184,11 @@ class TranscribeEngine {
   /// segment speech via [_vad] and transcribe utterances incrementally in the
   /// background, flushing any remaining speech on [finalize].
   void begin() {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      tinyAsr.begin();
+      return;
+    }
     _requireLive();
     final status = _bindings.streamBegin(_session);
     if (status == TranscribeBindings.statusOk) {
@@ -161,6 +208,11 @@ class TranscribeEngine {
 
   /// Feeds 16 kHz mono float32 PCM. Empty input is a no-op.
   void feed(Float32List pcm) {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      tinyAsr.feed(pcm);
+      return;
+    }
     _requireLive();
     if (!_active || pcm.isEmpty) return;
     if (_buffered) {
@@ -185,6 +237,10 @@ class TranscribeEngine {
   /// For offline-only models, returns all VAD-segmented utterances decoded so
   /// far during the take.
   String text() {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      return tinyAsr.text();
+    }
     _requireLive();
     if (!_active) return '';
     if (_buffered) return _committedSegments.join(' ');
@@ -196,6 +252,10 @@ class TranscribeEngine {
   /// Offline-only models flush any in-progress speech segment and await the
   /// serialized worker queue so stopping a recording does not stall rendering.
   Future<String> finalize() async {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      return tinyAsr.finalize();
+    }
     _requireLive();
     if (!_active) return '';
     _active = false;
@@ -250,7 +310,18 @@ class TranscribeEngine {
   /// Updates reference-text vocabulary terms used for phrase boosting on
   /// subsequent offline utterances.
   void setVocabulary(List<String> vocabulary) {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      tinyAsr.setVocabulary(vocabulary);
+      return;
+    }
     _vocabulary = List<String>.unmodifiable(vocabulary);
+  }
+
+  /// Updates raw expected-text context biasing for `tinyasr` full-context
+  /// re-decodes. No-op for `transcribe.cpp` models.
+  void setContext({String? title, String? text}) {
+    _tinyAsr?.setContext(title: title, text: text);
   }
 
   Future<String> _transcribeOfflineSegment(Float32List segment) async {
@@ -279,6 +350,11 @@ class TranscribeEngine {
   /// If an offline inference call is still running on a worker isolate,
   /// defers native teardown until that call completes.
   void dispose() {
+    final tinyAsr = _tinyAsr;
+    if (tinyAsr != null) {
+      tinyAsr.dispose();
+      return;
+    }
     if (_disposed) return;
     _disposed = true;
     _active = false;

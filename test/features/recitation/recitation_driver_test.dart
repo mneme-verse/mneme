@@ -717,6 +717,16 @@ void main() {
         expect(backgroundService.stops, 1);
       },
     );
+
+    test('forwards setContext to active engine without crashing', () async {
+      final driver = openDriver()..setContext(title: 'Poem', text: 'Line one');
+      addTearDown(driver.dispose);
+
+      await driver.start();
+      driver.setContext(title: 'Poem 2', text: 'Line two');
+      expect(driver.isListening, isTrue);
+      await driver.stop();
+    });
   });
 }
 

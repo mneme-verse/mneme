@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -262,6 +263,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       await prefs.setString('installed_corpus_version', pack.version);
       await prefs.setString('installed_model_id', model.id);
       await prefs.setString('installed_model_sha256', model.sha256);
+      await prefs.setString(selectedSpeechModelPrefKey, model.id);
       await prefs.setBool('onboarding_completed', true);
 
       emit(state.copyWith(phase: OnboardingPhase.completed));

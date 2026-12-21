@@ -6,6 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
@@ -88,11 +89,22 @@ class _RecitationPageState extends State<RecitationPage> {
     );
     _study = _maybeReadStudy(context);
     final modelId =
-        widget.modelId ?? speechModelIdForLanguage(widget.language ?? '');
+        widget.modelId ??
+        _maybeReadSelectedModel(context) ??
+        speechModelIdForLanguage(widget.language ?? '');
+    final vadModel = requiredVadModelFor(modelId);
     final target = widget.target;
     final initialVocabulary = target == null
         ? const <String>[]
         : extractRecitationVocabulary(
+            target.poemBody,
+            startToken: target.startToken,
+            endToken: target.endToken,
+          );
+    final initialContextTitle = target?.poemTitle;
+    final initialContextText = target == null
+        ? null
+        : extractRecitationContextText(
             target.poemBody,
             startToken: target.startToken,
             endToken: target.endToken,
@@ -106,16 +118,23 @@ class _RecitationPageState extends State<RecitationPage> {
             nativeModelPath: () =>
                 context.read<ResourceRepository>().modelFile(modelId).path,
           ),
-          vadModelPath: kIsWeb
+          vadModelPath: kIsWeb || vadModel == null
               ? null
-              : context
-                    .read<ResourceRepository>()
-                    .modelFile(sileroVadModelId)
-                    .path,
+              : context.read<ResourceRepository>().modelFile(vadModel.id).path,
+          language: widget.language,
           vocabulary: initialVocabulary,
+          contextTitle: initialContextTitle,
+          contextText: initialContextText,
         );
     if (widget.driver != null && initialVocabulary.isNotEmpty) {
       _driver.setVocabulary(initialVocabulary);
+    }
+    if (widget.driver != null &&
+        (initialContextTitle != null || initialContextText != null)) {
+      _driver.setContext(
+        title: initialContextTitle,
+        text: initialContextText,
+      );
     }
     var boostedPoemId = target?.poemId;
     _driver.onTranscript = (text) async {
@@ -126,6 +145,20 @@ class _RecitationPageState extends State<RecitationPage> {
         boostedPoemId = located.poemId;
         _driver.setVocabulary(
           extractVocabularyFromNormalized(located.normalizedText),
+        );
+        final totalTokens = located.normalizedText.tokens.length;
+        final windowStart = (located.startToken - 32).clamp(0, totalTokens);
+        final windowEnd = (located.startToken + 256).clamp(
+          windowStart,
+          totalTokens,
+        );
+        _driver.setContext(
+          title: located.poemTitle,
+          text: extractContextTextFromNormalized(
+            located.normalizedText,
+            startToken: windowStart,
+            endToken: windowEnd,
+          ),
         );
       }
     };
@@ -140,6 +173,14 @@ class _RecitationPageState extends State<RecitationPage> {
   StudyRepository? _maybeReadStudy(BuildContext context) {
     try {
       return context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  String? _maybeReadSelectedModel(BuildContext context) {
+    try {
+      return context.read<SelectedSpeechModel>().value;
     } on ProviderNotFoundException {
       return null;
     }

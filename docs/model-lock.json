@@ -85,6 +85,56 @@
       "notes": [
         "Native streaming voice activity detector (512-sample / 32 ms frames at 16 kHz) used to segment speech for offline ASR models such as GigaAM-v4."
       ]
+    },
+    {
+      "id": "tinyasr-en-ru-uk",
+      "role": "tinyasr-multilingual",
+      "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/27a9038d667b49350b529dfcadb45c210f98be75/models/en-ru-uk.tzf.gz",
+      "sha256": "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+      "size_bytes": 33400935,
+      "format": "tzf.gz",
+      "quantization": "INT4",
+      "languages": ["en", "ru", "uk"],
+      "streaming": true,
+      "license": {
+        "name": "GPL-3.0-or-later",
+        "url": "https://github.com/dkaraush/tinyasr/blob/main/LICENSE",
+        "text_file": "docs/licenses/GPL-3.0-or-later.txt"
+      },
+      "upstream_base_model": {
+        "id": "dkaraush/tinyasr",
+        "url": "https://github.com/dkaraush/tinyasr",
+        "revision": "27a9038d667b49350b529dfcadb45c210f98be75",
+        "license": "GPL-3.0-or-later"
+      },
+      "notes": [
+        "Lightweight INT4 Zipformer model (~32 MiB) supporting English, Russian, and Ukrainian via tinyasr."
+      ]
+    },
+    {
+      "id": "tinyasr-silero-vad",
+      "role": "tinyasr-vad",
+      "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/27a9038d667b49350b529dfcadb45c210f98be75/models/silero_vad.onnx.gz",
+      "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+      "size_bytes": 1936861,
+      "format": "onnx.gz",
+      "quantization": "F32",
+      "languages": [],
+      "streaming": true,
+      "license": {
+        "name": "MIT",
+        "url": "https://github.com/snakers4/silero-vad",
+        "text_file": "docs/licenses/MIT.txt"
+      },
+      "upstream_base_model": {
+        "id": "snakers4/silero-vad",
+        "url": "https://github.com/snakers4/silero-vad",
+        "revision": "main",
+        "license": "MIT"
+      },
+      "notes": [
+        "Gzipped Silero VAD ONNX model required by tinyasr_load."
+      ]
     }
   ],
   "verification": {

@@ -37,9 +37,18 @@ class TranscribeEngine {
     // Web loads silero_vad.onnx directly from R2 in the worker.
     // ignore: avoid_unused_constructor_parameters
     String? vadModelPath,
+    // Web encodes language in _modelPath (`sherpa-onnx:<lang>`).
+    // ignore: avoid_unused_constructor_parameters
+    String? language,
     // Phrase boosting is native-only; kept for constructor parity.
     // ignore: avoid_unused_constructor_parameters
     List<String> vocabulary = const [],
+    // Context biasing is native-only; kept for constructor parity.
+    // ignore: avoid_unused_constructor_parameters
+    String? contextTitle,
+    // Context biasing is native-only; kept for constructor parity.
+    // ignore: avoid_unused_constructor_parameters
+    String? contextText,
   });
 
   final String _modelPath;
@@ -51,6 +60,9 @@ class TranscribeEngine {
 
   /// No-op on web (phrase boosting is native-only for now).
   void setVocabulary(List<String> vocabulary) {}
+
+  /// No-op on web (context biasing is native-only for now).
+  void setContext({String? title, String? text}) {}
 
   String get _language {
     if (_modelPath.startsWith('sherpa-onnx:')) {

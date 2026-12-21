@@ -163,6 +163,72 @@ void main() {
       expect(home.speechModelId, overrideModel.id);
     });
 
+    testWidgets('opens selected tinyasr model when model and VAD are present', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'ru',
+        'installed_corpus_version': corpusDataVersion,
+        'installed_model_id': tinyAsrEnRuUkModel.id,
+        'installed_model_sha256': tinyAsrEnRuUkModel.sha256,
+        'selected_model_id': tinyAsrEnRuUkModel.id,
+      });
+      final harness = _AppHarness()
+        ..installGateFiles(language: 'ru', modelId: tinyAsrEnRuUkModel.id);
+      File(
+        '${harness.modelDir.path}/$tinyAsrVadModelId',
+      ).writeAsStringSync('gate');
+
+      await tester.pumpWidget(harness.build());
+      await tester.pumpAndSettle();
+
+      expect(harness.openedLanguages, ['ru']);
+      final home = tester.widget<HomePage>(find.byType(HomePage));
+      expect(home.speechModelId, tinyAsrEnRuUkModel.id);
+
+      // Switch back to GigaAM v4 via SettingsPage to cover
+      // _onSpeechModelChanged.
+      File(
+        '${harness.modelDir.path}/$russianSpeechModelId',
+      ).writeAsStringSync('gate');
+      File(
+        '${harness.modelDir.path}/$sileroVadModelId',
+      ).writeAsStringSync('gate');
+      await tester.tap(find.byKey(const ValueKey('home-settings-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('speech-model-$russianSpeechModelId')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      final updatedHome = tester.widget<HomePage>(find.byType(HomePage));
+      expect(updatedHome.speechModelId, russianSpeechModelId);
+    });
+
+    testWidgets('returns to onboarding when tinyasr VAD file is missing', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'ru',
+        'installed_corpus_version': corpusDataVersion,
+        'installed_model_id': tinyAsrEnRuUkModel.id,
+        'installed_model_sha256': tinyAsrEnRuUkModel.sha256,
+        'selected_model_id': tinyAsrEnRuUkModel.id,
+      });
+      final harness = _AppHarness()
+        ..installGateFiles(language: 'ru', modelId: tinyAsrEnRuUkModel.id);
+
+      await tester.pumpWidget(harness.build());
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Language'), findsOneWidget);
+      expect(harness.openedLanguages, isEmpty);
+    });
+
     testWidgets('installs resources and opens the database on completion', (
       tester,
     ) async {
