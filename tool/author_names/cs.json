@@ -1,0 +1,3383 @@
+{
+  "Adámek, Bohumil": {
+    "name": "Bohumil Adámek",
+    "source": "wikidata",
+    "wiki": "Q11217870",
+    "viaf": "83654820"
+  },
+  "Adámek, Josef": {
+    "name": "Josef Adámek",
+    "source": "fallback"
+  },
+  "Albert, Eduard": {
+    "name": "Eduard Albert",
+    "source": "wikidata",
+    "wiki": "Q700775",
+    "viaf": "50027287"
+  },
+  "Alexis": {
+    "name": "Alexis",
+    "source": "fallback"
+  },
+  "Ambrož, Vilém": {
+    "name": "Vilém Ambrož",
+    "source": "wikidata",
+    "wiki": "Q27479890",
+    "viaf": "14479787"
+  },
+  "Aren, J.": {
+    "name": "J. Aren",
+    "source": "fallback"
+  },
+  "Arietto, Ladislav": {
+    "name": "Ladislav Arietto",
+    "source": "wikidata",
+    "wiki": "Q33037726",
+    "viaf": "83656997"
+  },
+  "Auředníček, Otakar": {
+    "name": "Otakar Auředníček",
+    "source": "wikidata",
+    "wiki": "Q12043163",
+    "viaf": "3401502"
+  },
+  "Baar, Jindřich Šimon": {
+    "name": "Jindřich Šimon Baar",
+    "source": "wikidata",
+    "wiki": "Q1356321",
+    "viaf": "54946709"
+  },
+  "Baarová, Marie": {
+    "name": "Marie Baarová",
+    "source": "fallback"
+  },
+  "Babánek, Karel": {
+    "name": "Karel Babánek",
+    "source": "wikidata",
+    "wiki": "Q12028117",
+    "viaf": "83657764"
+  },
+  "Balcárek, Aleš": {
+    "name": "Aleš Balcárek",
+    "source": "wikidata",
+    "wiki": "Q10773635",
+    "viaf": "83658931"
+  },
+  "Barák, Josef": {
+    "name": "Josef Barák",
+    "source": "wikidata",
+    "wiki": "Q1687053",
+    "viaf": "64159255"
+  },
+  "Baudiš, Josef": {
+    "name": "Josef Baudiš",
+    "source": "fallback"
+  },
+  "Baše, Josef": {
+    "name": "Josef Baše",
+    "source": "wikidata",
+    "wiki": "Q7157041",
+    "viaf": "83661734"
+  },
+  "Bašus, J.": {
+    "name": "J. Bašus",
+    "source": "fallback"
+  },
+  "Bendl Stránický, Václav Čeněk": {
+    "name": "Václav Čeněk Bendl-Stránický",
+    "source": "wikidata",
+    "wiki": "Q11775271",
+    "viaf": "36951248"
+  },
+  "Benešová, Božena": {
+    "name": "Božena Benešová",
+    "source": "wikidata",
+    "wiki": "Q431143",
+    "viaf": "30330541"
+  },
+  "Beran, Rudolf": {
+    "name": "Rudolf Beran",
+    "source": "fallback"
+  },
+  "Berdych, Kamil": {
+    "name": "Kamil Berdych",
+    "source": "wikidata",
+    "wiki": "Q12027870",
+    "viaf": "83666201"
+  },
+  "Bergmann, F. R.": {
+    "name": "F. R. Bergmann",
+    "source": "fallback"
+  },
+  "Beránek, Jan": {
+    "name": "J. B. Polom",
+    "source": "wikidata",
+    "wiki": "Q95165875",
+    "viaf": "83867489"
+  },
+  "Beznaděj, Dominik": {
+    "name": "Dominik Beznaděj",
+    "source": "fallback"
+  },
+  "Bezruč, Petr": {
+    "name": "Petr Bezruč",
+    "source": "wikidata",
+    "wiki": "Q539798",
+    "viaf": "7410342"
+  },
+  "Bitnar, Vilém": {
+    "name": "Vilém Bitnar",
+    "source": "wikidata",
+    "wiki": "Q11899111",
+    "viaf": "5920244"
+  },
+  "Blanický, Josef V.": {
+    "name": "Josef V. Blanický",
+    "source": "fallback"
+  },
+  "Blatný, Lev": {
+    "name": "Lev Blatný",
+    "source": "wikidata",
+    "wiki": "Q326760",
+    "viaf": "83669518"
+  },
+  "Bloem, A.": {
+    "name": "A. Bloem",
+    "source": "fallback"
+  },
+  "Bláha, Inocenc Arnošt": {
+    "name": "Inocenc Arnošt Bláha",
+    "source": "wikidata",
+    "wiki": "Q87767",
+    "viaf": "73907343"
+  },
+  "Bláha, Josef": {
+    "name": "Josef Bláha",
+    "source": "wikidata",
+    "wiki": "Q112345338",
+    "viaf": "83669017"
+  },
+  "Bogar, Jan": {
+    "name": "Jan Benedikt Bogar",
+    "source": "wikidata",
+    "wiki": "Q95455901",
+    "viaf": "83881707"
+  },
+  "Bogner, Adolf": {
+    "name": "Adolf Bogner",
+    "source": "wikidata",
+    "wiki": "Q95164463",
+    "viaf": "306138019"
+  },
+  "Bojko, R.": {
+    "name": "R. Bojko",
+    "source": "wikidata",
+    "wiki": "Q66241027",
+    "viaf": "83671518"
+  },
+  "Borecký, Jaromír": {
+    "name": "Jaromír Borecký",
+    "source": "wikidata",
+    "wiki": "Q12023605",
+    "viaf": "114422428"
+  },
+  "Borovský, František Adolf": {
+    "name": "František Adolf Borovský",
+    "source": "wikidata",
+    "wiki": "Q18544826",
+    "viaf": "47747395"
+  },
+  "Bort, Rudolf": {
+    "name": "Rudolf Bort",
+    "source": "wikidata",
+    "wiki": "Q95387198",
+    "viaf": "83672374"
+  },
+  "Boubela, Josef": {
+    "name": "Josef Boubela",
+    "source": "wikidata",
+    "wiki": "Q15830214",
+    "viaf": "83672771"
+  },
+  "Bouška, Sigismund": {
+    "name": "Sigismund Bouška",
+    "source": "wikidata",
+    "wiki": "Q12054220",
+    "viaf": "2554939"
+  },
+  "Brabec, Adolf": {
+    "name": "Adolf Brabec",
+    "source": "wikidata",
+    "wiki": "Q95120496",
+    "viaf": "83673562"
+  },
+  "Brabec, Julius": {
+    "name": "Julius Brabec",
+    "source": "wikidata",
+    "wiki": "Q95434701",
+    "viaf": "83673687"
+  },
+  "Breska, Alfons": {
+    "name": "Alfons Breska",
+    "source": "wikidata",
+    "wiki": "Q2644343",
+    "viaf": "42687652"
+  },
+  "Broj, Richard": {
+    "name": "Richard Broj",
+    "source": "wikidata",
+    "wiki": "Q95361701",
+    "viaf": "83675316"
+  },
+  "Bubelová, Lila": {
+    "name": "Lila Bubelová",
+    "source": "wikidata",
+    "wiki": "Q110609063",
+    "viaf": "60070478"
+  },
+  "Budovec, Jiří": {
+    "name": "Jiří Václav Klíma",
+    "source": "wikidata",
+    "wiki": "Q29843709",
+    "viaf": "85620474"
+  },
+  "Bulant, Antonín": {
+    "name": "Antonín Bulant",
+    "source": "wikidata",
+    "wiki": "Q95434750",
+    "viaf": "83678575"
+  },
+  "Burgerstein, Josef": {
+    "name": "Joseph Burgerstein",
+    "source": "wikidata",
+    "wiki": "Q55685101",
+    "viaf": "83679321"
+  },
+  "Bíbl, František": {
+    "name": "František Bíbl",
+    "source": "wikidata",
+    "wiki": "Q12016940",
+    "viaf": "83667814"
+  },
+  "Böhm, Jindřich": {
+    "name": "Jindřich Hanuš Böhm",
+    "source": "wikidata",
+    "wiki": "Q15735115",
+    "viaf": "83671188"
+  },
+  "Böhnel, Miroslav Bedřich": {
+    "name": "Miroslav Bedřich Böhnel",
+    "source": "wikidata",
+    "wiki": "Q65721942",
+    "viaf": "32742733"
+  },
+  "Bělohrobský, Vojtěch M. V.": {
+    "name": "Vojtěch Bělohrobský",
+    "source": "wikidata",
+    "wiki": "Q47539371",
+    "viaf": "83953121"
+  },
+  "Bělovský, Václav": {
+    "name": "Václav Bělovský",
+    "source": "fallback"
+  },
+  "Březina, Otokar": {
+    "name": "Otokar Březina",
+    "source": "wikidata",
+    "wiki": "Q712420",
+    "viaf": "44341760"
+  },
+  "Bříza, V.": {
+    "name": "V. Bříza",
+    "source": "fallback"
+  },
+  "Cajthaml-Liberté, František": {
+    "name": "František Cajthaml",
+    "source": "wikidata",
+    "wiki": "Q12016948",
+    "viaf": "1123674"
+  },
+  "Calma, Marie": {
+    "name": "Marie Calma",
+    "source": "wikidata",
+    "wiki": "Q22132075",
+    "viaf": "43800720"
+  },
+  "Calvi, Jan": {
+    "name": "Jan Calvi",
+    "source": "fallback"
+  },
+  "Carchesius, Martin": {
+    "name": "Martin Kraus z Krausenthalu",
+    "source": "wikidata",
+    "wiki": "Q17227524",
+    "viaf": "83790399"
+  },
+  "Cemper, Josef": {
+    "name": "Stáňa Maria Cemper",
+    "source": "wikidata",
+    "wiki": "Q95434771",
+    "viaf": "83681060"
+  },
+  "Ceyp z Peclinovce, Jan Bohumil": {
+    "name": "Jan Bohumil Ceyp z Peclinovce",
+    "source": "wikidata",
+    "wiki": "Q12022426",
+    "viaf": "83681266"
+  },
+  "Chaloupecký, Václav": {
+    "name": "Václav Chaloupecký",
+    "source": "wikidata",
+    "wiki": "Q95149972",
+    "viaf": "83746113"
+  },
+  "Chalupa, František": {
+    "name": "František Chalupa",
+    "source": "wikidata",
+    "wiki": "Q12016955",
+    "viaf": "23666562"
+  },
+  "Chlumecký, Adam": {
+    "name": "Adam Chlumecký",
+    "source": "wikidata",
+    "wiki": "Q10379712",
+    "viaf": "83747232"
+  },
+  "Chládek, František": {
+    "name": "František Chládek",
+    "source": "wikidata",
+    "wiki": "Q15830015",
+    "viaf": "83746828"
+  },
+  "Chmelenský, Josef Krasoslav": {
+    "name": "Josef Krasoslav Chmelenský",
+    "source": "wikidata",
+    "wiki": "Q327081",
+    "viaf": "76123876"
+  },
+  "Chocholoušek, Béda": {
+    "name": "Pavel Tusar",
+    "source": "wikidata",
+    "wiki": "Q95176172",
+    "viaf": "83943235"
+  },
+  "Chodounský, Martin": {
+    "name": "Martin Chodounský",
+    "source": "fallback"
+  },
+  "Chramosta, František": {
+    "name": "František Chramosta",
+    "source": "wikidata",
+    "wiki": "Q95165041",
+    "viaf": "83748146"
+  },
+  "Chudoba, Martin": {
+    "name": "Martin Chudoba",
+    "source": "wikidata",
+    "wiki": "Q95165045",
+    "viaf": "83748510"
+  },
+  "Chřada, R.": {
+    "name": "R. Chřada",
+    "source": "fallback"
+  },
+  "Crha, Václav Antonín": {
+    "name": "Václav Antonín Crha",
+    "source": "wikidata",
+    "wiki": "Q11985379",
+    "viaf": "66316449"
+  },
+  "Czech z Czechenherzu, Arnošt": {
+    "name": "Arnošt Czech z Czechenherzu",
+    "source": "wikidata",
+    "wiki": "Q697245",
+    "viaf": "69915461"
+  },
+  "Daněk, Václav": {
+    "name": "Václav Daněk",
+    "source": "fallback"
+  },
+  "Dewetter, Karel": {
+    "name": "Karel Dewetter",
+    "source": "wikidata",
+    "wiki": "Q15433547",
+    "viaf": "84412001"
+  },
+  "Dlabač, Bohumír Jan": {
+    "name": "Bohumír Jan Dlabač",
+    "source": "wikidata",
+    "wiki": "Q11220061",
+    "viaf": "49564099"
+  },
+  "Dobřenský, Václav": {
+    "name": "Václav Dobřenský",
+    "source": "wikidata",
+    "wiki": "Q112345749",
+    "viaf": "83693454"
+  },
+  "Dohnal, František": {
+    "name": "František Dohnal",
+    "source": "wikidata",
+    "wiki": "Q16831409",
+    "viaf": "32979737"
+  },
+  "Dostal, Adolf Bohuslav": {
+    "name": "Adolf Bohuslav Dostal",
+    "source": "wikidata",
+    "wiki": "Q20565546",
+    "viaf": "24449004"
+  },
+  "Dostál-Lutinov, Karel": {
+    "name": "Karel Dostál-Lutinov",
+    "source": "wikidata",
+    "wiki": "Q12028170",
+    "viaf": "74665257"
+  },
+  "Drahoňovský, František Karel": {
+    "name": "František Karel Drahoňovský",
+    "source": "wikidata",
+    "wiki": "Q12017153",
+    "viaf": "83696752"
+  },
+  "Dubrovská, Tereza": {
+    "name": "Tereza Dubrovská",
+    "source": "wikidata",
+    "wiki": "Q12058698",
+    "viaf": "67362361"
+  },
+  "Dunovský, Jan": {
+    "name": "Jan Dunovský",
+    "source": "wikidata",
+    "wiki": "Q15830130",
+    "viaf": "6329971"
+  },
+  "Durdík, Josef": {
+    "name": "Josef Durdík",
+    "source": "wikidata",
+    "wiki": "Q857545",
+    "viaf": "1462159"
+  },
+  "Durych, Jaroslav": {
+    "name": "Jaroslav Durych",
+    "source": "wikidata",
+    "wiki": "Q164957",
+    "viaf": "66496121"
+  },
+  "Dvorský, Josef": {
+    "name": "Josef Dvorský",
+    "source": "fallback"
+  },
+  "Dvořák, Xaver": {
+    "name": "Xaver Dvořák",
+    "source": "wikidata",
+    "wiki": "Q5626105",
+    "viaf": "57362051"
+  },
+  "Dvořáková-Mráčková, Albína": {
+    "name": "Albína Dvořáková-Mráčková",
+    "source": "wikidata",
+    "wiki": "Q21809630",
+    "viaf": "83701597"
+  },
+  "Dyk, Viktor": {
+    "name": "Viktor Dyk",
+    "source": "wikidata",
+    "wiki": "Q109067",
+    "viaf": "32074913"
+  },
+  "Dyrhon, Josef": {
+    "name": "Josef Dyrhon",
+    "source": "wikidata",
+    "wiki": "Q95149703",
+    "viaf": "83701756"
+  },
+  "Dörfl, Gustav": {
+    "name": "Gustav Dörfl",
+    "source": "wikidata",
+    "wiki": "Q12018525",
+    "viaf": "83695275"
+  },
+  "Dürich, Josef": {
+    "name": "Josef Dürich",
+    "source": "wikidata",
+    "wiki": "Q12025970",
+    "viaf": "63567004"
+  },
+  "Eisler, František": {
+    "name": "František Eisler",
+    "source": "wikidata",
+    "wiki": "Q112345898",
+    "viaf": "83702383"
+  },
+  "Erben, Karel Jaromír": {
+    "name": "Karel Jaromír Erben",
+    "source": "wikidata",
+    "wiki": "Q352914",
+    "viaf": "54147355"
+  },
+  "Fingal, Petr": {
+    "name": "Petr Fingal",
+    "source": "wikidata",
+    "wiki": "Q18006361",
+    "viaf": "4663604"
+  },
+  "Fischer, Otokar": {
+    "name": "Otokar Fischer",
+    "source": "wikidata",
+    "wiki": "Q993835",
+    "viaf": "46774067"
+  },
+  "Flekáček, Josef": {
+    "name": "Josef Flekáček",
+    "source": "wikidata",
+    "wiki": "Q15830219",
+    "viaf": "83709360"
+  },
+  "Florian, Josef": {
+    "name": "Josef Florian",
+    "source": "wikidata",
+    "wiki": "Q1704587",
+    "viaf": "36966492"
+  },
+  "Forchheim, Josef Otakar": {
+    "name": "Josef Otakar Forchheim",
+    "source": "wikidata",
+    "wiki": "Q95402180",
+    "viaf": "83710232"
+  },
+  "Forman, Bohumil": {
+    "name": "Bohumil Forman",
+    "source": "wikidata",
+    "wiki": "Q15829945",
+    "viaf": "83710278"
+  },
+  "Frič, Josef Václav": {
+    "name": "Josef Václav Frič",
+    "source": "wikidata",
+    "wiki": "Q1357129",
+    "viaf": "100117274"
+  },
+  "Frič, Karel": {
+    "name": "Karel Frič",
+    "source": "fallback"
+  },
+  "Fryč, Lubomír": {
+    "name": "Lubomír Fryč",
+    "source": "fallback"
+  },
+  "Frída, Vladimír": {
+    "name": "Vladimír Frída",
+    "source": "wikidata",
+    "wiki": "Q95362234",
+    "viaf": "70949593"
+  },
+  "Furch, Vincenc": {
+    "name": "Vincenc Furch",
+    "source": "wikidata",
+    "wiki": "Q11901668",
+    "viaf": "83714150"
+  },
+  "Fučík, Milan": {
+    "name": "Milan Fučík",
+    "source": "wikidata",
+    "wiki": "Q95362247",
+    "viaf": "164297643"
+  },
+  "Gallat, Alois": {
+    "name": "Alois Gallat",
+    "source": "wikidata",
+    "wiki": "Q10779445",
+    "viaf": "83714863"
+  },
+  "Geisslová, Irma": {
+    "name": "Irma Geisslová",
+    "source": "wikidata",
+    "wiki": "Q12021839",
+    "viaf": "76157554"
+  },
+  "Gellner, František": {
+    "name": "František Gellner",
+    "source": "wikidata",
+    "wiki": "Q709685",
+    "viaf": "44362885"
+  },
+  "Gintl, Zdeněk": {
+    "name": "Zdeněk Gintl",
+    "source": "wikidata",
+    "wiki": "Q10857525",
+    "viaf": "49019751"
+  },
+  "Goll, Jaroslav": {
+    "name": "Jaroslav Goll",
+    "source": "wikidata",
+    "wiki": "Q712360",
+    "viaf": "62332903"
+  },
+  "Gros, Jan": {
+    "name": "Jan Gros",
+    "source": "fallback"
+  },
+  "Grunert, Hynek": {
+    "name": "Hynek Grunert",
+    "source": "wikidata",
+    "wiki": "Q95362305",
+    "viaf": "83717920"
+  },
+  "Grünwald, Beneš": {
+    "name": "Beneš Grünwald",
+    "source": "wikidata",
+    "wiki": "Q95211128",
+    "viaf": "83717954"
+  },
+  "Guth, Antonín": {
+    "name": "Antonín Guth",
+    "source": "wikidata",
+    "wiki": "Q95174837",
+    "viaf": "83718370"
+  },
+  "H. Uden": {
+    "name": "H. Uden",
+    "source": "wikidata",
+    "wiki": "Q12018701",
+    "viaf": "83944101"
+  },
+  "Haasz, Jaroslav": {
+    "name": "Jaroslav Haasz",
+    "source": "wikidata",
+    "wiki": "Q15656565",
+    "viaf": "83718680"
+  },
+  "Haber, Alois Věkoslav": {
+    "name": "Alois Věkoslav Haber",
+    "source": "wikidata",
+    "wiki": "Q89801139",
+    "viaf": "83718764"
+  },
+  "Haffner, Ondřej": {
+    "name": "Ondřej Haffner",
+    "source": "fallback"
+  },
+  "Hais, František": {
+    "name": "František Hais",
+    "source": "wikidata",
+    "wiki": "Q94513115",
+    "viaf": "39425666"
+  },
+  "Hajniš, František": {
+    "name": "František Hajniš",
+    "source": "wikidata",
+    "wiki": "Q12017041",
+    "viaf": "26575637"
+  },
+  "Hanka, Václav": {
+    "name": "Václav Hanka",
+    "source": "wikidata",
+    "wiki": "Q1354493",
+    "viaf": "67260492"
+  },
+  "Hanuš, Stanislav": {
+    "name": "Stanislav Hanuš",
+    "source": "wikidata",
+    "wiki": "Q28060627",
+    "viaf": "76163501"
+  },
+  "Harant z Polžic a Bezdružic, Kryštof": {
+    "name": "Kryštof Harant z Polžic a Bezdružic",
+    "source": "wikidata",
+    "wiki": "Q946744",
+    "viaf": "46896844"
+  },
+  "Hasištejnský z Lobkovic, Bohuslav": {
+    "name": "Bohuslav Hasištejnský z Lobkovic",
+    "source": "wikidata",
+    "wiki": "Q694513",
+    "viaf": "73169012"
+  },
+  "Hauner, Emanuel": {
+    "name": "Emanuel Hauner",
+    "source": "wikidata",
+    "wiki": "Q11878416",
+    "viaf": "83724171"
+  },
+  "Havelka, Matěj": {
+    "name": "Matěj Havelka",
+    "source": "wikidata",
+    "wiki": "Q12036118",
+    "viaf": "83724878"
+  },
+  "Havlíček Borovský, Karel": {
+    "name": "Karel Havlíček Borovský",
+    "source": "wikidata",
+    "wiki": "Q452084",
+    "viaf": "2504978"
+  },
+  "Havlíček, Jaroslav": {
+    "name": "Jaroslav Havlíček",
+    "source": "wikidata",
+    "wiki": "Q95362429",
+    "viaf": "83725297"
+  },
+  "Havránek, Albert Jaroslav": {
+    "name": "Albert Jaroslav Havránek",
+    "source": "wikidata",
+    "wiki": "Q95211314",
+    "viaf": "83725831"
+  },
+  "Hašek, Roman": {
+    "name": "Jaroslav Hašek",
+    "source": "wikidata",
+    "wiki": "Q2754",
+    "viaf": "4931097"
+  },
+  "Hedrlín, Method": {
+    "name": "B. M. Satalický",
+    "source": "wikidata",
+    "wiki": "Q95102728",
+    "viaf": "83889820"
+  },
+  "Hek, František Vladislav": {
+    "name": "František Vladislav Hek",
+    "source": "wikidata",
+    "wiki": "Q1418164",
+    "viaf": "8410885"
+  },
+  "Hendrych, Jaroslav": {
+    "name": "Jaroslav Hendrych",
+    "source": "wikidata",
+    "wiki": "Q95174901",
+    "viaf": "83727891"
+  },
+  "Herben, Jan": {
+    "name": "Jan Herben",
+    "source": "wikidata",
+    "wiki": "Q1681835",
+    "viaf": "71444288"
+  },
+  "Herda, Jaroslav": {
+    "name": "Jaroslav Herda",
+    "source": "wikidata",
+    "wiki": "Q95211388",
+    "viaf": "83728419"
+  },
+  "Herites, František": {
+    "name": "František Herites",
+    "source": "wikidata",
+    "wiki": "Q12017057",
+    "viaf": "70234265"
+  },
+  "Hes, Václav": {
+    "name": "Václav Hess",
+    "source": "wikidata",
+    "wiki": "Q21810158",
+    "viaf": "83729451"
+  },
+  "Heyduk, Adolf": {
+    "name": "Adolf Heyduk",
+    "source": "wikidata",
+    "wiki": "Q362154",
+    "viaf": "3270592"
+  },
+  "Heš, Gustav": {
+    "name": "Gustav Heš",
+    "source": "fallback"
+  },
+  "Hilar, Karel Hugo": {
+    "name": "Karel Hugo Hilar",
+    "source": "wikidata",
+    "wiki": "Q1118918",
+    "viaf": "10646053"
+  },
+  "Hlaváček, Karel": {
+    "name": "Karel Hlaváček",
+    "source": "wikidata",
+    "wiki": "Q1670334",
+    "viaf": "20480101"
+  },
+  "Hlaváček, Václav": {
+    "name": "Václav Hlaváček",
+    "source": "wikidata",
+    "wiki": "Q95362509",
+    "viaf": "83731172"
+  },
+  "Hněvkovský, Šebestián": {
+    "name": "Šebestián Hněvkovský",
+    "source": "wikidata",
+    "wiki": "Q391373",
+    "viaf": "20026854"
+  },
+  "Hoffmannová, Antonie": {
+    "name": "Antonie Hoffmannová",
+    "source": "fallback"
+  },
+  "Hofmeister, Rudolf Richard": {
+    "name": "Rudolf Hofmeister",
+    "source": "wikidata",
+    "wiki": "Q12050157",
+    "viaf": "66328383"
+  },
+  "Holas, Čeněk": {
+    "name": "Čeněk Holas",
+    "source": "wikidata",
+    "wiki": "Q95164982",
+    "viaf": "41141170"
+  },
+  "Holeček, František": {
+    "name": "František Holeček",
+    "source": "wikidata",
+    "wiki": "Q95122329",
+    "viaf": "83734339"
+  },
+  "Holeček, Josef": {
+    "name": "Josef Holeček",
+    "source": "wikidata",
+    "wiki": "Q1357931",
+    "viaf": "77172071"
+  },
+  "Holý, Jindřich S.": {
+    "name": "Jindřich S. Holý",
+    "source": "fallback"
+  },
+  "Holý, Josef": {
+    "name": "Josef Holý",
+    "source": "wikidata",
+    "wiki": "Q12026086",
+    "viaf": "57693266"
+  },
+  "Horký, Karel": {
+    "name": "Karel Horký",
+    "source": "wikidata",
+    "wiki": "Q19602243",
+    "viaf": "29576500"
+  },
+  "Hornov, Vladimír": {
+    "name": "Vladimír Hornof",
+    "source": "wikidata",
+    "wiki": "Q11905314",
+    "viaf": "83738112"
+  },
+  "Hostinský, Otakar": {
+    "name": "Otakar Hostinský",
+    "source": "wikidata",
+    "wiki": "Q327322",
+    "viaf": "49991979"
+  },
+  "Houdek, Vladimír": {
+    "name": "Vladimír Houdek",
+    "source": "wikidata",
+    "wiki": "Q28736096",
+    "viaf": "83739428"
+  },
+  "Hradecká, Jasa": {
+    "name": "Jasa Hradecká",
+    "source": "fallback"
+  },
+  "Hradecký, Josef R.": {
+    "name": "J. R. Hradecký",
+    "source": "wikidata",
+    "wiki": "Q12022165",
+    "viaf": "56214738"
+  },
+  "Hrdličková, Bohdana": {
+    "name": "Bohdana Hrdličková",
+    "source": "fallback"
+  },
+  "Hrubý, Josef Vl.": {
+    "name": "Josef Vlastimil Hrubý",
+    "source": "wikidata",
+    "wiki": "Q15830282",
+    "viaf": "83742856"
+  },
+  "Hubáček, Josef": {
+    "name": "Josef Hubáček",
+    "source": "wikidata",
+    "wiki": "Q12026107",
+    "viaf": "107374265"
+  },
+  "Hudec, Jan": {
+    "name": "Jan Hudec",
+    "source": "wikidata",
+    "wiki": "Q12173683",
+    "viaf": "3462449"
+  },
+  "Hulakovský, Jan Evangelista": {
+    "name": "Jan Ev. Hulakovský",
+    "source": "wikidata",
+    "wiki": "Q95367964",
+    "viaf": "84084657"
+  },
+  "Hyšman, Filip": {
+    "name": "Filip Hyšman",
+    "source": "wikidata",
+    "wiki": "Q15829998",
+    "viaf": "51390542"
+  },
+  "Hájek, Karel B.": {
+    "name": "Karel Boromejský Hájek",
+    "source": "wikidata",
+    "wiki": "Q15830313",
+    "viaf": "83719784"
+  },
+  "Hálek, Vítězslav": {
+    "name": "Vítězslav Hálek",
+    "source": "wikidata",
+    "wiki": "Q594896",
+    "viaf": "59878610"
+  },
+  "Hásek, Josef": {
+    "name": "Josef Hásek",
+    "source": "fallback"
+  },
+  "Házr Písecký, Josef": {
+    "name": "Josef Házr Písecký",
+    "source": "wikidata",
+    "wiki": "Q95149835",
+    "viaf": "306138195"
+  },
+  "Illový, Rudolf": {
+    "name": "Rudolf Illový",
+    "source": "wikidata",
+    "wiki": "Q15831301",
+    "viaf": "24405811"
+  },
+  "Jablonský, Boleslav": {
+    "name": "Boleslav Jablonský",
+    "source": "wikidata",
+    "wiki": "Q891310",
+    "viaf": "83749851"
+  },
+  "Jahn, Jiljí Vratislav": {
+    "name": "Jiljí Vratislav Jahn",
+    "source": "wikidata",
+    "wiki": "Q12024738",
+    "viaf": "65879084"
+  },
+  "Jakubec, Josef": {
+    "name": "Josef Jakubec",
+    "source": "wikidata",
+    "wiki": "Q12026131",
+    "viaf": "83750748"
+  },
+  "Janda Cidlinský, Bohumil": {
+    "name": "Bohumil Janda Cidlinský",
+    "source": "wikidata",
+    "wiki": "Q11218175",
+    "viaf": "54054245"
+  },
+  "Janovický, Jaroslav Vladimír": {
+    "name": "Jaroslav Vladimír Janovický",
+    "source": "wikidata",
+    "wiki": "Q95165074",
+    "viaf": "83753561"
+  },
+  "Janta, Karel Vojtěch": {
+    "name": "Karel Vojtěch Janta",
+    "source": "wikidata",
+    "wiki": "Q95334011",
+    "viaf": "84929804"
+  },
+  "Jednota, V.": {
+    "name": "V. Jednota",
+    "source": "fallback"
+  },
+  "Jehlička, Petr": {
+    "name": "Petr Jehlička",
+    "source": "wikidata",
+    "wiki": "Q95227467",
+    "viaf": "84814391"
+  },
+  "Jelovšek, Vladimír": {
+    "name": "Vladimir Jelovšek",
+    "source": "wikidata",
+    "wiki": "Q15831334",
+    "viaf": "305471109"
+  },
+  "Jelínek, Bohdan": {
+    "name": "Bohdan Jelínek",
+    "source": "wikidata",
+    "wiki": "Q9176135",
+    "viaf": "48203197"
+  },
+  "Jelínek, Hanuš": {
+    "name": "Hanuš Jelínek",
+    "source": "wikidata",
+    "wiki": "Q378290",
+    "viaf": "74119393"
+  },
+  "Jesenská, Růžena": {
+    "name": "Růžena Jesenská",
+    "source": "wikidata",
+    "wiki": "Q3510131",
+    "viaf": "35981781"
+  },
+  "Jeřábková, Růžena B.": {
+    "name": "Růžena B. Jeřábková",
+    "source": "fallback"
+  },
+  "Ježek, Jan": {
+    "name": "Jan Ježek",
+    "source": "wikidata",
+    "wiki": "Q15830144",
+    "viaf": "70894893"
+  },
+  "Ježek, Josef": {
+    "name": "Josef Ježek",
+    "source": "wikidata",
+    "wiki": "Q21876152",
+    "viaf": "83757436"
+  },
+  "Jirota, Vojtěch Heinrich": {
+    "name": "Vojtěch Heinrich Jirota",
+    "source": "wikidata",
+    "wiki": "Q21876155",
+    "viaf": "83726573"
+  },
+  "Jirásek, Alois": {
+    "name": "Alois Jirásek",
+    "source": "wikidata",
+    "wiki": "Q161368",
+    "viaf": "34469656"
+  },
+  "Jizerský, Alois J.": {
+    "name": "Alois J. Jizerský",
+    "source": "fallback"
+  },
+  "Jonas, J.": {
+    "name": "J. Jonas",
+    "source": "fallback"
+  },
+  "Jonáš, Karel": {
+    "name": "Karel Jonáš",
+    "source": "wikidata",
+    "wiki": "Q12028294",
+    "viaf": "40992162"
+  },
+  "Jung, Václav Alois": {
+    "name": "Václav Alois Jung",
+    "source": "wikidata",
+    "wiki": "Q9369204",
+    "viaf": "51501964"
+  },
+  "Jungmann, Josef": {
+    "name": "Josef Jungmann",
+    "source": "wikidata",
+    "wiki": "Q508939",
+    "viaf": "22229790"
+  },
+  "Just, Eduard": {
+    "name": "Eduard Just",
+    "source": "wikidata",
+    "wiki": "Q95363083",
+    "viaf": "83761838"
+  },
+  "Kadlinský, Felix": {
+    "name": "Felix Kadlinský",
+    "source": "wikidata",
+    "wiki": "Q326744",
+    "viaf": "19804552"
+  },
+  "Kalaš, Josef V.": {
+    "name": "Josef V. Kalaš",
+    "source": "wikidata",
+    "wiki": "Q95165131",
+    "viaf": "72757604"
+  },
+  "Kalina, Josef Jaroslav": {
+    "name": "Josef Jaroslav Kalina",
+    "source": "wikidata",
+    "wiki": "Q287897",
+    "viaf": "83764378"
+  },
+  "Kalus, Josef": {
+    "name": "Josef Kalus",
+    "source": "wikidata",
+    "wiki": "Q12026190",
+    "viaf": "68504108"
+  },
+  "Kamarýt, Josef Vlastimil": {
+    "name": "Josef Vlastimil Kamarýt",
+    "source": "wikidata",
+    "wiki": "Q1285482",
+    "viaf": "23361220"
+  },
+  "Kaminský, Bohdan": {
+    "name": "Bohdan Kaminský",
+    "source": "wikidata",
+    "wiki": "Q2211014",
+    "viaf": "30344180"
+  },
+  "Kapper, Siegfried": {
+    "name": "Siegfried Kapper",
+    "source": "wikidata",
+    "wiki": "Q2283496",
+    "viaf": "27811914"
+  },
+  "Karafiát, Jan": {
+    "name": "Jan Karafiát",
+    "source": "wikidata",
+    "wiki": "Q1357899",
+    "viaf": "47825424"
+  },
+  "Karas, Josef František": {
+    "name": "Josef František Karas",
+    "source": "wikidata",
+    "wiki": "Q95099972",
+    "viaf": "56481130"
+  },
+  "Karbanová, Bohumila": {
+    "name": "Bohumila Karbanová",
+    "source": "fallback"
+  },
+  "Karlík, A.": {
+    "name": "A. Karlík",
+    "source": "fallback"
+  },
+  "Karlínský, František": {
+    "name": "František Karlínský",
+    "source": "fallback"
+  },
+  "Karmín, Jiří": {
+    "name": "Jiří Karmín",
+    "source": "wikidata",
+    "wiki": "Q15830197",
+    "viaf": "308252732"
+  },
+  "Karmín, Leo": {
+    "name": "Leo Karmín",
+    "source": "wikidata",
+    "wiki": "Q95435464",
+    "viaf": "83766934"
+  },
+  "Karník, Jan": {
+    "name": "Jan Kárník",
+    "source": "wikidata",
+    "wiki": "Q12022756",
+    "viaf": "83767006"
+  },
+  "Karásek ze Lvovic, Jiří": {
+    "name": "Jiří Karásek ze Lvovic",
+    "source": "wikidata",
+    "wiki": "Q562924",
+    "viaf": "51816056"
+  },
+  "Kavka, Jan Hynek": {
+    "name": "Jan Hynek Kavka",
+    "source": "wikidata",
+    "wiki": "Q50983526",
+    "viaf": "83768778"
+  },
+  "Kavánová, Marie": {
+    "name": "Marie Kavánová",
+    "source": "wikidata",
+    "wiki": "Q88469620",
+    "viaf": "83768685"
+  },
+  "Kašpar, František": {
+    "name": "František Kašpar",
+    "source": "wikidata",
+    "wiki": "Q95435478",
+    "viaf": "42579662"
+  },
+  "Kepka, Hugo": {
+    "name": "Hugo Kepka",
+    "source": "wikidata",
+    "wiki": "Q95454244",
+    "viaf": "83769554"
+  },
+  "Klicpera, Václav Kliment": {
+    "name": "Václav Kliment Klicpera",
+    "source": "wikidata",
+    "wiki": "Q1970213",
+    "viaf": "811769"
+  },
+  "Klose, Antonín Jaroslav": {
+    "name": "Antonín Jaroslav Klose",
+    "source": "wikidata",
+    "wiki": "Q608416",
+    "viaf": "83773581"
+  },
+  "Klumpar, Jan Květoslav": {
+    "name": "Jan Květoslav Klumpar",
+    "source": "wikidata",
+    "wiki": "Q55907841",
+    "viaf": "83773829"
+  },
+  "Klvaňa, Josef": {
+    "name": "Josef Klvaňa",
+    "source": "fallback"
+  },
+  "Klácel, František Matouš": {
+    "name": "František Matouš Klácel",
+    "source": "wikidata",
+    "wiki": "Q1357962",
+    "viaf": "77219584"
+  },
+  "Klášterský, Antonín": {
+    "name": "Antonín Klášterský",
+    "source": "wikidata",
+    "wiki": "Q326446",
+    "viaf": "44568742"
+  },
+  "Knauerová, Fanča": {
+    "name": "Fanča Knauerová",
+    "source": "fallback"
+  },
+  "Knittl, Zdeněk": {
+    "name": "Zdeněk Knittl",
+    "source": "wikidata",
+    "wiki": "Q56310130",
+    "viaf": "79520475"
+  },
+  "Knobloch, František": {
+    "name": "František Knobloch",
+    "source": "wikidata",
+    "wiki": "Q95388607",
+    "viaf": "83774784"
+  },
+  "Knoesl, Bohuslav": {
+    "name": "Bohuslav Knoesl",
+    "source": "wikidata",
+    "wiki": "Q95435546",
+    "viaf": "83774824"
+  },
+  "Knotek, Antonín": {
+    "name": "Antonín Knotek",
+    "source": "fallback"
+  },
+  "Kodíček, Josef": {
+    "name": "Josef Kodíček",
+    "source": "wikidata",
+    "wiki": "Q6279937",
+    "viaf": "62582323"
+  },
+  "Kohout, František": {
+    "name": "František Kohout",
+    "source": "wikidata",
+    "wiki": "Q95388629",
+    "viaf": "83776776"
+  },
+  "Kokoška, August Bedřich": {
+    "name": "August Bedřich Kokoška",
+    "source": "fallback"
+  },
+  "Kollár, Jan": {
+    "name": "Ján Kollár",
+    "source": "wikidata",
+    "wiki": "Q220550",
+    "viaf": "12336405"
+  },
+  "Kolman Cassius, Jaroslav": {
+    "name": "Jaroslav Kolman Cassius",
+    "source": "wikidata",
+    "wiki": "Q22930376",
+    "viaf": "53061741"
+  },
+  "Kolář, František": {
+    "name": "František Kolář",
+    "source": "fallback"
+  },
+  "Kolář, Josef": {
+    "name": "Josef Kolář",
+    "source": "wikidata",
+    "wiki": "Q15830233",
+    "viaf": "83777595"
+  },
+  "Komenský, Jan Amos": {
+    "name": "Jan Amos Komenský",
+    "source": "wikidata",
+    "wiki": "Q12735",
+    "viaf": "29835535"
+  },
+  "Konáč z Hodiškova, Mikuláš": {
+    "name": "Mikuláš Konáč z Hodiškova",
+    "source": "wikidata",
+    "wiki": "Q1934118",
+    "viaf": "83779132"
+  },
+  "Korvín, Jan Daniel": {
+    "name": "Jan Daniel Korvín",
+    "source": "wikidata",
+    "wiki": "Q95363471",
+    "viaf": "83781873"
+  },
+  "Koráb, Julius Alois": {
+    "name": "Julius Alois Koráb",
+    "source": "wikidata",
+    "wiki": "Q95371889",
+    "viaf": "84460377"
+  },
+  "Kosina, Jaroslav": {
+    "name": "Jaroslav Kosina",
+    "source": "wikidata",
+    "wiki": "Q24076857",
+    "viaf": "83782470"
+  },
+  "Kotrbelec, Alois": {
+    "name": "Alois Kotrbelec",
+    "source": "wikidata",
+    "wiki": "Q15586212",
+    "viaf": "83784194"
+  },
+  "Kotrouš, Karel Th.": {
+    "name": "Karel Th. Kotrouš",
+    "source": "fallback"
+  },
+  "Koubek, Jan Pravoslav": {
+    "name": "Jan Pravoslav Koubek",
+    "source": "wikidata",
+    "wiki": "Q15830161",
+    "viaf": "58178367"
+  },
+  "Koudelka, Vojtěch": {
+    "name": "Vojtěch Koudelka",
+    "source": "fallback"
+  },
+  "Koukl, Antonín": {
+    "name": "Antonín Koukl",
+    "source": "wikidata",
+    "wiki": "Q59601758",
+    "viaf": "83785206"
+  },
+  "Kozánek, Jaroslav": {
+    "name": "Jaroslav Kozánek",
+    "source": "wikidata",
+    "wiki": "Q105857106",
+    "viaf": "83787082"
+  },
+  "Košín z Radostova, Josef": {
+    "name": "Josef Košín z Radostova",
+    "source": "wikidata",
+    "wiki": "Q12026267",
+    "viaf": "58575565"
+  },
+  "Krajník, Miroslav": {
+    "name": "Miroslav Krajník",
+    "source": "wikidata",
+    "wiki": "Q4237475",
+    "viaf": "56470329"
+  },
+  "Kramerius, Matěj Václav": {
+    "name": "Václav Matěj Kramerius",
+    "source": "wikidata",
+    "wiki": "Q711188",
+    "viaf": "85374126"
+  },
+  "Kramář, Josef": {
+    "name": "Josef Kramář",
+    "source": "fallback"
+  },
+  "Krapka Náchodský, Josef": {
+    "name": "Josef Krapka Náchodský",
+    "source": "wikidata",
+    "wiki": "Q15830235",
+    "viaf": "1442726"
+  },
+  "Kraus, Karel": {
+    "name": "Karel Kraus",
+    "source": "fallback"
+  },
+  "Kropáček, Václav": {
+    "name": "Václav Kropáček",
+    "source": "wikidata",
+    "wiki": "Q95071836",
+    "viaf": "83792651"
+  },
+  "Krupička, Rudolf": {
+    "name": "Rudolf Krupička",
+    "source": "wikidata",
+    "wiki": "Q3510077",
+    "viaf": "306138474"
+  },
+  "Krásnohorská, Eliška": {
+    "name": "Eliška Krásnohorská",
+    "source": "wikidata",
+    "wiki": "Q274171",
+    "viaf": "19722922"
+  },
+  "Kubelka, Josef": {
+    "name": "Josef Kubelka",
+    "source": "wikidata",
+    "wiki": "Q13361537",
+    "viaf": "83796228"
+  },
+  "Kubka, František": {
+    "name": "František Kubka",
+    "source": "wikidata",
+    "wiki": "Q1445614",
+    "viaf": "13424147"
+  },
+  "Kuchař, Josef": {
+    "name": "Josef Kuchař",
+    "source": "wikidata",
+    "wiki": "Q4249797",
+    "viaf": "83799211"
+  },
+  "Kulda, Beneš Metod": {
+    "name": "Beneš Method Kulda",
+    "source": "wikidata",
+    "wiki": "Q4246529",
+    "viaf": "6120457"
+  },
+  "Kuča, Augustin": {
+    "name": "Augustin Kuča",
+    "source": "wikidata",
+    "wiki": "Q95124234",
+    "viaf": "83797486"
+  },
+  "Kučera, Eduard": {
+    "name": "Eduard Kučera",
+    "source": "wikidata",
+    "wiki": "Q95403123",
+    "viaf": "83797660"
+  },
+  "Kučera, Karel": {
+    "name": "Karel Kučera",
+    "source": "wikidata",
+    "wiki": "Q4249944",
+    "viaf": "65282613"
+  },
+  "Kučera, P. M.": {
+    "name": "P. M. Kučera",
+    "source": "fallback"
+  },
+  "Kvapil, František": {
+    "name": "František Kvapil",
+    "source": "wikidata",
+    "wiki": "Q4218512",
+    "viaf": "26611598"
+  },
+  "Kvapil, Jaroslav": {
+    "name": "Jaroslav Kvapil",
+    "source": "wikidata",
+    "wiki": "Q956296",
+    "viaf": "19810510"
+  },
+  "Květ, Bohuslav": {
+    "name": "Bohuslav Květ",
+    "source": "wikidata",
+    "wiki": "Q95363780",
+    "viaf": "83802391"
+  },
+  "Květenský, Luděk": {
+    "name": "Luděk Květenský",
+    "source": "fallback"
+  },
+  "Kyselý, František": {
+    "name": "František Kyselý",
+    "source": "wikidata",
+    "wiki": "Q15830047",
+    "viaf": "83803117"
+  },
+  "Kálal, Josef": {
+    "name": "Josef Kálal",
+    "source": "wikidata",
+    "wiki": "Q15830240",
+    "viaf": "83763891"
+  },
+  "Křikava, Louis": {
+    "name": "Louis Křikava",
+    "source": "wikidata",
+    "wiki": "Q1871799",
+    "viaf": "76043740"
+  },
+  "Křička, Petr": {
+    "name": "Petr Křička",
+    "source": "wikidata",
+    "wiki": "Q2080016",
+    "viaf": "74725966"
+  },
+  "Ladinský, Miloslav": {
+    "name": "Miloslav Ladinský",
+    "source": "fallback"
+  },
+  "Lang, Karel": {
+    "name": "Karel Lang",
+    "source": "fallback"
+  },
+  "Langer, Josef Jaroslav": {
+    "name": "Josef Jaroslav Langer",
+    "source": "wikidata",
+    "wiki": "Q327308",
+    "viaf": "25824662"
+  },
+  "Lederer, Eduard": {
+    "name": "Eduard Lederer",
+    "source": "wikidata",
+    "wiki": "Q113209",
+    "viaf": "121356151"
+  },
+  "Leger, Karel": {
+    "name": "Karel Leger",
+    "source": "wikidata",
+    "wiki": "Q12028367",
+    "viaf": "78345831"
+  },
+  "Lejsek, Hanuš": {
+    "name": "Hanuš Lejsek",
+    "source": "fallback"
+  },
+  "Leminger, Jindřich": {
+    "name": "Jindřich Leminger",
+    "source": "fallback",
+    "viaf": "83807100"
+  },
+  "Leubner, František": {
+    "name": "František Leubner",
+    "source": "wikidata",
+    "wiki": "Q94626899",
+    "viaf": "53997172"
+  },
+  "Lešehrad, Emanuel": {
+    "name": "Emanuel Lešehrad",
+    "source": "wikidata",
+    "wiki": "Q1334721",
+    "viaf": "68922834"
+  },
+  "Lešetický, Vojtěch": {
+    "name": "Vojtěch Lešetický",
+    "source": "wikidata",
+    "wiki": "Q11926211",
+    "viaf": "83807706"
+  },
+  "Leška, Štěpán": {
+    "name": "Štěpán Leška",
+    "source": "wikidata",
+    "wiki": "Q1473713",
+    "viaf": "83807723"
+  },
+  "Lešková, Rebeka": {
+    "name": "Rebeka Lešková",
+    "source": "wikidata",
+    "wiki": "Q13400877",
+    "viaf": "83807734"
+  },
+  "Linhart, Ladislav": {
+    "name": "Ladislav Linhart",
+    "source": "wikidata",
+    "wiki": "Q95471352",
+    "viaf": "83809269"
+  },
+  "Lisec, Jaroslav": {
+    "name": "Jaroslav Lisec",
+    "source": "fallback"
+  },
+  "Lomnický z Budče, Šimon": {
+    "name": "Šimon Lomnický",
+    "source": "wikidata",
+    "wiki": "Q200851",
+    "viaf": "52490314"
+  },
+  "Lošťák, Ludvík": {
+    "name": "Ludvík Lošťák",
+    "source": "wikidata",
+    "wiki": "Q12034244",
+    "viaf": "65481948"
+  },
+  "Lubas, Augustin F.": {
+    "name": "Augustin F. Lubas",
+    "source": "fallback"
+  },
+  "Lukavský, Josef": {
+    "name": "Josef Lukavský",
+    "source": "wikidata",
+    "wiki": "Q95165419",
+    "viaf": "83812191"
+  },
+  "Lípa, Václav": {
+    "name": "Václav Lípa",
+    "source": "fallback"
+  },
+  "Macek, Antonín": {
+    "name": "Antonín Macek",
+    "source": "wikidata",
+    "wiki": "Q15829910",
+    "viaf": "55461368"
+  },
+  "Mach, Gustav": {
+    "name": "Gustav Mach",
+    "source": "fallback"
+  },
+  "Mach, Josef": {
+    "name": "Josef Mach",
+    "source": "wikidata",
+    "wiki": "Q1429732",
+    "viaf": "83814072"
+  },
+  "Machar, Josef Svatopluk": {
+    "name": "Josef Svatopluk Machar",
+    "source": "wikidata",
+    "wiki": "Q713271",
+    "viaf": "32029935"
+  },
+  "Macháček, Simeon Karel": {
+    "name": "Simeon Karel Macháček",
+    "source": "wikidata",
+    "wiki": "Q4285673",
+    "viaf": "24948463"
+  },
+  "Mahen, Jiří": {
+    "name": "Jiří Mahen",
+    "source": "wikidata",
+    "wiki": "Q966067",
+    "viaf": "61589020"
+  },
+  "Malač, František": {
+    "name": "František Malač",
+    "source": "fallback"
+  },
+  "Malý, Jan": {
+    "name": "Jan Malý",
+    "source": "fallback"
+  },
+  "Maník, Z.": {
+    "name": "Z. Maník",
+    "source": "fallback"
+  },
+  "Maran, Pavel": {
+    "name": "Pavel Maran",
+    "source": "fallback"
+  },
+  "Marek, Antonín": {
+    "name": "Antonín Marek",
+    "source": "wikidata",
+    "wiki": "Q599916",
+    "viaf": "30617757"
+  },
+  "Marek, Jan Jindřich": {
+    "name": "Jan Jindřich Marek",
+    "source": "wikidata",
+    "wiki": "Q12022617",
+    "viaf": "15198151"
+  },
+  "Marek, T. M.": {
+    "name": "T. M. Marek",
+    "source": "fallback"
+  },
+  "Mareš, Michal": {
+    "name": "Michal Mareš",
+    "source": "wikidata",
+    "wiki": "Q1471126",
+    "viaf": "74728813"
+  },
+  "Marjanko, Ferdinand": {
+    "name": "Ferdinand Marjanko",
+    "source": "wikidata",
+    "wiki": "Q12002625",
+    "viaf": "83818832"
+  },
+  "Martinec, Jaroslav": {
+    "name": "Jaroslav Martinec",
+    "source": "wikidata",
+    "wiki": "Q20211876",
+    "viaf": "83819465"
+  },
+  "Martínek, Vojtěch": {
+    "name": "Vojtěch Martínek",
+    "source": "wikidata",
+    "wiki": "Q259723",
+    "viaf": "2769242"
+  },
+  "Maryša, J. Kyril": {
+    "name": "J. Kyril Maryša",
+    "source": "fallback"
+  },
+  "Maršálek, Josef": {
+    "name": "Josef Maršálek",
+    "source": "fallback"
+  },
+  "Maršálek, Mikuláš": {
+    "name": "Mikuláš Maršálek",
+    "source": "fallback"
+  },
+  "Masák, Emanuel": {
+    "name": "Emanuel Masák",
+    "source": "wikidata",
+    "wiki": "Q95332742",
+    "viaf": "306138573"
+  },
+  "Maternová, Pavla": {
+    "name": "Pavla Maternová",
+    "source": "wikidata",
+    "wiki": "Q21725073",
+    "viaf": "83822031"
+  },
+  "Mathesius, Bohumil": {
+    "name": "Bohumil Mathesius",
+    "source": "wikidata",
+    "wiki": "Q2253298",
+    "viaf": "13299391"
+  },
+  "Matoušek, Jan": {
+    "name": "Jan Matoušek",
+    "source": "fallback"
+  },
+  "Mayer, Rudolf": {
+    "name": "Rudolf Mayer",
+    "source": "wikidata",
+    "wiki": "Q439233",
+    "viaf": "1284852"
+  },
+  "Mazes, J.": {
+    "name": "J. Mazes",
+    "source": "fallback"
+  },
+  "Mařík, Ruda": {
+    "name": "Rudolf Mařík",
+    "source": "wikidata",
+    "wiki": "Q95389433",
+    "viaf": "83820211"
+  },
+  "Mašek, Karel": {
+    "name": "Karel Mašek",
+    "source": "wikidata",
+    "wiki": "Q1453341",
+    "viaf": "83820913"
+  },
+  "Medek, Rudolf": {
+    "name": "Rudolf Medek",
+    "source": "wikidata",
+    "wiki": "Q159952",
+    "viaf": "25955120"
+  },
+  "Medňánský, Martin": {
+    "name": "Martin Medňanský",
+    "source": "wikidata",
+    "wiki": "Q43004663",
+    "viaf": "84532519"
+  },
+  "Melezínek, Václav": {
+    "name": "Václav Melezínek",
+    "source": "wikidata",
+    "wiki": "Q95165483",
+    "viaf": "83824803"
+  },
+  "Melichar, Josef Jaroslav": {
+    "name": "Josef Melichar",
+    "source": "wikidata",
+    "wiki": "Q60818373",
+    "viaf": "83824959"
+  },
+  "Menhard, František Ladislav": {
+    "name": "František Ladislav Menhard",
+    "source": "wikidata",
+    "wiki": "Q29050679",
+    "viaf": "83825675"
+  },
+  "Menčlová, Antonie": {
+    "name": "Antonie Menčlová",
+    "source": "wikidata",
+    "wiki": "Q93626372",
+    "viaf": "83825578"
+  },
+  "Merhaut, Josef": {
+    "name": "Josef Merhaut",
+    "source": "wikidata",
+    "wiki": "Q1669552",
+    "viaf": "83825972"
+  },
+  "Merta, František": {
+    "name": "František Merta",
+    "source": "fallback"
+  },
+  "Miřiovský, Emanuel": {
+    "name": "Emanuel Miřiovský",
+    "source": "wikidata",
+    "wiki": "Q11878456",
+    "viaf": "29347687"
+  },
+  "Mnich, Tomáš": {
+    "name": "Tomáš Mnich",
+    "source": "fallback"
+  },
+  "Mokrý, Otokar": {
+    "name": "Otokar Mokrý",
+    "source": "wikidata",
+    "wiki": "Q11801012",
+    "viaf": "83830985"
+  },
+  "Motejl Lomnický, Karel": {
+    "name": "Karel Motejl Lomnický",
+    "source": "fallback"
+  },
+  "Mottl, Josef": {
+    "name": "Josef Mottl",
+    "source": "wikidata",
+    "wiki": "Q95165548",
+    "viaf": "83832310"
+  },
+  "Mrazík, Vladimír": {
+    "name": "Vladimír Mrazík",
+    "source": "fallback"
+  },
+  "Mráz, Stanislav": {
+    "name": "Stanislav Mráz",
+    "source": "wikidata",
+    "wiki": "Q95150629",
+    "viaf": "23275033"
+  },
+  "Mužík, Augustin Eugen": {
+    "name": "Augustin Eugen Mužík",
+    "source": "wikidata",
+    "wiki": "Q10859105",
+    "viaf": "78523494"
+  },
+  "Mácha, Karel Hynek": {
+    "name": "Karel Hynek Mácha",
+    "source": "wikidata",
+    "wiki": "Q361265",
+    "viaf": "95263761"
+  },
+  "Mühlsteinová, Berta": {
+    "name": "Berta Mühlsteinová",
+    "source": "wikidata",
+    "wiki": "Q11137485",
+    "viaf": "6406849"
+  },
+  "Müldner, Josef": {
+    "name": "Josef Müldner",
+    "source": "wikidata",
+    "wiki": "Q50336474",
+    "viaf": "30959794"
+  },
+  "Nach, Pavel": {
+    "name": "Pavel Nach",
+    "source": "fallback"
+  },
+  "Navrátil, Adam": {
+    "name": "Adam Navrátil",
+    "source": "fallback"
+  },
+  "Navrátil, Josef": {
+    "name": "Josef Navrátil",
+    "source": "wikidata",
+    "wiki": "Q95148212",
+    "viaf": "100870849"
+  },
+  "Nebeský, Václav Bolemír": {
+    "name": "Václav Bolemír Nebeský",
+    "source": "wikidata",
+    "wiki": "Q713848",
+    "viaf": "13449259"
+  },
+  "Nejedlý, Jan": {
+    "name": "Jan Nejedlý",
+    "source": "wikidata",
+    "wiki": "Q224544",
+    "viaf": "37861693"
+  },
+  "Nejedlý, Julius": {
+    "name": "Julius Nejedlý",
+    "source": "wikidata",
+    "wiki": "Q21993204",
+    "viaf": "83837696"
+  },
+  "Nejedlý, Vojtěch": {
+    "name": "Vojtěch Nejedlý",
+    "source": "wikidata",
+    "wiki": "Q3500252",
+    "viaf": "54495531"
+  },
+  "Nejč, Karel": {
+    "name": "Karel Nejč",
+    "source": "wikidata",
+    "wiki": "Q95455373",
+    "viaf": "83837568"
+  },
+  "Neruda, Jan": {
+    "name": "Jan Neruda",
+    "source": "wikidata",
+    "wiki": "Q156321",
+    "viaf": "41915819"
+  },
+  "Neumann, Stanislav Kostka": {
+    "name": "Stanislav Kostka Neumann",
+    "source": "wikidata",
+    "wiki": "Q338826",
+    "viaf": "27863744"
+  },
+  "Nevšímal, August": {
+    "name": "August Vojtěch Nevšímal",
+    "source": "wikidata",
+    "wiki": "Q15829935",
+    "viaf": "83840829"
+  },
+  "Nečas, Jan Evangelista": {
+    "name": "Jan Evangelista Nečas",
+    "source": "wikidata",
+    "wiki": "Q12022502",
+    "viaf": "83836821"
+  },
+  "Nečas, Jaromír": {
+    "name": "Jaromír Nečas",
+    "source": "wikidata",
+    "wiki": "Q21993203",
+    "viaf": "83836832"
+  },
+  "Nosek-Zádvorský, Jan": {
+    "name": "Jan Nosek",
+    "source": "wikidata",
+    "wiki": "Q21993205",
+    "viaf": "83841514"
+  },
+  "Novotný, Antonín": {
+    "name": "Antonín Novotný",
+    "source": "wikidata",
+    "wiki": "Q95133846",
+    "viaf": "83844026"
+  },
+  "Novotný, Karel N.": {
+    "name": "Karel N. Novotný",
+    "source": "wikidata",
+    "wiki": "Q76293702",
+    "viaf": "268785991"
+  },
+  "Novotný, Vojtěch": {
+    "name": "Vojtěch Novotný",
+    "source": "fallback"
+  },
+  "Novák, František": {
+    "name": "František Novák",
+    "source": "wikidata",
+    "wiki": "Q95214109",
+    "viaf": "83842350"
+  },
+  "Novák, Slavoslav": {
+    "name": "Slavoslav Novák",
+    "source": "fallback"
+  },
+  "Nový, Karel": {
+    "name": "Karel Nový",
+    "source": "wikidata",
+    "wiki": "Q1301372",
+    "viaf": "102460570"
+  },
+  "Němcová, Božena": {
+    "name": "Božena Němcová",
+    "source": "wikidata",
+    "wiki": "Q157970",
+    "viaf": "56763450"
+  },
+  "Odvalil, František": {
+    "name": "František Odvalil",
+    "source": "wikidata",
+    "wiki": "Q60819397",
+    "viaf": "83846188"
+  },
+  "Opolský, Jan": {
+    "name": "Jan Opolský",
+    "source": "wikidata",
+    "wiki": "Q15830156",
+    "viaf": "26838869"
+  },
+  "Opočenský, Jiří": {
+    "name": "Jiří Opočenský",
+    "source": "wikidata",
+    "wiki": "Q12025418",
+    "viaf": "83847929"
+  },
+  "Oral, Jan": {
+    "name": "Václav Davídek",
+    "source": "wikidata",
+    "wiki": "Q95214161",
+    "viaf": "83848037"
+  },
+  "Ostravický, Čechoslav": {
+    "name": "Čeněk Ostravický",
+    "source": "wikidata",
+    "wiki": "Q95364520",
+    "viaf": "3267148451577415970009"
+  },
+  "Otomar, V.": {
+    "name": "Otomar Viglic",
+    "source": "wikidata",
+    "wiki": "Q15831268",
+    "viaf": "83955707"
+  },
+  "Pachmayer, Josef": {
+    "name": "Josef Pachmayer",
+    "source": "wikidata",
+    "wiki": "Q24454872",
+    "viaf": "53893038"
+  },
+  "Pakosta, Vojtěch": {
+    "name": "Vojtěch Pakosta",
+    "source": "wikidata",
+    "wiki": "Q15831346",
+    "viaf": "46577933"
+  },
+  "Pala, Emil Julie": {
+    "name": "Emil Julie Pala",
+    "source": "fallback"
+  },
+  "Palacký, František": {
+    "name": "František Palacký",
+    "source": "wikidata",
+    "wiki": "Q159642",
+    "viaf": "61602031"
+  },
+  "Palacký, Josef": {
+    "name": "Josef Palacký",
+    "source": "fallback"
+  },
+  "Palkovič, Juraj": {
+    "name": "Juraj Palkovič",
+    "source": "wikidata",
+    "wiki": "Q823400",
+    "viaf": "22486730"
+  },
+  "Palák, Ondřej": {
+    "name": "Ondřej Palák",
+    "source": "fallback"
+  },
+  "Panýrek, Duchoslav": {
+    "name": "Duchoslav Panýrek",
+    "source": "wikidata",
+    "wiki": "Q11835032",
+    "viaf": "7234149489171993810006"
+  },
+  "Paroubek, Otakar G.": {
+    "name": "Otakar Georgius Paroubek",
+    "source": "wikidata",
+    "wiki": "Q12043175",
+    "viaf": "83851935"
+  },
+  "Pasovský, Jaroslav": {
+    "name": "Jaroslav Pasovský",
+    "source": "wikidata",
+    "wiki": "Q95214199",
+    "viaf": "83852211"
+  },
+  "Patrný, Jan": {
+    "name": "Jan Patrný",
+    "source": "wikidata",
+    "wiki": "Q95214208",
+    "viaf": "306138731"
+  },
+  "Patrčka, Michal Silorad": {
+    "name": "Michal Silorád Patrčka",
+    "source": "wikidata",
+    "wiki": "Q11778539",
+    "viaf": "83852997"
+  },
+  "Pavelka, Jakub": {
+    "name": "Jakub Pavelka",
+    "source": "wikidata",
+    "wiki": "Q95214219",
+    "viaf": "83853756"
+  },
+  "Pavelka, Tomáš": {
+    "name": "Tomáš Pavelka",
+    "source": "fallback"
+  },
+  "Pavelčík, Antonín": {
+    "name": "Antonín Pavelčík-Záhorský",
+    "source": "wikidata",
+    "wiki": "Q95072948",
+    "viaf": "83853652"
+  },
+  "Pavlovský, Antonín": {
+    "name": "Antonín Pavlovský",
+    "source": "fallback"
+  },
+  "Pavlík, Jaromír Stanislav": {
+    "name": "Jeroným Pavlík",
+    "source": "wikidata",
+    "wiki": "Q95138362",
+    "viaf": "83854378"
+  },
+  "Pavlík, Vlastimil": {
+    "name": "Vlastimil Pavlík",
+    "source": "fallback"
+  },
+  "Pecka, Josef Boleslav": {
+    "name": "Josef Boleslav Pecka",
+    "source": "wikidata",
+    "wiki": "Q1704347",
+    "viaf": "8185278"
+  },
+  "Pekař, Vojtěch": {
+    "name": "Vojtěch Pekař",
+    "source": "fallback"
+  },
+  "Pelcl, František Martin": {
+    "name": "František Martin Pelcl",
+    "source": "wikidata",
+    "wiki": "Q990016",
+    "viaf": "67261781"
+  },
+  "Pelikán, Jan": {
+    "name": "Jan Pelikán",
+    "source": "wikidata",
+    "wiki": "Q15830160",
+    "viaf": "83856693"
+  },
+  "Pellant, Antonín": {
+    "name": "Antonín Pellant",
+    "source": "fallback"
+  },
+  "Pelíšek, Jan": {
+    "name": "Jan Pelíšek",
+    "source": "wikidata",
+    "wiki": "Q64167341",
+    "viaf": "83856934"
+  },
+  "Petrmann, Jiří": {
+    "name": "Jiří Petrmann",
+    "source": "wikidata",
+    "wiki": "Q1505597",
+    "viaf": "68839268"
+  },
+  "Peča, Vilém": {
+    "name": "Vilém Peča",
+    "source": "wikidata",
+    "wiki": "Q15831330",
+    "viaf": "83855246"
+  },
+  "Peška, Bedřich": {
+    "name": "Bedřich Peška",
+    "source": "wikidata",
+    "wiki": "Q11065945",
+    "viaf": "65449030"
+  },
+  "Pfleger Moravský, Gustav": {
+    "name": "Gustav Pfleger Moravský",
+    "source": "wikidata",
+    "wiki": "Q1398440",
+    "viaf": "72907969"
+  },
+  "Picek, Václav Jaromír": {
+    "name": "Václav Jaromír Picek",
+    "source": "wikidata",
+    "wiki": "Q15831353",
+    "viaf": "83860129"
+  },
+  "Pilbauerová, Herma": {
+    "name": "Herma Pilbauerová",
+    "source": "wikidata",
+    "wiki": "Q95390039",
+    "viaf": "83860851"
+  },
+  "Podlipská, Sofie": {
+    "name": "Sofie Podlipská",
+    "source": "wikidata",
+    "wiki": "Q3509860",
+    "viaf": "23253388"
+  },
+  "Pohan, Václav Alexander": {
+    "name": "Václav Alexander Pohan",
+    "source": "wikidata",
+    "wiki": "Q95471644",
+    "viaf": "83865937"
+  },
+  "Pok Poděbradský, Václav": {
+    "name": "Václav Pok Poděbradský",
+    "source": "wikidata",
+    "wiki": "Q95214273",
+    "viaf": "83864031"
+  },
+  "Pokorný, Rudolf": {
+    "name": "Rudolf Pokorný",
+    "source": "wikidata",
+    "wiki": "Q12050236",
+    "viaf": "44171803"
+  },
+  "Pokorný-Pikulík, Josef Václav": {
+    "name": "Josef V. Pokorný",
+    "source": "wikidata",
+    "wiki": "Q12026693",
+    "viaf": "39224634"
+  },
+  "Polák, František Ladislav": {
+    "name": "František Ladislav Polák",
+    "source": "fallback"
+  },
+  "Polák, Milota Zdirad": {
+    "name": "Matěj Milota Zdirad Polák",
+    "source": "wikidata",
+    "wiki": "Q872299",
+    "viaf": "49972208"
+  },
+  "Popelka, Stanislav": {
+    "name": "Stanislav Popelka",
+    "source": "wikidata",
+    "wiki": "Q112348878",
+    "viaf": "306138784"
+  },
+  "Potěhník, Alois": {
+    "name": "Alois Potěhník",
+    "source": "wikidata",
+    "wiki": "Q95102220",
+    "viaf": "83869222"
+  },
+  "Procházka, Arnošt": {
+    "name": "Arnošt Procházka",
+    "source": "wikidata",
+    "wiki": "Q3507716",
+    "viaf": "70005129"
+  },
+  "Procházka, František Serafínský": {
+    "name": "František Serafínský Procházka",
+    "source": "wikidata",
+    "wiki": "Q12017483",
+    "viaf": "30335742"
+  },
+  "Prokop, Karel Vojtěch": {
+    "name": "Karel Vojtěch Prokop",
+    "source": "wikidata",
+    "wiki": "Q26448001",
+    "viaf": "83872836"
+  },
+  "Prokoš, Otakar": {
+    "name": "Otakar Prokoš",
+    "source": "wikidata",
+    "wiki": "Q95073331",
+    "viaf": "83872986"
+  },
+  "Prušák, Josef": {
+    "name": "Josef Prušák",
+    "source": "fallback"
+  },
+  "Ptačovský, Bohuslav": {
+    "name": "Bohuslav Ptačovský",
+    "source": "wikidata",
+    "wiki": "Q15628145",
+    "viaf": "83738290"
+  },
+  "Puchmajer, Antonín Jaroslav": {
+    "name": "Antonín Jaroslav Puchmajer",
+    "source": "wikidata",
+    "wiki": "Q3492342",
+    "viaf": "77247937"
+  },
+  "Písecký, Ferdinand": {
+    "name": "Ferdinand Písecký",
+    "source": "wikidata",
+    "wiki": "Q28600506",
+    "viaf": "2283666"
+  },
+  "Pěčka Místecký, Ferdinand": {
+    "name": "Ferdinand Pěčka Místecký",
+    "source": "wikidata",
+    "wiki": "Q18783495",
+    "viaf": "83855377"
+  },
+  "Přibil, Martin Alexander": {
+    "name": "Martin Alexander Přibyl",
+    "source": "wikidata",
+    "wiki": "Q12035679",
+    "viaf": "83874258"
+  },
+  "Přibylovský, F. J.": {
+    "name": "F. J. Přibylovský",
+    "source": "fallback"
+  },
+  "Quis, Ladislav": {
+    "name": "Ladislav Quis",
+    "source": "wikidata",
+    "wiki": "Q12032593",
+    "viaf": "67213964"
+  },
+  "Racek, Adolf": {
+    "name": "Adolf Racek",
+    "source": "wikidata",
+    "wiki": "Q60820345",
+    "viaf": "83876217"
+  },
+  "Radešínský, Viktor Jiří": {
+    "name": "Viktor Jiří Radešínský",
+    "source": "fallback"
+  },
+  "Rais, Karel V.": {
+    "name": "Karel Václav Rais",
+    "source": "wikidata",
+    "wiki": "Q650542",
+    "viaf": "50033731"
+  },
+  "Rajman, František": {
+    "name": "František Josef Rajman",
+    "source": "wikidata",
+    "wiki": "Q60828303",
+    "viaf": "83878148"
+  },
+  "Rautenkranc, Josef František": {
+    "name": "Josef Miloslav Rautenkranc",
+    "source": "wikidata",
+    "wiki": "Q11728352",
+    "viaf": "81877409"
+  },
+  "Rašin": {
+    "name": "Rašin",
+    "source": "fallback"
+  },
+  "Richtr, František": {
+    "name": "František Richtr",
+    "source": "fallback"
+  },
+  "Rokos, František Alexandr": {
+    "name": "František Aleksandr Rokos",
+    "source": "wikidata",
+    "wiki": "Q55885163",
+    "viaf": "83881384"
+  },
+  "Rosenzweig-Moir, Josef": {
+    "name": "Josef Rosenzweig-Moir",
+    "source": "wikidata",
+    "wiki": "Q1705577",
+    "viaf": "83881977"
+  },
+  "Rouček, Jaroslav": {
+    "name": "Jaroslav Rouček",
+    "source": "wikidata",
+    "wiki": "Q12024042",
+    "viaf": "83883038"
+  },
+  "Rozsypalová, Augusta": {
+    "name": "Augusta Rozsypalová",
+    "source": "wikidata",
+    "wiki": "Q10859088",
+    "viaf": "83883709"
+  },
+  "Rožek, Karel": {
+    "name": "Karel Rožek",
+    "source": "wikidata",
+    "wiki": "Q15830347",
+    "viaf": "83883811"
+  },
+  "Ruben, Josef": {
+    "name": "Josef Ruben",
+    "source": "fallback"
+  },
+  "Rubeš, František Jaromír": {
+    "name": "František Jaromír Rubeš",
+    "source": "wikidata",
+    "wiki": "Q3507724",
+    "viaf": "33548760"
+  },
+  "Ruda, Jiří": {
+    "name": "Jiří Ruda",
+    "source": "wikidata",
+    "wiki": "Q16888087",
+    "viaf": "83884011"
+  },
+  "Ruth, František": {
+    "name": "František Ruth",
+    "source": "wikidata",
+    "wiki": "Q15830060",
+    "viaf": "85158059"
+  },
+  "Rutte, Miroslav": {
+    "name": "Miroslav Rutte",
+    "source": "wikidata",
+    "wiki": "Q12037980",
+    "viaf": "94492333"
+  },
+  "Ryba, Jakub Jan": {
+    "name": "Jakub Jan Ryba",
+    "source": "wikidata",
+    "wiki": "Q727629",
+    "viaf": "76505912"
+  },
+  "Rybář, František": {
+    "name": "František Rybář",
+    "source": "wikidata",
+    "wiki": "Q95455959",
+    "viaf": "83885771"
+  },
+  "Rypáček, František Jaroslav": {
+    "name": "František Jaroslav Rypáček",
+    "source": "wikidata",
+    "wiki": "Q4402033",
+    "viaf": "83886389"
+  },
+  "Ryšánek, Tomáš": {
+    "name": "Tomáš Ryšánek",
+    "source": "fallback"
+  },
+  "Ráb, Václav Věnceslav": {
+    "name": "Václav Ráb",
+    "source": "wikidata",
+    "wiki": "Q15831371",
+    "viaf": "9145376339283721256"
+  },
+  "Ráž, Arnošt": {
+    "name": "Arnošt Ráž",
+    "source": "wikidata",
+    "wiki": "Q60820428",
+    "viaf": "83878225"
+  },
+  "Růžičková, Anna Vlastimila": {
+    "name": "Anna Vlastimila Růžičková",
+    "source": "wikidata",
+    "wiki": "Q95390371",
+    "viaf": "83885480"
+  },
+  "Sabina, Karel": {
+    "name": "Karel Sabina",
+    "source": "wikidata",
+    "wiki": "Q740181",
+    "viaf": "42003196"
+  },
+  "Scheinpflug, Karel": {
+    "name": "Karel Scheinpflug",
+    "source": "wikidata",
+    "wiki": "Q1729190",
+    "viaf": "90416315"
+  },
+  "Schwarz, Karel": {
+    "name": "Karel Schwarz",
+    "source": "fallback"
+  },
+  "Schwarzová, Růžena": {
+    "name": "Růžena Schwarzová",
+    "source": "wikidata",
+    "wiki": "Q90690017",
+    "viaf": "83895404"
+  },
+  "Schöfl, Václav": {
+    "name": "Václav Schöfl",
+    "source": "fallback"
+  },
+  "Seidl, J. A.": {
+    "name": "J. A. Seidl",
+    "source": "fallback"
+  },
+  "Sekanina, František": {
+    "name": "František Sekanina",
+    "source": "wikidata",
+    "wiki": "Q12017481",
+    "viaf": "76175196"
+  },
+  "Settelain, Tadyáš": {
+    "name": "Tadyáš Settelain",
+    "source": "fallback"
+  },
+  "Simerská, Anna": {
+    "name": "Anna Simerská",
+    "source": "wikidata",
+    "wiki": "Q95365182",
+    "viaf": "83895922"
+  },
+  "Skalík, František": {
+    "name": "František Skalík",
+    "source": "wikidata",
+    "wiki": "Q16515415",
+    "viaf": "83896881"
+  },
+  "Skarlandt, Julius": {
+    "name": "Julius Skarlandt",
+    "source": "wikidata",
+    "wiki": "Q61199596",
+    "viaf": "75224631"
+  },
+  "Slavinská, Marie": {
+    "name": "Marie Slavinská",
+    "source": "fallback"
+  },
+  "Sládek, Josef Václav": {
+    "name": "Josef Václav Sládek",
+    "source": "wikidata",
+    "wiki": "Q1705960",
+    "viaf": "40174607"
+  },
+  "Smolík, Gustav": {
+    "name": "Gustav Smolík",
+    "source": "wikidata",
+    "wiki": "Q112349519",
+    "viaf": "83900906"
+  },
+  "Smutný, Karel St.": {
+    "name": "Karel St. Smutný",
+    "source": "fallback"
+  },
+  "Sojka, Jan Erazim": {
+    "name": "Jan Erazim Sojka",
+    "source": "wikidata",
+    "wiki": "Q12022496",
+    "viaf": "83902288"
+  },
+  "Sokor, Karel": {
+    "name": "Karel Sokor",
+    "source": "fallback"
+  },
+  "Soldan, František": {
+    "name": "František Soldan",
+    "source": "wikidata",
+    "wiki": "Q15830063",
+    "viaf": "83902610"
+  },
+  "Sova, Antonín": {
+    "name": "Antonín Sova",
+    "source": "wikidata",
+    "wiki": "Q608774",
+    "viaf": "61679211"
+  },
+  "Spáčil Žeranovský, Jan": {
+    "name": "Jan Spáčil",
+    "source": "wikidata",
+    "wiki": "Q15830162",
+    "viaf": "84074207"
+  },
+  "Stach, Václav": {
+    "name": "Václav Stach",
+    "source": "wikidata",
+    "wiki": "Q11985861",
+    "viaf": "83905683"
+  },
+  "Stankovský, Josef Jiří": {
+    "name": "Josef Jiří Stankovský",
+    "source": "wikidata",
+    "wiki": "Q12026167",
+    "viaf": "53331568"
+  },
+  "Stašek, Antal": {
+    "name": "Antal Stašek",
+    "source": "wikidata",
+    "wiki": "Q3564937",
+    "viaf": "13115405"
+  },
+  "Studničková, Božena": {
+    "name": "Božena Studničková",
+    "source": "wikidata",
+    "wiki": "Q10981250",
+    "viaf": "61035559"
+  },
+  "Stupecký, František": {
+    "name": "František Stupecký",
+    "source": "wikidata",
+    "wiki": "Q112349711",
+    "viaf": "83911108"
+  },
+  "Sula, Pavel": {
+    "name": "Pavel Sula",
+    "source": "wikidata",
+    "wiki": "Q63565231",
+    "viaf": "50261025"
+  },
+  "Sušil, František": {
+    "name": "František Sušil",
+    "source": "wikidata",
+    "wiki": "Q3564988",
+    "viaf": "28166502"
+  },
+  "Svoboda, František X.": {
+    "name": "František Xaver Svoboda",
+    "source": "wikidata",
+    "wiki": "Q12017631",
+    "viaf": "71404267"
+  },
+  "Svoboda, Václav Alois": {
+    "name": "Václav Alois Svoboda",
+    "source": "wikidata",
+    "wiki": "Q11985378",
+    "viaf": "52048247"
+  },
+  "Svárovský, Jan": {
+    "name": "Jan Svárovský",
+    "source": "fallback"
+  },
+  "Světelský, Boleslav": {
+    "name": "Boleslav Světelský",
+    "source": "fallback"
+  },
+  "Sychra, Matěj Josef": {
+    "name": "Matěj Josef Sychra",
+    "source": "wikidata",
+    "wiki": "Q12036120",
+    "viaf": "15704607"
+  },
+  "Sázavská, Anna": {
+    "name": "Anna Fričová",
+    "source": "wikidata",
+    "wiki": "Q15701352",
+    "viaf": "83890023"
+  },
+  "Sázavský, V.": {
+    "name": "V. Sázavský",
+    "source": "fallback"
+  },
+  "Sís, František": {
+    "name": "František Sís",
+    "source": "wikidata",
+    "wiki": "Q12017522",
+    "viaf": "83896187"
+  },
+  "Sýkora, Bohuš": {
+    "name": "Bohuš Sýkora",
+    "source": "fallback"
+  },
+  "Tablic, Bohuslav": {
+    "name": "Bohuslav Tablic",
+    "source": "wikidata",
+    "wiki": "Q833623",
+    "viaf": "100215255"
+  },
+  "Tauber, Otakar": {
+    "name": "Otokar Tauber",
+    "source": "wikidata",
+    "wiki": "Q95214668",
+    "viaf": "83934980"
+  },
+  "Taufer, František": {
+    "name": "František Taufer",
+    "source": "wikidata",
+    "wiki": "Q12017524",
+    "viaf": "83935092"
+  },
+  "Teichmann, Karel": {
+    "name": "Karel Teichmann",
+    "source": "wikidata",
+    "wiki": "Q95391168",
+    "viaf": "83935379"
+  },
+  "Tesař, Josef": {
+    "name": "Josef Tesař",
+    "source": "wikidata",
+    "wiki": "Q15830273",
+    "viaf": "83936091"
+  },
+  "Tesař, Ladislav": {
+    "name": "Ladislav Tesař",
+    "source": "wikidata",
+    "wiki": "Q95151469",
+    "viaf": "83936140"
+  },
+  "Theer, Otakar": {
+    "name": "Otakar Theer",
+    "source": "wikidata",
+    "wiki": "Q159963",
+    "viaf": "57422699"
+  },
+  "Thám, Václav": {
+    "name": "Václav Thám",
+    "source": "wikidata",
+    "wiki": "Q344027",
+    "viaf": "83936516"
+  },
+  "Tichý, Josef": {
+    "name": "Josef Tichý",
+    "source": "wikidata",
+    "wiki": "Q95136051",
+    "viaf": "83937255"
+  },
+  "Tlamich, Zdeněk": {
+    "name": "Zdeněk Tlamich",
+    "source": "wikidata",
+    "wiki": "Q15831395",
+    "viaf": "26881924"
+  },
+  "Toman, Karel": {
+    "name": "Karel Toman",
+    "source": "wikidata",
+    "wiki": "Q1398181",
+    "viaf": "3267878"
+  },
+  "Toman, Prokop": {
+    "name": "Prokop Toman",
+    "source": "wikidata",
+    "wiki": "Q12047144",
+    "viaf": "83938504"
+  },
+  "Tomek, Ferdinand": {
+    "name": "Ferdinand Tomek",
+    "source": "wikidata",
+    "wiki": "Q95136091",
+    "viaf": "83938995"
+  },
+  "Tomsa, František Jan": {
+    "name": "František Jan Tomsa",
+    "source": "wikidata",
+    "wiki": "Q1305221",
+    "viaf": "30393812"
+  },
+  "Tomíček, Jan Slavomír": {
+    "name": "Jan Slavomír Tomíček",
+    "source": "wikidata",
+    "wiki": "Q6149928",
+    "viaf": "236318559"
+  },
+  "Toužimský, Josef": {
+    "name": "František Věnceslav Jeřábek",
+    "source": "wikidata",
+    "wiki": "Q327107",
+    "viaf": "46610088"
+  },
+  "Travěnec, Antonín": {
+    "name": "Antonín Travěnec",
+    "source": "wikidata",
+    "wiki": "Q95214693",
+    "viaf": "83940181"
+  },
+  "Trkal, Josef L.": {
+    "name": "Josef L. Trkal",
+    "source": "fallback"
+  },
+  "Trnka, František": {
+    "name": "František Dobromysl Trnka",
+    "source": "wikidata",
+    "wiki": "Q12016981",
+    "viaf": "22489393"
+  },
+  "Trojan, Boleslav": {
+    "name": "Boleslav Trojan",
+    "source": "fallback"
+  },
+  "Trojan, Jaro": {
+    "name": "Jaro Trojan",
+    "source": "fallback"
+  },
+  "Trojanová, Olga": {
+    "name": "Olga Trojanová",
+    "source": "wikidata",
+    "wiki": "Q95103851",
+    "viaf": "83941360"
+  },
+  "Turek, Eduard": {
+    "name": "Eduard Turek",
+    "source": "fallback"
+  },
+  "Turenský, M.": {
+    "name": "M. Turenský",
+    "source": "fallback"
+  },
+  "Táborský, František": {
+    "name": "František Táborský",
+    "source": "wikidata",
+    "wiki": "Q12017545",
+    "viaf": "40177281"
+  },
+  "Těšínská, Marie": {
+    "name": "Marie Těšínská",
+    "source": "fallback"
+  },
+  "Tůma, Jan Václav": {
+    "name": "Hanuš Věnceslav Tůma",
+    "source": "wikidata",
+    "wiki": "Q15830112",
+    "viaf": "83942490"
+  },
+  "Tůma, Vítězslav": {
+    "name": "Vítězslav Tůma",
+    "source": "fallback"
+  },
+  "Uhlíř, Josef": {
+    "name": "Josef Uhlíř",
+    "source": "wikidata",
+    "wiki": "Q12026687",
+    "viaf": "83944494"
+  },
+  "Ulrich, František": {
+    "name": "František Ulrich",
+    "source": "wikidata",
+    "wiki": "Q12017551",
+    "viaf": "83944996"
+  },
+  "Uttenrodt ze Scharfenbergu, Sigismund": {
+    "name": "Sigismund Uttenrodt ze Scharfenbergu",
+    "source": "fallback"
+  },
+  "Vacek Kamenický, František Jaroslav": {
+    "name": "František Jaroslav Vacek Kamenický",
+    "source": "wikidata",
+    "wiki": "Q12017115",
+    "viaf": "83946812"
+  },
+  "Vaněk, František Bernard": {
+    "name": "František Bernard Vaněk",
+    "source": "wikidata",
+    "wiki": "Q12016914",
+    "viaf": "41443031"
+  },
+  "Vavák, František Jan": {
+    "name": "František Jan Vavák",
+    "source": "wikidata",
+    "wiki": "Q12017107",
+    "viaf": "77571869"
+  },
+  "Vedral, Antonín": {
+    "name": "Antonín Vedral",
+    "source": "fallback"
+  },
+  "Vejchodský, Josef": {
+    "name": "Josef J. Vejchodský",
+    "source": "wikidata",
+    "wiki": "Q112350456",
+    "viaf": "83953006"
+  },
+  "Venig, Adolf": {
+    "name": "Adolf Venig",
+    "source": "fallback"
+  },
+  "Veselý, Antonín": {
+    "name": "Antonín Veselý",
+    "source": "wikidata",
+    "wiki": "Q94649825",
+    "viaf": "19545803"
+  },
+  "Veselý, M.": {
+    "name": "M. Veselý",
+    "source": "fallback"
+  },
+  "Veverka, Václav": {
+    "name": "Václav Veverka",
+    "source": "wikidata",
+    "wiki": "Q17309516",
+    "viaf": "83955494"
+  },
+  "Večeřa Střížovský, František": {
+    "name": "František Večeřa-Střížovský",
+    "source": "wikidata",
+    "wiki": "Q95104084",
+    "viaf": "83952745"
+  },
+  "Vilenský, Kamil": {
+    "name": "Kamil Vilenský",
+    "source": "fallback"
+  },
+  "Villani, Karel Maria Drahotín": {
+    "name": "Karel Drahotín Villani",
+    "source": "wikidata",
+    "wiki": "Q12028173",
+    "viaf": "26575778"
+  },
+  "Vinařický, Karel Alois": {
+    "name": "Karel Alois Vinařický",
+    "source": "wikidata",
+    "wiki": "Q4111467",
+    "viaf": "37280683"
+  },
+  "Vladyka, Jan Bapt.": {
+    "name": "Jan Rafael Vladyka",
+    "source": "wikidata",
+    "wiki": "Q95371346",
+    "viaf": "83957575"
+  },
+  "Vlasák, E.": {
+    "name": "E. Vlasák",
+    "source": "fallback"
+  },
+  "Vlk, Jan": {
+    "name": "Jan Vlk",
+    "source": "wikidata",
+    "wiki": "Q14806254",
+    "viaf": "83958416"
+  },
+  "Vltavský, Jaroslav": {
+    "name": "Jaroslav Vltavský",
+    "source": "fallback"
+  },
+  "Vocel, Jan Erazim": {
+    "name": "Jan Erazim Vocel",
+    "source": "wikidata",
+    "wiki": "Q1681738",
+    "viaf": "64837890"
+  },
+  "Vojáček, Václav": {
+    "name": "Václav Vojáček",
+    "source": "wikidata",
+    "wiki": "Q95104259",
+    "viaf": "83959760"
+  },
+  "Volný, Jiří": {
+    "name": "Jiří Volný",
+    "source": "fallback"
+  },
+  "Vondrášek, Jan": {
+    "name": "Jan Vondrášek",
+    "source": "fallback"
+  },
+  "Voráček, Josef Antonín": {
+    "name": "Josef Antonín Voráček",
+    "source": "wikidata",
+    "wiki": "Q95477974",
+    "viaf": "83962110"
+  },
+  "Vrba, Jan": {
+    "name": "Jan Vrba",
+    "source": "wikidata",
+    "wiki": "Q3806949",
+    "viaf": "72171657"
+  },
+  "Vrba, Žitomír": {
+    "name": "Žitomír Vrba",
+    "source": "fallback"
+  },
+  "Vrchlický, Jaroslav": {
+    "name": "Jaroslav Vrchlický",
+    "source": "wikidata",
+    "wiki": "Q461104",
+    "viaf": "19713400"
+  },
+  "Vránek, Slavomír": {
+    "name": "Slavomír Vránek",
+    "source": "fallback"
+  },
+  "Vášová, Věra": {
+    "name": "Věra Vášová",
+    "source": "wikidata",
+    "wiki": "Q21044477",
+    "viaf": "83951569"
+  },
+  "Vévoda, Josef": {
+    "name": "Josef Jasanovič",
+    "source": "wikidata",
+    "wiki": "Q95123057",
+    "viaf": "83755107"
+  },
+  "Vřesnický, Jan": {
+    "name": "Jan Nálevka",
+    "source": "wikidata",
+    "wiki": "Q28779423",
+    "viaf": "83965051"
+  },
+  "Vřesovský, K.": {
+    "name": "Antonín K. Hrab",
+    "source": "wikidata",
+    "wiki": "Q95362675",
+    "viaf": "83740085"
+  },
+  "Všejanský, Filip": {
+    "name": "Filip Všejanský",
+    "source": "fallback"
+  },
+  "Walzel, František": {
+    "name": "František Walzel",
+    "source": "fallback"
+  },
+  "Weiner, Richard": {
+    "name": "Richard Weiner",
+    "source": "wikidata",
+    "wiki": "Q905323",
+    "viaf": "14803378"
+  },
+  "Wenzig, Josef": {
+    "name": "Josef Wenzig",
+    "source": "wikidata",
+    "wiki": "Q1706029",
+    "viaf": "39642791"
+  },
+  "Winter, Zikmund": {
+    "name": "Zikmund Winter",
+    "source": "wikidata",
+    "wiki": "Q3564902",
+    "viaf": "32047458"
+  },
+  "Wunsch, Hugo Václav": {
+    "name": "Hugon Václav Wunsch",
+    "source": "wikidata",
+    "wiki": "Q95136823",
+    "viaf": "18338730"
+  },
+  "Wünsch, Josef": {
+    "name": "Josef Wünsch",
+    "source": "wikidata",
+    "wiki": "Q12026774",
+    "viaf": "83969661"
+  },
+  "Z-ý, B.": {
+    "name": "B. Z-ý",
+    "source": "fallback"
+  },
+  "Zabranský, Jan Alois": {
+    "name": "Jan Alois Zabranský",
+    "source": "wikidata",
+    "wiki": "Q95438329",
+    "viaf": "83970035"
+  },
+  "Zahrádka, Ferdinand": {
+    "name": "Ferdinand Zahrádka",
+    "source": "fallback"
+  },
+  "Zaletěl, Prokop": {
+    "name": "Josef Prokop Fabian",
+    "source": "wikidata",
+    "wiki": "Q95476268",
+    "viaf": "83703991"
+  },
+  "Zalužan, Jaroslav": {
+    "name": "Jaroslav Zalužan",
+    "source": "fallback"
+  },
+  "Zavadil, Bedřich": {
+    "name": "Bedřich Zavadil",
+    "source": "wikidata",
+    "wiki": "Q95075680",
+    "viaf": "83972291"
+  },
+  "Zavřel, František": {
+    "name": "František Zavřel",
+    "source": "wikidata",
+    "wiki": "Q12017640",
+    "viaf": "50245275"
+  },
+  "Zelenka, František": {
+    "name": "František Zelenka",
+    "source": "fallback",
+    "viaf": "83973462"
+  },
+  "Zelenka, Svato": {
+    "name": "Svato Zelenka",
+    "source": "wikidata",
+    "wiki": "Q95456802",
+    "viaf": "83973628"
+  },
+  "Zeman, F. J.": {
+    "name": "F. J. Zeman",
+    "source": "fallback"
+  },
+  "Zeyer, Julius": {
+    "name": "Julius Zeyer",
+    "source": "wikidata",
+    "wiki": "Q942980",
+    "viaf": "24621314"
+  },
+  "Zmar, Bedřich": {
+    "name": "Bedřich Zmar",
+    "source": "fallback"
+  },
+  "Zyka Borotínský, Jaroslav": {
+    "name": "Jaroslav Borotínský Zyka",
+    "source": "wikidata",
+    "wiki": "Q95247283",
+    "viaf": "2347155466467902160001"
+  },
+  "Záhořová, Milada": {
+    "name": "Jindřich Veselý",
+    "source": "wikidata",
+    "wiki": "Q3912501",
+    "viaf": "28136083"
+  },
+  "Zátka, August": {
+    "name": "August Zátka",
+    "source": "wikidata",
+    "wiki": "Q15027768",
+    "viaf": "83972099"
+  },
+  "Zítek, Emanuel": {
+    "name": "Emanuel Zítek",
+    "source": "wikidata",
+    "wiki": "Q95151840",
+    "viaf": "306139253"
+  },
+  "Züngel, Emanuel": {
+    "name": "Emanuel Züngel",
+    "source": "wikidata",
+    "wiki": "Q1334816",
+    "viaf": "8455397"
+  },
+  "Zýbal, František": {
+    "name": "František Zýbal",
+    "source": "wikidata",
+    "wiki": "Q95456845",
+    "viaf": "30836832"
+  },
+  "neznámý": {
+    "name": "Neznámý",
+    "source": "anonymous"
+  },
+  "z Wojkowicz, Jan": {
+    "name": "Jan Nebeský",
+    "source": "wikidata",
+    "wiki": "Q15830154",
+    "viaf": "72937285"
+  },
+  "Čacká, Marie": {
+    "name": "Marie Čacká",
+    "source": "wikidata",
+    "wiki": "Q12035505",
+    "viaf": "83683186"
+  },
+  "Čapek, Antonín": {
+    "name": "Antonín Čapek",
+    "source": "wikidata",
+    "wiki": "Q21810154",
+    "viaf": "83683674"
+  },
+  "Čapek, Karel": {
+    "name": "Karel Čapek",
+    "source": "wikidata",
+    "wiki": "Q155855",
+    "viaf": "34454129"
+  },
+  "Čech, Svatopluk": {
+    "name": "Svatopluk Čech",
+    "source": "wikidata",
+    "wiki": "Q745363",
+    "viaf": "47560290"
+  },
+  "Čelakovský, František Ladislav": {
+    "name": "František Ladislav Čelakovský",
+    "source": "wikidata",
+    "wiki": "Q545818",
+    "viaf": "44312086"
+  },
+  "Čelakovský, Jaromír": {
+    "name": "Jaromír Čelakovský",
+    "source": "wikidata",
+    "wiki": "Q872815",
+    "viaf": "2701960"
+  },
+  "Čelakovský, Ladislav": {
+    "name": "Ladislav Josef Čelakovský",
+    "source": "wikidata",
+    "wiki": "Q743785",
+    "viaf": "60861229"
+  },
+  "Čenkov, Emanuel": {
+    "name": "Emanuel Čenkov",
+    "source": "wikidata",
+    "wiki": "Q15829975",
+    "viaf": "46884494"
+  },
+  "Čermák, Antonín": {
+    "name": "Antonín Čermák",
+    "source": "wikidata",
+    "wiki": "Q95361847",
+    "viaf": "83685364"
+  },
+  "Čermák, Bohuslav": {
+    "name": "Bohuslav Čermák",
+    "source": "wikidata",
+    "wiki": "Q11221270",
+    "viaf": "83685412"
+  },
+  "Černý, Adolf": {
+    "name": "Adolf Černý",
+    "source": "wikidata",
+    "wiki": "Q159880",
+    "viaf": "68921082"
+  },
+  "Černý, Boleslav L.": {
+    "name": "Boleslav L. Černý",
+    "source": "wikidata",
+    "wiki": "Q95174643",
+    "viaf": "83687100"
+  },
+  "Červenka, Jan": {
+    "name": "Jan Červenka",
+    "source": "wikidata",
+    "wiki": "Q12023328",
+    "viaf": "83688110"
+  },
+  "Červinka, Adolf": {
+    "name": "Adolf Červinka",
+    "source": "wikidata",
+    "wiki": "Q10710761",
+    "viaf": "83688479"
+  },
+  "Červinka, Karel": {
+    "name": "Karel Červinka",
+    "source": "wikidata",
+    "wiki": "Q12028632",
+    "viaf": "58867257"
+  },
+  "Červinka, Miloš": {
+    "name": "Miloš Červinka",
+    "source": "wikidata",
+    "wiki": "Q95182927",
+    "viaf": "83688632"
+  },
+  "Červinka, Otakar": {
+    "name": "Otakar Červinka",
+    "source": "wikidata",
+    "wiki": "Q12043218",
+    "viaf": "83688650"
+  },
+  "Čipera, Josef Slavomír": {
+    "name": "Josef Slavomír Čipera",
+    "source": "fallback"
+  },
+  "Říha, Josef E.": {
+    "name": "Josef E. Říha",
+    "source": "fallback"
+  },
+  "Šafařík, Pavel Josef": {
+    "name": "Pavel Josef Šafařík",
+    "source": "wikidata",
+    "wiki": "Q158354",
+    "viaf": "106968086"
+  },
+  "Šafr, Václav": {
+    "name": "Václav Šafr",
+    "source": "wikidata",
+    "wiki": "Q95456227",
+    "viaf": "83916016"
+  },
+  "Šanda, Jan": {
+    "name": "Jan Nepomuk Šanda",
+    "source": "wikidata",
+    "wiki": "Q95471798",
+    "viaf": "306138992"
+  },
+  "Šedivý, Prokop": {
+    "name": "Prokop František Šedivý",
+    "source": "wikidata",
+    "wiki": "Q7249535",
+    "viaf": "83918206"
+  },
+  "Šelepa, Karel": {
+    "name": "Karel Šelepa",
+    "source": "wikidata",
+    "wiki": "Q59198702",
+    "viaf": "83918642"
+  },
+  "Šembera, Vratislav Kazimír": {
+    "name": "Vratislav Kazimír Šembera",
+    "source": "wikidata",
+    "wiki": "Q11938435",
+    "viaf": "40122326"
+  },
+  "Šerý, Jarmil M.": {
+    "name": "Jarmil M. Šerý",
+    "source": "wikidata",
+    "wiki": "Q95365501",
+    "viaf": "83918908"
+  },
+  "Šimeček, František": {
+    "name": "František Šimeček",
+    "source": "wikidata",
+    "wiki": "Q15830082",
+    "viaf": "83920587"
+  },
+  "Šimková-Uzlová, Fanda": {
+    "name": "Fanda Šimková-Uzlová",
+    "source": "wikidata",
+    "wiki": "Q95135604",
+    "viaf": "83921162"
+  },
+  "Šimon, Josef": {
+    "name": "Josef Šimon",
+    "source": "wikidata",
+    "wiki": "Q95166344",
+    "viaf": "83921369"
+  },
+  "Šimánek, Josef": {
+    "name": "Josef Šimánek",
+    "source": "wikidata",
+    "wiki": "Q12026855",
+    "viaf": "83920489"
+  },
+  "Šimáček, Matěj Anastázia": {
+    "name": "Matěj Anastasia Šimáček",
+    "source": "wikidata",
+    "wiki": "Q12036108",
+    "viaf": "56167367"
+  },
+  "Škampa, Alois": {
+    "name": "Alois Škampa",
+    "source": "wikidata",
+    "wiki": "Q10781305",
+    "viaf": "48720315"
+  },
+  "Šlechta, Jan Emil": {
+    "name": "Jan Emil Šlechta",
+    "source": "wikidata",
+    "wiki": "Q15830131",
+    "viaf": "9659755"
+  },
+  "Šmilovský, Alois Vojtěch": {
+    "name": "Alois Vojtěch Šmilovský",
+    "source": "wikidata",
+    "wiki": "Q9148774",
+    "viaf": "295593657"
+  },
+  "Šnajdauf, Antonín": {
+    "name": "Antonín Šnajdauf",
+    "source": "wikidata",
+    "wiki": "Q15829926",
+    "viaf": "83925145"
+  },
+  "Šnajder, Václav": {
+    "name": "Václav Šnajdr",
+    "source": "wikidata",
+    "wiki": "Q11986004",
+    "viaf": "21347636"
+  },
+  "Šnajdr, Karel Sudimír": {
+    "name": "Karel Sudimír Šnajdr",
+    "source": "wikidata",
+    "wiki": "Q19971442",
+    "viaf": "73109081"
+  },
+  "Šolc, Lev": {
+    "name": "Lev Šolc",
+    "source": "wikidata",
+    "wiki": "Q95135763",
+    "viaf": "83925607"
+  },
+  "Šolc, Václav": {
+    "name": "Václav Šolc",
+    "source": "wikidata",
+    "wiki": "Q6884448",
+    "viaf": "83925624"
+  },
+  "Šorm, Josef": {
+    "name": "Josef Šorm",
+    "source": "wikidata",
+    "wiki": "Q25820355",
+    "viaf": "83925973"
+  },
+  "Špindler, Ervín": {
+    "name": "Ervín Špindler",
+    "source": "wikidata",
+    "wiki": "Q11879557",
+    "viaf": "67503998"
+  },
+  "Šrámek, Jan": {
+    "name": "Jan Šrámek",
+    "source": "wikidata",
+    "wiki": "Q50824569",
+    "viaf": "83676918"
+  },
+  "Štemberka, Jindřich": {
+    "name": "Jindřich Štemberka",
+    "source": "wikidata",
+    "wiki": "Q15712603",
+    "viaf": "83929173"
+  },
+  "Štrauch, Antonín": {
+    "name": "Antonín Štrauch",
+    "source": "wikidata",
+    "wiki": "Q15829928",
+    "viaf": "83931032"
+  },
+  "Štulc, Václav": {
+    "name": "Václav Štulc",
+    "source": "wikidata",
+    "wiki": "Q7940800",
+    "viaf": "103647021"
+  },
+  "Štván, Maxmilián": {
+    "name": "Maxmilián Štván",
+    "source": "wikidata",
+    "wiki": "Q95365624",
+    "viaf": "83931447"
+  },
+  "Švejda, František": {
+    "name": "František Švejda",
+    "source": "wikidata",
+    "wiki": "Q95176095",
+    "viaf": "83933704"
+  },
+  "Šárecká, Maryša": {
+    "name": "Maryša Radoňová Šárecká",
+    "source": "wikidata",
+    "wiki": "Q12035950",
+    "viaf": "73087786"
+  },
+  "Šťastný, A. B.": {
+    "name": "Alfons Bohumil Šťastný",
+    "source": "wikidata",
+    "wiki": "Q15829879",
+    "viaf": "36824138"
+  },
+  "Želmír": {
+    "name": "Želmír",
+    "source": "fallback",
+    "viaf": "84178268"
+  },
+  "Žipek, Alois": {
+    "name": "Alois Žipek",
+    "source": "wikidata",
+    "wiki": "Q95137059",
+    "viaf": "42854256"
+  }
+}

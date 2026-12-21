@@ -110,6 +110,18 @@ $ dart run tool/builder.dart --clean-after=poetree
 
 **Note**: Initial download is ~1.6 GB for all corpora. Extracted content uses ~21 GB.
 
+#### Author Names Snapshots
+`tool/builder.dart` resolves raw PoeTree author strings offline using versioned
+snapshots in `tool/author_names/<lang>.json` and manual corrections in
+`tool/author_overrides.json` (which always take precedence). To refresh
+snapshots from Wikidata and print a QA report:
+```sh
+$ dart run tool/resolve_authors.dart
+```
+Pass `--languages=ru` to refresh specific corpora, or
+`--draft-overrides=/tmp/author_drafts.json` to look up VIAF/Wikidata
+candidates for unmatched authors.
+
 #### Mock Database (Development/Testing)
 For quick testing with sample data:
 ```sh

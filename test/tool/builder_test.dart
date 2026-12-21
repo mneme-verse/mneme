@@ -459,6 +459,140 @@ void main() {
       await db.close();
     });
 
+    test(
+      'resolves authors via snapshot and overrides, merges variants, '
+      'deduplicates per poem, and indexes FTS',
+      () async {
+        final snapshotDir = Directory(path.join(tempDir.path, 'author_names'))
+          ..createSync();
+        File(path.join(snapshotDir.path, 'ru.json')).writeAsStringSync(
+          jsonEncode({
+            'Sadovskoj B. A.': {
+              'name': 'Борис Александрович Садовской',
+              'source': 'wikidata',
+              'wiki': 'Q4404810',
+            },
+            'Sadovskoj B.A.': {
+              'name': 'Борис Александрович Садовской',
+              'source': 'wikidata',
+              'wiki': 'Q4404810',
+            },
+            'Fedorov B.M.': {
+              'name': 'Wrong Name',
+              'source': 'fallback',
+            },
+          }),
+        );
+        final overridesFile =
+            File(
+              path.join(tempDir.path, 'author_overrides.json'),
+            )..writeAsStringSync(
+              jsonEncode({
+                'ru': {
+                  'Fedorov B.M.': 'Борис Михайлович Фёдоров',
+                },
+              }),
+            );
+
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          authorNamesDir: snapshotDir.path,
+          authorOverridesPath: overridesFile.path,
+        );
+        const lang = 'ru';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+
+        // Both raw variants resolve to the same author on one poem.
+        File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 1,
+            'title': 'Стихотворение 1',
+            'author': [
+              {'name': 'Sadovskoj B. A.'},
+              {'name': 'Sadovskoj B.A.'},
+            ],
+            'body': [
+              {'text': 'Строка 1'},
+            ],
+          }),
+        );
+        // Second poem by the second raw variant should merge count.
+        File(path.join(langDir.path, 'p2.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 2,
+            'title': 'Стихотворение 2',
+            'author': {'name': 'Sadovskoj B.A.'},
+            'body': [
+              {'text': 'Строка 2'},
+            ],
+          }),
+        );
+        // Override beats snapshot.
+        File(path.join(langDir.path, 'p3.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 3,
+            'title': 'Стихотворение 3',
+            'author': {'name': 'Fedorov B.M.'},
+            'body': [
+              {'text': 'Строка 3'},
+            ],
+          }),
+        );
+        // Anonymous marker is localized.
+        File(path.join(langDir.path, 'p4.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 4,
+            'title': 'Стихотворение 4',
+            'author': {'name': '[anonymous]'},
+            'body': [
+              {'text': 'Строка 4'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, [lang], {});
+
+        final db = AppDatabase(
+          NativeDatabase(File(path.join(tempDir.path, 'ru.db'))),
+        );
+
+        final authors = await db.authors.select().get();
+        expect(authors, hasLength(3));
+        final sadovskoj = authors.firstWhere(
+          (a) => a.name == 'Борис Александрович Садовской',
+        );
+        final fedorov = authors.firstWhere(
+          (a) => a.name == 'Борис Михайлович Фёдоров',
+        );
+        final anon = authors.firstWhere((a) => a.name == 'Неизвестный автор');
+        expect(sadovskoj.poemCount, 2);
+        expect(fedorov.poemCount, 1);
+        expect(anon.poemCount, 1);
+
+        final p1 =
+            await (db.poems.select()
+                  ..where((t) => t.title.equals('Стихотворение 1')))
+                .getSingle();
+        expect(p1.authorNames, 'Борис Александрович Садовской');
+
+        final p1Links =
+            await (db.poemAuthors.select()
+                  ..where((t) => t.poemId.equals(p1.id)))
+                .get();
+        expect(p1Links, hasLength(1));
+
+        final ftsRows = await db
+            .customSelect(
+              'SELECT rowid FROM poems_fts WHERE poems_fts MATCH ?',
+              variables: [drift.Variable.withString('Садовской')],
+            )
+            .get();
+        expect(ftsRows, hasLength(2));
+
+        await db.close();
+      },
+    );
+
     test('generateManifest creates manifest with license', () async {
       final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
       // Create a dummy .db.gz file so generateManifest calculates hash/size and writes file
