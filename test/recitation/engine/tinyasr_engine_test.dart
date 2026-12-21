@@ -186,7 +186,6 @@ void main() {
             any(),
             title: 'Бородино',
             description: 'Скажи-ка, дядя',
-            score: 0,
           ),
         ).called(1);
 
@@ -249,7 +248,6 @@ void main() {
           () => bindings.sessionSetContext(
             any(),
             description: 'чудное мгновенье',
-            score: 0,
           ),
         ).called(1);
 
@@ -305,7 +303,6 @@ void main() {
           any(),
           title: 'Title',
           description: 'Line one',
-          score: 0,
         ),
       ).called(1);
       wrapped
@@ -318,7 +315,6 @@ void main() {
           any(),
           title: 'Title 2',
           description: 'Line two',
-          score: 0,
         ),
       ).called(1);
       wrapped.dispose();
