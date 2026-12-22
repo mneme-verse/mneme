@@ -24,9 +24,32 @@ void main() {
         expect(
           resolveCorpusManifestUrl(
             isWeb: true,
+            configuredBaseUrl: 'https://r2.example.com',
+          ),
+          Uri.parse('https://r2.example.com/$corpusReleaseTag/manifest.json'),
+        );
+        expect(
+          resolveCorpusManifestUrl(
+            isWeb: true,
             configuredBaseUrl: 'https://r2.example.com/data-v1.0+2',
           ),
-          Uri.parse('https://r2.example.com/data-v1.0+2/manifest.json'),
+          Uri.parse('https://r2.example.com/$corpusReleaseTag/manifest.json'),
+        );
+        expect(
+          resolveCorpusManifestUrl(
+            isWeb: true,
+            configuredBaseUrl: 'https://r2.example.com/bucket/data-v1.0+2/',
+          ),
+          Uri.parse(
+            'https://r2.example.com/bucket/$corpusReleaseTag/manifest.json',
+          ),
+        );
+        expect(
+          resolveCorpusManifestUrl(
+            isWeb: true,
+            configuredBaseUrl: 'https://r2.example.com/e2e-corpus',
+          ),
+          Uri.parse('https://r2.example.com/e2e-corpus/manifest.json'),
         );
         expect(
           resolveCorpusManifestUrl(isWeb: true),

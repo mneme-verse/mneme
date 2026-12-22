@@ -110,16 +110,34 @@ Uri? normalizeBaseUrl(String raw) {
   return Uri.parse(withSlash);
 }
 
+final _corpusReleaseSegmentPattern = RegExp(r'^data-v\d');
+
 /// Resolves the corpus `manifest.json` URL for the current platform.
 ///
 /// On web, returns `null` when [configuredBaseUrl] is empty so the app enters
 /// demo seed mode instead of requesting CORS-blocked GitHub Release assets.
+///
+/// When [configuredBaseUrl] points to a bucket root (no path segments) or a
+/// versioned `data-v*` release directory, it resolves against the active
+/// [corpusReleaseTag] so web builds track corpus version bumps without
+/// drifting onto stale releases. Any other explicit path (such as a test
+/// fixture directory) is used directly.
 Uri? resolveCorpusManifestUrl({
   required bool isWeb,
   String configuredBaseUrl = webCorpusBaseUrl,
 }) {
   final configured = normalizeBaseUrl(configuredBaseUrl);
   if (configured != null) {
+    final segments = [
+      for (final segment in configured.pathSegments)
+        if (segment.isNotEmpty) segment,
+    ];
+    if (segments.isEmpty) {
+      return configured.resolve('$corpusReleaseTag/manifest.json');
+    }
+    if (_corpusReleaseSegmentPattern.hasMatch(segments.last)) {
+      return configured.resolve('../$corpusReleaseTag/manifest.json');
+    }
     return configured.resolve('manifest.json');
   }
   if (isWeb) return null;

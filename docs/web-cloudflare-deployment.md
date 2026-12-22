@@ -40,11 +40,11 @@ Every pull request to `main` also deploys an isolated **staging preview** to Clo
 6. **Add GitHub Repository Variables** (`Settings -> Secrets and variables -> Actions -> Variables`):
    - `CLOUDFLARE_PAGES_PROJECT` (default: `mneme`)
    - `CLOUDFLARE_R2_BUCKET` (e.g. `mneme-assets`)
-   - `MNEME_CORPUS_BASE_URL` (e.g. `https://<r2-public-host>/data-v1.0+2/`)
+   - `MNEME_CORPUS_BASE_URL` (e.g. `https://<r2-public-host>/`; resolves the active `data-v*` release tag automatically)
    - `MNEME_SHERPA_MODELS_BASE_URL` (e.g. `https://<r2-public-host>/sherpa-models/`)
    - `MNEME_WEB_PROD_URL` (e.g. `https://mneme.pages.dev`)
 7. **Populate R2 once** via `Actions -> web -> Run workflow`:
-   - Set `sync_r2_corpora` to `data-v1.0+2`
+   - Set `sync_r2_corpora` to the active release tag (e.g. `data-v1.0+5`)
    - Check `sync_r2_sherpa_models`
 
 ## Local Web Development

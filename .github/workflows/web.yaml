@@ -9,7 +9,7 @@
 # Optional repository variables (Settings > Secrets and variables > Actions):
 # - CLOUDFLARE_PAGES_PROJECT (default: mneme)
 # - CLOUDFLARE_R2_BUCKET (e.g. mneme-assets; needed for R2 sync)
-# - MNEME_CORPUS_BASE_URL (e.g. https://assets.example.com/data-v1.0+2/)
+# - MNEME_CORPUS_BASE_URL (e.g. https://assets.example.com/; auto-resolves data-v*)
 # - MNEME_SHERPA_MODELS_BASE_URL (e.g. https://assets.example.com/sherpa-models/)
 # - MNEME_WEB_PROD_URL (e.g. https://mneme.pages.dev; linked from PR staging)
 name: web
