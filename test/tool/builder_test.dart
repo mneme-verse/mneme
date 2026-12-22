@@ -134,18 +134,18 @@ void main() {
       expect(twin!['poemKey'], first['poemKey']);
     });
 
-    test('inserts blank lines between PoeTree id_stanza boundaries', () {
+    test('inserts blank lines between PoeTree stanza_id boundaries', () {
       final json = {
-        'id': 42,
+        'id': 'pu6-001-02',
         'title': 'Stanza Poem',
         'author': {'name': 'Author'},
         'body': [
-          {'id_stanza': 1, 'text': 'Stanza one line one'},
-          {'id_stanza': 1, 'text': 'Stanza one line two'},
-          {'id_stanza': 2, 'text': 'Stanza two line one'},
-          {'id_stanza': 2, 'text': 'Stanza two line two'},
-          {'id_stanza': 2, 'text': 'Stanza two line three'},
-          {'id_stanza': 3, 'text': 'Stanza three line one'},
+          {'stanza_id': 0, 'text': 'Stanza one line one'},
+          {'stanza_id': 0, 'text': 'Stanza one line two'},
+          {'stanza_id': 1, 'text': 'Stanza two line one'},
+          {'stanza_id': 1, 'text': 'Stanza two line two'},
+          {'stanza_id': 1, 'text': 'Stanza two line three'},
+          {'stanza_id': 2, 'text': 'Stanza three line one'},
         ],
       };
 
@@ -163,6 +163,23 @@ void main() {
       );
     });
 
+    test('falls back to PoeTree REST API id_stanza key', () {
+      final json = {
+        'id': 42,
+        'title': 'REST API Poem',
+        'author': {'name': 'Author'},
+        'body': [
+          {'id_stanza': 1, 'text': 'First stanza'},
+          {'id_stanza': 2, 'text': 'Second stanza'},
+        ],
+      };
+
+      final result = extractPoemData(json, 'ru');
+
+      expect(result, isNotNull);
+      expect(result!['body'], 'First stanza\n\nSecond stanza');
+    });
+
     test(
       'does not duplicate blank lines already present between stanzas',
       () {
@@ -170,11 +187,11 @@ void main() {
           'title': 'Spaced Poem',
           'author': {'name': 'Author'},
           'body': [
-            {'id_stanza': 1, 'text': 'First'},
-            {'id_stanza': 1, 'text': ''},
-            {'id_stanza': 2, 'text': 'Second'},
-            {'id_stanza': 3, 'text': ''},
-            {'id_stanza': 3, 'text': 'Third'},
+            {'stanza_id': 0, 'text': 'First'},
+            {'stanza_id': 0, 'text': ''},
+            {'stanza_id': 1, 'text': 'Second'},
+            {'stanza_id': 2, 'text': ''},
+            {'stanza_id': 2, 'text': 'Third'},
           ],
         };
 
@@ -185,22 +202,26 @@ void main() {
       },
     );
 
-    test('keeps lines together when id_stanza is null or omitted', () {
-      final json = {
-        'title': 'No Stanza IDs',
-        'author': {'name': 'Author'},
-        'body': [
-          {'id_stanza': null, 'text': 'Line 1'},
-          {'text': 'Line 2'},
-          {'id_stanza': null, 'text': 'Line 3'},
-        ],
-      };
+    test(
+      'keeps lines together when stanza_id is false, null, or omitted',
+      () {
+        final json = {
+          'title': 'No Stanza IDs',
+          'author': {'name': 'Author'},
+          'body': [
+            {'stanza_id': false, 'text': 'Line 1'},
+            {'stanza_id': null, 'text': 'Line 2'},
+            {'text': 'Line 3'},
+            {'id_stanza': null, 'text': 'Line 4'},
+          ],
+        };
 
-      final result = extractPoemData(json, 'en');
+        final result = extractPoemData(json, 'en');
 
-      expect(result, isNotNull);
-      expect(result!['body'], 'Line 1\nLine 2\nLine 3');
-    });
+        expect(result, isNotNull);
+        expect(result!['body'], 'Line 1\nLine 2\nLine 3\nLine 4');
+      },
+    );
   });
 
   group('PoeTreeBuilder', () {
@@ -589,6 +610,86 @@ void main() {
             .get();
         expect(ftsRows, hasLength(2));
 
+        await db.close();
+      },
+    );
+
+    test(
+      'buildDatabase fails and removes db when corpus has zero stanza breaks',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          minPoemsForStanzaCheck: 2,
+        );
+        const lang = 'ru';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+
+        for (var i = 1; i <= 2; i++) {
+          File(path.join(langDir.path, 'p$i.json')).writeAsStringSync(
+            jsonEncode({
+              'id': 'flat-$i',
+              'title': 'Poem $i',
+              'author': {'name': 'Author'},
+              'body': [
+                {'stanza_id': 0, 'text': 'Line one'},
+                {'stanza_id': 0, 'text': 'Line two'},
+              ],
+            }),
+          );
+        }
+
+        await expectLater(
+          builder.buildDatabase(tempDir, [lang], {}),
+          throwsA(isA<StateError>()),
+        );
+        expect(File(path.join(tempDir.path, 'ru.db')).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'buildDatabase succeeds when stanza_id breaks are present',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          minPoemsForStanzaCheck: 2,
+        );
+        const lang = 'ru';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+
+        File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'pu6-001-02',
+            'title': 'Onegin',
+            'author': {'name': 'Pushkin'},
+            'body': [
+              {'stanza_id': 0, 'text': 'First stanza line'},
+              {'stanza_id': 1, 'text': 'Second stanza line'},
+            ],
+          }),
+        );
+        File(path.join(langDir.path, 'p2.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'single',
+            'title': 'Short Poem',
+            'author': {'name': 'Pushkin'},
+            'body': [
+              {'stanza_id': 0, 'text': 'Only stanza line'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, [lang], {});
+
+        final dbFile = File(path.join(tempDir.path, 'ru.db'));
+        expect(dbFile.existsSync(), isTrue);
+        expect(PoeTreeBuilder.readCorpusBuildMarker(dbFile), isNotNull);
+
+        final db = AppDatabase(NativeDatabase(dbFile));
+        final onegin =
+            await (db.poems.select()
+                  ..where((t) => t.poemKey.equals('poetree:ru:pu6-001-02')))
+                .getSingle();
+        expect(onegin.body, 'First stanza line\n\nSecond stanza line');
         await db.close();
       },
     );

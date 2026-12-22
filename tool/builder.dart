@@ -189,6 +189,7 @@ class PoeTreeBuilder {
     this.dbOutputDir = 'assets/database',
     this.authorNamesDir = defaultAuthorNamesDir,
     this.authorOverridesPath = defaultAuthorOverridesPath,
+    this.minPoemsForStanzaCheck = 100,
     Future<void> Function(String, String)? zipExtractor,
     Future<void> Function(String)? compressor,
   }) : client = client ?? http.Client(),
@@ -199,6 +200,11 @@ class PoeTreeBuilder {
   final String dbOutputDir;
   final String authorNamesDir;
   final String authorOverridesPath;
+
+  /// Minimum number of poems in a built corpus before requiring at least one
+  /// poem with blank-line stanza breaks. Small synthetic test corpora skip the
+  /// guard, while real corpora fail loudly instead of publishing flat text.
+  final int minPoemsForStanzaCheck;
   final Future<void> Function(String, String) zipExtractor;
   final Future<void> Function(String) compressor;
 
@@ -509,6 +515,7 @@ class PoeTreeBuilder {
       // Phase 2: Process files and build database
       // Chunk files into batches for efficient bulk insert
       var langPoems = 0; // Initialize counter for this language
+      var langStanzaPoems = 0;
       final batches = <List<File>>[];
       for (var i = 0; i < uniqueJsonFiles.length; i += _dbInsertBatchSize) {
         batches.add(
@@ -580,6 +587,9 @@ class PoeTreeBuilder {
                 });
               }
 
+              if ((p['body'] as String).contains('\n\n')) {
+                langStanzaPoems++;
+              }
               poemsBatch.add(p);
             }
 
@@ -649,6 +659,15 @@ class PoeTreeBuilder {
       );
       print('     ✓ $passageCount passages indexed');
 
+      if (langPoems >= minPoemsForStanzaCheck && langStanzaPoems == 0) {
+        await db.close();
+        if (dbFile.existsSync()) dbFile.deleteSync();
+        throw StateError(
+          'Corpus "$langCode" produced $langPoems poems with 0 stanza breaks; '
+          'check PoeTree stanza_id extraction.',
+        );
+      }
+
       print('  🧹 Vacuuming database...');
       await db.customStatement('VACUUM;');
 
@@ -674,7 +693,10 @@ class PoeTreeBuilder {
           );
 
       await db.close();
-      print('     ✓ $langPoems poems from $langCode');
+      print(
+        '     ✓ $langPoems poems from $langCode '
+        '($langStanzaPoems with stanzas)',
+      );
     }
 
     print('\n  📊 Summary:');
@@ -812,6 +834,12 @@ class PoeTreeBuilder {
   }
 }
 
+Object? _readStanzaId(Map<String, dynamic> line) {
+  final raw = line['stanza_id'] ?? line['id_stanza'];
+  if (raw == null || raw == false) return null;
+  return raw;
+}
+
 /// Extract and map PoeTree JSON to Map structure for JSON insert.
 ///
 /// Identity uses the upstream poem id when present and falls back to a
@@ -852,8 +880,9 @@ Map<String, dynamic>? extractPoemData(
     if (bodyData == null || bodyData.isEmpty) return null;
 
     // Preserve every original line and insert blank lines between consecutive
-    // PoeTree stanzas (`id_stanza`) so stanza boundaries survive into display
-    // and memorization chunking.
+    // PoeTree stanzas (`stanza_id` in Zenodo JSON archives, with `id_stanza`
+    // fallback for REST API payloads) so stanza boundaries survive into
+    // display and memorization chunking.
     final lines = <String>[];
     Object? previousStanzaId;
     var hasPreviousStanzaId = false;
@@ -861,7 +890,7 @@ Map<String, dynamic>? extractPoemData(
       if (line is! Map<String, dynamic>) continue;
       final text = line['text'] as String?;
       if (text == null) continue;
-      final stanzaId = line['id_stanza'];
+      final stanzaId = _readStanzaId(line);
       if (hasPreviousStanzaId &&
           stanzaId != null &&
           stanzaId != previousStanzaId &&
