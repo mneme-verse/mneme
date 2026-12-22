@@ -62,20 +62,111 @@ async function fetchResponseWithRetry(url) {
   }
 }
 
-async function fetchCachedBytes(url) {
+function emitProgress(stage, receivedBytes, totalBytes) {
+  self.postMessage({
+    type: 'progress',
+    stage: stage,
+    receivedBytes: receivedBytes || 0,
+    totalBytes: totalBytes || 0,
+  });
+}
+
+function createDownloadTracker(fileCount) {
+  var entries = [];
+  for (var i = 0; i < fileCount; i++) {
+    entries.push({ received: 0, total: 0 });
+  }
+  var lastEmit = 0;
+  var emittedAny = false;
+  return {
+    update: function (index, received, total, force) {
+      entries[index].received = received || 0;
+      if (total > 0) entries[index].total = total;
+      var now = typeof performance !== 'undefined' && performance.now
+        ? performance.now()
+        : Date.now();
+      if (!force && emittedAny && now - lastEmit < 80) return;
+      lastEmit = now;
+      emittedAny = true;
+      var sumReceived = 0;
+      var sumTotal = 0;
+      for (var j = 0; j < entries.length; j++) {
+        sumReceived += entries[j].received;
+        sumTotal += entries[j].total;
+      }
+      emitProgress('downloading', sumReceived, sumTotal);
+    },
+    totals: function () {
+      var sumReceived = 0;
+      var sumTotal = 0;
+      for (var j = 0; j < entries.length; j++) {
+        sumReceived += entries[j].received;
+        sumTotal += entries[j].total;
+      }
+      return { received: sumReceived, total: sumTotal };
+    },
+  };
+}
+
+async function readResponseBytes(response, onProgress) {
+  var contentLength =
+    response.headers && typeof response.headers.get === 'function'
+      ? Number(response.headers.get('content-length')) || 0
+      : 0;
+  if (response.body && typeof response.body.getReader === 'function') {
+    var reader = response.body.getReader();
+    var chunks = [];
+    var received = 0;
+    if (onProgress) onProgress(0, contentLength, true);
+    for (;;) {
+      var step = await reader.read();
+      if (step.done) break;
+      var chunk = step.value instanceof Uint8Array
+        ? step.value
+        : new Uint8Array(step.value);
+      chunks.push(chunk);
+      received += chunk.byteLength;
+      if (onProgress) onProgress(received, contentLength, false);
+    }
+    var out = new Uint8Array(received);
+    var offset = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      out.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+    if (onProgress) onProgress(received, contentLength || received, true);
+    return out;
+  }
+  var bytes = new Uint8Array(await response.arrayBuffer());
+  if (onProgress) {
+    onProgress(bytes.byteLength, contentLength || bytes.byteLength, true);
+  }
+  return bytes;
+}
+
+async function fetchCachedBytes(url, onProgress) {
   if ('caches' in self) {
     var cache = await caches.open(MODEL_CACHE);
     var cached = await cache.match(url);
     if (cached) {
-      return new Uint8Array(await cached.arrayBuffer());
+      var cachedBytes = new Uint8Array(await cached.arrayBuffer());
+      if (onProgress) {
+        onProgress(cachedBytes.byteLength, cachedBytes.byteLength, true);
+      }
+      return cachedBytes;
     }
     for (var attempt = 0; ; attempt++) {
       try {
         var response = await fetchResponseWithRetry(url);
-        var copy = response.clone();
-        var bytes = new Uint8Array(await response.arrayBuffer());
+        var bytes = await readResponseBytes(response, onProgress);
         try {
-          await cache.put(url, copy);
+          await cache.put(
+            url,
+            new Response(bytes, {
+              status: 200,
+              headers: { 'content-type': 'application/octet-stream' },
+            })
+          );
         } catch (_) {
           // Continue even if Cache Storage quota is full.
         }
@@ -94,7 +185,7 @@ async function fetchCachedBytes(url) {
   for (var fallbackAttempt = 0; ; fallbackAttempt++) {
     try {
       var fallback = await fetchResponseWithRetry(url);
-      return new Uint8Array(await fallback.arrayBuffer());
+      return await readResponseBytes(fallback, onProgress);
     } catch (err) {
       if (
         (err && err.message && err.message.indexOf('Failed to fetch ') === 0) ||
@@ -229,7 +320,7 @@ function drainVadSegments(emitLive) {
   }
 }
 
-async function prepareVad(Module, vadModelUrl) {
+async function prepareVad(Module, vadModelUrl, onProgress) {
   if (
     !vadModelUrl ||
     typeof createVad !== 'function' ||
@@ -246,7 +337,7 @@ async function prepareVad(Module, vadModelUrl) {
   vadAttemptedUrl = vadModelUrl;
   try {
     ensureDir(Module.FS, '/models');
-    var vadBytes = await fetchCachedBytes(vadModelUrl);
+    var vadBytes = await fetchCachedBytes(vadModelUrl, onProgress);
     Module.FS.writeFile('/models/silero_vad.onnx', vadBytes);
     var vadConfig = {
       sileroVad: {
@@ -311,9 +402,14 @@ async function prepareRecognizer(config) {
     ['tokens.txt', config.tokensUrl],
   ];
 
+  var hasVadDownload = Boolean(desiredVadUrl && !(vad && vadBuffer && loadedVadUrl === desiredVadUrl));
+  var tracker = createDownloadTracker(files.length + (hasVadDownload ? 1 : 0));
+
   var downloaded = await Promise.all(
-    files.map(function (entry) {
-      return fetchCachedBytes(entry[1]).then(function (bytes) {
+    files.map(function (entry, idx) {
+      return fetchCachedBytes(entry[1], function (received, total, force) {
+        tracker.update(idx, received, total, force);
+      }).then(function (bytes) {
         return [entry[0], bytes];
       });
     })
@@ -349,9 +445,22 @@ async function prepareRecognizer(config) {
       decodingMethod: 'greedy_search',
       maxActivePaths: 4,
     };
+    var vadIndex = files.length;
+    await prepareVad(
+      Module,
+      desiredVadUrl,
+      hasVadDownload
+        ? function (received, total, force) {
+            tracker.update(vadIndex, received, total, force);
+          }
+        : null
+    );
+    var offlineTotals = tracker.totals();
+    emitProgress('loading', offlineTotals.received, offlineTotals.total);
     recognizer = new OfflineRecognizer(offlineConfig, Module);
-    await prepareVad(Module, desiredVadUrl);
   } else {
+    var onlineTotals = tracker.totals();
+    emitProgress('loading', onlineTotals.received, onlineTotals.total);
     freeVad();
     var onlineConfig = {
       featConfig: {

@@ -76,4 +76,30 @@ void main() {
       expect(File(license['text_file'] as String).existsSync(), isTrue);
     }
   });
+
+  test('lists tinyasr as an alternative model for supported languages', () {
+    expect(isTinyAsrModelId(tinyAsrEnRuUkModelId), isTrue);
+    expect(isTinyAsrModelId(russianSpeechModelId), isFalse);
+
+    expect(requiredVadModelFor(russianSpeechModelId), sileroVadModel);
+    expect(requiredVadModelFor(tinyAsrEnRuUkModelId), tinyAsrVadModel);
+    expect(requiredVadModelFor(defaultSpeechModelId), isNull);
+
+    expect(
+      availableSpeechModelsForLanguage('ru').map((m) => m.id),
+      [russianSpeechModelId, tinyAsrEnRuUkModelId],
+    );
+    expect(
+      availableSpeechModelsForLanguage('en').map((m) => m.id),
+      [defaultSpeechModelId, tinyAsrEnRuUkModelId],
+    );
+    expect(
+      availableSpeechModelsForLanguage('uk').map((m) => m.id),
+      [defaultSpeechModelId, tinyAsrEnRuUkModelId],
+    );
+    expect(
+      availableSpeechModelsForLanguage('fr').map((m) => m.id),
+      [defaultSpeechModelId],
+    );
+  });
 }

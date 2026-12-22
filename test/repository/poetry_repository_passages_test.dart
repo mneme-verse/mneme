@@ -74,5 +74,33 @@ void main() {
         contains(1),
       );
     });
+
+    test('uses 3-char terms when fewer than two 4-char terms exist', () async {
+      final candidates = await repository.findCandidatePassages(
+        const ['the', 'and', 'it'],
+      );
+
+      expect(candidates, isNotEmpty);
+    });
+
+    test('uses short terms when fewer than two 3-char terms exist', () async {
+      final candidates = await repository.findCandidatePassages(
+        const ['a', 'i'],
+      );
+
+      // Should not throw when falling through the 4-char and 3-char pools.
+      expect(candidates, isA<List<RecitationCandidate>>());
+    });
+
+    test('falls back to OR when no pair matches both terms', () async {
+      final candidates = await repository.findCandidatePassages(
+        const ['midnight', 'unmatched'],
+      );
+
+      expect(
+        candidates.map((candidate) => candidate.poemId),
+        contains(1),
+      );
+    });
   });
 }

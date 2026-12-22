@@ -17,6 +17,7 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
@@ -30,6 +31,7 @@ import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
@@ -510,14 +512,46 @@ void main() {
         );
 
         // Persist failure on stop.
+        final driver = makeDriver();
         await pumpApp(
           tester,
-          ChunkReviewPage(chunks: const [item], recitationDriver: makeDriver()),
+          ChunkReviewPage(chunks: const [item], recitationDriver: driver),
           studyOverride: failingStudy,
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-audio-level')), findsOneWidget);
+        driver.onPrepareProgress?.call(
+          const TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+            receivedBytes: 4 * 1024 * 1024,
+            totalBytes: 16 * 1024 * 1024,
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('chunk-prepare-progress')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Downloading speech model · 4 of 16 MB'),
+          findsOneWidget,
+        );
+        driver.onPrepareProgress?.call(null);
+        await tester.pump();
+        driver.onAudioLevel?.call(0.5);
+        await tester.pump();
+        expect(
+          tester
+              .widget<LinearProgressIndicator>(
+                find.byKey(const ValueKey('chunk-audio-level')),
+              )
+              .value,
+          closeTo(0.5, 0.001),
+        );
+        driver.onAudioLevel?.call(0);
+        await tester.pump();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
@@ -562,6 +596,9 @@ void main() {
               RepositoryProvider.value(value: poetry),
               RepositoryProvider.value(value: study),
               RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider.value(
+                value: SelectedSpeechModel(tinyAsrEnRuUkModelId),
+              ),
             ],
             child: const MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,

@@ -4,12 +4,18 @@ import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/bloc/home_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/view/search_page.dart';
+import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 
 class HomePage extends StatelessWidget {
-  const HomePage({required this.language, this.speechModelId, super.key});
+  const HomePage({
+    required this.language,
+    this.speechModelId,
+    this.onSpeechModelChanged,
+    super.key,
+  });
 
   /// Active corpus language, constraining search.
   final String language;
@@ -17,10 +23,20 @@ class HomePage extends StatelessWidget {
   /// Speech model identifier override, or null to resolve from [language].
   final String? speechModelId;
 
-  static Route<void> route({required String language, String? speechModelId}) {
+  /// Called when the user switches the speech recognition model in settings.
+  final void Function(String modelId)? onSpeechModelChanged;
+
+  static Route<void> route({
+    required String language,
+    String? speechModelId,
+    void Function(String modelId)? onSpeechModelChanged,
+  }) {
     return MaterialPageRoute<void>(
-      builder: (_) =>
-          HomePage(language: language, speechModelId: speechModelId),
+      builder: (_) => HomePage(
+        language: language,
+        speechModelId: speechModelId,
+        onSpeechModelChanged: onSpeechModelChanged,
+      ),
     );
   }
 
@@ -31,7 +47,11 @@ class HomePage extends StatelessWidget {
         context.read<PoetryRepository>(),
         // ignore: discarded_futures -- fire and forget
       )..fetchAuthors(),
-      child: HomeView(language: language, speechModelId: speechModelId),
+      child: HomeView(
+        language: language,
+        speechModelId: speechModelId,
+        onSpeechModelChanged: onSpeechModelChanged,
+      ),
     );
   }
 }
@@ -40,6 +60,7 @@ class HomeView extends StatefulWidget {
   const HomeView({
     required this.language,
     this.speechModelId,
+    this.onSpeechModelChanged,
     super.key,
     this.scrollController,
   });
@@ -49,6 +70,9 @@ class HomeView extends StatefulWidget {
 
   /// Speech model identifier override, or null to resolve from [language].
   final String? speechModelId;
+
+  /// Called when the user switches the speech recognition model in settings.
+  final void Function(String modelId)? onSpeechModelChanged;
 
   /// Optional scroll controller for testing purposes.
   final ScrollController? scrollController;
@@ -96,23 +120,38 @@ class _HomeViewState extends State<HomeView> {
         title: Text(context.l10n.authors),
         actions: [
           IconButton(
+            tooltip: context.l10n.search,
             icon: const Icon(Icons.search),
             onPressed: () => Navigator.of(context).push(
               SearchPage.route(activeLanguages: [widget.language]),
             ),
           ),
           IconButton(
+            tooltip: context.l10n.review,
             icon: const Icon(Icons.school),
             onPressed: () => Navigator.of(context).push(
               StudyPage.route(speechModelId: widget.speechModelId),
             ),
           ),
           IconButton(
+            tooltip: context.l10n.recite,
             icon: const Icon(Icons.mic),
             onPressed: () => Navigator.of(context).push(
               RecitationPage.route(
                 language: widget.language,
                 modelId: widget.speechModelId,
+              ),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('home-settings-button'),
+            tooltip: context.l10n.settings,
+            icon: const Icon(Icons.settings),
+            onPressed: () => Navigator.of(context).push(
+              SettingsPage.route(
+                language: widget.language,
+                initialModelId: widget.speechModelId,
+                onModelChanged: widget.onSpeechModelChanged,
               ),
             ),
           ),

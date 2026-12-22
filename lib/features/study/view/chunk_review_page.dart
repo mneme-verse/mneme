@@ -7,7 +7,10 @@ import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart'
+    show formatPrepareLabel;
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
@@ -90,6 +93,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   bool _dirty = false;
   String? _voiceError;
   RecitationStudySummary? _studySummary;
+  TranscribePrepareProgress? _prepareProgress;
+  double _audioLevel = 0;
 
   @override
   void initState() {
@@ -106,7 +111,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   @override
   void dispose() {
     final driver = _driver;
-    if (driver != null) unawaited(driver.dispose());
+    if (driver != null) {
+      driver
+        ..onPrepareProgress = null
+        ..onAudioLevel = null;
+      unawaited(driver.dispose());
+    }
     unawaited(_recitationCubit.close());
     super.dispose();
   }
@@ -134,73 +144,132 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (existing != null) return existing;
     final item = _current;
     final modelId =
-        widget.speechModelId ?? speechModelIdForLanguage(item.language);
+        widget.speechModelId ??
+        _maybeReadSelectedModel(context) ??
+        speechModelIdForLanguage(item.language);
+    final vadModel = requiredVadModelFor(modelId);
     final driver =
         (widget.recitationDriver ??
               RecitationDriver(
                 modelPath: resolveRecitationModelPath(
                   isWeb: kIsWeb,
                   language: item.language,
+                  modelId: modelId,
                   nativeModelPath: () => context
                       .read<ResourceRepository>()
                       .modelFile(modelId)
                       .path,
                 ),
-                vadModelPath: kIsWeb
+                vadModelPath: kIsWeb || vadModel == null
                     ? null
                     : context
                           .read<ResourceRepository>()
-                          .modelFile(sileroVadModelId)
+                          .modelFile(vadModel.id)
                           .path,
+                language: item.language,
               ))
           ..onTranscript = _recitationCubit.onTranscript
           ..onError = (error) {
             _recitationCubit.stop();
-            if (mounted) setState(() => _voiceError = '$error');
+            if (mounted) {
+              setState(() {
+                _voiceError = '$error';
+                _prepareProgress = null;
+                _audioLevel = 0;
+              });
+            }
+          }
+          ..onPrepareProgress = (progress) {
+            if (mounted) setState(() => _prepareProgress = progress);
+          }
+          ..onAudioLevel = (level) {
+            if (!mounted) return;
+            if (level == 0 && _audioLevel == 0) return;
+            if (level == 0 || (_audioLevel - level).abs() >= 0.02) {
+              setState(() => _audioLevel = level);
+            }
           };
     _driver = driver;
     return driver;
   }
 
+  String? _maybeReadSelectedModel(BuildContext context) {
+    try {
+      return context.read<SelectedSpeechModel>().value;
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   Future<void> _startVoiceCheck() async {
+    if (_prepareProgress != null || (_driver?.isListening ?? false)) return;
     setState(() {
       _voiceError = null;
       _studySummary = null;
+      _audioLevel = 0;
+      _prepareProgress = const TranscribePrepareProgress(
+        stage: TranscribePrepareStage.loading,
+      );
     });
     final RecitationDriver driver;
     try {
       driver = _ensureDriver();
     } on Object catch (e) {
-      setState(() => _voiceError = '$e');
+      setState(() {
+        _voiceError = '$e';
+        _prepareProgress = null;
+      });
       return;
     }
     final item = _current;
-    driver.setVocabulary(
-      extractRecitationVocabulary(
-        item.poemBody,
-        startToken: item.startToken,
-        endToken: item.endToken,
-      ),
-    );
+    driver
+      ..setVocabulary(
+        extractRecitationVocabulary(
+          item.poemBody,
+          startToken: item.startToken,
+          endToken: item.endToken,
+        ),
+      )
+      ..setContext(
+        title: item.poemTitle,
+        text: extractRecitationContextText(
+          item.poemBody,
+          startToken: item.startToken,
+          endToken: item.endToken,
+        ),
+      );
     _recitationCubit.start();
     try {
       await driver.start();
     } on RecitationPermissionDenied {
       _recitationCubit.stop();
       if (mounted) {
-        setState(() => _voiceError = 'Microphone permission denied');
+        setState(() {
+          _voiceError = 'Microphone permission denied';
+          _prepareProgress = null;
+        });
       }
       return;
     } on TranscribeEngineException catch (e) {
       _recitationCubit.stop();
-      if (mounted) setState(() => _voiceError = e.message);
+      if (mounted) {
+        setState(() {
+          _voiceError = e.message;
+          _prepareProgress = null;
+        });
+      }
       return;
     } on Object catch (e) {
       _recitationCubit.stop();
-      if (mounted) setState(() => _voiceError = '$e');
+      if (mounted) {
+        setState(() {
+          _voiceError = '$e';
+          _prepareProgress = null;
+        });
+      }
       return;
     }
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _prepareProgress = null);
   }
 
   Future<void> _stopVoiceCheck() async {
@@ -450,16 +519,57 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      if (isListening)
-                        FilledButton.icon(
-                          key: const ValueKey('chunk-stop-voice'),
-                          onPressed: _stopVoiceCheck,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: theme.colorScheme.errorContainer,
-                            foregroundColor: theme.colorScheme.onErrorContainer,
-                          ),
-                          icon: const Icon(Icons.stop),
-                          label: Text(l10n.stop),
+                      if (_prepareProgress != null)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FilledButton.tonalIcon(
+                              key: const ValueKey('chunk-preparing-voice'),
+                              onPressed: null,
+                              icon: const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              label: Text(
+                                formatPrepareLabel(l10n, _prepareProgress!),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            LinearProgressIndicator(
+                              key: const ValueKey('chunk-prepare-progress'),
+                              value: _prepareProgress!.fraction,
+                            ),
+                          ],
+                        )
+                      else if (isListening)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FilledButton.icon(
+                              key: const ValueKey('chunk-stop-voice'),
+                              onPressed: _stopVoiceCheck,
+                              style: FilledButton.styleFrom(
+                                backgroundColor:
+                                    theme.colorScheme.errorContainer,
+                                foregroundColor:
+                                    theme.colorScheme.onErrorContainer,
+                              ),
+                              icon: const Icon(Icons.stop),
+                              label: Text(l10n.stop),
+                            ),
+                            const SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                key: const ValueKey('chunk-audio-level'),
+                                value: _audioLevel,
+                                minHeight: 6,
+                              ),
+                            ),
+                          ],
                         )
                       else
                         FilledButton.tonalIcon(

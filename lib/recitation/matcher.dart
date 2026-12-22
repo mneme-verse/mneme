@@ -7,6 +7,8 @@
 /// expected word.
 library;
 
+import 'dart:typed_data';
+
 /// Verdict for one expected word.
 enum WordVerdict {
   /// The recognizer produced the expected word.
@@ -168,23 +170,22 @@ List<_Op> _computeAlignment(
 ) {
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
-  final distances = List.generate(n + 1, (_) => List.filled(m + 1, 0));
-  final ops = List.generate(
-    n + 1,
-    (_) => List.filled(m + 1, _OpType.delete),
-  );
+  final stride = m + 1;
+  var prev2 = Int32List(stride);
+  var prev1 = Int32List(stride);
+  var curr = Int32List(stride);
+  final ops = Uint8List((n + 1) * stride);
 
-  for (var i = 1; i <= n; i++) {
-    distances[i][0] = i * _costDelete;
-    ops[i][0] = _OpType.delete;
-  }
   for (var j = 1; j <= m; j++) {
-    distances[0][j] = j * _costInsert;
-    ops[0][j] = _OpType.insert;
+    prev1[j] = j * _costInsert;
+    ops[j] = _OpType.insert.index;
   }
 
   for (var i = 1; i <= n; i++) {
     final exp = expectedKeys[i - 1];
+    final rowOffset = i * stride;
+    curr[0] = i * _costDelete;
+    ops[rowOffset] = _OpType.delete.index;
     for (var j = 1; j <= m; j++) {
       final hyp = hypothesisKeys[j - 1];
 
@@ -193,22 +194,22 @@ List<_Op> _computeAlignment(
       int best;
       _OpType bestOp;
       if (exp == hyp) {
-        best = distances[i - 1][j - 1] + _costExact;
+        best = prev1[j - 1] + _costExact;
         bestOp = _OpType.match;
       } else {
-        best = distances[i - 1][j - 1] + _costSubstitute;
+        best = prev1[j - 1] + _costSubstitute;
         bestOp = _OpType.substitute;
       }
 
       // 1:0 deletion (skip).
-      final deletion = distances[i - 1][j] + _costDelete;
+      final deletion = prev1[j] + _costDelete;
       if (deletion < best) {
         best = deletion;
         bestOp = _OpType.delete;
       }
 
       // 0:1 insertion (extra).
-      final insertion = distances[i][j - 1] + _costInsert;
+      final insertion = curr[j - 1] + _costInsert;
       if (insertion < best) {
         best = insertion;
         bestOp = _OpType.insert;
@@ -220,7 +221,7 @@ List<_Op> _computeAlignment(
         final prevHyp = hypothesisKeys[j - 2];
         if (prevHyp.length + hyp.length == exp.length &&
             '$prevHyp$hyp' == exp) {
-          final candidate = distances[i - 1][j - 2] + _costCompoundExact;
+          final candidate = prev1[j - 2] + _costCompoundExact;
           if (candidate < best) {
             best = candidate;
             bestOp = _OpType.split;
@@ -234,7 +235,7 @@ List<_Op> _computeAlignment(
         final prevExp = expectedKeys[i - 2];
         if (prevExp.length + exp.length == hyp.length &&
             '$prevExp$exp' == hyp) {
-          final candidate = distances[i - 2][j - 1] + _costCompoundExact;
+          final candidate = prev2[j - 1] + _costCompoundExact;
           if (candidate < best) {
             best = candidate;
             bestOp = _OpType.merge;
@@ -251,7 +252,7 @@ List<_Op> _computeAlignment(
             exp != hyp &&
             prevExp.length + exp.length == prevHyp.length + hyp.length &&
             '$prevExp$exp' == '$prevHyp$hyp') {
-          final candidate = distances[i - 2][j - 2] + _costResegmentExact;
+          final candidate = prev2[j - 2] + _costResegmentExact;
           if (candidate < best) {
             best = candidate;
             bestOp = _OpType.resegment;
@@ -259,16 +260,20 @@ List<_Op> _computeAlignment(
         }
       }
 
-      distances[i][j] = best;
-      ops[i][j] = bestOp;
+      curr[j] = best;
+      ops[rowOffset + j] = bestOp.index;
     }
+    final recycled = prev2;
+    prev2 = prev1;
+    prev1 = curr;
+    curr = recycled;
   }
 
   final operations = <_Op>[];
   var i = n;
   var j = m;
   while (i > 0 || j > 0) {
-    final op = ops[i][j];
+    final op = _OpType.values[ops[i * stride + j]];
     switch (op) {
       case _OpType.match:
       case _OpType.substitute:

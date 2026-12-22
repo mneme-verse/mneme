@@ -25,9 +25,17 @@ class WakelockPlusDevice implements DeviceWakeLock {
   const WakelockPlusDevice();
 
   @override
-  Future<void> acquire() => WakelockPlus.enable();
+  Future<void> acquire() async {
+    try {
+      await WakelockPlus.enable();
+    } on Object catch (_) {}
+  }
 
   @override
-  Future<void> release() => WakelockPlus.disable();
+  Future<void> release() async {
+    try {
+      await WakelockPlus.disable();
+    } on Object catch (_) {}
+  }
 }
 // coverage:ignore-end

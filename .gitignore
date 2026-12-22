@@ -99,6 +99,8 @@ web/drift_worker.js
 web/.drift-web-runtime.version
 web/sherpa/sherpa-onnx-*.js
 web/sherpa/sherpa-onnx-*.wasm
+web/tinyasr/tinyasr*.wasm
+web/tinyasr/.tinyasr-wasm.version
 
 # Symbolication related
 app.*.symbols

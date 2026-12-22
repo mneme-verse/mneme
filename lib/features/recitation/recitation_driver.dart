@@ -1,5 +1,5 @@
 import 'dart:async';
-
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/audio/audio_input.dart';
@@ -36,9 +36,14 @@ class RecitationDriver {
   RecitationDriver({
     required this.modelPath,
     this.vadModelPath,
+    this.language,
     List<String> vocabulary = const [],
+    String? contextTitle,
+    String? contextText,
     FutureOr<void> Function(String text)? onTranscript,
     void Function(Object error)? onError,
+    this.onPrepareProgress,
+    this.onAudioLevel,
     AudioInput? audio,
     TranscribeEngine Function(String modelPath)? openEngine,
     DeviceWakeLock? wakeLock,
@@ -47,6 +52,8 @@ class RecitationDriver {
        onError = onError ?? _ignoreError,
        _audio = audio ?? RecordAudioInput(),
        _vocabulary = List<String>.unmodifiable(vocabulary),
+       _contextTitle = contextTitle,
+       _contextText = contextText,
        _openEngine = openEngine,
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
        _backgroundService =
@@ -62,17 +69,30 @@ class RecitationDriver {
   /// Reports a torn-down take. Settable like [onTranscript].
   void Function(Object error) onError;
 
+  /// Reports engine preparation progress before audio capture starts, and
+  /// `null` once preparation finishes or fails.
+  void Function(TranscribePrepareProgress? progress)? onPrepareProgress;
+
+  /// Reports normalized RMS microphone input level in `0.0..1.0` while
+  /// listening, and `0.0` when stopped or torn down.
+  void Function(double level)? onAudioLevel;
+
   /// Model file fed to the native session.
   final String modelPath;
 
   /// Optional native VAD model file (e.g. Silero VAD v6.2) for offline models.
   final String? vadModelPath;
 
+  /// Optional corpus language code (e.g. `ru`, `en`) for multilingual engines.
+  final String? language;
+
   final AudioInput _audio;
   final TranscribeEngine Function(String)? _openEngine;
   final DeviceWakeLock _wakeLock;
   final BackgroundRecitationService _backgroundService;
   List<String> _vocabulary;
+  String? _contextTitle;
+  String? _contextText;
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
@@ -95,8 +115,19 @@ class RecitationDriver {
     _engine?.setVocabulary(_vocabulary);
   }
 
+  /// Updates raw expected-text context biasing (for engines such as `tinyasr`)
+  /// on the active and future takes.
+  void setContext({String? title, String? text}) {
+    _contextTitle = title;
+    _contextText = text;
+    _engine?.setContext(title: _contextTitle, text: _contextText);
+  }
+
   /// Whether a take is in progress.
   bool get isListening => _listening;
+
+  /// Whether the driver is preparing the engine before capture starts.
+  bool get isPreparing => _starting && !_listening;
 
   /// Starts a take: opens the engine session, begins the stream, and
   /// subscribes to microphone PCM. Throws [RecitationPermissionDenied]
@@ -118,16 +149,26 @@ class RecitationDriver {
       if (!await _audio.ensurePermission()) {
         throw const RecitationPermissionDenied();
       }
+      onPrepareProgress?.call(
+        const TranscribePrepareProgress(stage: TranscribePrepareStage.loading),
+      );
       final engine = _openEngine != null
           ? _openEngine(modelPath)
           : TranscribeEngine(
               modelPath,
               vadModelPath: vadModelPath,
+              language: language,
               vocabulary: _vocabulary,
+              contextTitle: _contextTitle,
+              contextText: _contextText,
             );
       try {
         await _acquireKeepAlive();
-        await engine.prepare();
+        await engine.prepare(
+          onProgress: (progress) {
+            if (!_disposed) onPrepareProgress?.call(progress);
+          },
+        );
         engine.begin();
         final stream = await _audio.startPcm16();
         _engine = engine;
@@ -136,7 +177,9 @@ class RecitationDriver {
         _subscription = stream.listen(
           (chunk) {
             try {
-              engine.feed(_toFloat32(chunk));
+              final samples = _toFloat32(chunk);
+              onAudioLevel?.call(_computeAudioLevel(samples));
+              engine.feed(samples);
               final text = engine.text();
               // Skip repeated unchanged snapshots so rapid audio chunks do
               // not repeatedly cancel in-flight passage lookups.
@@ -171,6 +214,7 @@ class RecitationDriver {
       }
     } finally {
       _starting = false;
+      if (!_disposed) onPrepareProgress?.call(null);
     }
   }
 
@@ -211,6 +255,7 @@ class RecitationDriver {
     if (!_listening) return;
     _listening = false;
     _lastText = null;
+    onAudioLevel?.call(0);
     try {
       await _subscription?.cancel();
     } on Object catch (_) {}
@@ -247,6 +292,7 @@ class RecitationDriver {
   Future<void> _stopImpl() async {
     _listening = false;
     _lastText = null;
+    onAudioLevel?.call(0);
     try {
       try {
         await _subscription?.cancel();
@@ -296,5 +342,16 @@ class RecitationDriver {
       out[i] = data.getInt16(i * 2, Endian.little) / 32768;
     }
     return out;
+  }
+
+  /// Computes a normalized RMS level in `0.0..1.0` for UI metering.
+  static double _computeAudioLevel(Float32List samples) {
+    if (samples.isEmpty) return 0;
+    var sumSquares = 0.0;
+    for (final s in samples) {
+      sumSquares += s * s;
+    }
+    final rms = math.sqrt(sumSquares / samples.length);
+    return (rms * 4.0).clamp(0.0, 1.0);
   }
 }

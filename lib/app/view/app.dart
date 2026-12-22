@@ -7,12 +7,14 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Opens the corpus database for [language]. The app owns the returned
@@ -55,10 +57,12 @@ class _AppState extends State<App> {
   static const _loading = 'loading';
   static const _onboarding = 'onboarding';
 
+  final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   String _mode = _loading;
   AppDatabase? _database;
   StudyDatabase? _studyDatabase;
   late String _language;
+  late String _speechModelId;
 
   @override
   void initState() {
@@ -80,14 +84,18 @@ class _AppState extends State<App> {
     // the user back through onboarding, which reinstalls. Install verified
     // the hashes; presence plus matching versions is a sufficient offline
     // launch gate.
+    final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
     final model = language == null
         ? null
-        : widget.speechModel ?? speechModelForLanguage(language);
+        : widget.speechModel ??
+              speechModelById(resolveSelectedSpeechModelId(prefs, language));
     final intact =
         completed &&
         language != null &&
         model != null &&
         widget.resources.isModelPresent(model.id) &&
+        (!isTinyAsrModelId(model.id) ||
+            widget.resources.isModelPresent(tinyAsrVadModelId)) &&
         widget.resources.isCorpusPackPresent('$language.db.gz') &&
         prefs.getString('installed_corpus_version') == corpusDataVersion &&
         prefs.getString('installed_model_id') == model.id &&
@@ -98,21 +106,38 @@ class _AppState extends State<App> {
       setState(() => _mode = _onboarding);
       return;
     }
-    _openLanguage(language);
+    final activeModelId = isWebSpeechGate
+        ? resolveSelectedSpeechModelId(prefs, language)
+        : model.id;
+    _openLanguage(language, speechModelId: activeModelId);
   }
 
-  void _openLanguage(String language) {
+  void _openLanguage(String language, {required String speechModelId}) {
     setState(() {
       unawaited(_database?.close() ?? Future<void>.value());
       _database = widget.databaseOpener(language);
       _studyDatabase ??= StudyDatabase(openStudyConnection());
       _language = language;
+      _speechModelId = speechModelId;
+      _selectedSpeechModel.value = speechModelId;
       _mode = 'home';
     });
   }
 
   void _onOnboardingCompleted(String language) {
-    _openLanguage(language);
+    final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
+    final activeModelId = isWebSpeechGate
+        ? speechModelIdForLanguage(language)
+        : (widget.speechModel ?? speechModelForLanguage(language)).id;
+    _openLanguage(language, speechModelId: activeModelId);
+  }
+
+  void _onSpeechModelChanged(String modelId) {
+    if (!mounted) return;
+    setState(() {
+      _speechModelId = modelId;
+      _selectedSpeechModel.value = modelId;
+    });
   }
 
   @override
@@ -149,8 +174,8 @@ class _AppState extends State<App> {
         ),
         _ => HomePage(
           language: _language,
-          speechModelId:
-              (widget.speechModel ?? speechModelForLanguage(_language)).id,
+          speechModelId: _speechModelId,
+          onSpeechModelChanged: _onSpeechModelChanged,
         ),
       },
     );
@@ -160,6 +185,7 @@ class _AppState extends State<App> {
         RepositoryProvider.value(value: PoetryRepository(database)),
         RepositoryProvider.value(value: StudyRepository(studyDatabase)),
         RepositoryProvider.value(value: widget.resources),
+        RepositoryProvider.value(value: _selectedSpeechModel),
       ],
       child: content,
     );

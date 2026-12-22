@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/web_config.dart';
 
 void main() {
@@ -66,6 +67,17 @@ void main() {
       );
     });
 
+    test('resolveTinyAsrWasmBaseUrl defaults to tinyasr/', () {
+      expect(
+        resolveTinyAsrWasmBaseUrl(wasmBaseUrl: ''),
+        Uri.parse('tinyasr/'),
+      );
+      expect(
+        resolveTinyAsrWasmBaseUrl(wasmBaseUrl: '/cdn/tinyasr'),
+        Uri.parse('/cdn/tinyasr/'),
+      );
+    });
+
     test('webSherpaModelFor returns language spec or falls back to en', () {
       final ru = webSherpaModelFor('ru');
       expect(ru.language, 'ru');
@@ -92,6 +104,23 @@ void main() {
       expect(
         resolveRecitationModelPath(
           isWeb: true,
+          language: 'ru',
+          modelId: tinyAsrEnRuUkModelId,
+          nativeModelPath: () => fail('must not resolve native path on web'),
+        ),
+        'tinyasr:ru',
+      );
+      expect(
+        resolveRecitationModelPath(
+          isWeb: true,
+          modelId: tinyAsrEnRuUkModelId,
+          nativeModelPath: () => fail('must not resolve native path on web'),
+        ),
+        'tinyasr:en',
+      );
+      expect(
+        resolveRecitationModelPath(
+          isWeb: true,
           nativeModelPath: () => fail('must not resolve native path on web'),
         ),
         'sherpa-onnx:en',
@@ -100,6 +129,7 @@ void main() {
         resolveRecitationModelPath(
           isWeb: false,
           language: 'ru',
+          modelId: tinyAsrEnRuUkModelId,
           nativeModelPath: () => '/tmp/model.gguf',
         ),
         '/tmp/model.gguf',

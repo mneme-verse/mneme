@@ -253,5 +253,93 @@
     "openFullPoem": "Full poem",
     "@openFullPoem": {
         "description": "Button to open the full poem in the reader"
+    },
+    "settings": "Settings",
+    "@settings": {
+        "description": "Title of the Settings screen"
+    },
+    "speechModel": "Speech recognition model",
+    "@speechModel": {
+        "description": "Section title for choosing the speech recognition model"
+    },
+    "speechModelInstalled": "Installed",
+    "@speechModelInstalled": {
+        "description": "Status label when a speech model is already downloaded"
+    },
+    "speechModelNotInstalled": "Not downloaded",
+    "@speechModelNotInstalled": {
+        "description": "Status label when a speech model has not been downloaded yet"
+    },
+    "speechModelDownloading": "Downloading…",
+    "@speechModelDownloading": {
+        "description": "Status label while downloading a speech model"
+    },
+    "speechModelDownloadFailed": "Download failed",
+    "@speechModelDownloadFailed": {
+        "description": "Error message when downloading a speech model fails"
+    },
+    "modelGigaAmName": "GigaAM v4",
+    "@modelGigaAmName": {
+        "description": "Display name for GigaAM v4 speech model"
+    },
+    "modelGigaAmDesc": "High accuracy Russian & English (offline, ~243 MB)",
+    "@modelGigaAmDesc": {
+        "description": "Description for GigaAM v4 speech model"
+    },
+    "modelNemotronName": "Nemotron 3.5",
+    "@modelNemotronName": {
+        "description": "Display name for Nemotron 3.5 speech model"
+    },
+    "modelNemotronDesc": "Streaming multilingual model (~716 MB)",
+    "@modelNemotronDesc": {
+        "description": "Description for Nemotron 3.5 speech model"
+    },
+    "modelTinyAsrName": "tinyasr (Zipformer)",
+    "@modelTinyAsrName": {
+        "description": "Display name for tinyasr speech model"
+    },
+    "modelTinyAsrDesc": "Lightweight streaming model (~32 MB)",
+    "@modelTinyAsrDesc": {
+        "description": "Description for tinyasr speech model"
+    },
+    "webModelSwitchNote": "Models are downloaded and cached in your browser on first use.",
+    "@webModelSwitchNote": {
+        "description": "Informational note shown on web in the speech model settings section"
+    },
+    "speechModelWebReady": "WebAssembly",
+    "@speechModelWebReady": {
+        "description": "Status label for a speech model available via WebAssembly in the browser"
+    },
+    "modelSherpaZipformerEnName": "Zipformer EN (sherpa-onnx)",
+    "@modelSherpaZipformerEnName": {
+        "description": "Display name for the English sherpa-onnx Zipformer web model"
+    },
+    "modelSherpaZipformerEnDesc": "Streaming English model (WebAssembly)",
+    "@modelSherpaZipformerEnDesc": {
+        "description": "Description for the English sherpa-onnx Zipformer web model"
+    },
+    "modelGigaAmWebDesc": "High accuracy Russian & English (WebAssembly)",
+    "@modelGigaAmWebDesc": {
+        "description": "Description for GigaAM v4 web model"
+    },
+    "preparingSpeechModel": "Loading speech model…",
+    "@preparingSpeechModel": {
+        "description": "Status label while initializing the speech model in memory"
+    },
+    "downloadingSpeechModel": "Downloading speech model…",
+    "@downloadingSpeechModel": {
+        "description": "Status label while downloading the speech model without a known total size"
+    },
+    "downloadingSpeechModelProgress": "Downloading speech model · {received} of {total} MB",
+    "@downloadingSpeechModelProgress": {
+        "description": "Status label showing downloaded megabytes for the speech model",
+        "placeholders": {
+            "received": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
     }
 }

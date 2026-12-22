@@ -28,59 +28,137 @@ void main(List<String> args) async {
     final logger = Logger('mneme')
       ..onRecord.listen((record) => stderr.writeln(record.message));
     if (input.config.code.targetOS != OS.linux) return;
-    // CI test checkouts and submodule-less trees skip: unit tests mock
-    // the engine, and release APKs carry NDK-built libraries in
-    // jniLibs. Run `git submodule update --init` for desktop takes.
-    final sourceDir = input.packageRoot.resolve(
-      'third_party/transcribe.cpp/',
-    );
-    final cmakeLists = sourceDir.resolve('CMakeLists.txt');
-    if (!File.fromUri(cmakeLists).existsSync()) {
-      logger.warning(
-        'Skipping native engine build: submodule not checked out.',
-      );
-      return;
-    }
-    output.dependencies.addAll([
-      cmakeLists,
-      sourceDir.resolve('include/transcribe.h'),
-    ]);
-    final builder = CMakeBuilder.create(
-      name: 'transcribe',
-      sourceDir: sourceDir,
-      defines: const {
-        'CMAKE_BUILD_TYPE': 'Release',
-        'TRANSCRIBE_BUILD_SHARED': 'ON',
-        'TRANSCRIBE_BUILD_TESTS': 'OFF',
-        'TRANSCRIBE_BUILD_EXAMPLES': 'OFF',
-        'TRANSCRIBE_BUILD_TOOLS': 'OFF',
-      },
-      logger: logger,
-    );
-    await builder.run(input: input, output: output, logger: logger);
-    final staged = _stageRuntimeLibraries(input.outputDirectory, logger);
-    final top = staged['libtranscribe.so'];
-    if (top == null) {
-      throw StateError(
-        'Native engine build produced no libtranscribe.so; refusing to '
-        'bundle an app without its speech engine.',
-      );
-    }
-    for (final entry in staged.entries) {
-      final name = entry.key == 'libtranscribe.so'
-          ? 'package:mneme/recitation/engine/transcribe_bindings.dart'
-          : 'package:mneme/recitation/engine/native/${entry.key}';
-      output.assets.code.add(
-        CodeAsset(
-          package: input.packageName,
-          name: name,
-          linkMode: DynamicLoadingBundled(),
-          file: Uri.file(entry.value),
-        ),
-      );
-    }
-    logger.info('Bundled native libraries: ${staged.keys.toList()}');
+
+    await _buildTranscribeCpp(input, output, logger);
+    await _buildTinyAsr(input, output, logger);
   });
+}
+
+Future<void> _buildTranscribeCpp(
+  BuildInput input,
+  BuildOutputBuilder output,
+  Logger logger,
+) async {
+  // CI test checkouts and submodule-less trees skip: unit tests mock
+  // the engine, and release APKs carry NDK-built libraries in
+  // jniLibs. Run `git submodule update --init` for desktop takes.
+  final sourceDir = input.packageRoot.resolve(
+    'third_party/transcribe.cpp/',
+  );
+  final cmakeLists = sourceDir.resolve('CMakeLists.txt');
+  if (!File.fromUri(cmakeLists).existsSync()) {
+    logger.warning(
+      'Skipping transcribe.cpp build: submodule not checked out.',
+    );
+    return;
+  }
+  output.dependencies.addAll([
+    cmakeLists,
+    sourceDir.resolve('include/transcribe.h'),
+  ]);
+  final builder = CMakeBuilder.create(
+    name: 'transcribe',
+    sourceDir: sourceDir,
+    defines: const {
+      'CMAKE_BUILD_TYPE': 'Release',
+      'TRANSCRIBE_BUILD_SHARED': 'ON',
+      'TRANSCRIBE_BUILD_TESTS': 'OFF',
+      'TRANSCRIBE_BUILD_EXAMPLES': 'OFF',
+      'TRANSCRIBE_BUILD_TOOLS': 'OFF',
+    },
+    logger: logger,
+  );
+  await builder.run(input: input, output: output, logger: logger);
+  final staged = _stageRuntimeLibraries(input.outputDirectory, logger);
+  final top = staged['libtranscribe.so'];
+  if (top == null) {
+    throw StateError(
+      'Native engine build produced no libtranscribe.so; refusing to '
+      'bundle an app without its speech engine.',
+    );
+  }
+  for (final entry in staged.entries) {
+    final name = entry.key == 'libtranscribe.so'
+        ? 'package:mneme/recitation/engine/transcribe_bindings.dart'
+        : 'package:mneme/recitation/engine/native/${entry.key}';
+    output.assets.code.add(
+      CodeAsset(
+        package: input.packageName,
+        name: name,
+        linkMode: DynamicLoadingBundled(),
+        file: Uri.file(entry.value),
+      ),
+    );
+  }
+  logger.info('Bundled native libraries: ${staged.keys.toList()}');
+}
+
+Future<void> _buildTinyAsr(
+  BuildInput input,
+  BuildOutputBuilder output,
+  Logger logger,
+) async {
+  final sourceDir = input.packageRoot.resolve('third_party/tinyasr/');
+  final cargoToml = sourceDir.resolve('Cargo.toml');
+  if (!File.fromUri(cargoToml).existsSync()) {
+    logger.warning(
+      'Skipping tinyasr build: submodule not checked out.',
+    );
+    return;
+  }
+  final srcDir = Directory.fromUri(sourceDir.resolve('src/'));
+  final rustFiles = srcDir.existsSync()
+      ? srcDir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.rs'))
+            .map((f) => f.uri)
+      : const <Uri>[];
+  output.dependencies.addAll([
+    cargoToml,
+    sourceDir.resolve('include/tinyasr.h'),
+    ...rustFiles,
+  ]);
+  final targetDir = Directory.fromUri(
+    input.outputDirectory.resolve('tinyasr-target/'),
+  )..createSync(recursive: true);
+  final result = Process.runSync(
+    'cargo',
+    [
+      'rustc',
+      '--manifest-path',
+      File.fromUri(cargoToml).path,
+      '--release',
+      '--features',
+      'c-api',
+      '--crate-type',
+      'cdylib',
+      '--target-dir',
+      targetDir.path,
+    ],
+  );
+  if (result.exitCode != 0) {
+    throw StateError(
+      'tinyasr build failed (${result.exitCode}):\n${result.stderr}',
+    );
+  }
+  final built = File(p.join(targetDir.path, 'release', 'libtinyasr.so'));
+  if (!built.existsSync()) {
+    throw StateError('tinyasr build produced no ${built.path}');
+  }
+  final stageDir = Directory.fromUri(input.outputDirectory.resolve('staged/'))
+    ..createSync(recursive: true);
+  final stagedPath = p.join(stageDir.path, 'libtinyasr.so');
+  built.copySync(stagedPath);
+  output.assets.code.add(
+    CodeAsset(
+      package: input.packageName,
+      name: 'package:mneme/recitation/engine/tinyasr_bindings.dart',
+      linkMode: DynamicLoadingBundled(),
+      file: Uri.file(stagedPath),
+    ),
+  );
+  logger.info('Bundled tinyasr library: $stagedPath');
 }
 
 /// Copies the runtime library closure into `<outDir>/staged/`, keyed by

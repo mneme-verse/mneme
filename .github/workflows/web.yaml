@@ -58,8 +58,8 @@ jobs:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
-      - name: 🧪 Test web sherpa-onnx bridge
-        run: node --test test/web/sherpa_bridge_test.mjs
+      - name: 🧪 Test web ASR bridges
+        run: node --test test/web/sherpa_bridge_test.mjs test/web/tinyasr_bridge_test.mjs
 
       - name: ⚡ Cache sherpa-onnx WASM runtime
         id: sherpa_cache
@@ -100,6 +100,21 @@ jobs:
             --base-href / \
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
             --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+
+      - name: ⚡ Cache tinyasr E2E models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mneme-e2e-models
+          key: tinyasr-e2e-models-27a9038d667b49350b529dfcadb45c210f98be75
+
+      - name: 🎭 Run Playwright web E2E tests
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet playwright av numpy
+          /tmp/e2e-venv/bin/playwright install --with-deps chromium
+          /tmp/e2e-venv/bin/python test/e2e/web_recitation_e2e.py \
+            --build-dir build/web \
+            --models-dir "$HOME/.cache/mneme-e2e-models"
 
       - name: 🧩 Assemble PR staging site
         run: |
