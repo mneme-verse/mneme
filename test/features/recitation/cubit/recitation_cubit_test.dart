@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
@@ -332,5 +334,121 @@ void main() {
       await pending;
       expect(cubit.state.located, isNull);
     });
+
+    blocTest<RecitationCubit, RecitationState>(
+      'emits single-word hypothesis without querying the database',
+      build: () => RecitationCubit(poetryRepository: poetryRepository),
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('Once');
+      },
+      expect: () => [
+        isA<RecitationState>().having(
+          (s) => s.phase,
+          'phase',
+          RecitationPhase.listening,
+        ),
+        isA<RecitationState>()
+            .having((s) => s.hypothesis, 'hypothesis', 'Once')
+            .having((s) => s.located, 'located', isNull),
+      ],
+      verify: (_) {
+        verifyNever(() => poetryRepository.findCandidatePassages(any()));
+      },
+    );
+
+    test(
+      'coalesces concurrent lookups and emits live hypothesis immediately',
+      () async {
+        final first = Completer<List<RecitationCandidate>>();
+        final second = Completer<List<RecitationCandidate>>();
+        final queries = <List<String>>[];
+        when(() => poetryRepository.findCandidatePassages(any())).thenAnswer((
+          inv,
+        ) {
+          queries.add(List<String>.from(inv.positionalArguments[0] as List));
+          return queries.length == 1 ? first.future : second.future;
+        });
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+
+        final f1 = cubit.onTranscript('once upon');
+        final f2 = cubit.onTranscript('once upon a');
+        final f3 = cubit.onTranscript('once upon a midnight');
+
+        expect(cubit.state.hypothesis, 'once upon a midnight');
+        expect(queries.length, 1);
+
+        first.complete([candidate()]);
+        await Future<void>.delayed(Duration.zero);
+        expect(queries.length, 2);
+        expect(queries[1], ['once', 'upon', 'a', 'midnight']);
+
+        second.complete([candidate()]);
+        await Future.wait([f1, f2, f3]);
+
+        expect(cubit.state.located?.poemTitle, 'The Raven');
+        expect(cubit.state.hypothesis, 'once upon a midnight');
+        expect(queries.length, 2);
+      },
+    );
+
+    test(
+      'stop and restart during in-flight lookup discards stale result and '
+      'runs the new take',
+      () async {
+        final first = Completer<List<RecitationCandidate>>();
+        final second = Completer<List<RecitationCandidate>>();
+        var calls = 0;
+        when(() => poetryRepository.findCandidatePassages(any())).thenAnswer((
+          _,
+        ) {
+          calls++;
+          return calls == 1 ? first.future : second.future;
+        });
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+        final f1 = cubit.onTranscript('once upon a midnight');
+
+        cubit
+          ..stop()
+          ..start();
+        final f2 = cubit.onTranscript('midnight dreary while I');
+
+        first.complete([candidate()]);
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, 2);
+
+        second.complete([candidate()]);
+        await Future.wait([f1, f2]);
+
+        expect(cubit.state.located?.startToken, 3);
+        expect(cubit.state.hypothesis, 'midnight dreary while I');
+      },
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'catches non-Exception retrieval errors',
+      build: () {
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenThrow(StateError('worker crashed'));
+        return RecitationCubit(poetryRepository: poetryRepository);
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('once upon a midnight');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>()
+            .having((s) => s.hypothesis, 'hypothesis', 'once upon a midnight')
+            .having((s) => s.error, 'error', isA<StateError>()),
+      ],
+    );
   });
 }

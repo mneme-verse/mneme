@@ -7,9 +7,12 @@ Silero VAD, and a synthesized speech WAV fixture fed through Chromium's fake
 microphone:
   1. Onboarding (English) -> Authors home screen.
   2. Settings model switch to tinyasr + reload persistence.
-  3. Open poem -> Add to study -> Recite -> download/loading progress bar ->
-     live microphone level meter -> real tinyasr transcript -> Stop -> Saved.
-  4. Review -> ChunkReviewPage -> Check by voice (cached model) -> Stop.
+  3. Main-screen free recitation (HomePage -> Recite) -> download/loading
+     progress bar -> live microphone level meter -> real tinyasr transcript &
+     FTS5 lookup locating The Raven live -> Stop -> Saved.
+  4. Open poem -> Add to study -> Recite (cached model) -> Listening… &
+     feedback -> Stop -> Saved.
+  5. Review -> ChunkReviewPage -> Check by voice (cached model) -> Stop.
 """
 
 from __future__ import annotations
@@ -153,6 +156,65 @@ def build_test_corpus_gz() -> tuple[bytes, dict]:
             "INSERT INTO passages_fts (rowid, search_text) VALUES (1, ?)",
             (search_text,),
         )
+        distractors = [
+            (
+                2,
+                "A Parody Ballad",
+                "William Example",
+                "Once upon a time I walked along the quiet river and rested in the shade\n"
+                "And the evening breeze carried soft echoes across the hills",
+                "poetree:en:parody-ballad",
+                "once upon a time i walked along the quiet river and rested in the shade "
+                "and the evening breeze carried soft echoes across the hills",
+                22,
+            ),
+            (
+                3,
+                "Songs of the Evening",
+                "William Example",
+                "The moon rose bright and I remembered once upon a summer shore\n"
+                "Where gentle waves sang softly through the silver night",
+                "poetree:en:songs-evening",
+                "the moon rose bright and i remembered once upon a summer shore "
+                "where gentle waves sang softly through the silver night",
+                21,
+            ),
+            (
+                4,
+                "Traveler's Rest",
+                "William Example",
+                "I stood upon the ancient road and watched the lantern glow\n"
+                "While the wind swept past the valley in the quiet dawn",
+                "poetree:en:travelers-rest",
+                "i stood upon the ancient road and watched the lantern glow "
+                "while the wind swept past the valley in the quiet dawn",
+                21,
+            ),
+        ]
+        cur.execute(
+            "INSERT INTO authors (id, name, poem_count) VALUES (2, 'William Example', ?)",
+            (len(distractors),),
+        )
+        for pid, title, author, body, key, stext, end_tok in distractors:
+            chash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            cur.execute(
+                "INSERT INTO poems (id, title, author_names, body, year, alt_titles, poem_key, language, content_hash) "
+                "VALUES (?, ?, ?, ?, '1890', NULL, ?, 'en', ?)",
+                (pid, title, author, body, key, chash),
+            )
+            cur.execute(
+                "INSERT INTO poem_authors (poem_id, author_id) VALUES (?, 2)",
+                (pid,),
+            )
+            cur.execute(
+                "INSERT INTO poem_passages (id, poem_id, start_token, end_token, search_text) "
+                "VALUES (?, ?, 0, ?, ?)",
+                (pid, pid, end_tok, stext),
+            )
+            cur.execute(
+                "INSERT INTO passages_fts (rowid, search_text) VALUES (?, ?)",
+                (pid, stext),
+            )
         corpus_version = read_corpus_data_version()
         cur.execute("INSERT INTO metadata (key, value) VALUES ('language', 'en')")
         cur.execute(
@@ -485,16 +547,13 @@ def run_e2e(
             wait_for_text(page, "Authors", timeout_s=10)
             print("  PASS: Model switch persisted across reload")
 
-            # 3) Poem -> Add to study -> Recite -> progress bar -> live transcript
-            print("Step 3: RecitationPage with real tinyasr.wasm & progress bar")
-            click_semantic(page, "Edgar Allan Poe")
-            wait_for_text(page, "The Raven", timeout_s=10)
-            click_semantic(page, "The Raven")
-            wait_for_text(page, "Once upon a midnight", timeout_s=10)
-            click_semantic(page, "Add to study", role="button")
-            wait_for_text(page, "Added to spaced repetition", timeout_s=10)
+            # 3) Main-screen free recitation (HomePage -> Recite icon -> FAB)
+            print("Step 3: Main-screen free recitation with real tinyasr.wasm & FTS5 lookup")
             click_semantic(page, "Recite", role="button")
             wait_for_text(page, "Recite", timeout_s=10)
+            assert not any("The Raven" in s for s in all_labels(page)), (
+                "Main-screen Recite should start without a pre-selected target poem!"
+            )
 
             # Click the Recite FAB (last button matching 'Recite').
             click_semantic(page, "Recite", role="button", last=True)
@@ -532,16 +591,72 @@ def run_e2e(
             assert saw_audio_level, "Did not observe live audio level progressbar!"
             print("  PASS: Saw prepare progress bar, Listening…, and audio level meter")
 
-            # Wait for real tinyasr.wasm transcription from the_raven_en.wav.
-            expected_words = ("once", "upon", "midnight", "pondered", "weary")
-            saw_transcript = False
+            # Verify live FTS5 free recitation locates The Raven during listening.
+            saw_free_located = False
             last_labels: list[str] = []
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 last_labels = all_labels(page)
-                # Once located, the poem body contains these words, OR the raw
-                # hypothesis appears in semantics. Check for either feedback
-                # summary ('%') or matched/hypothesis words.
+                joined = " ".join(last_labels)
+                if "The Raven" in joined and "%" in joined:
+                    saw_free_located = True
+                    break
+                page.wait_for_timeout(400)
+
+            assert saw_free_located, (
+                "Main-screen free recitation did not locate 'The Raven' with score! "
+                f"Labels: {last_labels[:25]}"
+            )
+            print("  PASS: Main-screen free recitation located 'The Raven' live")
+
+            click_semantic(page, "Stop", role="button")
+            wait_for_text(page, "Saved", timeout_s=15)
+            print("  PASS: Stopped free recitation take and saved to study")
+
+            click_semantic(page, "Back", role="button")
+            wait_for_text(page, "Authors", timeout_s=10)
+
+            # 4) Poem -> already In study from Step 3 -> Recite (cached model)
+            print("Step 4: Poem-targeted RecitationPage with cached tinyasr.wasm")
+            click_semantic(page, "Edgar Allan Poe")
+            wait_for_text(page, "The Raven", timeout_s=10)
+            click_semantic(page, "The Raven")
+            wait_for_text(page, "Once upon a midnight", timeout_s=10)
+            wait_for_text(page, "In study", timeout_s=10)
+            print("  PASS: Free recitation saved 'The Raven' into study")
+            click_semantic(page, "Recite", role="button")
+            wait_for_text(page, "Recite", timeout_s=10)
+
+            # Click the Recite FAB (last button matching 'Recite').
+            click_semantic(page, "Recite", role="button", last=True)
+
+            saw_listening = False
+            saw_audio_level = False
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                snap = semantics_snapshot(page)
+                labels = [n["label"] or n["text"] for n in snap]
+                roles = [n["role"] for n in snap]
+                if any("Listening" in s for s in labels):
+                    saw_listening = True
+                    if "progressbar" in roles:
+                        saw_audio_level = True
+                    break
+                page.wait_for_timeout(120)
+
+            assert saw_listening, (
+                f"Did not transition to Listening…! Last labels: {all_labels(page)[:25]}"
+            )
+            assert saw_audio_level, "Did not observe live audio level progressbar!"
+            print("  PASS: Cached model entered Listening… with audio level meter")
+
+            # Wait for real tinyasr.wasm transcription from the_raven_en.wav.
+            expected_words = ("once", "upon", "midnight", "pondered", "weary")
+            saw_transcript = False
+            last_labels = []
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                last_labels = all_labels(page)
                 joined = " ".join(last_labels).lower()
                 if "%" in joined or sum(1 for w in expected_words if w in joined) >= 2:
                     saw_transcript = True
@@ -557,8 +672,8 @@ def run_e2e(
             wait_for_text(page, "Saved", timeout_s=15)
             print("  PASS: Stopped take and saved to study")
 
-            # 4) ChunkReviewPage voice check (reuses cached model)
-            print("Step 4: ChunkReviewPage inline voice check")
+            # 5) ChunkReviewPage voice check (reuses cached model)
+            print("Step 5: ChunkReviewPage inline voice check")
             click_semantic(page, "Back", role="button")
             page.wait_for_timeout(300)
             click_semantic(page, "Back", role="button")

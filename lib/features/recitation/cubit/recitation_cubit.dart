@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc/bloc.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
@@ -137,12 +139,22 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// are still in flight; stale results are discarded, never emitted.
   int _attempt = 0;
 
+  /// Whether a candidate-passage lookup is currently running.
+  bool _lookupInFlight = false;
+
+  /// Latest transcript queued while a lookup is in flight.
+  String? _pendingText;
+
+  /// Completes when the active lookup loop settles.
+  Completer<void>? _lookupIdle;
+
   /// Normalized poem bodies by poem id, kept for the session.
   final _normalizedBodies = <int, NormalizedText>{};
 
   /// Updates the focused practice target and resets the cubit to idle.
   void setTarget(RecitationTarget target) {
     _attempt++;
+    _pendingText = null;
     _target = target;
     emit(const RecitationState.initial());
   }
@@ -150,6 +162,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// Starts accepting transcripts, clearing any previous attempt.
   void start() {
     _attempt++;
+    _pendingText = null;
     emit(const RecitationState(phase: RecitationPhase.listening));
   }
 
@@ -157,20 +170,20 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// In-flight retrievals are invalidated along with the phase change.
   void stop() {
     _attempt++;
+    _pendingText = null;
     emit(state.copyWith(phase: RecitationPhase.idle));
   }
 
   /// Scores one recognizer transcript, interim or final.
   Future<void> onTranscript(String text) async {
-    if (state.phase != RecitationPhase.listening) return;
-    // Newer transcripts supersede older ones: only the latest attempt
-    // may emit.
-    final attempt = ++_attempt;
+    if (isClosed || state.phase != RecitationPhase.listening) return;
 
     final hypothesisKeys = normalizeRecitationText(
       text,
     ).tokens.map((token) => token.key).toList();
     if (hypothesisKeys.isEmpty) {
+      _attempt++;
+      _pendingText = null;
       emit(
         state.copyWith(
           hypothesis: text,
@@ -185,6 +198,8 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     final target = _target;
     if (target != null) {
+      _attempt++;
+      _pendingText = null;
       final located = _alignTarget(target, hypothesisKeys);
       emit(
         state.copyWith(
@@ -198,40 +213,94 @@ class RecitationCubit extends Cubit<RecitationState> {
       return;
     }
 
-    try {
-      final candidates = await _poetryRepository.findCandidatePassages(
-        hypothesisKeys,
-      );
-      if (attempt != _attempt || state.phase != RecitationPhase.listening) {
-        return;
-      }
-      final located = _locateBest(candidates, hypothesisKeys);
-      if (located == null) {
-        emit(
-          state.copyWith(
-            hypothesis: text,
-            clearLocated: true,
-            feedback: const [],
-            extraWords: 0,
-            score: 0,
-          ),
-        );
-        return;
-      }
+    if (hypothesisKeys.length < 2) {
+      _attempt++;
+      _pendingText = null;
       emit(
         state.copyWith(
           hypothesis: text,
-          located: located.passage,
-          feedback: located.feedback,
-          extraWords: located.extraWords,
-          score: located.score,
+          clearLocated: true,
+          feedback: const [],
+          extraWords: 0,
+          score: 0,
         ),
       );
-    } on Exception catch (error) {
-      if (attempt != _attempt || state.phase != RecitationPhase.listening) {
-        return;
+      return;
+    }
+
+    if (_lookupInFlight) {
+      _pendingText = text;
+      emit(state.copyWith(hypothesis: text));
+      await _lookupIdle?.future;
+      return;
+    }
+
+    await _runLookupLoop(text, hypothesisKeys);
+  }
+
+  Future<void> _runLookupLoop(
+    String initialText,
+    List<String> initialKeys,
+  ) async {
+    _lookupInFlight = true;
+    final idle = Completer<void>();
+    _lookupIdle = idle;
+    var currentText = initialText;
+    var currentKeys = initialKeys;
+    try {
+      while (!isClosed && state.phase == RecitationPhase.listening) {
+        final attempt = ++_attempt;
+        try {
+          final candidates = await _poetryRepository.findCandidatePassages(
+            currentKeys,
+          );
+          if (!isClosed &&
+              attempt == _attempt &&
+              state.phase == RecitationPhase.listening) {
+            final located = _locateBest(candidates, currentKeys);
+            final displayHypothesis = _pendingText ?? currentText;
+            if (located == null) {
+              emit(
+                state.copyWith(
+                  hypothesis: displayHypothesis,
+                  clearLocated: true,
+                  feedback: const [],
+                  extraWords: 0,
+                  score: 0,
+                ),
+              );
+            } else {
+              emit(
+                state.copyWith(
+                  hypothesis: displayHypothesis,
+                  located: located.passage,
+                  feedback: located.feedback,
+                  extraWords: located.extraWords,
+                  score: located.score,
+                ),
+              );
+            }
+          }
+        } on Object catch (error) {
+          if (!isClosed &&
+              attempt == _attempt &&
+              state.phase == RecitationPhase.listening) {
+            emit(state.copyWith(hypothesis: currentText, error: error));
+          }
+        }
+        final nextText = _pendingText;
+        if (nextText == null) break;
+        _pendingText = null;
+        currentText = nextText;
+        currentKeys = normalizeRecitationText(
+          nextText,
+        ).tokens.map((token) => token.key).toList();
       }
-      emit(state.copyWith(hypothesis: text, error: error));
+    } finally {
+      _lookupInFlight = false;
+      _pendingText = null;
+      _lookupIdle = null;
+      idle.complete();
     }
   }
 
@@ -400,6 +469,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     // Invalidate retrievals that outlive the widget: their attempt can no
     // longer match, so they return before emitting on a closed cubit.
     _attempt++;
+    _pendingText = null;
     return super.close();
   }
 }

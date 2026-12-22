@@ -92,44 +92,86 @@ class PoetryRepository {
   /// Finds recitation passages matching the recognized words.
   ///
   /// [termKeys] are normalized hypothesis keys. Each key becomes a quoted
-  /// FTS5 term joined with OR, so hostile input stays a literal search and
-  /// can never inject FTS syntax. At most 12 terms are queried: the first
-  /// 4 anchor the passage start and the last 8 cover the live recitation
-  /// edge, so long cumulative transcripts keep retrieving where the
-  /// learner currently is. Most relevant passages come first (`rank`),
-  /// then passage id, so common words cannot starve a later poem past
-  /// the [limit]. Empty input short-circuits to no candidates.
+  /// FTS5 term so hostile input stays a literal search and can never inject
+  /// FTS syntax. At most 12 terms are considered: the first 4 anchor the
+  /// passage start and the last 8 cover the live recitation edge, so long
+  /// cumulative transcripts keep retrieving where the learner currently is.
+  ///
+  /// Uses a CTE so FTS5 ranks and limits before joining `poem_passages` and
+  /// `poems`. Stage 1 queries pairwise `AND` combinations of the longest
+  /// distinctive terms to avoid expensive stopword `OR` scans; Stage 2 falls
+  /// back to an `OR` query of up to 6 distinctive terms when Stage 1 yields
+  /// no hits or fewer than 2 terms are available. Empty input short-circuits
+  /// to no candidates.
   Future<List<RecitationCandidate>> findCandidatePassages(
     List<String> termKeys, {
     int limit = 5,
   }) async {
-    final keys = termKeys.where((term) => term.isNotEmpty).toList();
+    final keys = termKeys.where((term) => term.trim().isNotEmpty).toList();
+    if (keys.isEmpty) return [];
     // First 4 anchor the passage start, last 8 the live recitation edge.
     // Short inputs keep every term through deduplication below.
     final tailStart = keys.length - 8 < 4 ? 4 : keys.length - 8;
-    final selected = {
+    final selected = <String>[];
+    for (final term in [
       ...keys.take(4),
       if (keys.length > 4) ...keys.sublist(tailStart),
-    };
-    final terms = selected
-        .map((term) => '"${term.replaceAll('"', '""')}"')
-        .toList();
-    if (terms.isEmpty) return [];
+    ]) {
+      if (!selected.contains(term)) {
+        selected.add(term);
+      }
+    }
+
+    final long4 = selected.where((term) => term.length >= 4).toList();
+    final long3 = selected.where((term) => term.length >= 3).toList();
+    final pool = long4.length >= 2
+        ? long4
+        : (long3.length >= 2 ? long3 : selected);
+    final ranked = [...pool]..sort((a, b) => b.length.compareTo(a.length));
+
+    if (ranked.length >= 2) {
+      final top = ranked.take(4).toList();
+      final pairs = [
+        for (var i = 0; i < top.length; i++)
+          for (var j = i + 1; j < top.length; j++)
+            '(${_quoteFtsTerm(top[i])} AND ${_quoteFtsTerm(top[j])})',
+      ];
+      final staged = await _queryPassages(pairs.join(' OR '), limit);
+      if (staged.isNotEmpty) return staged;
+    }
+
+    final fallback = [...selected]
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final terms = fallback.take(6).map(_quoteFtsTerm).join(' OR ');
+    return _queryPassages(terms, limit);
+  }
+
+  String _quoteFtsTerm(String term) => '"${term.replaceAll('"', '""')}"';
+
+  Future<List<RecitationCandidate>> _queryPassages(
+    String matchExpression,
+    int limit,
+  ) async {
     const sql = '''
+      WITH hits AS (
+        SELECT rowid, rank
+        FROM passages_fts
+        WHERE passages_fts MATCH ?
+        ORDER BY rank
+        LIMIT ?
+      )
       SELECT p.id AS passage_id, p.poem_id, p.start_token, p.end_token,
         poems.poem_key, poems.title, poems.author_names, poems.body
-      FROM passages_fts
-      JOIN poem_passages p ON p.id = passages_fts.rowid
+      FROM hits
+      JOIN poem_passages p ON p.id = hits.rowid
       JOIN poems ON poems.id = p.poem_id
-      WHERE passages_fts MATCH ?
-      ORDER BY rank, p.id
-      LIMIT ?
+      ORDER BY hits.rank, p.id
     ''';
     final rows = await _db
         .customSelect(
           sql,
           variables: [
-            Variable.withString(terms.join(' OR ')),
+            Variable.withString(matchExpression),
             Variable.withInt(limit),
           ],
           readsFrom: {_db.poems, _db.poemPassages},
