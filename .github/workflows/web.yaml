@@ -110,7 +110,7 @@ jobs:
       - name: 🎭 Run Playwright web E2E tests
         run: |
           python3 -m venv /tmp/e2e-venv
-          /tmp/e2e-venv/bin/pip install --quiet playwright
+          /tmp/e2e-venv/bin/pip install --quiet playwright av numpy
           /tmp/e2e-venv/bin/playwright install --with-deps chromium
           /tmp/e2e-venv/bin/python test/e2e/web_recitation_e2e.py \
             --build-dir build/web \
