@@ -164,10 +164,14 @@ void main() {
         );
         nativeDurationMs = 1500;
 
-        // Seek clamps negative and over-duration positions.
+        // Seek clamps negative and over-duration positions. A poll tick that
+        // was already in flight may still report the old position, so let the
+        // next poll observe the seeked position before asserting.
         await player.seek(const Duration(seconds: -1));
+        await Future<void>.delayed(const Duration(milliseconds: 45));
         expect(player.state.value.position, Duration.zero);
         await player.seek(const Duration(seconds: 9));
+        await Future<void>.delayed(const Duration(milliseconds: 45));
         expect(
           player.state.value.position,
           const Duration(milliseconds: 1500),
