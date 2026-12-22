@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +24,7 @@ import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
 import 'package:mneme/recitation/audio/background_recitation_service.dart';
+import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
@@ -910,5 +911,148 @@ void main() {
 
       expect(find.textContaining('study db locked'), findsOneWidget);
     });
+
+    testWidgets(
+      'ChunkReviewPage loads playback after voice check, pauses on full poem, '
+      'and clears on restart or grade',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final chunks = await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        final items = [
+          for (final c in chunks)
+            StudyChunkItem(
+              chunkId: c.id,
+              poemId: poem.id,
+              poemKey: poem.poemKey,
+              poemTitle: poem.title,
+              authorNames: poem.authorNames,
+              poemBody: poem.body,
+              language: poem.language,
+              chunkIndex: c.chunkIndex,
+              startToken: c.startToken,
+              endToken: c.endToken,
+              startLine: c.startLine,
+              endLine: c.endLine,
+              excerpt: c.excerpt,
+              status: StudyChunkStatus.fromValue(c.status),
+              wrongWordsCount: c.wrongWordsCount,
+              totalWordsCount: c.totalWordsCount,
+              lastScore: c.lastScore,
+              mistakes: decodeMistakesJson(c.lastMistakesJson),
+            ),
+        ];
+
+        final player = _FakeRecordingPlayer();
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: items,
+            recitationDriver: makeDriver(),
+            recordingPlayer: player,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(32000));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(player.loaded.single.pcm16Bytes.length, 32000);
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsOneWidget,
+        );
+
+        // Start playback and open full poem -> playback pauses.
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-playback-toggle')),
+        );
+        await tester.pump();
+        expect(player.plays, 1);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-open-full-poem')));
+        await tester.pumpAndSettle();
+        expect(player.pauses, 1);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        // Grading to the next chunk clears playback.
+        final clearsBeforeGrade = player.clears;
+        await tester.tap(find.text('Good'));
+        await tester.pumpAndSettle();
+        expect(player.clears, greaterThan(clearsBeforeGrade));
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsNothing,
+        );
+      },
+    );
   });
+}
+
+class _FakeRecordingPlayer implements RecordingPlayer {
+  final ValueNotifier<RecordingPlaybackState> _state =
+      ValueNotifier<RecordingPlaybackState>(const RecordingPlaybackState());
+  final List<RecordedAudio> loaded = [];
+  int plays = 0;
+  int pauses = 0;
+  int clears = 0;
+
+  @override
+  ValueListenable<RecordingPlaybackState> get state => _state;
+
+  @override
+  Future<void> load(RecordedAudio recording) async {
+    loaded.add(recording);
+    _state.value = RecordingPlaybackState(
+      hasRecording: !recording.isEmpty,
+      duration: recording.duration,
+    );
+  }
+
+  @override
+  Future<void> play() async {
+    plays++;
+    _state.value = _state.value.copyWith(
+      status: RecordingPlaybackStatus.playing,
+    );
+  }
+
+  @override
+  Future<void> pause() async {
+    pauses++;
+    _state.value = _state.value.copyWith(
+      status: RecordingPlaybackStatus.paused,
+    );
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    _state.value = _state.value.copyWith(position: position);
+  }
+
+  @override
+  Future<void> clear() async {
+    clears++;
+    _state.value = const RecordingPlaybackState();
+  }
+
+  @override
+  Future<void> dispose() async {
+    _state.dispose();
+  }
 }

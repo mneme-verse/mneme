@@ -5,9 +5,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
@@ -32,6 +34,7 @@ class RecitationPage extends StatefulWidget {
     this.modelId,
     this.driver,
     this.target,
+    this.player,
     super.key,
   });
 
@@ -50,12 +53,16 @@ class RecitationPage extends StatefulWidget {
   /// Optional target poem or chunk for focused checking without FTS search.
   final RecitationTarget? target;
 
+  /// Optional recording player override for testing playback.
+  final RecordingPlayer? player;
+
   /// Opens live recitation.
   static Route<bool> route({
     String? language,
     String? modelId,
     RecitationDriver? driver,
     RecitationTarget? target,
+    RecordingPlayer? player,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => RecitationPage(
@@ -63,6 +70,7 @@ class RecitationPage extends StatefulWidget {
         modelId: modelId,
         driver: driver,
         target: target,
+        player: player,
       ),
     );
   }
@@ -74,6 +82,7 @@ class RecitationPage extends StatefulWidget {
 class _RecitationPageState extends State<RecitationPage> {
   late final RecitationCubit _cubit;
   late final RecitationDriver _driver;
+  late final RecordingPlayer _player;
   StudyRepository? _study;
   String? _error;
   RecitationStudySummary? _studySummary;
@@ -89,6 +98,7 @@ class _RecitationPageState extends State<RecitationPage> {
       poetryRepository: context.read<PoetryRepository>(),
       target: widget.target,
     );
+    _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);
     final modelId =
         widget.modelId ??
@@ -269,6 +279,7 @@ class _RecitationPageState extends State<RecitationPage> {
       ..onPrepareProgress = null
       ..onAudioLevel = null;
     _audioLevel.dispose();
+    unawaited(_player.dispose());
     unawaited(_driver.dispose());
     unawaited(_cubit.close());
     super.dispose();
@@ -280,6 +291,8 @@ class _RecitationPageState extends State<RecitationPage> {
   Future<void> _start() async {
     if (_prepareProgress != null || _driver.isListening) return;
     _audioLevel.value = 0;
+    await _player.clear();
+    if (!mounted) return;
     setState(() {
       _error = null;
       _studySummary = null;
@@ -325,6 +338,11 @@ class _RecitationPageState extends State<RecitationPage> {
     }
     if (!mounted) return;
     _cubit.stop();
+    final recording = _driver.lastRecording;
+    if (recording != null) {
+      await _player.load(recording);
+    }
+    if (!mounted) return;
     await _recordToStudy();
     if (mounted) setState(() {});
   }
@@ -356,6 +374,7 @@ class _RecitationPageState extends State<RecitationPage> {
         isListening: _driver.isListening,
         prepareProgress: _prepareProgress,
         audioLevel: _audioLevel,
+        player: _player,
         studySummary: _studySummary,
         target: widget.target,
         onStart: _start,
@@ -372,6 +391,7 @@ class _RecitationView extends StatelessWidget {
     required this.isListening,
     required this.prepareProgress,
     required this.audioLevel,
+    required this.player,
     required this.studySummary,
     required this.target,
     required this.onStart,
@@ -389,6 +409,9 @@ class _RecitationView extends StatelessWidget {
 
   /// Live RMS microphone level in `0.0..1.0` while listening.
   final ValueListenable<double> audioLevel;
+
+  /// Player for the most recent completed recording.
+  final RecordingPlayer player;
 
   /// Outcome of saving the completed take into spaced repetition, if any.
   final RecitationStudySummary? studySummary;
@@ -485,6 +508,7 @@ class _RecitationView extends StatelessWidget {
                 isListening: isListening,
                 prepareProgress: prepareProgress,
                 audioLevel: audioLevel,
+                player: player,
                 onStart: onStart,
                 onStop: onStop,
               ),
@@ -553,6 +577,7 @@ class _RecitationControls extends StatelessWidget {
     required this.isListening,
     required this.prepareProgress,
     required this.audioLevel,
+    required this.player,
     required this.onStart,
     required this.onStop,
   });
@@ -565,6 +590,9 @@ class _RecitationControls extends StatelessWidget {
 
   /// Live RMS microphone level in `0.0..1.0` while listening.
   final ValueListenable<double> audioLevel;
+
+  /// Player for the most recent completed recording.
+  final RecordingPlayer player;
 
   /// Starts a take.
   final Future<void> Function() onStart;
@@ -596,6 +624,19 @@ class _RecitationControls extends StatelessWidget {
               LinearProgressIndicator(
                 key: const ValueKey('recitation-prepare-progress'),
                 value: progress.fraction,
+              ),
+            if (!isListening && progress == null)
+              ValueListenableBuilder<RecordingPlaybackState>(
+                valueListenable: player.state,
+                builder: (context, playbackState, _) {
+                  if (!playbackState.hasRecording) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: RecitationPlaybackBar(player: player),
+                  );
+                },
               ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),

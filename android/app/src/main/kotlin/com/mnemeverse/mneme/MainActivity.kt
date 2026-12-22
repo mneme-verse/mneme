@@ -5,6 +5,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var audioPlayer: RecitationAudioPlayer? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
@@ -90,10 +92,25 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        val audioChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            AUDIO_PLAYER_CHANNEL,
+        )
+        val player = RecitationAudioPlayer(audioChannel)
+        audioPlayer = player
+        audioChannel.setMethodCallHandler(player::handleMethodCall)
+    }
+
+    override fun onDestroy() {
+        audioPlayer?.release()
+        audioPlayer = null
+        super.onDestroy()
     }
 
     companion object {
         private const val DOWNLOAD_SERVICE_CHANNEL = "com.mnemeverse.mneme/download_service"
         private const val RECITATION_SERVICE_CHANNEL = "com.mnemeverse.mneme/recitation_service"
+        private const val AUDIO_PLAYER_CHANNEL = "com.mnemeverse.mneme/audio_player"
     }
 }

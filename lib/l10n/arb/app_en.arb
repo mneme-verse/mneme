@@ -341,5 +341,17 @@
                 "type": "int"
             }
         }
+    },
+    "playRecording": "Play recording",
+    "@playRecording": {
+        "description": "Play button tooltip for the recorded recitation"
+    },
+    "pauseRecording": "Pause recording",
+    "@pauseRecording": {
+        "description": "Pause button tooltip for the recorded recitation"
+    },
+    "recordingPosition": "Recording position",
+    "@recordingPosition": {
+        "description": "Accessibility label for the recording playback seek slider"
     }
 }
