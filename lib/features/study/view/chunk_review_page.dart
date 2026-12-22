@@ -9,10 +9,12 @@ import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart'
     show formatPrepareLabel;
+import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
@@ -47,6 +49,7 @@ class ChunkReviewPage extends StatefulWidget {
     this.initialIndex = 0,
     this.speechModelId,
     this.recitationDriver,
+    this.recordingPlayer,
     super.key,
   });
 
@@ -62,12 +65,16 @@ class ChunkReviewPage extends StatefulWidget {
   /// Optional recitation driver override for testing voice checks.
   final RecitationDriver? recitationDriver;
 
+  /// Optional recording player override for testing playback.
+  final RecordingPlayer? recordingPlayer;
+
   /// Opens a chunk review session. Returns `true` if any chunk was updated.
   static Route<bool> route({
     required List<StudyChunkItem> chunks,
     int initialIndex = 0,
     String? speechModelId,
     RecitationDriver? recitationDriver,
+    RecordingPlayer? recordingPlayer,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => ChunkReviewPage(
@@ -75,6 +82,7 @@ class ChunkReviewPage extends StatefulWidget {
         initialIndex: initialIndex,
         speechModelId: speechModelId,
         recitationDriver: recitationDriver,
+        recordingPlayer: recordingPlayer,
       ),
     );
   }
@@ -86,6 +94,7 @@ class ChunkReviewPage extends StatefulWidget {
 class _ChunkReviewPageState extends State<ChunkReviewPage> {
   late final List<StudyChunkItem> _chunks;
   late final RecitationCubit _recitationCubit;
+  late final RecordingPlayer _player;
   RecitationDriver? _driver;
   late int _index;
   late ChunkDisplayMode _mode;
@@ -106,6 +115,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       poetryRepository: context.read<PoetryRepository>(),
       target: _targetFor(_chunks[_index]),
     );
+    _player = widget.recordingPlayer ?? createRecordingPlayer();
   }
 
   @override
@@ -118,6 +128,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       unawaited(driver.dispose());
     }
     _audioLevel.dispose();
+    unawaited(_player.dispose());
     unawaited(_recitationCubit.close());
     super.dispose();
   }
@@ -206,6 +217,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   Future<void> _startVoiceCheck() async {
     if (_prepareProgress != null || (_driver?.isListening ?? false)) return;
     _audioLevel.value = 0;
+    await _player.clear();
+    if (!mounted) return;
     setState(() {
       _voiceError = null;
       _studySummary = null;
@@ -282,6 +295,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     }
     if (!mounted) return;
     _recitationCubit.stop();
+    final recording = _driver?.lastRecording;
+    if (recording != null) {
+      await _player.load(recording);
+    }
+    if (!mounted) return;
     await _persistVoiceCheck();
     if (mounted) setState(() {});
   }
@@ -315,6 +333,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (_submitting) return;
     final study = context.read<StudyRepository>();
     setState(() => _submitting = true);
+    await _player.clear();
     if (_driver?.isListening ?? false) {
       try {
         await _driver?.stop();
@@ -389,6 +408,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             TextButton.icon(
               key: const ValueKey('chunk-open-full-poem'),
               onPressed: () {
+                unawaited(_player.pause());
                 Navigator.of(context).push(
                   ReaderPage.route(poemId: item.poemId),
                 );
@@ -577,13 +597,26 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                             ),
                           ],
                         )
-                      else
+                      else ...[
                         FilledButton.tonalIcon(
                           key: const ValueKey('chunk-check-voice'),
                           onPressed: _startVoiceCheck,
                           icon: const Icon(Icons.mic),
                           label: Text(l10n.checkByVoice),
                         ),
+                        ValueListenableBuilder<RecordingPlaybackState>(
+                          valueListenable: _player.state,
+                          builder: (context, playbackState, _) {
+                            if (!playbackState.hasRecording) {
+                              return const SizedBox.shrink();
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: RecitationPlaybackBar(player: _player),
+                            );
+                          },
+                        ),
+                      ],
                     ],
                   ),
                 ),

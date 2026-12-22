@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:mneme/recitation/audio/audio_input.dart';
 import 'package:mneme/recitation/audio/background_recitation_service.dart';
+import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/resources/wake_lock.dart';
 
@@ -97,7 +98,12 @@ class RecitationDriver {
   var _disposed = false;
   var _keepAliveActive = false;
   String? _lastText;
+  BytesBuilder? _recordedPcm;
+  RecordedAudio? _lastRecording;
   Future<void>? _stopping;
+
+  /// The PCM16 audio captured during the most recent completed take, or null.
+  RecordedAudio? get lastRecording => _lastRecording;
 
   /// Drops transcripts when no owner is wired.
   static void _ignore(String _) {}
@@ -171,9 +177,14 @@ class RecitationDriver {
         _engine = engine;
         _listening = true;
         _lastText = null;
+        _lastRecording = null;
+        _recordedPcm = BytesBuilder();
         _subscription = stream.listen(
           (chunk) {
             try {
+              if (chunk.isNotEmpty) {
+                _recordedPcm?.add(chunk);
+              }
               final samples = _toFloat32(chunk);
               onAudioLevel?.call(_computeAudioLevel(samples));
               engine.feed(samples);
@@ -252,6 +263,7 @@ class RecitationDriver {
     if (!_listening) return;
     _listening = false;
     _lastText = null;
+    _recordedPcm = null;
     onAudioLevel?.call(0);
     try {
       await _subscription?.cancel();
@@ -294,6 +306,18 @@ class RecitationDriver {
       try {
         await _subscription?.cancel();
         _subscription = null;
+        final captured = _recordedPcm?.takeBytes();
+        _recordedPcm = null;
+        if (captured != null) {
+          final evenLength = captured.length & ~1;
+          if (evenLength > 0) {
+            _lastRecording = RecordedAudio(
+              pcm16Bytes: evenLength == captured.length
+                  ? captured
+                  : Uint8List.sublistView(captured, 0, evenLength),
+            );
+          }
+        }
         await _audio.stop();
       } finally {
         await _releaseEngine();
@@ -323,6 +347,8 @@ class RecitationDriver {
     _disposed = true;
     _listening = false;
     _lastText = null;
+    _recordedPcm = null;
+    _lastRecording = null;
     await _subscription?.cancel();
     _subscription = null;
     _audio.dispose();

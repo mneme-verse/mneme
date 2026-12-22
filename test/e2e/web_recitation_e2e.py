@@ -770,7 +770,10 @@ def run_e2e(
 
             click_semantic(page, "Stop", role="button")
             wait_for_text(page, "Saved", timeout_s=15)
-            print("  PASS: Stopped free recitation take and saved to study")
+            wait_for_text(page, "Play recording", timeout_s=10)
+            click_semantic(page, "Play recording", role="button")
+            page.wait_for_timeout(300)
+            print("  PASS: Stopped free recitation take, saved to study, and verified playback")
 
             click_semantic(page, "Back", role="button")
             wait_for_text(page, "Authors", timeout_s=10)
@@ -860,11 +863,12 @@ def run_e2e(
             page.wait_for_timeout(2500)
             click_semantic(page, "Stop", role="button")
             page.wait_for_timeout(1000)
+            wait_for_text(page, "Play recording", timeout_s=10)
             labels_after_chunk = all_labels(page)
             assert not any("error" in s.lower() or "failed" in s.lower() for s in labels_after_chunk), (
                 f"Unexpected error on ChunkReviewPage: {labels_after_chunk[:25]}"
             )
-            print("  PASS: ChunkReviewPage voice check succeeded with cached model")
+            print("  PASS: ChunkReviewPage voice check succeeded with cached model and playback")
 
             browser.close()
 

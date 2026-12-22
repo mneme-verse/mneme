@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +15,7 @@ import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
 import 'package:mneme/recitation/audio/background_recitation_service.dart';
+import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -623,7 +624,140 @@ void main() {
         expect(capturedVocabularies.last, isNot(contains('слово10')));
       },
     );
+
+    testWidgets(
+      'shows playback bar after stop, supports play/pause/seek, clears on '
+      'restart, and disposes player on close',
+      (tester) async {
+        final driver = openDriver();
+        final player = _FakeRecordingPlayer();
+        addTearDown(driver.dispose);
+
+        await tester.pumpWidget(
+          RepositoryProvider.value(
+            value: poetry,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(driver: driver, player: player),
+            ),
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        audio.pushChunk(pcm16(16000));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(player.loaded.single.pcm16Bytes.length, 32000);
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-playback-toggle')),
+        );
+        await tester.pump();
+        expect(player.plays, 1);
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-playback-toggle')),
+        );
+        await tester.pump();
+        expect(player.pauses, 1);
+
+        final slider = tester.widget<Slider>(
+          find.byKey(const ValueKey('recitation-playback-slider')),
+        );
+        slider.onChangeEnd!(500);
+        await tester.pump();
+        expect(player.seeks, [const Duration(milliseconds: 500)]);
+
+        // Starting another take clears the playback bar.
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        expect(player.clears, greaterThanOrEqualTo(2));
+        expect(
+          find.byKey(const ValueKey('recitation-playback-bar')),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pump();
+        expect(player.disposed, isTrue);
+      },
+    );
   });
+}
+
+class _FakeRecordingPlayer implements RecordingPlayer {
+  final ValueNotifier<RecordingPlaybackState> _state =
+      ValueNotifier<RecordingPlaybackState>(const RecordingPlaybackState());
+  final List<RecordedAudio> loaded = [];
+  final List<Duration> seeks = [];
+  int plays = 0;
+  int pauses = 0;
+  int clears = 0;
+  bool disposed = false;
+
+  @override
+  ValueListenable<RecordingPlaybackState> get state => _state;
+
+  @override
+  Future<void> load(RecordedAudio recording) async {
+    loaded.add(recording);
+    _state.value = RecordingPlaybackState(
+      hasRecording: !recording.isEmpty,
+      duration: recording.duration,
+    );
+  }
+
+  @override
+  Future<void> play() async {
+    plays++;
+    _state.value = _state.value.copyWith(
+      status: RecordingPlaybackStatus.playing,
+    );
+  }
+
+  @override
+  Future<void> pause() async {
+    pauses++;
+    _state.value = _state.value.copyWith(
+      status: RecordingPlaybackStatus.paused,
+    );
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    seeks.add(position);
+    _state.value = _state.value.copyWith(position: position);
+  }
+
+  @override
+  Future<void> clear() async {
+    clears++;
+    _state.value = const RecordingPlaybackState();
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    _state.dispose();
+  }
 }
 
 class _RecordingVocabDriver extends RecitationDriver {

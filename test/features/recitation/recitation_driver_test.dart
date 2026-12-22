@@ -784,6 +784,85 @@ void main() {
       );
       expect(events.last, isNull);
     });
+
+    test('captures PCM16 chunks across stop, trims odd byte, and clears on '
+        'restart and dispose', () async {
+      final firstAudio = FakeAudioInput();
+      final secondAudio = FakeAudioInput();
+      final multiAudio = _MultiTakeAudioInput([firstAudio, secondAudio]);
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: multiAudio,
+        openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        wakeLock: _FakeWakeLock(),
+        backgroundService: _FakeBackgroundRecitationService(),
+      );
+
+      expect(driver.lastRecording, isNull);
+      await driver.start();
+      firstAudio
+        ..pushChunk(Uint8List.fromList([1, 2, 3]))
+        ..pushChunk(Uint8List(0))
+        ..pushChunk(Uint8List.fromList([4, 5]));
+      await Future<void>.delayed(Duration.zero);
+      await driver.stop();
+
+      expect(driver.lastRecording, isNotNull);
+      expect(
+        driver.lastRecording!.pcm16Bytes,
+        Uint8List.fromList([1, 2, 3, 4]),
+      );
+
+      // Starting a new take clears previous recording; empty take leaves null.
+      await driver.start();
+      expect(driver.lastRecording, isNull);
+      await driver.stop();
+      expect(driver.lastRecording, isNull);
+
+      await driver.dispose();
+      expect(driver.lastRecording, isNull);
+    });
+
+    test('preserves lastRecording when recorder stop throws and drops on '
+        'mid-take error', () async {
+      audio.stopHook = () => throw StateError('stop boom');
+      final driver = openDriver();
+      addTearDown(driver.dispose);
+
+      await driver.start();
+      audio.pushChunk(Uint8List.fromList([10, 20, 30, 40]));
+      await Future<void>.delayed(Duration.zero);
+      await expectLater(driver.stop(), throwsStateError);
+      expect(
+        driver.lastRecording?.pcm16Bytes,
+        Uint8List.fromList([10, 20, 30, 40]),
+      );
+
+      // Mid-take error discards partial buffer.
+      final errors = <Object>[];
+      final errorReported = Completer<Object>();
+      final failingAudio = FakeAudioInput();
+      final failingDriver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: failingAudio,
+        wakeLock: _FakeWakeLock(),
+        backgroundService: _FakeBackgroundRecitationService(),
+        onError: (e) {
+          errors.add(e);
+          if (!errorReported.isCompleted) errorReported.complete(e);
+        },
+        openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+      );
+      addTearDown(failingDriver.dispose);
+
+      await failingDriver.start();
+      failingAudio.pushChunk(Uint8List.fromList([1, 2, 3, 4]));
+      await Future<void>.delayed(Duration.zero);
+      failingAudio.controller.addError(StateError('mic dropped'));
+      await errorReported.future;
+      expect(errors, hasLength(1));
+      expect(failingDriver.lastRecording, isNull);
+    });
   });
 }
 
