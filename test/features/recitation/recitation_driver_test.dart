@@ -840,11 +840,17 @@ void main() {
 
       // Mid-take error discards partial buffer.
       final errors = <Object>[];
+      final errorReported = Completer<Object>();
       final failingAudio = FakeAudioInput();
       final failingDriver = RecitationDriver(
         modelPath: 'model.gguf',
         audio: failingAudio,
-        onError: errors.add,
+        wakeLock: _FakeWakeLock(),
+        backgroundService: _FakeBackgroundRecitationService(),
+        onError: (e) {
+          errors.add(e);
+          if (!errorReported.isCompleted) errorReported.complete(e);
+        },
         openEngine: (path) => TranscribeEngine(path, open: () => bindings),
       );
       addTearDown(failingDriver.dispose);
@@ -853,7 +859,7 @@ void main() {
       failingAudio.pushChunk(Uint8List.fromList([1, 2, 3, 4]));
       await Future<void>.delayed(Duration.zero);
       failingAudio.controller.addError(StateError('mic dropped'));
-      await Future<void>.delayed(Duration.zero);
+      await errorReported.future;
       expect(errors, hasLength(1));
       expect(failingDriver.lastRecording, isNull);
     });
