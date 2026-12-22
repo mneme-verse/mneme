@@ -1,6 +1,6 @@
 diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
---- a/src/arch/gigaam/decoder.cpp
-+++ b/src/arch/gigaam/decoder.cpp
+--- a/src/arch/gigaam/decoder.cpp	2026-12-22 02:50:52.174228154 +0000
++++ b/src/arch/gigaam/decoder.cpp	2026-12-22 04:57:30.966779546 +0000
 @@ -28,6 +28,9 @@
  #include <cmath>
  #include <cstdio>
@@ -11,7 +11,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -333,6 +336,370 @@
+@@ -333,6 +336,388 @@
      }
  }
  
@@ -152,16 +152,19 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +}
 +
 +struct BeamHyp {
-+    float              score      = 0.0f;
-+    int32_t            last_tok   = -1;
-+    int32_t            hist_id    = -1;
-+    int32_t            ctx_state  = ContextGraph::root;
-+    bool               pred_dirty = true;
++    float              score          = 0.0f;
++    int32_t            last_tok       = -1;
++    int32_t            hist_id        = -1;
++    int32_t            ctx_state      = ContextGraph::root;
++    float              ctx_ilm_earned = 0.0f;
++    float              ctx_ilm_locked = 0.0f;
++    bool               pred_dirty     = true;
 +    std::vector<float> h;
 +    std::vector<float> c;
 +    std::vector<float> h_next;
 +    std::vector<float> c_next;
 +    std::vector<float> pred_proj;
++    std::vector<float> ilm_logp;
 +};
 +
 +void precompute_enc_proj(const HostDecoderWeights & host,
@@ -318,6 +321,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +
 +    edges_.assign(nodes_.size(), {});
 +    for (size_t s = 0; s < nodes_.size(); ++s) {
++        nodes_[s].is_end = end[s];
 +        const Node &        from = nodes_[s];
 +        std::vector<Edge> & out  = edges_[s];
 +        for (int f = static_cast<int>(s);; f = nodes_[static_cast<size_t>(f)].fail) {
@@ -329,7 +333,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +                const bool  extends = f == static_cast<int>(s);
 +                const float d =
 +                    nodes_[static_cast<size_t>(target)].earned - from.earned + (extends ? 0.0f : from.locked);
-+                out.insert(at, Edge{ token, target, d });
++                out.insert(at, Edge{ token, target, d, extends });
 +            }
 +            if (f == root) {
 +                break;
@@ -352,6 +356,20 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +    }
 +    const Node & from = nodes_[static_cast<size_t>(state)];
 +    return from.locked - from.earned;
++}
++
++bool ContextGraph::is_end(int state) const {
++    return state >= 0 && static_cast<size_t>(state) < nodes_.size() && nodes_[static_cast<size_t>(state)].is_end;
++}
++
++const std::vector<ContextGraph::Edge> & ContextGraph::edges_from(int state) const {
++    return edges_[static_cast<size_t>(state)];
++}
++
++const ContextGraph::Edge * ContextGraph::find_edge(int state, int32_t token) const {
++    const auto & out = edges_[static_cast<size_t>(state)];
++    const auto   at  = std::lower_bound(out.begin(), out.end(), token, edge_by_token);
++    return (at != out.end() && at->token == token) ? &(*at) : nullptr;
 +}
 +
 +void ContextGraph::apply(int state, float * scores, int n, int32_t blank) const {
@@ -382,7 +400,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
  // Run RNN-T greedy decode against the encoder output. `encoded` is a
  // host-side buffer laid out [T_enc * d_model] in T-major order (each
  // contiguous d_model-sized chunk is one time step's encoder vector) —
-@@ -346,7 +713,8 @@
+@@ -346,7 +731,8 @@
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
                                       std::vector<int> &         out_tokens,
@@ -392,7 +410,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
      out_tokens.clear();
      out_frames.clear();
  
-@@ -356,27 +724,8 @@
+@@ -356,27 +742,8 @@
      const int n_class  = hp.joint_n_classes;
      const int blank_id = n_class - 1;
  
@@ -422,7 +440,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
  
      std::vector<float> h_cur(H, 0.0f);
      std::vector<float> c_cur(H, 0.0f);
-@@ -390,21 +739,13 @@
+@@ -390,21 +757,13 @@
      std::vector<float> span_join;
      std::vector<float> span_logits;
      std::vector<int>   span_tokens;
@@ -448,7 +466,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
      constexpr int lookahead_min = 8;
      constexpr int lookahead_max = 32;
      int           lookahead     = lookahead_min;
-@@ -437,9 +778,13 @@
+@@ -437,9 +796,13 @@
          }
          lookahead = lookahead_min;
  
@@ -463,7 +481,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
          out_tokens.push_back(tok);
          out_frames.push_back(t);
          h_cur           = h_next;
-@@ -447,8 +792,6 @@
+@@ -447,8 +810,6 @@
          fresh           = false;
          predictor_dirty = true;
  
@@ -472,7 +490,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
          int sym_count = 1;
          while (max_symbols_per_step <= 0 || sym_count < max_symbols_per_step) {
              const int prev = out_tokens.back();
-@@ -459,11 +802,12 @@
+@@ -459,11 +820,12 @@
              const float * enc_p = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
              tok                 = joint_argmax(host, enc_p, h_next.data(), H, joint_h, n_class, jh, logits);
              if (tok == blank_id) {
@@ -488,14 +506,15 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
              out_tokens.push_back(tok);
              out_frames.push_back(t);
              h_cur           = h_next;
-@@ -476,6 +820,257 @@
+@@ -476,6 +838,369 @@
  
      return TRANSCRIBE_OK;
  }
 +
 +// Time-synchronous modified RNN-T beam search with exact log_softmax scoring,
 +// cached LSTM predictor projections, batched joint evaluation (dot4_f32 /
-+// sgemm), exact blank cutoff pruning, and weighted ContextGraph shallow fusion.
++// sgemm), exact blank cutoff pruning, weighted ContextGraph shallow fusion,
++// and optional zero-encoder ILM subtraction.
 +transcribe_status decode_rnnt_beam(const HostDecoderWeights & host,
 +                                   const GigaamHParams &      hp,
 +                                   const float *              encoded,
@@ -504,7 +523,9 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +                                   int                        beam_size,
 +                                   std::vector<int> &         out_tokens,
 +                                   std::vector<int> &         out_frames,
-+                                   const ContextGraph *       context) {
++                                   const ContextGraph *       context,
++                                   float                      ilm_weight,
++                                   int                        ilm_mode) {
 +    if (beam_size <= 1) {
 +        return decode_rnnt_greedy(host, hp, encoded, T_enc, max_symbols_per_step, out_tokens, out_frames, context);
 +    }
@@ -516,6 +537,8 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +        return TRANSCRIBE_OK;
 +    }
 +
++    constexpr float kIlmCap = 12.0f;
++
 +    const int  H        = hp.pred_hidden;
 +    const int  enc_d    = hp.enc_d_model;
 +    const int  joint_h  = hp.joint_hidden;
@@ -523,6 +546,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +    const int  blank_id = n_class - 1;
 +    const int  max_sym  = max_symbols_per_step > 0 ? std::min(max_symbols_per_step, 5) : 5;
 +    const bool use_ctx  = (context != nullptr && !context->empty());
++    const bool use_ilm  = (ilm_weight > 0.0f) && (ilm_mode == 1 || use_ctx);
 +
 +    std::vector<float> enc_proj_all;
 +    precompute_enc_proj(host, encoded, T_enc, enc_d, joint_h, enc_proj_all);
@@ -531,21 +555,29 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +    hist.reserve(static_cast<size_t>(T_enc) * 2);
 +
 +    std::vector<BeamHyp> beams(1);
-+    beams[0].score      = 0.0f;
-+    beams[0].last_tok   = -1;
-+    beams[0].hist_id    = -1;
-+    beams[0].ctx_state  = ContextGraph::root;
-+    beams[0].pred_dirty = true;
++    beams[0].score          = 0.0f;
++    beams[0].last_tok       = -1;
++    beams[0].hist_id        = -1;
++    beams[0].ctx_state      = ContextGraph::root;
++    beams[0].ctx_ilm_earned = 0.0f;
++    beams[0].ctx_ilm_locked = 0.0f;
++    beams[0].pred_dirty     = true;
 +    beams[0].h.assign(static_cast<size_t>(H), 0.0f);
 +    beams[0].c.assign(static_cast<size_t>(H), 0.0f);
 +    beams[0].h_next.assign(static_cast<size_t>(H), 0.0f);
 +    beams[0].c_next.assign(static_cast<size_t>(H), 0.0f);
 +    beams[0].pred_proj.assign(static_cast<size_t>(joint_h), 0.0f);
++    if (use_ilm) {
++        beams[0].ilm_logp.assign(static_cast<size_t>(n_class), 0.0f);
++    }
 +
 +    std::vector<float> pred_in(static_cast<size_t>(H), 0.0f);
 +    std::vector<float> gates(static_cast<size_t>(4 * H), 0.0f);
 +    std::vector<float> join_batch;
 +    std::vector<float> logits_batch;
++    std::vector<int>   dirty_idx;
++    std::vector<float> ilm_join_batch;
++    std::vector<float> ilm_logits_batch;
 +    std::vector<BeamHyp> active;
 +    std::vector<BeamHyp> next_active;
 +    std::vector<BeamHyp> next_beams;
@@ -558,8 +590,29 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +    std::vector<TopCand> top_cands;
 +    top_cands.reserve(static_cast<size_t>(beam_size) * static_cast<size_t>(beam_size));
 +
++    auto log_softmax_non_blank = [&](float * row, int n, int blank) {
++        float max_v = -std::numeric_limits<float>::infinity();
++        for (int i = 0; i < n; ++i) {
++            if (i != blank && row[i] > max_v) {
++                max_v = row[i];
++            }
++        }
++        float sum_exp = 0.0f;
++        for (int i = 0; i < n; ++i) {
++            if (i != blank) {
++                sum_exp += std::exp(row[i] - max_v);
++            }
++        }
++        const float log_z = max_v + std::log(sum_exp);
++        for (int i = 0; i < n; ++i) {
++            row[i] = (i == blank) ? 0.0f : (row[i] - log_z);
++        }
++    };
++
 +    auto ensure_predictor = [&](std::vector<BeamHyp> & hyps) {
-+        for (BeamHyp & b : hyps) {
++        dirty_idx.clear();
++        for (int bi = 0; bi < static_cast<int>(hyps.size()); ++bi) {
++            BeamHyp & b = hyps[static_cast<size_t>(bi)];
 +            if (!b.pred_dirty) {
 +                continue;
 +            }
@@ -574,6 +627,26 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +            matvec_add(host.joint_pred_w.data(), host.joint_pred_b.data(), b.h_next.data(), joint_h, H,
 +                       b.pred_proj.data());
 +            b.pred_dirty = false;
++            dirty_idx.push_back(bi);
++        }
++        if (use_ilm && !dirty_idx.empty()) {
++            const int n_dirty = static_cast<int>(dirty_idx.size());
++            ilm_join_batch.resize(static_cast<size_t>(n_dirty) * static_cast<size_t>(joint_h));
++            for (int d = 0; d < n_dirty; ++d) {
++                const float * pp       = hyps[static_cast<size_t>(dirty_idx[static_cast<size_t>(d)])].pred_proj.data();
++                float *       join_row = ilm_join_batch.data() + static_cast<size_t>(d) * joint_h;
++                for (int j = 0; j < joint_h; ++j) {
++                    const float v = host.joint_enc_b[j] + pp[j];
++                    join_row[j]   = v > 0.0f ? v : 0.0f;
++                }
++            }
++            joint_logits_batch(host, ilm_join_batch.data(), n_dirty, joint_h, n_class, ilm_logits_batch);
++            for (int d = 0; d < n_dirty; ++d) {
++                BeamHyp & b   = hyps[static_cast<size_t>(dirty_idx[static_cast<size_t>(d)])];
++                float *   row = ilm_logits_batch.data() + static_cast<size_t>(d) * n_class;
++                log_softmax_non_blank(row, n_class, blank_id);
++                b.ilm_logp.assign(row, row + n_class);
++            }
 +        }
 +    };
 +
@@ -616,10 +689,37 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +
 +            top_cands.clear();
 +            for (int b = 0; b < batch_n; ++b) {
-+                float *     row        = logits_batch.data() + static_cast<size_t>(b) * n_class;
-+                const float base_score = active[static_cast<size_t>(b)].score;
++                const BeamHyp & hyp        = active[static_cast<size_t>(b)];
++                float *         row        = logits_batch.data() + static_cast<size_t>(b) * n_class;
++                const float     base_score = hyp.score;
 +                if (use_ctx) {
-+                    context->apply(active[static_cast<size_t>(b)].ctx_state, row, n_class, blank_id);
++                    context->apply(hyp.ctx_state, row, n_class, blank_id);
++                }
++                if (use_ilm) {
++                    if (ilm_mode == 1) {
++                        for (int c = 0; c < n_class; ++c) {
++                            if (c != blank_id) {
++                                row[c] -= ilm_weight * std::max(hyp.ilm_logp[static_cast<size_t>(c)], -kIlmCap);
++                            }
++                        }
++                    } else if (use_ctx) {
++                        const float ilm_base = hyp.ctx_ilm_locked - hyp.ctx_ilm_earned;
++                        if (ilm_base != 0.0f) {
++                            for (int c = 0; c < n_class; ++c) {
++                                if (c != blank_id) {
++                                    row[c] += ilm_base;
++                                }
++                            }
++                        }
++                        for (const ContextGraph::Edge & e : context->edges_from(hyp.ctx_state)) {
++                            if (e.token < 0 || e.token >= n_class || e.token == blank_id) {
++                                continue;
++                            }
++                            const float bonus =
++                                ilm_weight * std::min(-hyp.ilm_logp[static_cast<size_t>(e.token)], kIlmCap);
++                            row[e.token] += e.extends ? (bonus - ilm_base) : bonus;
++                        }
++                    }
 +                }
 +
 +                // Keep top `beam_size` non-blank tokens exceeding the cutoff.
@@ -692,16 +792,36 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +                hist.push_back(HistNode{ tc.tok, t, p_hist, p_len + 1, mix_token_hash(p_hash, tc.tok) });
 +
 +                BeamHyp child;
-+                child.score      = tc.score;
-+                child.last_tok   = tc.tok;
-+                child.hist_id    = new_id;
-+                child.ctx_state  = use_ctx ? context->next(parent.ctx_state, tc.tok) : ContextGraph::root;
++                child.score          = tc.score;
++                child.last_tok       = tc.tok;
++                child.hist_id        = new_id;
++                child.ctx_state      = use_ctx ? context->next(parent.ctx_state, tc.tok) : ContextGraph::root;
++                child.ctx_ilm_earned = 0.0f;
++                child.ctx_ilm_locked = 0.0f;
++                if (use_ctx && use_ilm && ilm_mode == 0) {
++                    const ContextGraph::Edge * e = context->find_edge(parent.ctx_state, tc.tok);
++                    if (e != nullptr) {
++                        const float bonus =
++                            ilm_weight * std::min(-parent.ilm_logp[static_cast<size_t>(tc.tok)], kIlmCap);
++                        if (e->extends) {
++                            child.ctx_ilm_earned = parent.ctx_ilm_earned + bonus;
++                            child.ctx_ilm_locked =
++                                context->is_end(e->target) ? child.ctx_ilm_earned : parent.ctx_ilm_locked;
++                        } else {
++                            child.ctx_ilm_earned = bonus;
++                            child.ctx_ilm_locked = context->is_end(e->target) ? bonus : 0.0f;
++                        }
++                    }
++                }
 +                child.pred_dirty = true;
 +                child.h          = parent.h_next;
 +                child.c          = parent.c_next;
 +                child.h_next.resize(static_cast<size_t>(H));
 +                child.c_next.resize(static_cast<size_t>(H));
 +                child.pred_proj.resize(static_cast<size_t>(joint_h));
++                if (use_ilm) {
++                    child.ilm_logp.resize(static_cast<size_t>(n_class));
++                }
 +                next_active.push_back(std::move(child));
 +            }
 +            merge_and_prune(next_active, hist, beam_size);
@@ -721,10 +841,20 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +        return TRANSCRIBE_OK;
 +    }
 +
++    auto beam_final_score = [&](const BeamHyp & b) {
++        float s = b.score;
++        if (use_ctx) {
++            s += context->final_refund(b.ctx_state);
++            if (use_ilm && ilm_mode == 0) {
++                s += (b.ctx_ilm_locked - b.ctx_ilm_earned);
++            }
++        }
++        return s;
++    };
 +    int   best_idx   = 0;
-+    float best_score = beams[0].score + (use_ctx ? context->final_refund(beams[0].ctx_state) : 0.0f);
++    float best_score = beam_final_score(beams[0]);
 +    for (size_t i = 1; i < beams.size(); ++i) {
-+        const float s = beams[i].score + (use_ctx ? context->final_refund(beams[i].ctx_state) : 0.0f);
++        const float s = beam_final_score(beams[i]);
 +        if (s > best_score) {
 +            best_score = s;
 +            best_idx   = static_cast<int>(i);
@@ -747,8 +877,8 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
  // CTC greedy decode. The 1×1 Conv1d head is a per-frame linear:
  //   logits[t, :] = ctc_w @ encoded[t, :] + ctc_b
 diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
---- a/src/arch/gigaam/decoder.h
-+++ b/src/arch/gigaam/decoder.h
+--- a/src/arch/gigaam/decoder.h	2026-12-22 02:50:52.174167442 +0000
++++ b/src/arch/gigaam/decoder.h	2026-12-22 04:56:32.365643027 +0000
 @@ -5,6 +5,7 @@
  #include "transcribe.h"
  
@@ -757,7 +887,7 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -42,6 +43,58 @@
+@@ -42,6 +43,66 @@
                                               const GigaamHParams & hp,
                                               HostDecoderWeights &  out);
  
@@ -782,6 +912,7 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
 +        int32_t token;
 +        int     target;
 +        float   delta;
++        bool    extends;
 +    };
 +
 +    void build(const std::vector<WeightedPhrase> & phrases);
@@ -791,6 +922,12 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
 +    int next(int state, int32_t token) const;
 +
 +    float delta(int state, int32_t token) const;
++
++    bool is_end(int state) const;
++
++    const std::vector<Edge> & edges_from(int state) const;
++
++    const Edge * find_edge(int state, int32_t token) const;
 +
 +    // Adds the context bonus delta for every non-blank token to scores[0, n).
 +    void apply(int state, float * scores, int n, int32_t blank) const;
@@ -805,6 +942,7 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
 +        int                                  fail   = 0;
 +        float                                earned = 0.0f;
 +        float                                locked = 0.0f;
++        bool                                 is_end = false;
 +    };
 +
 +    int child(int state, int32_t token) const;
@@ -816,7 +954,7 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
  // RNN-T greedy decode. `encoded` is a host buffer laid out
  // [T_enc * d_model] in T-major order — element (t, d) at offset
  // t*d_model + d. Matches the reference's `encoded.transpose(1, 2)`
-@@ -52,7 +105,21 @@
+@@ -52,7 +113,25 @@
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
                                       std::vector<int> &         out_tokens,
@@ -825,8 +963,10 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
 +                                     const ContextGraph *       context = nullptr);
 +
 +// RNN-T modified beam search with log_softmax probabilities, batched joint
-+// evaluation, fast blank skip, and optional weighted ContextGraph shallow
-+// fusion. Falls back to decode_rnnt_greedy when beam_size <= 1.
++// evaluation, fast blank skip, optional weighted ContextGraph shallow fusion,
++// and optional zero-encoder ILM subtraction (ilm_mode: 0 = context-gated exact
++// refund, 1 = global non-blank ILM subtraction). Falls back to
++// decode_rnnt_greedy when beam_size <= 1.
 +transcribe_status decode_rnnt_beam(const HostDecoderWeights & host,
 +                                   const GigaamHParams &      hp,
 +                                   const float *              encoded,
@@ -835,29 +975,33 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
 +                                   int                        beam_size,
 +                                   std::vector<int> &         out_tokens,
 +                                   std::vector<int> &         out_frames,
-+                                   const ContextGraph *       context = nullptr);
++                                   const ContextGraph *       context    = nullptr,
++                                   float                      ilm_weight = 0.0f,
++                                   int                        ilm_mode   = 0);
  
  // CTC greedy decode. `encoded` matches the RNN-T layout
  // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
 diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
---- a/src/arch/gigaam/gigaam.h
-+++ b/src/arch/gigaam/gigaam.h
-@@ -73,6 +73,12 @@
+--- a/src/arch/gigaam/gigaam.h	2026-12-22 02:50:52.174284012 +0000
++++ b/src/arch/gigaam/gigaam.h	2026-12-22 04:56:33.565748437 +0000
+@@ -73,6 +73,14 @@
      std::vector<float> mel_win;  // windowed encode: one window's mel slice
      std::vector<float> enc_host;
  
 +    // Cached weighted ContextGraph for the last non-empty vocabulary list.
 +    std::vector<std::string> context_terms;
-+    float                    context_word_score   = -1.0f;
-+    float                    context_phrase_score = -1.0f;
++    float                    context_word_score     = -1.0f;
++    float                    context_phrase_score   = -1.0f;
++    float                    context_min_word_total = -1.0f;
++    float                    context_bigram_bonus   = -1.0f;
 +    ContextGraph             context_graph;
 +
      GigaamSession() = default;
      ~GigaamSession() override;
      void on_scratch_released() noexcept override;
 diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
---- a/src/arch/gigaam/model.cpp
-+++ b/src/arch/gigaam/model.cpp
+--- a/src/arch/gigaam/model.cpp	2026-12-22 02:50:52.174375486 +0000
++++ b/src/arch/gigaam/model.cpp	2026-12-22 05:11:56.512123605 +0000
 @@ -20,12 +20,14 @@
  #include "transcribe-loader.h"
  #include "transcribe-log.h"
@@ -883,7 +1027,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      // Long audio is windowed internally (plan_windows): no practical limit.
      m->caps.max_audio_ms = 0;
  
-@@ -499,12 +504,194 @@
+@@ -499,12 +504,219 @@
  // `dec.enc_out` dump for the batch parity gate: -1 (single-shot) writes
  // `dec.enc_out`, b >= 0 writes `dec.enc_out.b{b}`. Shared by run() and
  // run_batch_encode().
@@ -893,25 +1037,29 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 -                                      int             T_enc,
 -                                      int             d_enc,
 -                                      int             utt_index) {
-+constexpr int   kDefaultBeamSize    = 4;
-+constexpr float kDefaultWordBoost   = 1.2f;
-+constexpr float kDefaultPhraseBoost = 0.6f;
++constexpr int   kDefaultBeamSize       = 4;
++constexpr float kDefaultWordBoost      = 1.0f;
++constexpr float kDefaultPhraseBoost    = 0.5f;
++constexpr float kDefaultMinWordBoost   = 3.0f;
++constexpr float kDefaultBigramBonus    = 0.3f;
++constexpr float kDefaultIlmWeight      = 0.3f;
++constexpr int   kDefaultIlmMode        = 0;
 +
-+static int resolve_beam_size() {
-+    if (const char * env = transcribe::env::str("TRANSCRIBE_GIGAAM_BEAM")) {
++static int resolve_env_int(const char * name, int fallback, int lo, int hi) {
++    if (const char * env = transcribe::env::str(name)) {
 +        const int v = std::atoi(env);
-+        if (v >= 1 && v <= 8) {
++        if (v >= lo && v <= hi) {
 +            return v;
 +        }
 +    }
-+    return kDefaultBeamSize;
++    return fallback;
 +}
 +
-+static float resolve_env_boost(const char * name, float fallback) {
++static float resolve_env_boost(const char * name, float fallback, float max_v = 10.0f) {
 +    if (const char * env = transcribe::env::str(name)) {
 +        char *      end = nullptr;
 +        const float v   = std::strtof(env, &end);
-+        if (end != env && v >= 0.0f && v <= 5.0f) {
++        if (end != env && v >= 0.0f && v <= max_v) {
 +            return v;
 +        }
 +    }
@@ -919,7 +1067,8 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +}
 +
 +// Flips the case of the first ASCII or Russian Cyrillic UTF-8 letter so
-+// sentence-initial words match in addition to lowercased terms.
++// sentence-initial words match in addition to lowercased terms (preserving
++// internal capitals such as "у Вери" -> "У Вери").
 +static std::string flip_first_letter(const std::string & term) {
 +    std::string out = transcribe::prompting::strip(term);
 +    if (out.empty()) {
@@ -987,14 +1136,18 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +                                   const std::string &            term,
 +                                   float                          word_score,
 +                                   float                          phrase_score,
++                                   float                          min_word_total,
++                                   float                          bigram_bonus,
 +                                   ContextGraph::WeightedPhrase & out,
 +                                   bool &                         tokenizer_unsupported) {
 +    out.tokens.clear();
 +    out.scores.clear();
 +    tokenizer_unsupported = false;
 +
++    const bool           is_multi_word = term.find(' ') != std::string::npos;
 +    std::vector<int32_t> part_ids;
-+    size_t               pos = 0;
++    size_t               pos      = 0;
++    size_t               word_idx = 0;
 +    while (pos < term.size()) {
 +        while (pos < term.size() && term[pos] == ' ') {
 +            ++pos;
@@ -1006,9 +1159,8 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +        while (end < term.size() && term[end] != ' ') {
 +            ++end;
 +        }
-+        const std::string part  = term.substr(pos, end - pos);
++        const std::string part       = term.substr(pos, end - pos);
 +        const bool        short_word = utf8_codepoint_len(part) == 1;
-+        const float       score = short_word ? phrase_score : word_score;
 +        if (gm->tok.encode_sentencepiece_bpe(part, part_ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
 +            TRANSCRIBE_OK) {
 +            tokenizer_unsupported = true;
@@ -1017,11 +1169,22 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +        if (has_unknown_token(gm, part_ids)) {
 +            return false;
 +        }
++        float score = short_word ? phrase_score : word_score;
++        if (!short_word) {
++            if (min_word_total > 0.0f && part_ids.size() >= 2 &&
++                score * static_cast<float>(part_ids.size()) < min_word_total) {
++                score = min_word_total / static_cast<float>(part_ids.size());
++            }
++            if (is_multi_word && word_idx >= 1 && bigram_bonus > 0.0f) {
++                score += bigram_bonus;
++            }
++        }
 +        for (const int32_t id : part_ids) {
 +            out.tokens.push_back(id);
 +            out.scores.push_back(score);
 +        }
 +        pos = end;
++        ++word_idx;
 +    }
 +    return out.tokens.size() >= 2;
 +}
@@ -1033,18 +1196,21 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +    if (terms.empty() || gm->hparams.head_kind != HeadKind::RNNT) {
 +        return nullptr;
 +    }
-+    const float word_score   = resolve_env_boost("TRANSCRIBE_GIGAAM_WORD_BOOST", kDefaultWordBoost);
-+    const float phrase_score = resolve_env_boost("TRANSCRIBE_GIGAAM_PHRASE_BOOST", kDefaultPhraseBoost);
++    const float word_score     = resolve_env_boost("TRANSCRIBE_GIGAAM_WORD_BOOST", kDefaultWordBoost, 5.0f);
++    const float phrase_score   = resolve_env_boost("TRANSCRIBE_GIGAAM_PHRASE_BOOST", kDefaultPhraseBoost, 5.0f);
++    const float min_word_total = resolve_env_boost("TRANSCRIBE_GIGAAM_MIN_WORD_BOOST", kDefaultMinWordBoost, 10.0f);
++    const float bigram_bonus   = resolve_env_boost("TRANSCRIBE_GIGAAM_BIGRAM_BONUS", kDefaultBigramBonus, 5.0f);
 +    if (word_score <= 0.0f && phrase_score <= 0.0f) {
 +        return nullptr;
 +    }
 +    if (terms != gc->context_terms || word_score != gc->context_word_score ||
-+        phrase_score != gc->context_phrase_score || gc->context_graph.empty()) {
++        phrase_score != gc->context_phrase_score || min_word_total != gc->context_min_word_total ||
++        bigram_bonus != gc->context_bigram_bonus || gc->context_graph.empty()) {
 +        std::vector<ContextGraph::WeightedPhrase> phrases;
 +        phrases.reserve(terms.size() * 2);
 +        for (const std::string & term : terms) {
 +            const bool is_multi_word = term.find(' ') != std::string::npos;
-+            if (is_multi_word && phrase_score <= 0.0f) {
++            if (is_multi_word && phrase_score <= 0.0f && word_score <= 0.0f) {
 +                continue;
 +            }
 +            if (!is_multi_word && word_score <= 0.0f) {
@@ -1052,7 +1218,8 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +            }
 +            ContextGraph::WeightedPhrase wp;
 +            bool                         unsupported = false;
-+            if (encode_weighted_phrase(gm, term, word_score, phrase_score, wp, unsupported)) {
++            if (encode_weighted_phrase(gm, term, word_score, phrase_score, min_word_total, bigram_bonus, wp,
++                                       unsupported)) {
 +                phrases.push_back(std::move(wp));
 +            } else if (unsupported) {
 +                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
@@ -1061,15 +1228,17 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +            }
 +
 +            const std::string flipped = flip_first_letter(term);
-+            if (!flipped.empty() &&
-+                encode_weighted_phrase(gm, flipped, word_score, phrase_score, wp, unsupported)) {
++            if (!flipped.empty() && encode_weighted_phrase(gm, flipped, word_score, phrase_score, min_word_total,
++                                                           bigram_bonus, wp, unsupported)) {
 +                phrases.push_back(std::move(wp));
 +            }
 +        }
 +        gc->context_graph.build(phrases);
-+        gc->context_terms        = std::move(terms);
-+        gc->context_word_score   = word_score;
-+        gc->context_phrase_score = phrase_score;
++        gc->context_terms          = std::move(terms);
++        gc->context_word_score     = word_score;
++        gc->context_phrase_score   = phrase_score;
++        gc->context_min_word_total = min_word_total;
++        gc->context_bigram_bonus   = bigram_bonus;
 +    }
 +    return gc->context_graph.empty() ? nullptr : &gc->context_graph;
 +}
@@ -1084,19 +1253,21 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      const int64_t t_dec_start = ggml_time_us();
  
      // Per-utterance encoder-output dump (single-shot == reference; batched ==
-@@ -523,8 +710,9 @@
+@@ -523,8 +735,11 @@
      std::vector<int> frames;
  
      if (gm->hparams.head_kind == HeadKind::RNNT) {
 -        if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
 -                                         tokens, frames);
-+        const int beam_size = resolve_beam_size();
++        const int   beam_size  = resolve_env_int("TRANSCRIBE_GIGAAM_BEAM", kDefaultBeamSize, 1, 8);
++        const float ilm_weight = resolve_env_boost("TRANSCRIBE_GIGAAM_ILM_WEIGHT", kDefaultIlmWeight, 2.0f);
++        const int   ilm_mode   = resolve_env_int("TRANSCRIBE_GIGAAM_ILM_MODE", kDefaultIlmMode, 0, 1);
 +        if (auto st = decode_rnnt_beam(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
-+                                       beam_size, tokens, frames, context);
++                                       beam_size, tokens, frames, context, ilm_weight, ilm_mode);
              st != TRANSCRIBE_OK) {
              return st;
          }
-@@ -656,7 +844,8 @@
+@@ -656,7 +871,8 @@
                                               static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
                                               "decoder.rnnt.encoded");
          }
@@ -1106,7 +1277,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      }
  
      const int64_t      t_enc_start = ggml_time_us();
-@@ -708,7 +897,8 @@
+@@ -708,7 +924,8 @@
      gc->t_encode_us = ggml_time_us() - t_enc_start;
      gc->enc_host    = std::move(stitched);
  
