@@ -107,12 +107,24 @@ class _RecitationPageState extends State<RecitationPage> {
             rangeStart: target.startToken,
             rangeEnd: target.endToken,
           );
+    final initialNearWindow = targetNormalized == null
+        ? null
+        : recitationVocabularyWindow(
+            targetNormalized,
+            frontierToken: target!.startToken ?? 0,
+            rangeStart: target.startToken,
+            rangeEnd: target.endToken,
+            lookbehind: 8,
+            lookahead: 44,
+          );
     final initialVocabulary = targetNormalized == null
         ? const <String>[]
         : extractVocabularyFromNormalized(
             targetNormalized,
             startToken: initialWindow!.start,
             endToken: initialWindow.end,
+            nearStartToken: initialNearWindow!.start,
+            nearEndToken: initialNearWindow.end,
           );
     final initialContextTitle = target?.poemTitle;
     final initialContextText = targetNormalized == null
@@ -161,7 +173,7 @@ class _RecitationPageState extends State<RecitationPage> {
         fallback: located.startToken,
       );
       final poemChanged = located.poemId != boostedPoemId;
-      final frontierMoved = (frontier - boostedFrontier).abs() >= 32;
+      final frontierMoved = (frontier - boostedFrontier).abs() >= 20;
       if (!poemChanged && !frontierMoved) return;
       boostedPoemId = located.poemId;
       boostedFrontier = frontier;
@@ -171,12 +183,22 @@ class _RecitationPageState extends State<RecitationPage> {
         rangeStart: target?.startToken,
         rangeEnd: target?.endToken,
       );
+      final nearWindow = recitationVocabularyWindow(
+        located.normalizedText,
+        frontierToken: frontier,
+        rangeStart: target?.startToken,
+        rangeEnd: target?.endToken,
+        lookbehind: 8,
+        lookahead: 44,
+      );
       _driver
         ..setVocabulary(
           extractVocabularyFromNormalized(
             located.normalizedText,
             startToken: window.start,
             endToken: window.end,
+            nearStartToken: nearWindow.start,
+            nearEndToken: nearWindow.end,
           ),
         )
         ..setContext(

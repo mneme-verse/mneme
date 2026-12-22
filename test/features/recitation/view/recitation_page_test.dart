@@ -602,20 +602,24 @@ void main() {
           ),
         );
         await tester.pump();
-        // Initial window starts at 0..192.
+        // Initial window starts at 0..96.
         expect(capturedVocabularies, isNotEmpty);
         expect(capturedVocabularies.last, contains('слово0'));
-        expect(capturedVocabularies.last, isNot(contains('слово250')));
+        expect(capturedVocabularies.last, contains('слово0 слово1'));
+        expect(capturedVocabularies.last, isNot(contains('слово120')));
 
         final beforeRefresh = capturedVocabularies.length;
         await tester.tap(find.byType(FloatingActionButton));
         await tester.pump();
 
-        // Advance frontier to token 80 (>= 32 tokens past initial frontier 0).
+        // Advance frontier to token 80 (>= 20 tokens past initial frontier 0).
+        // Window moves to [64, 176), near window to [72, 124).
         await driver.onTranscript(words.sublist(0, 81).join(' '));
         await tester.pump();
         expect(capturedVocabularies.length, greaterThan(beforeRefresh));
-        expect(capturedVocabularies.last, contains('слово250'));
+        expect(capturedVocabularies.last, contains('слово160'));
+        expect(capturedVocabularies.last, contains('слово80 слово81'));
+        expect(capturedVocabularies.last, isNot(contains('слово150 слово151')));
         expect(capturedVocabularies.last, isNot(contains('слово10')));
       },
     );

@@ -188,6 +188,7 @@ void main() {
           'избытком',
           'заключаю',
           'в великой',
+          'великой непрестанной',
           'я сам',
           'в себе',
           'с избытком',
@@ -203,6 +204,43 @@ void main() {
       expect(terms, isNot(contains('тишине я')));
     });
 
+    test(
+      'preserves proper-noun casing in bigrams/trigrams and separates tiers',
+      () {
+        const text =
+            'Чтоб каждым утром у Вери\n'
+            'Порой рассчетливо смолчать\n'
+            'Дальняя строка для фона';
+        final normalized = normalizeRecitationText(text);
+        final terms = extractVocabularyFromNormalized(
+          normalized,
+          nearStartToken: 0,
+          nearEndToken: 8,
+        );
+        expect(
+          terms,
+          containsAll(<String>[
+            'чтоб',
+            'утром',
+            'вери',
+            'порой',
+            'рассчетливо',
+            'смолчать',
+            'у вери',
+            'у Вери',
+            'утром у вери',
+            'утром у Вери',
+            'порой рассчетливо',
+            'рассчетливо смолчать',
+            'дальняя',
+            'строка',
+          ]),
+        );
+        // Far content bigrams are omitted while far single words stay.
+        expect(terms, isNot(contains('дальняя строка')));
+      },
+    );
+
     test('computes clamped sliding recitationVocabularyWindow bounds', () {
       final words = List.generate(400, (i) => 'слово$i').join(' ');
       final normalized = normalizeRecitationText(words);
@@ -211,14 +249,14 @@ void main() {
         frontierToken: 0,
       );
       expect(startWin.start, 0);
-      expect(startWin.end, 192);
+      expect(startWin.end, 96);
 
       final midWin = recitationVocabularyWindow(
         normalized,
         frontierToken: 200,
       );
-      expect(midWin.start, 176);
-      expect(midWin.end, 392);
+      expect(midWin.start, 184);
+      expect(midWin.end, 296);
 
       final clampedWin = recitationVocabularyWindow(
         normalized,
@@ -226,7 +264,7 @@ void main() {
         rangeStart: 80,
         rangeEnd: 150,
       );
-      expect(clampedWin.start, 80);
+      expect(clampedWin.start, 84);
       expect(clampedWin.end, 150);
     });
   });

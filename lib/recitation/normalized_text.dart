@@ -98,22 +98,34 @@ String _comparisonKey(String surface) {
 /// Extracts unique vocabulary terms from [text] within optional token bounds
 /// `[startToken, endToken)` for ASR phrase boosting.
 ///
-/// Preserves order of appearance, lowercases display surfaces (keeping native
-/// orthography such as `ё`), collects unique words of length ≥ 2 plus short
-/// same-line bigrams and trigrams anchored on 1-character words (e.g.
-/// `в великой`, `сам в себе`) so clitic prepositions can be boosted gently
-/// without boosting bare single letters globally, and caps the list at
-/// [maxTerms].
+/// Preserves order of appearance, keeps native orthography (such as `ё`),
+/// and emits terms in priority tiers capped at [maxTerms]:
+/// 1. Words of length ≥ 2 in the near window `[nearStartToken, nearEndToken)`
+///    (defaults to `[startToken, endToken)`).
+/// 2. Same-line adjacent word bigrams in the near window (including 1-character
+///    preposition pairs like `у вери` and content pairs like `драгой залог`).
+///    When the second word starts with an uppercase letter (e.g. `Вери`,
+///    `Регул`), an additional variant preserving its original casing is emitted
+///    (`у Вери`).
+/// 3. Same-line trigrams anchored on 1-character words in the near window
+///    (e.g. `сам в себе`, `утром у Вери`).
+/// 4. Remaining words of length ≥ 2 in the wider `[startToken, endToken)`
+///    window.
+/// 5. Remaining same-line 1-character preposition bigrams in the wider window.
 List<String> extractRecitationVocabulary(
   String text, {
   int? startToken,
   int? endToken,
-  int maxTerms = 256,
+  int? nearStartToken,
+  int? nearEndToken,
+  int maxTerms = 384,
 }) {
   return extractVocabularyFromNormalized(
     normalizeRecitationText(text),
     startToken: startToken,
     endToken: endToken,
+    nearStartToken: nearStartToken,
+    nearEndToken: nearEndToken,
     maxTerms: maxTerms,
   );
 }
@@ -125,8 +137,8 @@ List<String> extractRecitationVocabulary(
   required int frontierToken,
   int? rangeStart,
   int? rangeEnd,
-  int lookbehind = 24,
-  int lookahead = 192,
+  int lookbehind = 16,
+  int lookahead = 96,
 }) {
   final total = normalized.tokens.length;
   final lo = (rangeStart ?? 0).clamp(0, total);
@@ -138,17 +150,22 @@ List<String> extractRecitationVocabulary(
 }
 
 /// Extracts unique vocabulary terms from an already-[normalized] poem within
-/// optional token bounds `[startToken, endToken)`.
+/// optional token bounds `[startToken, endToken)` and an optional higher-
+/// priority near window `[nearStartToken, nearEndToken)`.
 List<String> extractVocabularyFromNormalized(
   NormalizedText normalized, {
   int? startToken,
   int? endToken,
-  int maxTerms = 256,
+  int? nearStartToken,
+  int? nearEndToken,
+  int maxTerms = 384,
 }) {
   final tokens = normalized.tokens;
   if (tokens.isEmpty || maxTerms <= 0) return const [];
   final start = (startToken ?? 0).clamp(0, tokens.length);
   final end = (endToken ?? tokens.length).clamp(start, tokens.length);
+  final nearStart = (nearStartToken ?? start).clamp(start, end);
+  final nearEnd = (nearEndToken ?? end).clamp(nearStart, end);
   final seen = <String>{};
   final terms = <String>[];
 
@@ -158,37 +175,74 @@ List<String> extractVocabularyFromNormalized(
     }
   }
 
-  // Pass 1: single words of length >= 2 (highest priority).
-  for (var i = start; i < end && terms.length < maxTerms; i++) {
+  void addBigram(RecitationToken first, RecitationToken second) {
+    final firstLower = first.surface.toLowerCase();
+    final secondLower = second.surface.toLowerCase();
+    addTerm('$firstLower $secondLower');
+    if (second.surface != secondLower) {
+      addTerm('$firstLower ${second.surface}');
+    }
+  }
+
+  void addTrigram(
+    RecitationToken first,
+    RecitationToken middle,
+    RecitationToken last,
+  ) {
+    final firstLower = first.surface.toLowerCase();
+    final middleLower = middle.surface.toLowerCase();
+    final lastLower = last.surface.toLowerCase();
+    addTerm('$firstLower $middleLower $lastLower');
+    if (last.surface != lastLower) {
+      addTerm('$firstLower $middleLower ${last.surface}');
+    }
+  }
+
+  // Pass 1: near single words of length >= 2 (highest priority).
+  for (var i = nearStart; i < nearEnd && terms.length < maxTerms; i++) {
     final surface = tokens[i].surface.toLowerCase();
     if (surface.length < 2) continue;
     addTerm(surface);
   }
 
-  // Pass 2: same-line bigrams anchored on 1-character words (e.g. "в великой").
-  for (var i = start; i < end && terms.length < maxTerms; i++) {
+  // Pass 2: near same-line adjacent word bigrams (all pairs, incl. 1-char
+  // prepositions and content pairs, preserving capitalized second word).
+  for (var i = nearStart; i < nearEnd - 1 && terms.length < maxTerms; i++) {
     final cur = tokens[i];
-    final surface = cur.surface.toLowerCase();
-    if (surface.length != 1) continue;
-    if (i + 1 < end && tokens[i + 1].lineIndex == cur.lineIndex) {
-      addTerm('$surface ${tokens[i + 1].surface.toLowerCase()}');
+    final next = tokens[i + 1];
+    if (next.lineIndex != cur.lineIndex) continue;
+    addBigram(cur, next);
+  }
+
+  // Pass 3: near same-line trigrams around 1-character words (e.g. "сам в
+  // себе", "утром у Вери").
+  for (var i = nearStart; i < nearEnd && terms.length < maxTerms; i++) {
+    final cur = tokens[i];
+    if (cur.surface.length != 1) continue;
+    if (i - 1 >= nearStart &&
+        i + 1 < nearEnd &&
+        tokens[i - 1].lineIndex == cur.lineIndex &&
+        tokens[i + 1].lineIndex == cur.lineIndex) {
+      addTrigram(tokens[i - 1], cur, tokens[i + 1]);
     }
   }
 
-  // Pass 3: same-line trigrams around 1-character words (e.g. "сам в себе").
+  // Pass 4: far single words of length >= 2 in the wider window.
   for (var i = start; i < end && terms.length < maxTerms; i++) {
+    if (i >= nearStart && i < nearEnd) continue;
+    final surface = tokens[i].surface.toLowerCase();
+    if (surface.length < 2) continue;
+    addTerm(surface);
+  }
+
+  // Pass 5: far same-line bigrams anchored on 1-character words.
+  for (var i = start; i < end - 1 && terms.length < maxTerms; i++) {
+    if (i >= nearStart && i < nearEnd) continue;
     final cur = tokens[i];
-    final surface = cur.surface.toLowerCase();
-    if (surface.length != 1) continue;
-    if (i - 1 >= start &&
-        i + 1 < end &&
-        tokens[i - 1].lineIndex == cur.lineIndex &&
-        tokens[i + 1].lineIndex == cur.lineIndex) {
-      addTerm(
-        '${tokens[i - 1].surface.toLowerCase()} '
-        '$surface '
-        '${tokens[i + 1].surface.toLowerCase()}',
-      );
+    if (cur.surface.length != 1) continue;
+    final next = tokens[i + 1];
+    if (next.lineIndex == cur.lineIndex) {
+      addBigram(cur, next);
     }
   }
 
