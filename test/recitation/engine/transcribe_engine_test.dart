@@ -472,7 +472,7 @@ void main() {
           () => bindings.freeVadSession(vadModel, vadSession),
         ).thenReturn(null);
 
-        // 8 voiced frames (0.9) + 16 silent frames (0.05) + 1 error frame
+        // 8 voiced frames (0.9) + 24 silent frames (0.05) + 1 error frame
         var frameIdx = 0;
         when(() => bindings.vadStreamFeed(vadSession, any())).thenAnswer((_) {
           final i = frameIdx++;
@@ -497,7 +497,7 @@ void main() {
                 },
               )
               ..begin()
-              ..feed(Float32List(512 * 24));
+              ..feed(Float32List(512 * 33));
         await Future<void>.delayed(Duration.zero);
 
         expect(decoded, hasLength(1));
@@ -509,6 +509,85 @@ void main() {
           () => bindings.vadStreamReset(vadSession),
         ).called(greaterThan(0));
         verify(() => bindings.freeVadSession(vadModel, vadSession)).called(1);
+      },
+    );
+
+    test(
+      're-decodes capped initial unboosted segments once vocabulary arrives',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        when(
+          () => bindings.run(
+            any(),
+            any(),
+            vocabulary: any(named: 'vocabulary'),
+            language: any(named: 'language'),
+          ),
+        ).thenReturn(0);
+
+        Float32List speech(int n) => Float32List(n)..fillRange(0, n, 0.25);
+        final silence = Float32List(16 * 3);
+        var call = 0;
+        final engine =
+            TranscribeEngine(
+                'model.gguf',
+                language: 'ru',
+                open: () => bindings,
+                vad: VoiceActivityDetector(
+                  frameSize: 16,
+                  minSpeechFrames: 2,
+                  minSilenceFrames: 2,
+                  preRollFrames: 0,
+                ),
+                runOffline: (session, pcm) async {
+                  call++;
+                  return switch (call) {
+                    1 => 'веру',
+                    2 => 'правиться',
+                    3 => 'третий',
+                    4 => 'четвертый',
+                    5 => 'верую',
+                    6 => 'провидца',
+                    7 => 'третий-буст',
+                    _ => 'пятый-буст',
+                  };
+                },
+              )
+              ..begin()
+              // Feed 4 unboosted segments -> only first 3 are retained
+              // (O(1) memory cap).
+              ..feed(speech(16 * 3))
+              ..feed(silence)
+              ..feed(speech(16 * 3))
+              ..feed(silence)
+              ..feed(speech(16 * 3))
+              ..feed(silence)
+              ..feed(speech(16 * 3))
+              ..feed(silence);
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.text(), 'веру правиться третий четвертый');
+
+        // First non-empty vocabulary triggers one-shot re-decode of slots 0..2.
+        engine.setVocabulary(const ['верую', 'провидца']);
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.text(), 'верую провидца третий-буст четвертый');
+
+        // Second vocabulary update does NOT re-decode already-cleared segments.
+        engine.setVocabulary(const ['верую', 'провидца', 'пятый']);
+        await Future<void>.delayed(Duration.zero);
+        expect(call, 7);
+
+        // Next segment decodes normally with the latest vocabulary.
+        engine
+          ..feed(speech(16 * 3))
+          ..feed(silence);
+        await Future<void>.delayed(Duration.zero);
+        const expectedText = 'верую провидца третий-буст четвертый пятый-буст';
+        expect(engine.text(), expectedText);
+        expect(await engine.finalize(), expectedText);
+        engine.dispose();
       },
     );
 

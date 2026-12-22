@@ -32,6 +32,14 @@ else()
     set(_transcribe_src "${TRANSCRIBE_SOURCE_DIR}")
 endif()
 
+# Enable ARMv8.2-A dotprod + fp16 on Android arm64-v8a for ~2-3x faster Q8_0
+# inference. Intentionally omit +i8mm: __ARM_FEATURE_MATMUL_INT8 disables
+# ggml's tinyBLAS kernels (upstream transcribe.cpp #194), slowing Q8_0 down.
+if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a" AND NOT DEFINED CACHE{GGML_CPU_ARM_ARCH})
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+    message(STATUS "mneme: Android arm64 uses GGML_CPU_ARM_ARCH=${GGML_CPU_ARM_ARCH}")
+endif()
+
 add_subdirectory("${_transcribe_src}" transcribe)
 
 # The tree addresses its public headers via CMAKE_SOURCE_DIR, which is

@@ -78,7 +78,7 @@ class _RecitationPageState extends State<RecitationPage> {
   String? _error;
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
-  double _audioLevel = 0;
+  final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
 
   @override
   void initState() {
@@ -96,20 +96,31 @@ class _RecitationPageState extends State<RecitationPage> {
         speechModelIdForLanguage(widget.language ?? '');
     final vadModel = requiredVadModelFor(modelId);
     final target = widget.target;
-    final initialVocabulary = target == null
+    final targetNormalized = target == null
+        ? null
+        : normalizeRecitationText(target.poemBody);
+    final initialWindow = targetNormalized == null
+        ? null
+        : recitationVocabularyWindow(
+            targetNormalized,
+            frontierToken: target!.startToken ?? 0,
+            rangeStart: target.startToken,
+            rangeEnd: target.endToken,
+          );
+    final initialVocabulary = targetNormalized == null
         ? const <String>[]
-        : extractRecitationVocabulary(
-            target.poemBody,
-            startToken: target.startToken,
-            endToken: target.endToken,
+        : extractVocabularyFromNormalized(
+            targetNormalized,
+            startToken: initialWindow!.start,
+            endToken: initialWindow.end,
           );
     final initialContextTitle = target?.poemTitle;
-    final initialContextText = target == null
+    final initialContextText = targetNormalized == null
         ? null
-        : extractRecitationContextText(
-            target.poemBody,
-            startToken: target.startToken,
-            endToken: target.endToken,
+        : extractContextTextFromNormalized(
+            targetNormalized,
+            startToken: initialWindow!.start,
+            endToken: initialWindow.end,
           );
     _driver =
         widget.driver ??
@@ -140,40 +151,52 @@ class _RecitationPageState extends State<RecitationPage> {
       );
     }
     var boostedPoemId = target?.poemId;
+    var boostedFrontier = target?.startToken ?? 0;
     _driver.onTranscript = (text) async {
       await _cubit.onTranscript(text);
-      if (target != null) return;
       final located = _cubit.state.located;
-      if (located != null && located.poemId != boostedPoemId) {
-        boostedPoemId = located.poemId;
-        _driver.setVocabulary(
-          extractVocabularyFromNormalized(located.normalizedText),
-        );
-        final totalTokens = located.normalizedText.tokens.length;
-        final windowStart = (located.startToken - 32).clamp(0, totalTokens);
-        final windowEnd = (located.startToken + 256).clamp(
-          windowStart,
-          totalTokens,
-        );
-        _driver.setContext(
+      if (located == null) return;
+      final frontier = _readingFrontier(
+        _cubit.state.feedback,
+        fallback: located.startToken,
+      );
+      final poemChanged = located.poemId != boostedPoemId;
+      final frontierMoved = (frontier - boostedFrontier).abs() >= 32;
+      if (!poemChanged && !frontierMoved) return;
+      boostedPoemId = located.poemId;
+      boostedFrontier = frontier;
+      final window = recitationVocabularyWindow(
+        located.normalizedText,
+        frontierToken: frontier,
+        rangeStart: target?.startToken,
+        rangeEnd: target?.endToken,
+      );
+      _driver
+        ..setVocabulary(
+          extractVocabularyFromNormalized(
+            located.normalizedText,
+            startToken: window.start,
+            endToken: window.end,
+          ),
+        )
+        ..setContext(
           title: located.poemTitle,
           text: extractContextTextFromNormalized(
             located.normalizedText,
-            startToken: windowStart,
-            endToken: windowEnd,
+            startToken: window.start,
+            endToken: window.end,
           ),
         );
-      }
     };
     // Mid-take engine or microphone failures tear the take down inside
     // the driver; render them instead of freezing on Listening.
     _driver.onError = (error) {
       _cubit.stop();
+      _audioLevel.value = 0;
       if (mounted) {
         setState(() {
           _error = '$error';
           _prepareProgress = null;
-          _audioLevel = 0;
         });
       }
     };
@@ -182,11 +205,24 @@ class _RecitationPageState extends State<RecitationPage> {
     };
     _driver.onAudioLevel = (level) {
       if (!mounted) return;
-      if (level == 0 && _audioLevel == 0) return;
-      if (level == 0 || (_audioLevel - level).abs() >= 0.02) {
-        setState(() => _audioLevel = level);
+      final current = _audioLevel.value;
+      if (level == 0 && current == 0) return;
+      if (level == 0 || (current - level).abs() >= 0.02) {
+        _audioLevel.value = level;
       }
     };
+  }
+
+  static int _readingFrontier(
+    List<WordFeedback> feedback, {
+    required int fallback,
+  }) {
+    for (var i = feedback.length - 1; i >= 0; i--) {
+      if (feedback[i].verdict != WordVerdict.pending) {
+        return feedback[i].tokenIndex;
+      }
+    }
+    return fallback;
   }
 
   StudyRepository? _maybeReadStudy(BuildContext context) {
@@ -210,6 +246,7 @@ class _RecitationPageState extends State<RecitationPage> {
     _driver
       ..onPrepareProgress = null
       ..onAudioLevel = null;
+    _audioLevel.dispose();
     unawaited(_driver.dispose());
     unawaited(_cubit.close());
     super.dispose();
@@ -220,10 +257,10 @@ class _RecitationPageState extends State<RecitationPage> {
   /// faults) render like the known permission and engine cases.
   Future<void> _start() async {
     if (_prepareProgress != null || _driver.isListening) return;
+    _audioLevel.value = 0;
     setState(() {
       _error = null;
       _studySummary = null;
-      _audioLevel = 0;
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
       );
@@ -329,7 +366,7 @@ class _RecitationView extends StatelessWidget {
   final TranscribePrepareProgress? prepareProgress;
 
   /// Live RMS microphone level in `0.0..1.0` while listening.
-  final double audioLevel;
+  final ValueListenable<double> audioLevel;
 
   /// Outcome of saving the completed take into spaced repetition, if any.
   final RecitationStudySummary? studySummary;
@@ -505,7 +542,7 @@ class _RecitationControls extends StatelessWidget {
   final TranscribePrepareProgress? prepareProgress;
 
   /// Live RMS microphone level in `0.0..1.0` while listening.
-  final double audioLevel;
+  final ValueListenable<double> audioLevel;
 
   /// Starts a take.
   final Future<void> Function() onStart;
@@ -582,10 +619,16 @@ class _RecitationControls extends StatelessWidget {
                           width: 140,
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              key: const ValueKey('recitation-audio-level'),
-                              value: audioLevel,
-                              minHeight: 6,
+                            child: ValueListenableBuilder<double>(
+                              valueListenable: audioLevel,
+                              builder: (context, level, _) =>
+                                  LinearProgressIndicator(
+                                    key: const ValueKey(
+                                      'recitation-audio-level',
+                                    ),
+                                    value: level,
+                                    minHeight: 6,
+                                  ),
                             ),
                           ),
                         ),

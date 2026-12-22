@@ -9,6 +9,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
+import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
@@ -571,5 +572,85 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'refreshes sliding-window vocabulary as reading frontier advances',
+      (tester) async {
+        final words = List<String>.generate(300, (i) => 'слово$i');
+        final body = words.join(' ');
+        final capturedVocabularies = <List<String>>[];
+        final driver = _RecordingVocabDriver(
+          onVocab: capturedVocabularies.add,
+          audio: audio,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: RepositoryProvider<PoetryRepository>.value(
+              value: poetry,
+              child: RecitationPage(
+                driver: driver,
+                target: RecitationTarget(
+                  poemId: 99,
+                  poemKey: 'onegin-ch1',
+                  poemTitle: 'Евгений Онегин',
+                  poemBody: body,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        // Initial window starts at 0..192.
+        expect(capturedVocabularies, isNotEmpty);
+        expect(capturedVocabularies.last, contains('слово0'));
+        expect(capturedVocabularies.last, isNot(contains('слово250')));
+
+        final beforeRefresh = capturedVocabularies.length;
+        await tester.tap(find.byType(FloatingActionButton));
+        await tester.pump();
+
+        // Advance frontier to token 80 (>= 32 tokens past initial frontier 0).
+        await driver.onTranscript(words.sublist(0, 81).join(' '));
+        await tester.pump();
+        expect(capturedVocabularies.length, greaterThan(beforeRefresh));
+        expect(capturedVocabularies.last, contains('слово250'));
+        expect(capturedVocabularies.last, isNot(contains('слово10')));
+      },
+    );
   });
+}
+
+class _RecordingVocabDriver extends RecitationDriver {
+  _RecordingVocabDriver({
+    required this.onVocab,
+    required super.audio,
+  }) : super(
+         modelPath: 'model.gguf',
+         wakeLock: const _NoopWakeLock(),
+         backgroundService: const _NoopBackgroundRecitationService(),
+       );
+
+  final void Function(List<String> vocab) onVocab;
+  var _active = false;
+
+  @override
+  bool get isListening => _active;
+
+  @override
+  void setVocabulary(List<String> vocabulary) {
+    onVocab(vocabulary);
+    super.setVocabulary(vocabulary);
+  }
+
+  @override
+  Future<void> start() async {
+    _active = true;
+  }
+
+  @override
+  Future<void> stop() async {
+    _active = false;
+  }
 }

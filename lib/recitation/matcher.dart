@@ -164,7 +164,203 @@ enum _OpType { match, split, merge, resegment, substitute, delete, insert }
 
 typedef _Op = ({_OpType type, int hypothesisIndex});
 
+const _bandedThreshold = 250000;
+const _initialBand = 128;
+const _maxBand = 1024;
+const int _infCost = 1 << 29;
+
 List<_Op> _computeAlignment(
+  List<String> expectedKeys,
+  List<String> hypothesisKeys,
+) {
+  final n = expectedKeys.length;
+  final m = hypothesisKeys.length;
+  if (n * m > _bandedThreshold) {
+    for (var band = _initialBand; band <= _maxBand; band *= 2) {
+      final (ops, touchedEdge) = _computeBandedAlignment(
+        expectedKeys,
+        hypothesisKeys,
+        band,
+      );
+      if (!touchedEdge) return ops;
+    }
+  }
+  return _computeFullAlignment(expectedKeys, hypothesisKeys);
+}
+
+(List<_Op>, bool) _computeBandedAlignment(
+  List<String> expectedKeys,
+  List<String> hypothesisKeys,
+  int band,
+) {
+  final n = expectedKeys.length;
+  final m = hypothesisKeys.length;
+  final effectiveN = n < m + band ? n : m + band;
+  final stride = 2 * band + 1;
+  var prev2 = Int32List(stride)..fillRange(0, stride, _infCost);
+  var prev1 = Int32List(stride)..fillRange(0, stride, _infCost);
+  var curr = Int32List(stride)..fillRange(0, stride, _infCost);
+  final ops = Uint8List((effectiveN + 1) * stride);
+
+  final jEnd0 = m < band ? m : band;
+  for (var j = 0; j <= jEnd0; j++) {
+    final col = j + band;
+    prev1[col] = j * _costInsert;
+    ops[col] = _OpType.insert.index;
+  }
+
+  for (var i = 1; i <= effectiveN; i++) {
+    final exp = expectedKeys[i - 1];
+    final rowOffset = i * stride;
+    curr.fillRange(0, stride, _infCost);
+    final jLow = i - band > 0 ? i - band : 0;
+    final jHigh = i + band < m ? i + band : m;
+
+    for (var j = jLow; j <= jHigh; j++) {
+      final col = j - i + band;
+      if (j == 0) {
+        curr[col] = i * _costDelete;
+        ops[rowOffset + col] = _OpType.delete.index;
+        continue;
+      }
+      final hyp = hypothesisKeys[j - 1];
+
+      // 1:1 exact match or substitute from (i-1, j-1) -> same col in prev1.
+      final diag = prev1[col];
+      int best;
+      _OpType bestOp;
+      if (diag >= _infCost) {
+        best = _infCost;
+        bestOp = _OpType.substitute;
+      } else if (exp == hyp) {
+        best = diag + _costExact;
+        bestOp = _OpType.match;
+      } else {
+        best = diag + _costSubstitute;
+        bestOp = _OpType.substitute;
+      }
+
+      // 1:0 deletion from (i-1, j) -> col + 1 in prev1.
+      if (col + 1 < stride) {
+        final deletion = prev1[col + 1] + _costDelete;
+        if (deletion < best) {
+          best = deletion;
+          bestOp = _OpType.delete;
+        }
+      }
+
+      // 0:1 insertion from (i, j-1) -> col - 1 in curr.
+      if (col - 1 >= 0) {
+        final insertion = curr[col - 1] + _costInsert;
+        if (insertion < best) {
+          best = insertion;
+          bestOp = _OpType.insert;
+        }
+      }
+
+      // 1:2 split from (i-1, j-2) -> col - 1 in prev1.
+      if (j >= 2 && col - 1 >= 0 && prev1[col - 1] < _infCost) {
+        final prevHyp = hypothesisKeys[j - 2];
+        if (prevHyp.length + hyp.length == exp.length &&
+            '$prevHyp$hyp' == exp) {
+          final candidate = prev1[col - 1] + _costCompoundExact;
+          if (candidate < best) {
+            best = candidate;
+            bestOp = _OpType.split;
+          }
+        }
+      }
+
+      // 2:1 merge from (i-2, j-1) -> col + 1 in prev2.
+      if (i >= 2 && col + 1 < stride && prev2[col + 1] < _infCost) {
+        final prevExp = expectedKeys[i - 2];
+        if (prevExp.length + exp.length == hyp.length &&
+            '$prevExp$exp' == hyp) {
+          final candidate = prev2[col + 1] + _costCompoundExact;
+          if (candidate < best) {
+            best = candidate;
+            bestOp = _OpType.merge;
+          }
+        }
+      }
+
+      // 2:2 re-segmentation from (i-2, j-2) -> col in prev2.
+      if (i >= 2 && j >= 2 && prev2[col] < _infCost) {
+        final prevExp = expectedKeys[i - 2];
+        final prevHyp = hypothesisKeys[j - 2];
+        if (prevExp != prevHyp &&
+            exp != hyp &&
+            prevExp.length + exp.length == prevHyp.length + hyp.length &&
+            '$prevExp$exp' == '$prevHyp$hyp') {
+          final candidate = prev2[col] + _costResegmentExact;
+          if (candidate < best) {
+            best = candidate;
+            bestOp = _OpType.resegment;
+          }
+        }
+      }
+
+      curr[col] = best;
+      ops[rowOffset + col] = bestOp.index;
+    }
+
+    final recycled = prev2;
+    prev2 = prev1;
+    prev1 = curr;
+    curr = recycled;
+  }
+
+  final endCol = m - effectiveN + band;
+  if (endCol < 0 || endCol >= stride || prev1[endCol] >= _infCost) {
+    return (const [], true);
+  }
+
+  final operations = <_Op>[];
+  var touchedEdge =
+      effectiveN < n &&
+      ops[effectiveN * stride + endCol] != _OpType.delete.index;
+  var i = effectiveN;
+  var j = m;
+  while (i > 0 || j > 0) {
+    final col = j - i + band;
+    if ((col == 0 && j > 0 && i < effectiveN) || (col == stride - 1 && j < m)) {
+      touchedEdge = true;
+    }
+    final op = _OpType.values[ops[i * stride + col]];
+    switch (op) {
+      case _OpType.match:
+      case _OpType.substitute:
+        operations.add((type: op, hypothesisIndex: j - 1));
+        i--;
+        j--;
+      case _OpType.split:
+        operations.add((type: op, hypothesisIndex: j - 1));
+        i--;
+        j -= 2;
+      case _OpType.merge:
+        operations.add((type: op, hypothesisIndex: j - 1));
+        i -= 2;
+        j--;
+      case _OpType.resegment:
+        operations.add((type: op, hypothesisIndex: j - 1));
+        i -= 2;
+        j -= 2;
+      case _OpType.delete:
+        operations.add((type: op, hypothesisIndex: -1));
+        i--;
+      case _OpType.insert:
+        operations.add((type: op, hypothesisIndex: j - 1));
+        j--;
+    }
+  }
+  final forward = operations.reversed.toList();
+  for (var k = effectiveN; k < n; k++) {
+    forward.add((type: _OpType.delete, hypothesisIndex: -1));
+  }
+  return (forward, touchedEdge);
+}
+
+List<_Op> _computeFullAlignment(
   List<String> expectedKeys,
   List<String> hypothesisKeys,
 ) {
