@@ -25,10 +25,9 @@ class VoiceActivityDetector {
     this.minSilenceFrames = 24,
     this.preRollFrames = 12,
     this.maxSpeechFrames = 468,
-    double Function(Float32List frame)? scoreFrame,
-    void Function()? onReset,
-  }) : _scoreFrame = scoreFrame,
-       _onReset = onReset;
+    this._scoreFrame,
+    this._onReset,
+  });
 
   /// Samples per analysis frame (512 samples = 32 ms at 16 kHz).
   final int frameSize;

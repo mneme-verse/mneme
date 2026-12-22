@@ -1625,30 +1625,28 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   ];
 }
 
-typedef $$PoemsTableCreateCompanionBuilder =
-    PoemsCompanion Function({
-      Value<int> id,
-      required String title,
-      required String authorNames,
-      required String body,
-      Value<String?> year,
-      Value<String?> altTitles,
-      required String poemKey,
-      required String language,
-      required String contentHash,
-    });
-typedef $$PoemsTableUpdateCompanionBuilder =
-    PoemsCompanion Function({
-      Value<int> id,
-      Value<String> title,
-      Value<String> authorNames,
-      Value<String> body,
-      Value<String?> year,
-      Value<String?> altTitles,
-      Value<String> poemKey,
-      Value<String> language,
-      Value<String> contentHash,
-    });
+typedef $$PoemsTableCreateCompanionBuilder = PoemsCompanion Function({
+  Value<int> id,
+  required String title,
+  required String authorNames,
+  required String body,
+  Value<String?> year,
+  Value<String?> altTitles,
+  required String poemKey,
+  required String language,
+  required String contentHash,
+});
+typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
+  Value<int> id,
+  Value<String> title,
+  Value<String> authorNames,
+  Value<String> body,
+  Value<String?> year,
+  Value<String?> altTitles,
+  Value<String> poemKey,
+  Value<String> language,
+  Value<String> contentHash,
+});
 
 final class $$PoemsTableReferences
     extends BaseReferences<_$AppDatabase, $PoemsTable, Poem> {
@@ -1657,7 +1655,7 @@ final class $$PoemsTableReferences
   static MultiTypedResultKey<$PoemAuthorsTable, List<PoemAuthor>>
   _poemAuthorsRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
     db.poemAuthors,
-    aliasName: $_aliasNameGenerator(db.poems.id, db.poemAuthors.poemId),
+    aliasName: 'poems__id__poem_authors__poem_id',
   );
 
   $$PoemAuthorsTableProcessedTableManager get poemAuthorsRefs {
@@ -1675,7 +1673,7 @@ final class $$PoemsTableReferences
   static MultiTypedResultKey<$PoemPassagesTable, List<PoemPassage>>
   _poemPassagesRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
     db.poemPassages,
-    aliasName: $_aliasNameGenerator(db.poems.id, db.poemPassages.poemId),
+    aliasName: 'poems__id__poem_passages__poem_id',
   );
 
   $$PoemPassagesTableProcessedTableManager get poemPassagesRefs {
@@ -2013,8 +2011,10 @@ class $$PoemsTableTableManager
               ),
           withReferenceMapper: (p0) => p0
               .map(
-                (e) =>
-                    (e.readTable(table), $$PoemsTableReferences(db, table, e)),
+                (e) => (
+                  e.readTable<$PoemsTable, Poem>(table),
+                  $$PoemsTableReferences(db, table, e),
+                ),
               )
               .toList(),
           prefetchHooksCallback:
@@ -2029,10 +2029,11 @@ class $$PoemsTableTableManager
                   getPrefetchedDataCallback: (items) async {
                     return [
                       if (poemAuthorsRefs)
-                        await $_getPrefetchedData<
+                        await $_getPrefetchedDataByColumns<
                           Poem,
                           $PoemsTable,
-                          PoemAuthor
+                          PoemAuthor,
+                          $PoemAuthorsTable
                         >(
                           currentTable: table,
                           referencedTable: $$PoemsTableReferences
@@ -2043,17 +2044,16 @@ class $$PoemsTableTableManager
                                 table,
                                 p0,
                               ).poemAuthorsRefs,
-                          referencedItemsForCurrentItem:
-                              (item, referencedItems) => referencedItems.where(
-                                (e) => e.poemId == item.id,
-                              ),
+                          currentColumn: 'id',
+                          referencedColumn: 'poem_id',
                           typedResults: items,
                         ),
                       if (poemPassagesRefs)
-                        await $_getPrefetchedData<
+                        await $_getPrefetchedDataByColumns<
                           Poem,
                           $PoemsTable,
-                          PoemPassage
+                          PoemPassage,
+                          $PoemPassagesTable
                         >(
                           currentTable: table,
                           referencedTable: $$PoemsTableReferences
@@ -2064,10 +2064,8 @@ class $$PoemsTableTableManager
                                 table,
                                 p0,
                               ).poemPassagesRefs,
-                          referencedItemsForCurrentItem:
-                              (item, referencedItems) => referencedItems.where(
-                                (e) => e.poemId == item.id,
-                              ),
+                          currentColumn: 'id',
+                          referencedColumn: 'poem_id',
                           typedResults: items,
                         ),
                     ];
@@ -2092,18 +2090,16 @@ typedef $$PoemsTableProcessedTableManager =
       Poem,
       PrefetchHooks Function({bool poemAuthorsRefs, bool poemPassagesRefs})
     >;
-typedef $$AuthorsTableCreateCompanionBuilder =
-    AuthorsCompanion Function({
-      Value<int> id,
-      required String name,
-      required int poemCount,
-    });
-typedef $$AuthorsTableUpdateCompanionBuilder =
-    AuthorsCompanion Function({
-      Value<int> id,
-      Value<String> name,
-      Value<int> poemCount,
-    });
+typedef $$AuthorsTableCreateCompanionBuilder = AuthorsCompanion Function({
+  Value<int> id,
+  required String name,
+  required int poemCount,
+});
+typedef $$AuthorsTableUpdateCompanionBuilder = AuthorsCompanion Function({
+  Value<int> id,
+  Value<String> name,
+  Value<int> poemCount,
+});
 
 final class $$AuthorsTableReferences
     extends BaseReferences<_$AppDatabase, $AuthorsTable, Author> {
@@ -2112,7 +2108,7 @@ final class $$AuthorsTableReferences
   static MultiTypedResultKey<$PoemAuthorsTable, List<PoemAuthor>>
   _poemAuthorsRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
     db.poemAuthors,
-    aliasName: $_aliasNameGenerator(db.authors.id, db.poemAuthors.authorId),
+    aliasName: 'authors__id__poem_authors__author_id',
   );
 
   $$PoemAuthorsTableProcessedTableManager get poemAuthorsRefs {
@@ -2273,12 +2269,11 @@ class $$AuthorsTableTableManager
               $$AuthorsTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$AuthorsTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback:
-              ({
-                Value<int> id = const Value.absent(),
-                Value<String> name = const Value.absent(),
-                Value<int> poemCount = const Value.absent(),
-              }) => AuthorsCompanion(id: id, name: name, poemCount: poemCount),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String> name = const Value.absent(),
+            Value<int> poemCount = const Value.absent(),
+          }) => AuthorsCompanion(id: id, name: name, poemCount: poemCount),
           createCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
@@ -2292,7 +2287,7 @@ class $$AuthorsTableTableManager
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable(table),
+                  e.readTable<$AuthorsTable, Author>(table),
                   $$AuthorsTableReferences(db, table, e),
                 ),
               )
@@ -2305,10 +2300,11 @@ class $$AuthorsTableTableManager
               getPrefetchedDataCallback: (items) async {
                 return [
                   if (poemAuthorsRefs)
-                    await $_getPrefetchedData<
+                    await $_getPrefetchedDataByColumns<
                       Author,
                       $AuthorsTable,
-                      PoemAuthor
+                      PoemAuthor,
+                      $PoemAuthorsTable
                     >(
                       currentTable: table,
                       referencedTable: $$AuthorsTableReferences
@@ -2318,8 +2314,8 @@ class $$AuthorsTableTableManager
                         table,
                         p0,
                       ).poemAuthorsRefs,
-                      referencedItemsForCurrentItem: (item, referencedItems) =>
-                          referencedItems.where((e) => e.authorId == item.id),
+                      currentColumn: 'id',
+                      referencedColumn: 'author_id',
                       typedResults: items,
                     ),
                 ];
@@ -2361,9 +2357,8 @@ final class $$PoemAuthorsTableReferences
     extends BaseReferences<_$AppDatabase, $PoemAuthorsTable, PoemAuthor> {
   $$PoemAuthorsTableReferences(super.$_db, super.$_table, super.$_typedResult);
 
-  static $PoemsTable _poemIdTable(_$AppDatabase db) => db.poems.createAlias(
-    $_aliasNameGenerator(db.poemAuthors.poemId, db.poems.id),
-  );
+  static $PoemsTable _poemIdTable(_$AppDatabase db) =>
+      db.poems.createAlias('poem_authors__poem_id__poems__id');
 
   $$PoemsTableProcessedTableManager get poemId {
     final $_column = $_itemColumn<int>('poem_id')!;
@@ -2380,9 +2375,7 @@ final class $$PoemAuthorsTableReferences
   }
 
   static $AuthorsTable _authorIdTable(_$AppDatabase db) =>
-      db.authors.createAlias(
-        $_aliasNameGenerator(db.poemAuthors.authorId, db.authors.id),
-      );
+      db.authors.createAlias('poem_authors__author_id__authors__id');
 
   $$AuthorsTableProcessedTableManager get authorId {
     final $_column = $_itemColumn<int>('author_id')!;
@@ -2616,7 +2609,7 @@ class $$PoemAuthorsTableTableManager
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable(table),
+                  e.readTable<$PoemAuthorsTable, PoemAuthor>(table),
                   $$PoemAuthorsTableReferences(db, table, e),
                 ),
               )
@@ -2642,30 +2635,26 @@ class $$PoemAuthorsTableTableManager
                     >
                   >(state) {
                     if (poemId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.poemId,
-                                referencedTable: $$PoemAuthorsTableReferences
-                                    ._poemIdTable(db),
-                                referencedColumn: $$PoemAuthorsTableReferences
-                                    ._poemIdTable(db)
-                                    .id,
-                              )
-                              as T;
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.poemId,
+                        referencedTable: $$PoemAuthorsTableReferences
+                            ._poemIdTable(db),
+                        referencedColumn: $$PoemAuthorsTableReferences
+                            ._poemIdTable(db)
+                            .id,
+                      ) as T;
                     }
                     if (authorId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.authorId,
-                                referencedTable: $$PoemAuthorsTableReferences
-                                    ._authorIdTable(db),
-                                referencedColumn: $$PoemAuthorsTableReferences
-                                    ._authorIdTable(db)
-                                    .id,
-                              )
-                              as T;
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.authorId,
+                        referencedTable: $$PoemAuthorsTableReferences
+                            ._authorIdTable(db),
+                        referencedColumn: $$PoemAuthorsTableReferences
+                            ._authorIdTable(db)
+                            .id,
+                      ) as T;
                     }
 
                     return state;
@@ -2693,18 +2682,16 @@ typedef $$PoemAuthorsTableProcessedTableManager =
       PoemAuthor,
       PrefetchHooks Function({bool poemId, bool authorId})
     >;
-typedef $$MetadataTableCreateCompanionBuilder =
-    MetadataCompanion Function({
-      required String key,
-      required String value,
-      Value<int> rowid,
-    });
-typedef $$MetadataTableUpdateCompanionBuilder =
-    MetadataCompanion Function({
-      Value<String> key,
-      Value<String> value,
-      Value<int> rowid,
-    });
+typedef $$MetadataTableCreateCompanionBuilder = MetadataCompanion Function({
+  required String key,
+  required String value,
+  Value<int> rowid,
+});
+typedef $$MetadataTableUpdateCompanionBuilder = MetadataCompanion Function({
+  Value<String> key,
+  Value<String> value,
+  Value<int> rowid,
+});
 
 class $$MetadataTableFilterComposer
     extends Composer<_$AppDatabase, $MetadataTable> {
@@ -2791,24 +2778,27 @@ class $$MetadataTableTableManager
               $$MetadataTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$MetadataTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback:
-              ({
-                Value<String> key = const Value.absent(),
-                Value<String> value = const Value.absent(),
-                Value<int> rowid = const Value.absent(),
-              }) => MetadataCompanion(key: key, value: value, rowid: rowid),
-          createCompanionCallback:
-              ({
-                required String key,
-                required String value,
-                Value<int> rowid = const Value.absent(),
-              }) => MetadataCompanion.insert(
-                key: key,
-                value: value,
-                rowid: rowid,
-              ),
+          updateCompanionCallback: ({
+            Value<String> key = const Value.absent(),
+            Value<String> value = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) => MetadataCompanion(key: key, value: value, rowid: rowid),
+          createCompanionCallback: ({
+            required String key,
+            required String value,
+            Value<int> rowid = const Value.absent(),
+          }) => MetadataCompanion.insert(key: key, value: value, rowid: rowid),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$MetadataTable, MetadataData>(table),
+                  BaseReferences<_$AppDatabase, $MetadataTable, MetadataData>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -2853,9 +2843,8 @@ final class $$PoemPassagesTableReferences
     extends BaseReferences<_$AppDatabase, $PoemPassagesTable, PoemPassage> {
   $$PoemPassagesTableReferences(super.$_db, super.$_table, super.$_typedResult);
 
-  static $PoemsTable _poemIdTable(_$AppDatabase db) => db.poems.createAlias(
-    $_aliasNameGenerator(db.poemPassages.poemId, db.poems.id),
-  );
+  static $PoemsTable _poemIdTable(_$AppDatabase db) =>
+      db.poems.createAlias('poem_passages__poem_id__poems__id');
 
   $$PoemsTableProcessedTableManager get poemId {
     final $_column = $_itemColumn<int>('poem_id')!;
@@ -3084,7 +3073,7 @@ class $$PoemPassagesTableTableManager
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable(table),
+                  e.readTable<$PoemPassagesTable, PoemPassage>(table),
                   $$PoemPassagesTableReferences(db, table, e),
                 ),
               )
@@ -3110,17 +3099,15 @@ class $$PoemPassagesTableTableManager
                     >
                   >(state) {
                     if (poemId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.poemId,
-                                referencedTable: $$PoemPassagesTableReferences
-                                    ._poemIdTable(db),
-                                referencedColumn: $$PoemPassagesTableReferences
-                                    ._poemIdTable(db)
-                                    .id,
-                              )
-                              as T;
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.poemId,
+                        referencedTable: $$PoemPassagesTableReferences
+                            ._poemIdTable(db),
+                        referencedColumn: $$PoemPassagesTableReferences
+                            ._poemIdTable(db)
+                            .id,
+                      ) as T;
                     }
 
                     return state;

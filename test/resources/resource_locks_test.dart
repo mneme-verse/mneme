@@ -6,9 +6,9 @@ import 'package:mneme/resources/resource_locks.dart';
 
 void main() {
   test('dart locks mirror docs/model-lock.json', () {
-    final lock =
-        json.decode(File('docs/model-lock.json').readAsStringSync())
-            as Map<String, dynamic>;
+    final lock = json.decode(
+      File('docs/model-lock.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
     final models = (lock['models'] as List).cast<Map<String, dynamic>>();
 
     final lockedById = {
@@ -67,9 +67,9 @@ void main() {
   );
 
   test('lock file references license texts that exist', () {
-    final lock =
-        json.decode(File('docs/model-lock.json').readAsStringSync())
-            as Map<String, dynamic>;
+    final lock = json.decode(
+      File('docs/model-lock.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
     final models = (lock['models'] as List).cast<Map<String, dynamic>>();
     for (final model in models) {
       final license = model['license'] as Map<String, dynamic>;

@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';

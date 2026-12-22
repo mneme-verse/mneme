@@ -26,7 +26,7 @@ class RecitationPermissionDenied implements Exception {
 /// scoring cubit and call [stop] for the final transcript. [dispose]
 /// always releases native memory and keep-awake guards, even mid-take.
 class RecitationDriver {
-  /// Creates a driver for [modelPath]. [openEngine], [audio], [wakeLock],
+  /// Creates a driver for [modelPath]. [_openEngine], [audio], [wakeLock],
   /// and [backgroundService] inject fakes so takes run in unit tests
   /// without a microphone, platform channels, or native library.
   /// [onTranscript] receives interim and final transcripts; it is
@@ -38,23 +38,20 @@ class RecitationDriver {
     this.vadModelPath,
     this.language,
     List<String> vocabulary = const [],
-    String? contextTitle,
-    String? contextText,
+    this._contextTitle,
+    this._contextText,
     FutureOr<void> Function(String text)? onTranscript,
     void Function(Object error)? onError,
     this.onPrepareProgress,
     this.onAudioLevel,
     AudioInput? audio,
-    TranscribeEngine Function(String modelPath)? openEngine,
+    this._openEngine,
     DeviceWakeLock? wakeLock,
     BackgroundRecitationService? backgroundService,
   }) : onTranscript = onTranscript ?? _ignore,
        onError = onError ?? _ignoreError,
        _audio = audio ?? RecordAudioInput(),
        _vocabulary = List<String>.unmodifiable(vocabulary),
-       _contextTitle = contextTitle,
-       _contextText = contextText,
-       _openEngine = openEngine,
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
        _backgroundService =
            backgroundService ?? const PlatformBackgroundRecitationService();

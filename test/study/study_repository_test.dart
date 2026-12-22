@@ -269,7 +269,7 @@ void main() {
     );
 
     final locker = sqlite3.open(p.join(docs.path, 'study.db'));
-    addTearDown(locker.dispose);
+    addTearDown(locker.close);
     locker.execute('BEGIN IMMEDIATE');
     unawaited(
       Future<void>.delayed(const Duration(milliseconds: 20)).then((_) {
@@ -299,7 +299,7 @@ void main() {
     );
 
     final locker = sqlite3.open(p.join(docs.path, 'study.db'));
-    addTearDown(locker.dispose);
+    addTearDown(locker.close);
     locker.execute('BEGIN IMMEDIATE');
 
     await expectLater(

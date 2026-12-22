@@ -125,11 +125,9 @@ class RecitationState {
 /// honest uncertainty signal, not a failure.
 class RecitationCubit extends Cubit<RecitationState> {
   RecitationCubit({
-    required PoetryRepository poetryRepository,
-    RecitationTarget? target,
-  }) : _poetryRepository = poetryRepository,
-       _target = target,
-       super(const RecitationState.initial());
+    required this._poetryRepository,
+    this._target,
+  }) : super(const RecitationState.initial());
 
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;

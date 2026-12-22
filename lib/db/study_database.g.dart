@@ -2056,28 +2056,26 @@ abstract class _$StudyDatabase extends GeneratedDatabase {
   ];
 }
 
-typedef $$StudyCardsTableCreateCompanionBuilder =
-    StudyCardsCompanion Function({
-      Value<int> id,
-      required String poemKey,
-      required int state,
-      Value<int?> step,
-      Value<double?> stability,
-      Value<double?> difficulty,
-      required int dueMillis,
-      Value<int?> lastReviewMillis,
-    });
-typedef $$StudyCardsTableUpdateCompanionBuilder =
-    StudyCardsCompanion Function({
-      Value<int> id,
-      Value<String> poemKey,
-      Value<int> state,
-      Value<int?> step,
-      Value<double?> stability,
-      Value<double?> difficulty,
-      Value<int> dueMillis,
-      Value<int?> lastReviewMillis,
-    });
+typedef $$StudyCardsTableCreateCompanionBuilder = StudyCardsCompanion Function({
+  Value<int> id,
+  required String poemKey,
+  required int state,
+  Value<int?> step,
+  Value<double?> stability,
+  Value<double?> difficulty,
+  required int dueMillis,
+  Value<int?> lastReviewMillis,
+});
+typedef $$StudyCardsTableUpdateCompanionBuilder = StudyCardsCompanion Function({
+  Value<int> id,
+  Value<String> poemKey,
+  Value<int> state,
+  Value<int?> step,
+  Value<double?> stability,
+  Value<double?> difficulty,
+  Value<int> dueMillis,
+  Value<int?> lastReviewMillis,
+});
 
 final class $$StudyCardsTableReferences
     extends BaseReferences<_$StudyDatabase, $StudyCardsTable, StudyCard> {
@@ -2087,10 +2085,7 @@ final class $$StudyCardsTableReferences
   _studyReviewLogsRefsTable(_$StudyDatabase db) =>
       MultiTypedResultKey.fromTable(
         db.studyReviewLogs,
-        aliasName: $_aliasNameGenerator(
-          db.studyCards.id,
-          db.studyReviewLogs.cardId,
-        ),
+        aliasName: 'study_cards__id__study_review_logs__card_id',
       );
 
   $$StudyReviewLogsTableProcessedTableManager get studyReviewLogsRefs {
@@ -2365,7 +2360,7 @@ class $$StudyCardsTableTableManager
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable(table),
+                  e.readTable<$StudyCardsTable, StudyCard>(table),
                   $$StudyCardsTableReferences(db, table, e),
                 ),
               )
@@ -2380,10 +2375,11 @@ class $$StudyCardsTableTableManager
               getPrefetchedDataCallback: (items) async {
                 return [
                   if (studyReviewLogsRefs)
-                    await $_getPrefetchedData<
+                    await $_getPrefetchedDataByColumns<
                       StudyCard,
                       $StudyCardsTable,
-                      StudyReviewLog
+                      StudyReviewLog,
+                      $StudyReviewLogsTable
                     >(
                       currentTable: table,
                       referencedTable: $$StudyCardsTableReferences
@@ -2394,8 +2390,8 @@ class $$StudyCardsTableTableManager
                             table,
                             p0,
                           ).studyReviewLogsRefs,
-                      referencedItemsForCurrentItem: (item, referencedItems) =>
-                          referencedItems.where((e) => e.cardId == item.id),
+                      currentColumn: 'id',
+                      referencedColumn: 'card_id',
                       typedResults: items,
                     ),
                 ];
@@ -2447,9 +2443,7 @@ final class $$StudyReviewLogsTableReferences
   );
 
   static $StudyCardsTable _cardIdTable(_$StudyDatabase db) =>
-      db.studyCards.createAlias(
-        $_aliasNameGenerator(db.studyReviewLogs.cardId, db.studyCards.id),
-      );
+      db.studyCards.createAlias('study_review_logs__card_id__study_cards__id');
 
   $$StudyCardsTableProcessedTableManager get cardId {
     final $_column = $_itemColumn<int>('card_id')!;
@@ -2680,7 +2674,7 @@ class $$StudyReviewLogsTableTableManager
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable(table),
+                  e.readTable<$StudyReviewLogsTable, StudyReviewLog>(table),
                   $$StudyReviewLogsTableReferences(db, table, e),
                 ),
               )
@@ -2706,19 +2700,15 @@ class $$StudyReviewLogsTableTableManager
                     >
                   >(state) {
                     if (cardId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.cardId,
-                                referencedTable:
-                                    $$StudyReviewLogsTableReferences
-                                        ._cardIdTable(db),
-                                referencedColumn:
-                                    $$StudyReviewLogsTableReferences
-                                        ._cardIdTable(db)
-                                        .id,
-                              )
-                              as T;
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.cardId,
+                        referencedTable: $$StudyReviewLogsTableReferences
+                            ._cardIdTable(db),
+                        referencedColumn: $$StudyReviewLogsTableReferences
+                            ._cardIdTable(db)
+                            .id,
+                      ) as T;
                     }
 
                     return state;
@@ -3217,7 +3207,16 @@ class $$StudyChunksTableTableManager
                 updatedAtMillis: updatedAtMillis,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$StudyChunksTable, StudyChunk>(table),
+                  BaseReferences<
+                    _$StudyDatabase,
+                    $StudyChunksTable,
+                    StudyChunk
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),

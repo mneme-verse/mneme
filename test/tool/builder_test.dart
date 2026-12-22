@@ -844,14 +844,14 @@ void main() {
       sqlite3.open(partial.path)
         ..execute('CREATE TABLE metadata (key TEXT, value TEXT);')
         ..execute("INSERT INTO metadata VALUES ('license', 'x');")
-        ..dispose();
+        ..close();
       expect(PoeTreeBuilder.readCorpusBuildMarker(partial), isNull);
 
       sqlite3.open(partial.path)
         ..execute(
           "INSERT INTO metadata VALUES ('builder_complete', '1.0+2');",
         )
-        ..dispose();
+        ..close();
       expect(PoeTreeBuilder.readCorpusBuildMarker(partial), '1.0+2');
     });
   });
