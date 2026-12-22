@@ -82,7 +82,7 @@ jobs:
         run: bash tool/fetch_web_runtime.sh
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.23.0
+        uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: '3.47.x'
           channel: stable
@@ -213,7 +213,7 @@ jobs:
         run: bash tool/fetch_web_runtime.sh
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.23.0
+        uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: '3.47.x'
           channel: stable
