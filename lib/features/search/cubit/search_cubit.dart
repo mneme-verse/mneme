@@ -41,9 +41,8 @@ class SearchCubit extends Cubit<SearchState> {
   /// Creates a search over the poetry repository with a settle window.
   SearchCubit(
     this._poetry, {
-    Duration debounce = const Duration(milliseconds: 300),
-  }) : _debounce = debounce,
-       super(const SearchInitial());
+    this._debounce = const Duration(milliseconds: 300),
+  }) : super(const SearchInitial());
 
   final PoetryRepository _poetry;
   final Duration _debounce;

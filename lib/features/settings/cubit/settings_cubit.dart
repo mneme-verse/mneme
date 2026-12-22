@@ -98,13 +98,11 @@ class SettingsCubit extends Cubit<SettingsState> {
     required String language,
     required ResourceRepository resources,
     String? initialModelId,
-    SharedPreferences? prefs,
-    void Function(String modelId)? onModelChanged,
+    this._prefs,
+    this._onModelChanged,
     bool isWeb = kIsWeb,
   }) : _language = language,
        _resources = resources,
-       _prefs = prefs,
-       _onModelChanged = onModelChanged,
        _isWeb = isWeb,
        super(
          SettingsState(

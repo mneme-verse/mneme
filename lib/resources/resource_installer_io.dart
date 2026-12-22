@@ -15,12 +15,12 @@ export 'package:mneme/resources/resource_types.dart';
 /// A canceled or failed install never touches the destination file.
 class ResourceInstaller {
   ResourceInstaller({
-    required http.Client client,
+    required this._client,
     required this.destinationDir,
     this.maxRetries = 5,
     this.retryDelay = defaultRetryDelay,
     this.chunkTimeout = const Duration(seconds: 30),
-  }) : _client = client;
+  });
 
   final http.Client _client;
   final Directory destinationDir;

@@ -1,0 +1,100 @@
+name: update-flutter
+
+on:
+  schedule:
+    # Run daily at 06:00 UTC to check for new stable Flutter releases.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-and-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🔍 Check latest stable Flutter release
+        id: check
+        run: |
+          set -euo pipefail
+          RELEASES_JSON="$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json)"
+          LATEST_VERSION="$(jq -r '
+            .current_release.stable as $hash |
+            .releases[] | select(.hash == $hash) | .version
+          ' <<< "$RELEASES_JSON")"
+
+          if [ -z "$LATEST_VERSION" ] || [ "$LATEST_VERSION" = "null" ]; then
+            echo "::error::Failed to resolve latest stable Flutter version"
+            exit 1
+          fi
+
+          LATEST_MINOR="${LATEST_VERSION%.*}.x"
+          CURRENT_MINOR="$(sed -nE 's/^[[:space:]]*flutter_version:[[:space:]]*"([0-9]+\.[0-9]+\.x)".*/\1/p' .github/workflows/main.yaml | head -n 1)"
+
+          if [ -z "$CURRENT_MINOR" ]; then
+            echo "::error::Failed to read current flutter_version from .github/workflows/main.yaml"
+            exit 1
+          fi
+
+          echo "Current pinned Flutter series: $CURRENT_MINOR"
+          echo "Latest stable Flutter release: $LATEST_VERSION ($LATEST_MINOR)"
+
+          HIGHEST="$(printf '%s\n%s\n' "$CURRENT_MINOR" "$LATEST_MINOR" | sort -V | tail -n 1)"
+          if [ "$LATEST_MINOR" != "$CURRENT_MINOR" ] && [ "$HIGHEST" = "$LATEST_MINOR" ]; then
+            echo "update=true" >> "$GITHUB_OUTPUT"
+            echo "old_version=$CURRENT_MINOR" >> "$GITHUB_OUTPUT"
+            echo "new_version=$LATEST_MINOR" >> "$GITHUB_OUTPUT"
+            echo "exact_version=$LATEST_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 🐦 Update Flutter version in workflows
+        if: steps.check.outputs.update == 'true'
+        env:
+          OLD_VERSION: ${{ steps.check.outputs.old_version }}
+          NEW_VERSION: ${{ steps.check.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          sed -i \
+            -e "s/flutter_version: \"${OLD_VERSION}\"/flutter_version: \"${NEW_VERSION}\"/g" \
+            -e "s/flutter-version: '${OLD_VERSION}'/flutter-version: '${NEW_VERSION}'/g" \
+            .github/workflows/main.yaml \
+            .github/workflows/release.yaml \
+            .github/workflows/web.yaml
+          git diff --stat
+
+      - name: 📬 Create Pull Request
+        if: steps.check.outputs.update == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: chore/bump-flutter-${{ steps.check.outputs.new_version }}
+          delete-branch: true
+          commit-message: "chore(deps): bump flutter from ${{ steps.check.outputs.old_version }} to ${{ steps.check.outputs.new_version }}"
+          title: "chore(deps): bump flutter from ${{ steps.check.outputs.old_version }} to ${{ steps.check.outputs.new_version }}"
+          body: |
+            ## Description
+
+            Bumps the pinned stable Flutter SDK series in GitHub Actions workflows from `${{ steps.check.outputs.old_version }}` to `${{ steps.check.outputs.new_version }}` (latest stable release: `${{ steps.check.outputs.exact_version }}`).
+
+            Updated files:
+            - `.github/workflows/main.yaml`
+            - `.github/workflows/release.yaml`
+            - `.github/workflows/web.yaml`
+
+            > Note: GitHub Dependabot does not natively support updating the Flutter SDK itself. This scheduled workflow keeps Flutter up to date alongside Dependabot's `github-actions` and `pub` updates.
+
+            ## Type of Change
+
+            - [ ] ✨ New feature (non-breaking change which adds functionality)
+            - [ ] 🛠️ Bug fix (non-breaking change which fixes an issue)
+            - [ ] ❌ Breaking change (fix or feature that would cause existing functionality to change)
+            - [ ] 🧹 Code refactor
+            - [x] ✅ Build configuration change
+            - [ ] 📝 Documentation
+            - [x] 🗑️ Chore
+            - [ ] 🧪 Test

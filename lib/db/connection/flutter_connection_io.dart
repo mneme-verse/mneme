@@ -78,7 +78,7 @@ Future<void> invalidateStaleCorpusSchema(File file) async {
   try {
     version = probe.select('PRAGMA user_version').single['user_version'] as int;
   } finally {
-    probe.dispose();
+    probe.close();
   }
   // Only older schemas are stale. Newer files are left alone so drift
   // can report them as unsupported instead of destroying a future

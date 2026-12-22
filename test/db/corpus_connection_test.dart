@@ -81,7 +81,7 @@ void main() {
     final stale = File(p.join(docsDir.path, 'ru.db'));
     sqlite3.open(stale.path)
       ..execute('PRAGMA user_version = 1;')
-      ..dispose();
+      ..close();
 
     final source = File(p.join(supportDir.path, 'source.db'));
     await insertPoem(source, 'Pack poem');
@@ -125,7 +125,7 @@ void main() {
     final file = File(p.join(docsDir.path, 'en.db'));
     sqlite3.open(file.path)
       ..execute('PRAGMA user_version = 99;')
-      ..dispose();
+      ..close();
 
     await invalidateStaleCorpusSchema(file);
 
@@ -137,7 +137,7 @@ void main() {
     sqlite3.open(file.path)
       ..execute('CREATE TABLE poems (id INTEGER PRIMARY KEY, title TEXT);')
       ..execute('PRAGMA user_version = 1;')
-      ..dispose();
+      ..close();
 
     final db = AppDatabase(NativeDatabase(file));
     addTearDown(db.close);

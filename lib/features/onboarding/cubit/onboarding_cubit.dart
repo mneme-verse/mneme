@@ -80,18 +80,15 @@ const onboardingLanguages = ['ru', 'en'];
 /// then persists the selection.
 class OnboardingCubit extends Cubit<OnboardingState> {
   OnboardingCubit({
-    required ResourceRepository resources,
-    required CorpusManifestClient manifestClient,
+    required this._resources,
+    required this._manifestClient,
     LockedResource? speechModel,
     LockedResource? vadModel,
-    SharedPreferences? prefs,
+    this._prefs,
     DeviceWakeLock? wakeLock,
     BackgroundDownloadService? backgroundDownloadService,
-  }) : _resources = resources,
-       _manifestClient = manifestClient,
-       _speechModelOverride = speechModel,
+  }) : _speechModelOverride = speechModel,
        _vadModel = vadModel ?? sileroVadModel,
-       _prefs = prefs,
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
        _backgroundDownloadService =
            backgroundDownloadService ??

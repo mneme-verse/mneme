@@ -20,19 +20,16 @@ Uint8List readPossiblyGzippedFile(String path) {
 class TinyAsrEngine {
   TinyAsrEngine(
     this._modelPath, {
-    required String vadModelPath,
-    String? language,
+    required this._vadModelPath,
+    this._language,
     List<String> vocabulary = const [],
     String? contextTitle,
     String? contextText,
-    double contextScore = 0,
+    this._contextScore = 0,
     TinyAsrBindings Function()? open,
-  }) : _vadModelPath = vadModelPath,
-       _language = language,
-       _vocabulary = List<String>.unmodifiable(vocabulary),
+  }) : _vocabulary = List<String>.unmodifiable(vocabulary),
        _contextTitle = contextTitle?.trim(),
        _contextText = contextText?.trim(),
-       _contextScore = contextScore,
        _open = open ?? TinyAsrBindings.new {
     try {
       _bindings = _open();
