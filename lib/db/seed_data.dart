@@ -1,5 +1,3 @@
-// cspell:disable
-
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
