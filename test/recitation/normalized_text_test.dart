@@ -171,5 +171,63 @@ void main() {
         '',
       );
     });
+
+    test('extracts words plus same-line preposition bigrams and trigrams', () {
+      const text =
+          'В великой, непрестанной тишине.\n'
+          'Я сам в себе с избытком заключаю';
+      final terms = extractRecitationVocabulary(text);
+      expect(
+        terms,
+        containsAll(<String>[
+          'великой',
+          'непрестанной',
+          'тишине',
+          'сам',
+          'себе',
+          'избытком',
+          'заключаю',
+          'в великой',
+          'я сам',
+          'в себе',
+          'с избытком',
+          'сам в себе',
+          'себе с избытком',
+        ]),
+      );
+      // Bare 1-character words are never emitted standalone.
+      expect(terms, isNot(contains('в')));
+      expect(terms, isNot(contains('с')));
+      expect(terms, isNot(contains('я')));
+      // Phrases never cross line breaks.
+      expect(terms, isNot(contains('тишине я')));
+    });
+
+    test('computes clamped sliding recitationVocabularyWindow bounds', () {
+      final words = List.generate(400, (i) => 'слово$i').join(' ');
+      final normalized = normalizeRecitationText(words);
+      final startWin = recitationVocabularyWindow(
+        normalized,
+        frontierToken: 0,
+      );
+      expect(startWin.start, 0);
+      expect(startWin.end, 192);
+
+      final midWin = recitationVocabularyWindow(
+        normalized,
+        frontierToken: 200,
+      );
+      expect(midWin.start, 176);
+      expect(midWin.end, 392);
+
+      final clampedWin = recitationVocabularyWindow(
+        normalized,
+        frontierToken: 100,
+        rangeStart: 80,
+        rangeEnd: 150,
+      );
+      expect(clampedWin.start, 80);
+      expect(clampedWin.end, 150);
+    });
   });
 }

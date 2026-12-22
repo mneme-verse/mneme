@@ -94,7 +94,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   String? _voiceError;
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
-  double _audioLevel = 0;
+  final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
 
   @override
   void initState() {
@@ -117,6 +117,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         ..onAudioLevel = null;
       unawaited(driver.dispose());
     }
+    _audioLevel.dispose();
     unawaited(_recitationCubit.close());
     super.dispose();
   }
@@ -171,11 +172,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           ..onTranscript = _recitationCubit.onTranscript
           ..onError = (error) {
             _recitationCubit.stop();
+            _audioLevel.value = 0;
             if (mounted) {
               setState(() {
                 _voiceError = '$error';
                 _prepareProgress = null;
-                _audioLevel = 0;
               });
             }
           }
@@ -184,9 +185,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           }
           ..onAudioLevel = (level) {
             if (!mounted) return;
-            if (level == 0 && _audioLevel == 0) return;
-            if (level == 0 || (_audioLevel - level).abs() >= 0.02) {
-              setState(() => _audioLevel = level);
+            final current = _audioLevel.value;
+            if (level == 0 && current == 0) return;
+            if (level == 0 || (current - level).abs() >= 0.02) {
+              _audioLevel.value = level;
             }
           };
     _driver = driver;
@@ -203,10 +205,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 
   Future<void> _startVoiceCheck() async {
     if (_prepareProgress != null || (_driver?.isListening ?? false)) return;
+    _audioLevel.value = 0;
     setState(() {
       _voiceError = null;
       _studySummary = null;
-      _audioLevel = 0;
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
       );
@@ -563,10 +565,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                             const SizedBox(height: 8),
                             ClipRRect(
                               borderRadius: BorderRadius.circular(4),
-                              child: LinearProgressIndicator(
-                                key: const ValueKey('chunk-audio-level'),
-                                value: _audioLevel,
-                                minHeight: 6,
+                              child: ValueListenableBuilder<double>(
+                                valueListenable: _audioLevel,
+                                builder: (context, level, _) =>
+                                    LinearProgressIndicator(
+                                      key: const ValueKey('chunk-audio-level'),
+                                      value: level,
+                                      minHeight: 6,
+                                    ),
                               ),
                             ),
                           ],

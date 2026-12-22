@@ -31,6 +31,13 @@ typedef struct {
 
 typedef struct {
   uint64_t struct_size;
+  int32_t n_threads;
+  int32_t kv_type;
+  int32_t n_ctx;
+} stub_session_params;
+
+typedef struct {
+  uint64_t struct_size;
   const char *full_text;
   uint64_t full_text_bytes;
   const char *committed_text;
@@ -44,6 +51,8 @@ static int revision_counter = 0;
 static int fed_samples = 0;
 static char last_vocab_first[64] = "";
 static int last_vocab_count = 0;
+static int last_n_threads = -1;
+static char last_language[16] = "";
 
 const char *transcribe_version(void) { return "test-stub"; }
 
@@ -51,10 +60,24 @@ const char *transcribe_status_string(int status) {
   return status == 0 ? "ok" : "error";
 }
 
+void transcribe_session_params_init(stub_session_params *params) {
+  if (params == NULL) return;
+  memset(params, 0, sizeof(*params));
+  params->struct_size = sizeof(*params);
+}
+
 int transcribe_open(const char *path, const void *load_params,
-                    const void *session_params, void **out_session) {
+                    const stub_session_params *session_params,
+                    void **out_session) {
   (void)load_params;
-  (void)session_params;
+  last_n_threads = -1;
+  if (session_params != NULL) {
+    if (session_params->struct_size < sizeof(stub_session_params)) {
+      *out_session = NULL;
+      return 2;
+    }
+    last_n_threads = session_params->n_threads;
+  }
   if (path == NULL || strstr(path, "missing") != NULL) {
     *out_session = NULL;
     return 3;
@@ -71,6 +94,8 @@ int transcribe_open(const char *path, const void *load_params,
   return 0;
 }
 
+int transcribe_last_n_threads(void) { return last_n_threads; }
+
 void transcribe_session_free(void *session) { (void)session; }
 
 void transcribe_run_params_init(stub_run_params *params) {
@@ -85,8 +110,13 @@ int transcribe_run(void *session, const float *pcm, int n_samples,
   if (session == NULL || pcm == NULL || n_samples <= 0) return 1;
   last_vocab_count = 0;
   last_vocab_first[0] = '\0';
+  last_language[0] = '\0';
   if (params != NULL) {
     if (params->struct_size < sizeof(stub_run_params)) return 2;
+    if (params->language != NULL) {
+      strncpy(last_language, params->language, sizeof(last_language) - 1);
+      last_language[sizeof(last_language) - 1] = '\0';
+    }
     if (params->n_vocabulary > 0 && params->vocabulary != NULL &&
         params->vocabulary[0] != NULL) {
       last_vocab_count = params->n_vocabulary;
@@ -101,12 +131,21 @@ int transcribe_run(void *session, const float *pcm, int n_samples,
 
 const char *transcribe_full_text(const void *session) {
   static const char offline_text[] = "stub offline transcript";
-  static char vocab_text[128];
+  static char vocab_text[160];
   static const char empty[] = "";
   if (session == NULL) return empty;
+  if (last_vocab_count > 0 && last_language[0] != '\0') {
+    snprintf(vocab_text, sizeof(vocab_text), "lang:%s:vocab:%d:%s",
+             last_language, last_vocab_count, last_vocab_first);
+    return vocab_text;
+  }
   if (last_vocab_count > 0) {
     snprintf(vocab_text, sizeof(vocab_text), "vocab:%d:%s", last_vocab_count,
              last_vocab_first);
+    return vocab_text;
+  }
+  if (last_language[0] != '\0') {
+    snprintf(vocab_text, sizeof(vocab_text), "lang:%s", last_language);
     return vocab_text;
   }
   return offline_text;

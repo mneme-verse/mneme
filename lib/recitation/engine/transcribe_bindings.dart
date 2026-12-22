@@ -44,6 +44,11 @@ class TranscribeBindings {
             ffi.Pointer<ffi.Pointer<ffi.Void>>,
           )
         >('transcribe_open');
+    _sessionParamsInit = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<_SessionParams>),
+          void Function(ffi.Pointer<_SessionParams>)
+        >('transcribe_session_params_init');
     _sessionFree = _lib
         .lookupFunction<
           ffi.Void Function(ffi.Pointer<ffi.Void>),
@@ -216,6 +221,7 @@ class TranscribeBindings {
     ffi.Pointer<ffi.Pointer<ffi.Void>>,
   )
   _open;
+  late final void Function(ffi.Pointer<_SessionParams>) _sessionParamsInit;
   late final void Function(ffi.Pointer<ffi.Void>) _sessionFree;
   late final void Function(ffi.Pointer<_RunParams>) _runParamsInit;
   late final int Function(
@@ -307,15 +313,32 @@ class TranscribeBindings {
   /// Status description, borrowed storage (do not free).
   String statusString(int status) => _statusString(status).toDartString();
 
-  /// Opens a session owning its model file; defaults for both params.
+  /// Opens a session owning its model file. When [nThreads] is positive,
+  /// populates `transcribe_session_params` so callers can cap CPU thread
+  /// count (e.g. 4 on Android big.LITTLE CPUs).
   /// Returns the status and the session slot (null session on failure).
-  (int, ffi.Pointer<ffi.Void>) openSession(String modelPath) {
+  (int, ffi.Pointer<ffi.Void>) openSession(
+    String modelPath, {
+    int? nThreads,
+  }) {
     final path = modelPath.toNativeUtf8();
     final outSession = calloc<ffi.Pointer<ffi.Void>>();
+    ffi.Pointer<_SessionParams>? sessionParams;
     try {
-      final status = _open(path, ffi.nullptr, ffi.nullptr, outSession);
+      if (nThreads != null && nThreads > 0) {
+        sessionParams = calloc<_SessionParams>();
+        _sessionParamsInit(sessionParams);
+        sessionParams.ref.nThreads = nThreads;
+      }
+      final status = _open(
+        path,
+        ffi.nullptr,
+        sessionParams == null ? ffi.nullptr : sessionParams.cast(),
+        outSession,
+      );
       return (status, outSession.value);
     } finally {
+      if (sessionParams != null) calloc.free(sessionParams);
       calloc
         ..free(path)
         ..free(outSession);
@@ -327,38 +350,48 @@ class TranscribeBindings {
 
   /// Runs offline transcription on 16 kHz mono float32 PCM.
   ///
-  /// When [vocabulary] is non-empty, populates `transcribe_run_params` with
-  /// the terms for model-side phrase boosting (ignored safely by models that
-  /// do not support `TRANSCRIBE_FEATURE_VOCABULARY`).
+  /// When [vocabulary] or [language] is non-empty, populates
+  /// `transcribe_run_params` (ignored safely by models that do not support
+  /// those features).
   int run(
     ffi.Pointer<ffi.Void> session,
     Float32List pcm, {
     List<String> vocabulary = const [],
+    String? language,
   }) {
+    final hasLanguage = language != null && language.isNotEmpty;
     final ptr = calloc<ffi.Float>(pcm.length);
     ffi.Pointer<_RunParams>? params;
+    ffi.Pointer<Utf8>? nativeLanguage;
     ffi.Pointer<ffi.Pointer<Utf8>>? vocabPointers;
     final nativeTerms = <ffi.Pointer<Utf8>>[];
     try {
       ptr.asTypedList(pcm.length).setAll(0, pcm);
-      if (vocabulary.isEmpty) {
+      if (vocabulary.isEmpty && !hasLanguage) {
         return _run(session, ptr, pcm.length, ffi.nullptr);
       }
       params = calloc<_RunParams>();
       _runParamsInit(params);
-      vocabPointers = calloc<ffi.Pointer<Utf8>>(vocabulary.length);
-      for (var i = 0; i < vocabulary.length; i++) {
-        final nativeTerm = vocabulary[i].toNativeUtf8();
-        nativeTerms.add(nativeTerm);
-        vocabPointers[i] = nativeTerm;
+      if (hasLanguage) {
+        nativeLanguage = language.toNativeUtf8();
+        params.ref.language = nativeLanguage;
       }
-      params.ref
-        ..vocabulary = vocabPointers
-        ..nVocabulary = vocabulary.length;
+      if (vocabulary.isNotEmpty) {
+        vocabPointers = calloc<ffi.Pointer<Utf8>>(vocabulary.length);
+        for (var i = 0; i < vocabulary.length; i++) {
+          final nativeTerm = vocabulary[i].toNativeUtf8();
+          nativeTerms.add(nativeTerm);
+          vocabPointers[i] = nativeTerm;
+        }
+        params.ref
+          ..vocabulary = vocabPointers
+          ..nVocabulary = vocabulary.length;
+      }
       return _run(session, ptr, pcm.length, params.cast());
     } finally {
       nativeTerms.forEach(calloc.free);
       if (vocabPointers != null) calloc.free(vocabPointers);
+      if (nativeLanguage != null) calloc.free(nativeLanguage);
       if (params != null) calloc.free(params);
       calloc.free(ptr);
     }
@@ -591,4 +624,22 @@ final class _RunParams extends ffi.Struct {
 
   @ffi.Int32()
   external int transcriptStyle;
+}
+
+/// Full layout of `transcribe_session_params` from `include/transcribe.h`.
+///
+/// Always initialize via `transcribe_session_params_init` before overriding
+/// fields so `struct_size` and defaults match upstream.
+final class _SessionParams extends ffi.Struct {
+  @ffi.Uint64()
+  external int structSize;
+
+  @ffi.Int32()
+  external int nThreads;
+
+  @ffi.Int32()
+  external int kvType;
+
+  @ffi.Int32()
+  external int nCtx;
 }

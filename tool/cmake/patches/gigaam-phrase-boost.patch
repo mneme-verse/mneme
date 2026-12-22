@@ -1,42 +1,108 @@
 diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
-index 0aa81bb9..3d71d4ce 100644
 --- a/src/arch/gigaam/decoder.cpp
 +++ b/src/arch/gigaam/decoder.cpp
-@@ -14,6 +14,7 @@
- #include "gigaam.h"
- #include "transcribe-debug.h"
- #include "transcribe-log.h"
-+#include "transcribe-phrase-boost.h"
- #include "weights.h"
- 
- #if TRANSCRIBE_HAS_BLAS
-@@ -28,6 +29,7 @@
+@@ -28,6 +28,9 @@
  #include <cmath>
  #include <cstdio>
  #include <cstring>
++#include <deque>
 +#include <limits>
++#include <utility>
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -340,13 +342,36 @@ static void joint_argmax_span(const HostDecoderWeights & h,
- //
- // Returns the emitted token sequence (excluding blanks) and the
- // per-token encoder frame indices.
--transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
--                                     const GigaamHParams &      hp,
--                                     const float *              encoded,
--                                     int                        T_enc,
--                                     int                        max_symbols_per_step,
--                                     std::vector<int> &         out_tokens,
--                                     std::vector<int> &         out_frames) {
-+static int biased_argmax_row(const float *                   row,
-+                             int                             n_class,
-+                             int                             blank_id,
-+                             const transcribe::PhraseBoost * boost,
-+                             int                             boost_state,
-+                             std::vector<float> &            scratch) {
-+    scratch.assign(row, row + n_class);
-+    boost->apply(boost_state, scratch.data(), n_class, blank_id);
+@@ -333,6 +336,370 @@
+     }
+ }
+ 
++namespace {
++
++bool edge_by_token(const ContextGraph::Edge & e, int32_t token) {
++    return e.token < token;
++}
++
++inline float log_add_exp(float a, float b) {
++    if (a == -std::numeric_limits<float>::infinity()) {
++        return b;
++    }
++    if (b == -std::numeric_limits<float>::infinity()) {
++        return a;
++    }
++    const float hi = a > b ? a : b;
++    const float lo = a > b ? b : a;
++    return hi + std::log1pf(std::exp(lo - hi));
++}
++
++inline uint64_t mix_token_hash(uint64_t h, int32_t tok) {
++    h ^= static_cast<uint64_t>(static_cast<uint32_t>(tok)) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
++    return h;
++}
++
++void log_softmax_inplace(float * row, int n) {
++    float max_v = row[0];
++    for (int i = 1; i < n; ++i) {
++        if (row[i] > max_v) {
++            max_v = row[i];
++        }
++    }
++    float sum_exp = 0.0f;
++    for (int i = 0; i < n; ++i) {
++        sum_exp += std::exp(row[i] - max_v);
++    }
++    const float log_z = max_v + std::log(sum_exp);
++    for (int i = 0; i < n; ++i) {
++        row[i] -= log_z;
++    }
++}
++
++void joint_logits_batch(const HostDecoderWeights & h,
++                        const float *              join,
++                        int                        batch_n,
++                        int                        joint_h,
++                        int                        n_classes,
++                        std::vector<float> &       logits) {
++    logits.resize(static_cast<size_t>(batch_n) * static_cast<size_t>(n_classes));
++#if TRANSCRIBE_HAS_BLAS
++    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, batch_n, n_classes, joint_h, 1.0f, join, joint_h,
++                h.joint_out_w.data(), joint_h, 0.0f, logits.data(), n_classes);
++#else
++    for (int i = 0; i < n_classes; ++i) {
++        const float * w = h.joint_out_w.data() + static_cast<size_t>(i) * joint_h;
++        int           b = 0;
++        for (; b + 4 <= batch_n; b += 4) {
++            float out[4];
++            dot4_f32(w, join + static_cast<size_t>(b) * joint_h, joint_h, out);
++            for (int f = 0; f < 4; ++f) {
++                logits[static_cast<size_t>(b + f) * n_classes + i] = out[f];
++            }
++        }
++        for (; b < batch_n; ++b) {
++            logits[static_cast<size_t>(b) * n_classes + i] =
++                dot_f32(w, join + static_cast<size_t>(b) * joint_h, joint_h);
++        }
++    }
++#endif
++    for (int b = 0; b < batch_n; ++b) {
++        float * row = logits.data() + static_cast<size_t>(b) * n_classes;
++        for (int i = 0; i < n_classes; ++i) {
++            row[i] += h.joint_out_b[i];
++        }
++    }
++}
++
++int biased_argmax_row(const float *        row,
++                      const float *        out_b,
++                      int                  n_class,
++                      int                  blank_id,
++                      const ContextGraph * context,
++                      int                  ctx_state,
++                      std::vector<float> & scratch) {
++    scratch.resize(static_cast<size_t>(n_class));
++    for (int c = 0; c < n_class; ++c) {
++        scratch[static_cast<size_t>(c)] = row[c] + (out_b != nullptr ? out_b[c] : 0.0f);
++    }
++    log_softmax_inplace(scratch.data(), n_class);
++    context->apply(ctx_state, scratch.data(), n_class, blank_id);
 +    if (blank_id >= 0 && blank_id < n_class) {
 +        scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
 +    }
@@ -51,105 +117,748 @@ index 0aa81bb9..3d71d4ce 100644
 +    return best;
 +}
 +
-+transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      host,
-+                                     const GigaamHParams &           hp,
-+                                     const float *                   encoded,
-+                                     int                             T_enc,
-+                                     int                             max_symbols_per_step,
-+                                     std::vector<int> &              out_tokens,
-+                                     std::vector<int> &              out_frames,
-+                                     const transcribe::PhraseBoost * boost) {
++struct HistNode {
++    int32_t  tok    = 0;
++    int32_t  frame  = 0;
++    int32_t  parent = -1;
++    uint32_t len    = 0;
++    uint64_t hash   = 0;
++};
++
++bool hist_equal(const std::vector<HistNode> & arena, int32_t a, int32_t b) {
++    if (a == b) {
++        return true;
++    }
++    if (a < 0 || b < 0) {
++        return false;
++    }
++    if (arena[static_cast<size_t>(a)].len != arena[static_cast<size_t>(b)].len ||
++        arena[static_cast<size_t>(a)].hash != arena[static_cast<size_t>(b)].hash) {
++        return false;
++    }
++    while (a != b) {
++        if (a < 0 || b < 0) {
++            return a == b;
++        }
++        const HistNode & na = arena[static_cast<size_t>(a)];
++        const HistNode & nb = arena[static_cast<size_t>(b)];
++        if (na.tok != nb.tok) {
++            return false;
++        }
++        a = na.parent;
++        b = nb.parent;
++    }
++    return true;
++}
++
++struct BeamHyp {
++    float              score      = 0.0f;
++    int32_t            last_tok   = -1;
++    int32_t            hist_id    = -1;
++    int32_t            ctx_state  = ContextGraph::root;
++    bool               pred_dirty = true;
++    std::vector<float> h;
++    std::vector<float> c;
++    std::vector<float> h_next;
++    std::vector<float> c_next;
++    std::vector<float> pred_proj;
++};
++
++void precompute_enc_proj(const HostDecoderWeights & host,
++                         const float *              encoded,
++                         int                        T_enc,
++                         int                        enc_d,
++                         int                        joint_h,
++                         std::vector<float> &       enc_proj_all) {
++    enc_proj_all.resize(static_cast<size_t>(T_enc) * static_cast<size_t>(joint_h));
++#if TRANSCRIBE_HAS_BLAS
++    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T_enc, joint_h, enc_d, 1.0f, encoded, enc_d,
++                host.joint_enc_w.data(), enc_d, 0.0f, enc_proj_all.data(), joint_h);
++#else
++    for (int t = 0; t < T_enc; ++t) {
++        const float * frame = encoded + static_cast<size_t>(t) * enc_d;
++        float *       proj  = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
++        matvec_add(host.joint_enc_w.data(), nullptr, frame, joint_h, enc_d, proj);
++    }
++#endif
++    for (int t = 0; t < T_enc; ++t) {
++        float * proj = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
++        for (int j = 0; j < joint_h; ++j) {
++            proj[j] += host.joint_enc_b[j];
++        }
++    }
++}
++
++void merge_and_prune(std::vector<BeamHyp> & cands, const std::vector<HistNode> & hist, int beam_size) {
++    // Merge identical emitted token sequences via log-add-exp.
++    for (size_t i = 0; i < cands.size(); ++i) {
++        for (size_t j = i + 1; j < cands.size();) {
++            if (hist_equal(hist, cands[i].hist_id, cands[j].hist_id)) {
++                const float merged = log_add_exp(cands[i].score, cands[j].score);
++                if (cands[j].score > cands[i].score) {
++                    const float keep_pred = cands[i].pred_dirty ? 0.0f : 1.0f;
++                    const float new_pred  = cands[j].pred_dirty ? 0.0f : 1.0f;
++                    if (new_pred >= keep_pred) {
++                        cands[i] = std::move(cands[j]);
++                    }
++                }
++                cands[i].score = merged;
++                cands[j]       = std::move(cands.back());
++                cands.pop_back();
++            } else {
++                ++j;
++            }
++        }
++    }
++    if (static_cast<int>(cands.size()) > beam_size) {
++        std::partial_sort(cands.begin(), cands.begin() + beam_size, cands.end(),
++                          [](const BeamHyp & a, const BeamHyp & b) { return a.score > b.score; });
++        cands.resize(static_cast<size_t>(beam_size));
++    } else {
++        std::sort(cands.begin(), cands.end(),
++                  [](const BeamHyp & a, const BeamHyp & b) { return a.score > b.score; });
++    }
++}
++
++}  // namespace
++
++int ContextGraph::child(int state, int32_t token) const {
++    const auto & c  = nodes_[static_cast<size_t>(state)].children;
++    const auto   it = std::lower_bound(c.begin(), c.end(), token,
++                                       [](const std::pair<int32_t, int> & p, int32_t t) { return p.first < t; });
++    return (it != c.end() && it->first == token) ? it->second : -1;
++}
++
++void ContextGraph::build(const std::vector<WeightedPhrase> & phrases) {
++    nodes_.assign(1, Node{});
++    edges_.clear();
++    std::vector<bool> end(1, false);
++
++    // Insert higher-total-weight phrases first so shared prefixes preserve the
++    // strongest applicable bonus cleanly while keeping earned monotonic.
++    auto total_score = [](const WeightedPhrase & p) {
++        float sum = 0.0f;
++        for (const float s : p.scores) {
++            if (s > 0.0f && std::isfinite(s)) {
++                sum += s;
++            }
++        }
++        return sum;
++    };
++    std::vector<size_t> order(phrases.size());
++    for (size_t i = 0; i < phrases.size(); ++i) {
++        order[i] = i;
++    }
++    std::stable_sort(order.begin(), order.end(),
++                     [&](size_t a, size_t b) { return total_score(phrases[a]) > total_score(phrases[b]); });
++
++    for (size_t idx : order) {
++        const WeightedPhrase & phrase = phrases[idx];
++        if (phrase.tokens.empty() || phrase.scores.size() != phrase.tokens.size()) {
++            continue;
++        }
++        bool valid = true;
++        for (const float s : phrase.scores) {
++            if (!(s > 0.0f) || !std::isfinite(s)) {
++                valid = false;
++                break;
++            }
++        }
++        if (!valid) {
++            continue;
++        }
++        int   state   = root;
++        float running = 0.0f;
++        for (size_t k = 0; k < phrase.tokens.size(); ++k) {
++            const int32_t token = phrase.tokens[k];
++            running += phrase.scores[k];
++            const float parent_earned = nodes_[static_cast<size_t>(state)].earned;
++            const float target_earned = running > parent_earned ? running : parent_earned;
++            int         nxt           = child(state, token);
++            if (nxt < 0) {
++                nxt = static_cast<int>(nodes_.size());
++                Node node;
++                node.earned = target_earned;
++                nodes_.push_back(node);
++                end.push_back(false);
++                auto & c = nodes_[static_cast<size_t>(state)].children;
++                c.insert(std::lower_bound(c.begin(), c.end(), std::make_pair(token, -1)),
++                         std::make_pair(token, nxt));
++            } else if (target_earned > nodes_[static_cast<size_t>(nxt)].earned) {
++                nodes_[static_cast<size_t>(nxt)].earned = target_earned;
++            }
++            state = nxt;
++        }
++        end[static_cast<size_t>(state)] = true;
++    }
++
++    std::deque<int> queue;
++    for (const auto & [token, c] : nodes_[root].children) {
++        nodes_[static_cast<size_t>(c)].fail = root;
++        nodes_[static_cast<size_t>(c)].locked =
++            end[static_cast<size_t>(c)] ? nodes_[static_cast<size_t>(c)].earned : 0.0f;
++        queue.push_back(c);
++    }
++    while (!queue.empty()) {
++        const int u = queue.front();
++        queue.pop_front();
++        for (const auto & [token, v] : nodes_[static_cast<size_t>(u)].children) {
++            int f = nodes_[static_cast<size_t>(u)].fail;
++            while (f != root && child(f, token) < 0) {
++                f = nodes_[static_cast<size_t>(f)].fail;
++            }
++            const int target                    = child(f, token);
++            nodes_[static_cast<size_t>(v)].fail = (target >= 0 && target != v) ? target : root;
++            nodes_[static_cast<size_t>(v)].locked = end[static_cast<size_t>(v)]
++                                                        ? nodes_[static_cast<size_t>(v)].earned
++                                                        : nodes_[static_cast<size_t>(u)].locked;
++            queue.push_back(v);
++        }
++    }
++
++    edges_.assign(nodes_.size(), {});
++    for (size_t s = 0; s < nodes_.size(); ++s) {
++        const Node &        from = nodes_[s];
++        std::vector<Edge> & out  = edges_[s];
++        for (int f = static_cast<int>(s);; f = nodes_[static_cast<size_t>(f)].fail) {
++            for (const auto & [token, target] : nodes_[static_cast<size_t>(f)].children) {
++                const auto at = std::lower_bound(out.begin(), out.end(), token, edge_by_token);
++                if (at != out.end() && at->token == token) {
++                    continue;
++                }
++                const bool  extends = f == static_cast<int>(s);
++                const float d =
++                    nodes_[static_cast<size_t>(target)].earned - from.earned + (extends ? 0.0f : from.locked);
++                out.insert(at, Edge{ token, target, d });
++            }
++            if (f == root) {
++                break;
++            }
++        }
++    }
++}
++
++int ContextGraph::next(int state, int32_t token) const {
++    const auto & out = edges_[static_cast<size_t>(state)];
++    const auto   at  = std::lower_bound(out.begin(), out.end(), token, edge_by_token);
++    return (at != out.end() && at->token == token) ? at->target : root;
++}
++
++float ContextGraph::delta(int state, int32_t token) const {
++    const auto & out = edges_[static_cast<size_t>(state)];
++    const auto   at  = std::lower_bound(out.begin(), out.end(), token, edge_by_token);
++    if (at != out.end() && at->token == token) {
++        return at->delta;
++    }
++    const Node & from = nodes_[static_cast<size_t>(state)];
++    return from.locked - from.earned;
++}
++
++void ContextGraph::apply(int state, float * scores, int n, int32_t blank) const {
++    const Node & from = nodes_[static_cast<size_t>(state)];
++    const float  base = from.locked - from.earned;
++    if (base != 0.0f) {
++        for (int t = 0; t < n; ++t) {
++            if (t != blank) {
++                scores[t] += base;
++            }
++        }
++    }
++    for (const Edge & e : edges_[static_cast<size_t>(state)]) {
++        if (e.token >= 0 && e.token < n && e.token != blank) {
++            scores[e.token] += e.delta - base;
++        }
++    }
++}
++
++float ContextGraph::final_refund(int state) const {
++    if (empty() || state < 0 || static_cast<size_t>(state) >= nodes_.size()) {
++        return 0.0f;
++    }
++    const Node & node = nodes_[static_cast<size_t>(state)];
++    return node.locked - node.earned;
++}
++
+ // Run RNN-T greedy decode against the encoder output. `encoded` is a
+ // host-side buffer laid out [T_enc * d_model] in T-major order (each
+ // contiguous d_model-sized chunk is one time step's encoder vector) —
+@@ -346,7 +713,8 @@
+                                      int                        T_enc,
+                                      int                        max_symbols_per_step,
+                                      std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames) {
++                                     std::vector<int> &         out_frames,
++                                     const ContextGraph *       context) {
      out_tokens.clear();
      out_frames.clear();
  
-@@ -390,6 +415,9 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+@@ -356,27 +724,8 @@
+     const int n_class  = hp.joint_n_classes;
+     const int blank_id = n_class - 1;
+ 
+-    // Precompute encoder projection for every frame in one BLAS sgemm
+-    // (or a fallback loop). The joint's enc_w @ f_t + enc_b is independent
+-    // of decode state, so hoisting it out of the inner loop eliminates
+-    // O(iters) redundant matvecs and gives BLAS a single large matrix.
+-    std::vector<float> enc_proj_all(static_cast<size_t>(T_enc) * static_cast<size_t>(joint_h));
+-#if TRANSCRIBE_HAS_BLAS
+-    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T_enc, joint_h, enc_d, 1.0f, encoded, enc_d,
+-                host.joint_enc_w.data(), enc_d, 0.0f, enc_proj_all.data(), joint_h);
+-#else
+-    for (int t = 0; t < T_enc; ++t) {
+-        const float * frame = encoded + static_cast<size_t>(t) * enc_d;
+-        float *       proj  = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
+-        matvec_add(host.joint_enc_w.data(), nullptr, frame, joint_h, enc_d, proj);
+-    }
+-#endif
+-    for (int t = 0; t < T_enc; ++t) {
+-        float * proj = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
+-        for (int j = 0; j < joint_h; ++j) {
+-            proj[j] += host.joint_enc_b[j];
+-        }
+-    }
++    std::vector<float> enc_proj_all;
++    precompute_enc_proj(host, encoded, T_enc, enc_d, joint_h, enc_proj_all);
+ 
+     std::vector<float> h_cur(H, 0.0f);
+     std::vector<float> c_cur(H, 0.0f);
+@@ -390,21 +739,13 @@
      std::vector<float> span_join;
      std::vector<float> span_logits;
      std::vector<int>   span_tokens;
-+    std::vector<float> boost_scratch;
-+    const bool         use_boost   = (boost != nullptr && !boost->empty());
-+    int                boost_state = transcribe::PhraseBoost::root;
++    std::vector<float> ctx_scratch;
++    const bool         use_ctx   = (context != nullptr && !context->empty());
++    int                ctx_state = ContextGraph::root;
  
-     bool fresh = true;  // first step uses zero input + zero state (reference predict(None, None))
+-    bool fresh = true;  // first step uses zero input + zero state (reference predict(None, None))
+-
+-    // Predictor-dirty cache: on a blank emission `(prev_token, h_cur, c_cur)`
+-    // are unchanged, so the next LSTM step would deterministically produce
+-    // the same `h_next`. Skip the unroll and reuse `h_next`; recompute on
+-    // emit (where state and last_token change). Bit-exact with the
+-    // unconditional path.
++    bool fresh           = true;
+     bool predictor_dirty = true;
  
-@@ -440,6 +468,11 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
-         // Commit the first token and candidate predictor state at its frame.
+-    // Speculate over a short span. Consume all leading blank frames, but stop
+-    // at the first token because it changes the predictor state. Frames past
+-    // the first token are scored for nothing, so the span starts short after
+-    // a token and doubles over blank runs (8 -> 32): ~25% less joint work
+-    // than a fixed 32 at a token every ~8 frames, identical tokens.
+     constexpr int lookahead_min = 8;
+     constexpr int lookahead_max = 32;
+     int           lookahead     = lookahead_min;
+@@ -437,9 +778,13 @@
+         }
+         lookahead = lookahead_min;
+ 
+-        // Commit the first token and candidate predictor state at its frame.
          t += offset;
          int tok = span_tokens[offset];
-+        if (use_boost) {
++        if (use_ctx) {
 +            const float * row = span_logits.data() + static_cast<size_t>(offset) * n_class;
-+            tok               = biased_argmax_row(row, n_class, blank_id, boost, boost_state, boost_scratch);
-+            boost_state       = boost->next(boost_state, tok);
++            tok = biased_argmax_row(row, host.joint_out_b.data(), n_class, blank_id, context, ctx_state, ctx_scratch);
++            ctx_state = context->next(ctx_state, tok);
 +        }
          out_tokens.push_back(tok);
          out_frames.push_back(t);
          h_cur           = h_next;
-@@ -463,6 +496,10 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
-                 // predictor state. The next frame can reuse h_next.
+@@ -447,8 +792,6 @@
+         fresh           = false;
+         predictor_dirty = true;
+ 
+-        // A frame may emit more than one token. Continue with scalar scoring
+-        // on this frame until blank or max_symbols_per_step advances time.
+         int sym_count = 1;
+         while (max_symbols_per_step <= 0 || sym_count < max_symbols_per_step) {
+             const int prev = out_tokens.back();
+@@ -459,11 +802,12 @@
+             const float * enc_p = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
+             tok                 = joint_argmax(host, enc_p, h_next.data(), H, joint_h, n_class, jh, logits);
+             if (tok == blank_id) {
+-                // A blank advances time without committing the candidate
+-                // predictor state. The next frame can reuse h_next.
                  break;
              }
-+            if (use_boost) {
-+                tok         = biased_argmax_row(logits.data(), n_class, blank_id, boost, boost_state, boost_scratch);
-+                boost_state = boost->next(boost_state, tok);
+-            // A token commits the candidate state and invalidates the cache.
++            if (use_ctx) {
++                tok       = biased_argmax_row(logits.data(), nullptr, n_class, blank_id, context, ctx_state, ctx_scratch);
++                ctx_state = context->next(ctx_state, tok);
 +            }
-             // A token commits the candidate state and invalidates the cache.
              out_tokens.push_back(tok);
              out_frames.push_back(t);
+             h_cur           = h_next;
+@@ -476,6 +820,257 @@
+ 
+     return TRANSCRIBE_OK;
+ }
++
++// Time-synchronous modified RNN-T beam search with exact log_softmax scoring,
++// cached LSTM predictor projections, batched joint evaluation (dot4_f32 /
++// sgemm), exact blank cutoff pruning, and weighted ContextGraph shallow fusion.
++transcribe_status decode_rnnt_beam(const HostDecoderWeights & host,
++                                   const GigaamHParams &      hp,
++                                   const float *              encoded,
++                                   int                        T_enc,
++                                   int                        max_symbols_per_step,
++                                   int                        beam_size,
++                                   std::vector<int> &         out_tokens,
++                                   std::vector<int> &         out_frames,
++                                   const ContextGraph *       context) {
++    if (beam_size <= 1) {
++        return decode_rnnt_greedy(host, hp, encoded, T_enc, max_symbols_per_step, out_tokens, out_frames, context);
++    }
++
++    out_tokens.clear();
++    out_frames.clear();
++
++    if (encoded == nullptr || T_enc <= 0) {
++        return TRANSCRIBE_OK;
++    }
++
++    const int  H        = hp.pred_hidden;
++    const int  enc_d    = hp.enc_d_model;
++    const int  joint_h  = hp.joint_hidden;
++    const int  n_class  = hp.joint_n_classes;
++    const int  blank_id = n_class - 1;
++    const int  max_sym  = max_symbols_per_step > 0 ? std::min(max_symbols_per_step, 5) : 5;
++    const bool use_ctx  = (context != nullptr && !context->empty());
++
++    std::vector<float> enc_proj_all;
++    precompute_enc_proj(host, encoded, T_enc, enc_d, joint_h, enc_proj_all);
++
++    std::vector<HistNode> hist;
++    hist.reserve(static_cast<size_t>(T_enc) * 2);
++
++    std::vector<BeamHyp> beams(1);
++    beams[0].score      = 0.0f;
++    beams[0].last_tok   = -1;
++    beams[0].hist_id    = -1;
++    beams[0].ctx_state  = ContextGraph::root;
++    beams[0].pred_dirty = true;
++    beams[0].h.assign(static_cast<size_t>(H), 0.0f);
++    beams[0].c.assign(static_cast<size_t>(H), 0.0f);
++    beams[0].h_next.assign(static_cast<size_t>(H), 0.0f);
++    beams[0].c_next.assign(static_cast<size_t>(H), 0.0f);
++    beams[0].pred_proj.assign(static_cast<size_t>(joint_h), 0.0f);
++
++    std::vector<float> pred_in(static_cast<size_t>(H), 0.0f);
++    std::vector<float> gates(static_cast<size_t>(4 * H), 0.0f);
++    std::vector<float> join_batch;
++    std::vector<float> logits_batch;
++    std::vector<BeamHyp> active;
++    std::vector<BeamHyp> next_active;
++    std::vector<BeamHyp> next_beams;
++
++    struct TopCand {
++        int   beam_idx;
++        int   tok;
++        float score;
++    };
++    std::vector<TopCand> top_cands;
++    top_cands.reserve(static_cast<size_t>(beam_size) * static_cast<size_t>(beam_size));
++
++    auto ensure_predictor = [&](std::vector<BeamHyp> & hyps) {
++        for (BeamHyp & b : hyps) {
++            if (!b.pred_dirty) {
++                continue;
++            }
++            if (b.last_tok < 0) {
++                std::fill(pred_in.begin(), pred_in.end(), 0.0f);
++            } else {
++                std::memcpy(pred_in.data(), host.pred_embed.data() + static_cast<size_t>(b.last_tok) * H,
++                            static_cast<size_t>(H) * sizeof(float));
++            }
++            lstm_step(pred_in.data(), b.h.data(), b.c.data(), host.lstm_Wx[0].data(), host.lstm_Wh[0].data(),
++                      host.lstm_b[0].data(), H, b.h_next.data(), b.c_next.data(), gates.data());
++            matvec_add(host.joint_pred_w.data(), host.joint_pred_b.data(), b.h_next.data(), joint_h, H,
++                       b.pred_proj.data());
++            b.pred_dirty = false;
++        }
++    };
++
++    for (int t = 0; t < T_enc; ++t) {
++        const float * enc_row = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
++        active                = std::move(beams);
++        next_beams.clear();
++
++        for (int sym = 0; sym < max_sym && !active.empty(); ++sym) {
++            ensure_predictor(active);
++
++            const int batch_n = static_cast<int>(active.size());
++            join_batch.resize(static_cast<size_t>(batch_n) * static_cast<size_t>(joint_h));
++            for (int b = 0; b < batch_n; ++b) {
++                const float * pp       = active[static_cast<size_t>(b)].pred_proj.data();
++                float *       join_row = join_batch.data() + static_cast<size_t>(b) * joint_h;
++                for (int j = 0; j < joint_h; ++j) {
++                    const float v = enc_row[j] + pp[j];
++                    join_row[j]   = v > 0.0f ? v : 0.0f;
++                }
++            }
++
++            joint_logits_batch(host, join_batch.data(), batch_n, joint_h, n_class, logits_batch);
++
++            // Convert each beam row to exact log_softmax probabilities and
++            // enqueue blank transitions immediately to tighten pruning cutoff.
++            for (int b = 0; b < batch_n; ++b) {
++                float * row = logits_batch.data() + static_cast<size_t>(b) * n_class;
++                log_softmax_inplace(row, n_class);
++                const float blank_score = active[static_cast<size_t>(b)].score + row[blank_id];
++                BeamHyp     kept        = active[static_cast<size_t>(b)];
++                kept.score              = blank_score;
++                next_beams.push_back(std::move(kept));
++            }
++            merge_and_prune(next_beams, hist, beam_size);
++
++            const float cutoff = (static_cast<int>(next_beams.size()) >= beam_size)
++                                     ? next_beams.back().score
++                                     : -std::numeric_limits<float>::infinity();
++
++            top_cands.clear();
++            for (int b = 0; b < batch_n; ++b) {
++                float *     row        = logits_batch.data() + static_cast<size_t>(b) * n_class;
++                const float base_score = active[static_cast<size_t>(b)].score;
++                if (use_ctx) {
++                    context->apply(active[static_cast<size_t>(b)].ctx_state, row, n_class, blank_id);
++                }
++
++                // Keep top `beam_size` non-blank tokens exceeding the cutoff.
++                int   best_tok[8];
++                float best_val[8];
++                int   k_used = 0;
++                const int k_max = beam_size < 8 ? beam_size : 8;
++                float min_kept  = cutoff;
++                int   min_slot  = -1;
++
++                for (int c = 0; c < n_class; ++c) {
++                    if (c == blank_id) {
++                        continue;
++                    }
++                    const float cand_score = base_score + row[c];
++                    if (cand_score <= min_kept) {
++                        continue;
++                    }
++                    if (k_used < k_max) {
++                        best_tok[k_used] = c;
++                        best_val[k_used] = cand_score;
++                        k_used++;
++                        if (k_used == k_max) {
++                            min_slot = 0;
++                            min_kept = best_val[0];
++                            for (int s = 1; s < k_max; ++s) {
++                                if (best_val[s] < min_kept) {
++                                    min_kept = best_val[s];
++                                    min_slot = s;
++                                }
++                            }
++                        }
++                    } else {
++                        best_tok[min_slot] = c;
++                        best_val[min_slot] = cand_score;
++                        min_slot           = 0;
++                        min_kept           = best_val[0];
++                        for (int s = 1; s < k_max; ++s) {
++                            if (best_val[s] < min_kept) {
++                                min_kept = best_val[s];
++                                min_slot = s;
++                            }
++                        }
++                    }
++                }
++                for (int s = 0; s < k_used; ++s) {
++                    top_cands.push_back(TopCand{ b, best_tok[s], best_val[s] });
++                }
++            }
++
++            if (top_cands.empty()) {
++                active.clear();
++                break;
++            }
++
++            if (static_cast<int>(top_cands.size()) > beam_size) {
++                std::partial_sort(top_cands.begin(), top_cands.begin() + beam_size, top_cands.end(),
++                                  [](const TopCand & a, const TopCand & b) { return a.score > b.score; });
++                top_cands.resize(static_cast<size_t>(beam_size));
++            }
++
++            next_active.clear();
++            next_active.reserve(top_cands.size());
++            for (const TopCand & tc : top_cands) {
++                const BeamHyp & parent = active[static_cast<size_t>(tc.beam_idx)];
++                const int32_t   p_hist = parent.hist_id;
++                const uint32_t  p_len  = p_hist >= 0 ? hist[static_cast<size_t>(p_hist)].len : 0;
++                const uint64_t  p_hash = p_hist >= 0 ? hist[static_cast<size_t>(p_hist)].hash : 0;
++                const int32_t   new_id = static_cast<int32_t>(hist.size());
++                hist.push_back(HistNode{ tc.tok, t, p_hist, p_len + 1, mix_token_hash(p_hash, tc.tok) });
++
++                BeamHyp child;
++                child.score      = tc.score;
++                child.last_tok   = tc.tok;
++                child.hist_id    = new_id;
++                child.ctx_state  = use_ctx ? context->next(parent.ctx_state, tc.tok) : ContextGraph::root;
++                child.pred_dirty = true;
++                child.h          = parent.h_next;
++                child.c          = parent.c_next;
++                child.h_next.resize(static_cast<size_t>(H));
++                child.c_next.resize(static_cast<size_t>(H));
++                child.pred_proj.resize(static_cast<size_t>(joint_h));
++                next_active.push_back(std::move(child));
++            }
++            merge_and_prune(next_active, hist, beam_size);
++            active = std::move(next_active);
++        }
++
++        if (!active.empty()) {
++            for (BeamHyp & b : active) {
++                next_beams.push_back(std::move(b));
++            }
++            merge_and_prune(next_beams, hist, beam_size);
++        }
++        beams = std::move(next_beams);
++    }
++
++    if (beams.empty()) {
++        return TRANSCRIBE_OK;
++    }
++
++    int   best_idx   = 0;
++    float best_score = beams[0].score + (use_ctx ? context->final_refund(beams[0].ctx_state) : 0.0f);
++    for (size_t i = 1; i < beams.size(); ++i) {
++        const float s = beams[i].score + (use_ctx ? context->final_refund(beams[i].ctx_state) : 0.0f);
++        if (s > best_score) {
++            best_score = s;
++            best_idx   = static_cast<int>(i);
++        }
++    }
++
++    int32_t cur = beams[static_cast<size_t>(best_idx)].hist_id;
++    while (cur >= 0) {
++        const HistNode & node = hist[static_cast<size_t>(cur)];
++        out_tokens.push_back(node.tok);
++        out_frames.push_back(node.frame);
++        cur = node.parent;
++    }
++    std::reverse(out_tokens.begin(), out_tokens.end());
++    std::reverse(out_frames.begin(), out_frames.end());
++
++    return TRANSCRIBE_OK;
++}
+ 
+ // CTC greedy decode. The 1×1 Conv1d head is a per-frame linear:
+ //   logits[t, :] = ctc_w @ encoded[t, :] + ctc_b
 diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
-index dd980c46..1b896bb8 100644
 --- a/src/arch/gigaam/decoder.h
 +++ b/src/arch/gigaam/decoder.h
-@@ -7,6 +7,10 @@
+@@ -5,6 +5,7 @@
+ #include "transcribe.h"
+ 
  #include <cstdint>
++#include <utility>
  #include <vector>
  
-+namespace transcribe {
-+class PhraseBoost;
-+}  // namespace transcribe
-+
  namespace transcribe::gigaam {
+@@ -42,6 +43,58 @@
+                                              const GigaamHParams & hp,
+                                              HostDecoderWeights &  out);
  
- struct GigaamHParams;
-@@ -51,8 +55,9 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
-                                      const float *              encoded,
++// Weighted Aho-Corasick context graph over BPE token IDs for shallow fusion
++// in RNN-T beam search (Icefall / tinyasr semantics):
++//   - Every matched token of a phrase earns that phrase's token_score from
++//     the very first token (so partial matches stay alive in the beam).
++//   - Breaking an unfinished partial match refunds 100% of its uncommitted
++//     bonus via failure links while preserving already-completed terms.
++//   - End-of-utterance decoding calls final_refund() so unfinished partial
++//     matches can never win artificially.
++class ContextGraph {
++  public:
++    static constexpr int root = 0;
++
++    struct WeightedPhrase {
++        std::vector<int32_t> tokens;
++        std::vector<float>   scores;
++    };
++
++    struct Edge {
++        int32_t token;
++        int     target;
++        float   delta;
++    };
++
++    void build(const std::vector<WeightedPhrase> & phrases);
++
++    bool empty() const { return nodes_.size() <= 1; }
++
++    int next(int state, int32_t token) const;
++
++    float delta(int state, int32_t token) const;
++
++    // Adds the context bonus delta for every non-blank token to scores[0, n).
++    void apply(int state, float * scores, int n, int32_t blank) const;
++
++    // Bonus adjustment needed at end-of-utterance to refund unfinished partial
++    // matches (always <= 0).
++    float final_refund(int state) const;
++
++  private:
++    struct Node {
++        std::vector<std::pair<int32_t, int>> children;
++        int                                  fail   = 0;
++        float                                earned = 0.0f;
++        float                                locked = 0.0f;
++    };
++
++    int child(int state, int32_t token) const;
++
++    std::vector<Node>              nodes_;
++    std::vector<std::vector<Edge>> edges_;
++};
++
+ // RNN-T greedy decode. `encoded` is a host buffer laid out
+ // [T_enc * d_model] in T-major order — element (t, d) at offset
+ // t*d_model + d. Matches the reference's `encoded.transpose(1, 2)`
+@@ -52,7 +105,21 @@
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
--                                     std::vector<int> &         out_tokens,
+                                      std::vector<int> &         out_tokens,
 -                                     std::vector<int> &         out_frames);
-+                                     std::vector<int> &              out_tokens,
-+                                     std::vector<int> &              out_frames,
-+                                     const transcribe::PhraseBoost * boost = nullptr);
++                                     std::vector<int> &         out_frames,
++                                     const ContextGraph *       context = nullptr);
++
++// RNN-T modified beam search with log_softmax probabilities, batched joint
++// evaluation, fast blank skip, and optional weighted ContextGraph shallow
++// fusion. Falls back to decode_rnnt_greedy when beam_size <= 1.
++transcribe_status decode_rnnt_beam(const HostDecoderWeights & host,
++                                   const GigaamHParams &      hp,
++                                   const float *              encoded,
++                                   int                        T_enc,
++                                   int                        max_symbols_per_step,
++                                   int                        beam_size,
++                                   std::vector<int> &         out_tokens,
++                                   std::vector<int> &         out_frames,
++                                   const ContextGraph *       context = nullptr);
  
  // CTC greedy decode. `encoded` matches the RNN-T layout
  // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
 diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
-index 3815b839..376fc785 100644
 --- a/src/arch/gigaam/gigaam.h
 +++ b/src/arch/gigaam/gigaam.h
-@@ -14,6 +14,7 @@
- #include "transcribe-backend.h"
- #include "transcribe-load-common.h"
- #include "transcribe-model.h"
-+#include "transcribe-phrase-boost.h"
- #include "transcribe-session.h"
- #include "transcribe-tokenizer.h"
- #include "weights.h"
-@@ -73,6 +74,10 @@ struct GigaamSession final : public transcribe_session {
+@@ -73,6 +73,12 @@
      std::vector<float> mel_win;  // windowed encode: one window's mel slice
      std::vector<float> enc_host;
  
-+    // Cached phrase-boost automaton for the last non-empty vocabulary list.
-+    std::vector<std::string> boost_terms;
-+    transcribe::PhraseBoost  boost;
++    // Cached weighted ContextGraph for the last non-empty vocabulary list.
++    std::vector<std::string> context_terms;
++    float                    context_word_score   = -1.0f;
++    float                    context_phrase_score = -1.0f;
++    ContextGraph             context_graph;
 +
      GigaamSession() = default;
      ~GigaamSession() override;
      void on_scratch_released() noexcept override;
 diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
-index ac6270a4..f32fbecb 100644
 --- a/src/arch/gigaam/model.cpp
 +++ b/src/arch/gigaam/model.cpp
-@@ -20,6 +20,7 @@
+@@ -20,12 +20,14 @@
  #include "transcribe-loader.h"
  #include "transcribe-log.h"
  #include "transcribe-meta.h"
@@ -157,17 +866,24 @@ index ac6270a4..f32fbecb 100644
  #include "weights.h"
  
  #include <algorithm>
-@@ -128,6 +129,9 @@ transcribe_status load_header(Loader &                             loader,
+ #include <atomic>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+ #include <ios>
+@@ -128,6 +130,9 @@
          m->caps.supports_language_detect = false;
      }
  
-+    // Vocabulary phrase boosting applies to greedy RNN-T decoding.
++    // Vocabulary context biasing applies to RNN-T decoding.
 +    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->hparams.head_kind == HeadKind::RNNT);
 +
      // Long audio is windowed internally (plan_windows): no practical limit.
      m->caps.max_audio_ms = 0;
  
-@@ -499,12 +503,101 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
+@@ -499,12 +504,194 @@
  // `dec.enc_out` dump for the batch parity gate: -1 (single-shot) writes
  // `dec.enc_out`, b >= 0 writes `dec.enc_out.b{b}`. Shared by run() and
  // run_batch_encode().
@@ -177,10 +893,30 @@ index ac6270a4..f32fbecb 100644
 -                                      int             T_enc,
 -                                      int             d_enc,
 -                                      int             utt_index) {
++constexpr int   kDefaultBeamSize    = 4;
++constexpr float kDefaultWordBoost   = 1.2f;
++constexpr float kDefaultPhraseBoost = 0.6f;
 +
-+// Logit bonus per matched vocabulary token after a term's first, in
-+// natural-log units (matches parakeet's phrase-boosting tuning).
-+constexpr float kVocabularyBoost = 3.0f;
++static int resolve_beam_size() {
++    if (const char * env = transcribe::env::str("TRANSCRIBE_GIGAAM_BEAM")) {
++        const int v = std::atoi(env);
++        if (v >= 1 && v <= 8) {
++            return v;
++        }
++    }
++    return kDefaultBeamSize;
++}
++
++static float resolve_env_boost(const char * name, float fallback) {
++    if (const char * env = transcribe::env::str(name)) {
++        char *      end = nullptr;
++        const float v   = std::strtof(env, &end);
++        if (end != env && v >= 0.0f && v <= 5.0f) {
++            return v;
++        }
++    }
++    return fallback;
++}
 +
 +// Flips the case of the first ASCII or Russian Cyrillic UTF-8 letter so
 +// sentence-initial words match in addition to lowercased terms.
@@ -199,8 +935,8 @@ index ac6270a4..f32fbecb 100644
 +        return out;
 +    }
 +    if (out.size() >= 2 && (c0 == 0xD0 || c0 == 0xD1)) {
-+        const unsigned char c1 = static_cast<unsigned char>(out[1]);
-+        const uint32_t      cp = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
++        const unsigned char c1      = static_cast<unsigned char>(out[1]);
++        const uint32_t      cp      = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
 +        uint32_t            flipped = 0;
 +        if (cp >= 0x0410 && cp <= 0x042F) {
 +            flipped = cp + 0x20;  // А-Я -> а-я
@@ -220,87 +956,163 @@ index ac6270a4..f32fbecb 100644
 +    return "";
 +}
 +
-+static const transcribe::PhraseBoost * vocabulary_boost(GigaamSession *               gc,
-+                                                        const GigaamModel *           gm,
-+                                                        const transcribe_run_params * params) {
++static bool has_unknown_token(const GigaamModel * gm, const std::vector<int32_t> & ids) {
++    for (const int32_t id : ids) {
++        if (gm->tok.is_unknown(id)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++static size_t utf8_codepoint_len(const std::string & s) {
++    size_t count = 0;
++    for (size_t i = 0; i < s.size();) {
++        const unsigned char c = static_cast<unsigned char>(s[i]);
++        if ((c & 0x80u) == 0) {
++            i += 1;
++        } else if ((c & 0xE0u) == 0xC0u) {
++            i += 2;
++        } else if ((c & 0xF0u) == 0xE0u) {
++            i += 3;
++        } else {
++            i += 4;
++        }
++        ++count;
++    }
++    return count;
++}
++
++static bool encode_weighted_phrase(const GigaamModel *            gm,
++                                   const std::string &            term,
++                                   float                          word_score,
++                                   float                          phrase_score,
++                                   ContextGraph::WeightedPhrase & out,
++                                   bool &                         tokenizer_unsupported) {
++    out.tokens.clear();
++    out.scores.clear();
++    tokenizer_unsupported = false;
++
++    std::vector<int32_t> part_ids;
++    size_t               pos = 0;
++    while (pos < term.size()) {
++        while (pos < term.size() && term[pos] == ' ') {
++            ++pos;
++        }
++        if (pos >= term.size()) {
++            break;
++        }
++        size_t end = pos;
++        while (end < term.size() && term[end] != ' ') {
++            ++end;
++        }
++        const std::string part  = term.substr(pos, end - pos);
++        const bool        short_word = utf8_codepoint_len(part) == 1;
++        const float       score = short_word ? phrase_score : word_score;
++        if (gm->tok.encode_sentencepiece_bpe(part, part_ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
++            TRANSCRIBE_OK) {
++            tokenizer_unsupported = true;
++            return false;
++        }
++        if (has_unknown_token(gm, part_ids)) {
++            return false;
++        }
++        for (const int32_t id : part_ids) {
++            out.tokens.push_back(id);
++            out.scores.push_back(score);
++        }
++        pos = end;
++    }
++    return out.tokens.size() >= 2;
++}
++
++static const ContextGraph * vocabulary_context(GigaamSession *               gc,
++                                               const GigaamModel *           gm,
++                                               const transcribe_run_params * params) {
 +    std::vector<std::string> terms = transcribe::prompting::terms(params);
 +    if (terms.empty() || gm->hparams.head_kind != HeadKind::RNNT) {
 +        return nullptr;
 +    }
-+    if (terms != gc->boost_terms || gc->boost.empty()) {
-+        std::vector<std::vector<int32_t>> phrases;
++    const float word_score   = resolve_env_boost("TRANSCRIBE_GIGAAM_WORD_BOOST", kDefaultWordBoost);
++    const float phrase_score = resolve_env_boost("TRANSCRIBE_GIGAAM_PHRASE_BOOST", kDefaultPhraseBoost);
++    if (word_score <= 0.0f && phrase_score <= 0.0f) {
++        return nullptr;
++    }
++    if (terms != gc->context_terms || word_score != gc->context_word_score ||
++        phrase_score != gc->context_phrase_score || gc->context_graph.empty()) {
++        std::vector<ContextGraph::WeightedPhrase> phrases;
++        phrases.reserve(terms.size() * 2);
 +        for (const std::string & term : terms) {
-+            std::vector<int32_t> ids;
-+            if (gm->tok.encode_sentencepiece_bpe(term, ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
-+                TRANSCRIBE_OK) {
++            const bool is_multi_word = term.find(' ') != std::string::npos;
++            if (is_multi_word && phrase_score <= 0.0f) {
++                continue;
++            }
++            if (!is_multi_word && word_score <= 0.0f) {
++                continue;
++            }
++            ContextGraph::WeightedPhrase wp;
++            bool                         unsupported = false;
++            if (encode_weighted_phrase(gm, term, word_score, phrase_score, wp, unsupported)) {
++                phrases.push_back(std::move(wp));
++            } else if (unsupported) {
 +                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
 +                        "gigaam: this tokenizer cannot encode vocabulary terms; ignoring them");
 +                return nullptr;
 +            }
-+            bool unknown = false;
-+            for (const int32_t id : ids) {
-+                unknown = unknown || gm->tok.is_unknown(id);
-+            }
-+            if (unknown) {
-+                continue;
-+            }
-+            phrases.push_back(std::move(ids));
 +
 +            const std::string flipped = flip_first_letter(term);
 +            if (!flipped.empty() &&
-+                gm->tok.encode_sentencepiece_bpe(flipped, ids, 0, -1,
-+                                                 /*remove_extra_whitespaces=*/true) == TRANSCRIBE_OK) {
-+                bool flipped_unknown = false;
-+                for (const int32_t id : ids) {
-+                    flipped_unknown = flipped_unknown || gm->tok.is_unknown(id);
-+                }
-+                if (!flipped_unknown) {
-+                    phrases.push_back(std::move(ids));
-+                }
++                encode_weighted_phrase(gm, flipped, word_score, phrase_score, wp, unsupported)) {
++                phrases.push_back(std::move(wp));
 +            }
 +        }
-+        gc->boost.build(phrases, kVocabularyBoost);
-+        gc->boost_terms = std::move(terms);
++        gc->context_graph.build(phrases);
++        gc->context_terms        = std::move(terms);
++        gc->context_word_score   = word_score;
++        gc->context_phrase_score = phrase_score;
 +    }
-+    return gc->boost.empty() ? nullptr : &gc->boost;
++    return gc->context_graph.empty() ? nullptr : &gc->context_graph;
 +}
 +
-+transcribe_status decode_and_populate(GigaamSession *                 gc,
-+                                      GigaamModel *                   gm,
-+                                      const float *                   encoded,
-+                                      int                             T_enc,
-+                                      int                             d_enc,
-+                                      int                             utt_index,
-+                                      const transcribe::PhraseBoost * boost = nullptr) {
++transcribe_status decode_and_populate(GigaamSession *      gc,
++                                      GigaamModel *        gm,
++                                      const float *        encoded,
++                                      int                  T_enc,
++                                      int                  d_enc,
++                                      int                  utt_index,
++                                      const ContextGraph * context = nullptr) {
      const int64_t t_dec_start = ggml_time_us();
  
      // Per-utterance encoder-output dump (single-shot == reference; batched ==
-@@ -524,7 +617,7 @@ transcribe_status decode_and_populate(GigaamSession * gc,
+@@ -523,8 +710,9 @@
+     std::vector<int> frames;
  
      if (gm->hparams.head_kind == HeadKind::RNNT) {
-         if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
+-        if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
 -                                         tokens, frames);
-+                                         tokens, frames, boost);
++        const int beam_size = resolve_beam_size();
++        if (auto st = decode_rnnt_beam(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
++                                       beam_size, tokens, frames, context);
              st != TRANSCRIBE_OK) {
              return st;
          }
-@@ -656,7 +749,8 @@ transcribe_status run(transcribe_session *          session,
+@@ -656,7 +844,8 @@
                                               static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
                                               "decoder.rnnt.encoded");
          }
 -        return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1);
-+        const transcribe::PhraseBoost * boost = vocabulary_boost(gc, gm, params);
-+        return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1, boost);
++        const ContextGraph * context = vocabulary_context(gc, gm, params);
++        return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1, context);
      }
  
      const int64_t      t_enc_start = ggml_time_us();
-@@ -708,7 +802,8 @@ transcribe_status run(transcribe_session *          session,
+@@ -708,7 +897,8 @@
      gc->t_encode_us = ggml_time_us() - t_enc_start;
      gc->enc_host    = std::move(stitched);
  
 -    return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1);
-+    const transcribe::PhraseBoost * boost = vocabulary_boost(gc, gm, params);
-+    return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1, boost);
++    const ContextGraph * context = vocabulary_context(gc, gm, params);
++    return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1, context);
  }
  
  // Offline batch (transcribe_run_batch): B utterances through ONE Conformer

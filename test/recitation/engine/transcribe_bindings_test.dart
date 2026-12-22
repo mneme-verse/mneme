@@ -93,10 +93,21 @@ void main() {
     });
 
     test('offline round trip returns the stub offline transcript', () {
-      final (status, session) = bindings.openSession('offline.gguf');
+      final (status, session) = bindings.openSession(
+        'offline.gguf',
+        nThreads: 4,
+      );
       expect(status, TranscribeBindings.statusOk);
       expect(session, isNot(ffi.nullptr));
       addTearDown(() => bindings.freeSession(session));
+
+      final lastThreads =
+          ffi.DynamicLibrary.open(
+            stubPath,
+          ).lookupFunction<ffi.Int32 Function(), int Function()>(
+            'transcribe_last_n_threads',
+          );
+      expect(lastThreads(), 4);
 
       expect(
         bindings.streamBegin(session),
@@ -118,10 +129,31 @@ void main() {
         TranscribeBindings.statusOk,
       );
       expect(bindings.fullText(session), 'vocab:2:чудное');
+
+      expect(
+        bindings.run(
+          session,
+          Float32List(160),
+          language: 'ru',
+        ),
+        TranscribeBindings.statusOk,
+      );
+      expect(bindings.fullText(session), 'lang:ru');
+
+      expect(
+        bindings.run(
+          session,
+          Float32List(160),
+          vocabulary: const ['чудное', 'мгновенье'],
+          language: 'ru',
+        ),
+        TranscribeBindings.statusOk,
+      );
+      expect(bindings.fullText(session), 'lang:ru:vocab:2:чудное');
     });
 
     test(
-      'runOfflineInIsolate executes offline transcription off-thread',
+      'runOfflineInIsolate and OfflineTranscribeWorker run off-thread',
       () async {
         final (status, session) = bindings.openSession('offline.gguf');
         expect(status, TranscribeBindings.statusOk);
@@ -139,8 +171,62 @@ void main() {
           Float32List(160),
           libraryPath: stubPath,
           vocabulary: const ['мгновенье', 'чудное'],
+          language: 'ru',
         );
-        expect(boostedText, 'vocab:2:мгновенье');
+        expect(boostedText, 'lang:ru:vocab:2:мгновенье');
+
+        final worker = await OfflineTranscribeWorker.spawn(
+          libraryPath: stubPath,
+        );
+        addTearDown(worker.close);
+        expect(
+          await worker.run(session, Float32List(160)),
+          'stub offline transcript',
+        );
+        expect(
+          await worker.run(
+            session,
+            Float32List(160),
+            vocabulary: const ['верую', 'провидца'],
+            language: 'ru',
+          ),
+          'lang:ru:vocab:2:верую',
+        );
+        await expectLater(
+          worker.run(ffi.nullptr, Float32List(160)),
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('error'),
+            ),
+          ),
+        );
+        final pending = worker.run(session, Float32List(160));
+        worker
+          ..close()
+          ..close();
+        await expectLater(
+          pending,
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('closed'),
+            ),
+          ),
+        );
+        await expectLater(
+          worker.run(session, Float32List(160)),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+
+        final missingWorker = await OfflineTranscribeWorker.spawn();
+        addTearDown(missingWorker.close);
+        await expectLater(
+          missingWorker.run(ffi.nullptr, Float32List(160)),
+          throwsA(isA<TranscribeEngineException>()),
+        );
 
         await expectLater(
           runOfflineInIsolate(

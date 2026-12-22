@@ -99,8 +99,11 @@ String _comparisonKey(String surface) {
 /// `[startToken, endToken)` for ASR phrase boosting.
 ///
 /// Preserves order of appearance, lowercases display surfaces (keeping native
-/// orthography such as `ё`), drops 1-character words (which cannot form
-/// multi-piece phrase-boost matches), and caps the list at [maxTerms].
+/// orthography such as `ё`), collects unique words of length ≥ 2 plus short
+/// same-line bigrams and trigrams anchored on 1-character words (e.g.
+/// `в великой`, `сам в себе`) so clitic prepositions can be boosted gently
+/// without boosting bare single letters globally, and caps the list at
+/// [maxTerms].
 List<String> extractRecitationVocabulary(
   String text, {
   int? startToken,
@@ -113,6 +116,25 @@ List<String> extractRecitationVocabulary(
     endToken: endToken,
     maxTerms: maxTerms,
   );
+}
+
+/// Computes a sliding token window `[start, end)` around [frontierToken]
+/// clamped within `[rangeStart, rangeEnd)` (or the full poem when omitted).
+({int start, int end}) recitationVocabularyWindow(
+  NormalizedText normalized, {
+  required int frontierToken,
+  int? rangeStart,
+  int? rangeEnd,
+  int lookbehind = 24,
+  int lookahead = 192,
+}) {
+  final total = normalized.tokens.length;
+  final lo = (rangeStart ?? 0).clamp(0, total);
+  final hi = (rangeEnd ?? total).clamp(lo, total);
+  final frontier = frontierToken.clamp(lo, hi);
+  final start = (frontier - lookbehind).clamp(lo, hi);
+  final end = (frontier + lookahead).clamp(start, hi);
+  return (start: start, end: end);
 }
 
 /// Extracts unique vocabulary terms from an already-[normalized] poem within
@@ -129,11 +151,47 @@ List<String> extractVocabularyFromNormalized(
   final end = (endToken ?? tokens.length).clamp(start, tokens.length);
   final seen = <String>{};
   final terms = <String>[];
+
+  void addTerm(String term) {
+    if (terms.length < maxTerms && seen.add(term)) {
+      terms.add(term);
+    }
+  }
+
+  // Pass 1: single words of length >= 2 (highest priority).
   for (var i = start; i < end && terms.length < maxTerms; i++) {
     final surface = tokens[i].surface.toLowerCase();
     if (surface.length < 2) continue;
-    if (seen.add(surface)) terms.add(surface);
+    addTerm(surface);
   }
+
+  // Pass 2: same-line bigrams anchored on 1-character words (e.g. "в великой").
+  for (var i = start; i < end && terms.length < maxTerms; i++) {
+    final cur = tokens[i];
+    final surface = cur.surface.toLowerCase();
+    if (surface.length != 1) continue;
+    if (i + 1 < end && tokens[i + 1].lineIndex == cur.lineIndex) {
+      addTerm('$surface ${tokens[i + 1].surface.toLowerCase()}');
+    }
+  }
+
+  // Pass 3: same-line trigrams around 1-character words (e.g. "сам в себе").
+  for (var i = start; i < end && terms.length < maxTerms; i++) {
+    final cur = tokens[i];
+    final surface = cur.surface.toLowerCase();
+    if (surface.length != 1) continue;
+    if (i - 1 >= start &&
+        i + 1 < end &&
+        tokens[i - 1].lineIndex == cur.lineIndex &&
+        tokens[i + 1].lineIndex == cur.lineIndex) {
+      addTerm(
+        '${tokens[i - 1].surface.toLowerCase()} '
+        '$surface '
+        '${tokens[i + 1].surface.toLowerCase()}',
+      );
+    }
+  }
+
   return List.unmodifiable(terms);
 }
 

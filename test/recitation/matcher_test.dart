@@ -221,5 +221,95 @@ void main() {
       );
       expect(sw.elapsedMilliseconds, lessThan(2000));
     });
+
+    test(
+      'banded DP aligns a 4000-word chapter accurately and quickly',
+      () {
+        final expected = List<String>.generate(4000, (i) => 'слово$i')
+          ..[3600] = 'передо'
+          ..[3601] = 'мной';
+        // Mutate in descending index order so edits don't shift indices.
+        final heard = List<String>.of(expected)
+          ..[3600] = 'перед'
+          ..[3601] = 'омной'
+          ..removeAt(3200)
+          ..[3200] = 'слово3200слово3201'
+          ..removeAt(2500)
+          ..insertAll(2500, const ['сло', 'во2500'])
+          ..insert(1800, 'лишнее')
+          ..removeAt(1200)
+          ..[500] = 'ошибка';
+
+        final sw = Stopwatch()..start();
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+        );
+        sw.stop();
+
+        expect(result.words, hasLength(4000));
+        expect(result.words[500].verdict, WordVerdict.wrong);
+        expect(result.words[500].heard, 'ошибка');
+        expect(result.words[1200].verdict, WordVerdict.wrong);
+        expect(result.words[1200].heard, isNull);
+        expect(result.extraWords, 1);
+        expect(result.words[2500].verdict, WordVerdict.correct);
+        expect(result.words[3200].verdict, WordVerdict.correct);
+        expect(result.words[3201].verdict, WordVerdict.correct);
+        expect(result.words[3600].verdict, WordVerdict.correct);
+        expect(result.words[3601].verdict, WordVerdict.correct);
+        expect(result.matchedWords, 3998);
+        expect(sw.elapsedMilliseconds, lessThan(2000));
+      },
+    );
+
+    test(
+      'banded DP handles skewed prefix recitation over a 4000-word chapter',
+      () {
+        final expected = List<String>.generate(4000, (i) => 'строка$i');
+        final heard = expected.sublist(0, 200);
+
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+        );
+
+        expect(result.words, hasLength(4000));
+        expect(result.matchedWords, 200);
+        expect(
+          result.words.sublist(0, 200).map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+        expect(
+          result.words.sublist(200).map((w) => w.verdict),
+          everyElement(WordVerdict.pending),
+        );
+      },
+    );
+
+    test(
+      'banded DP expands automatically on a large leading skip',
+      () {
+        final expected = List<String>.generate(600, (i) => 'токен$i');
+        // Skip first 160 words (> _initialBand = 128) and recite next 440.
+        final heard = expected.sublist(160);
+
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+        );
+
+        expect(result.words, hasLength(600));
+        expect(result.matchedWords, 440);
+        expect(
+          result.words.sublist(0, 160).map((w) => w.verdict),
+          everyElement(WordVerdict.wrong),
+        );
+        expect(
+          result.words.sublist(160).map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+      },
+    );
   });
 }

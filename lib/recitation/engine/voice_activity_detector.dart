@@ -22,8 +22,8 @@ class VoiceActivityDetector {
     this.probThreshold = 0.5,
     this.probNegThreshold = 0.35,
     this.minSpeechFrames = 8,
-    this.minSilenceFrames = 16,
-    this.preRollFrames = 8,
+    this.minSilenceFrames = 24,
+    this.preRollFrames = 12,
     this.maxSpeechFrames = 468,
     double Function(Float32List frame)? scoreFrame,
     void Function()? onReset,
@@ -52,11 +52,11 @@ class VoiceActivityDetector {
   /// Minimum voiced frames before a segment is emitted (~256 ms).
   final int minSpeechFrames;
 
-  /// Consecutive silent frames that end an active speech segment (~512 ms).
+  /// Consecutive silent frames that end an active speech segment (~768 ms).
   final int minSilenceFrames;
 
-  /// Leading frames prepended before speech onset so initial consonants stay
-  /// intact (~256 ms).
+  /// Leading frames prepended before speech onset so quiet initial consonants
+  /// stay intact (~384 ms).
   final int preRollFrames;
 
   /// Maximum frames in a single segment before forcing a split (~15 s).
