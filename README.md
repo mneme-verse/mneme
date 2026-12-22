@@ -50,10 +50,6 @@ Enable the hooks in your local repository:
 lefthook install
 ```
 
-### 3. CSpell (Spell Checker)
-We use [CSpell](https://cspell.org/) via `npx` to check for spelling errors.
-Requires **Node.js** and **npm** installed.
-
 ---
 
 ## Getting Started 🚀

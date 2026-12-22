@@ -24,15 +24,6 @@ jobs:
       # tracks the validated developer SDK; keep pubspec and lockfile
       # installable by it.
       flutter_version: "3.47.x"
-  spell-check:
-    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/spell_check.yml@v2
-    with:
-      includes: |
-        **/*.md
-        **/*.dart
-        **/*.yaml
-        **/*.yml
-      modified_files_only: false
 
   # Builds a production arm64 APK (with native transcribe.cpp libraries)
   # on every PR and push to main, and uploads it as a workflow artifact
