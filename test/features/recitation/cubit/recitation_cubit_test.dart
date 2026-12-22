@@ -450,5 +450,113 @@ void main() {
             .having((s) => s.error, 'error', isA<StateError>()),
       ],
     );
+
+    test('extends free recitation incrementally across 32 lines without '
+        're-querying the database', () async {
+      final lines = [
+        for (var i = 0; i < 32; i++)
+          'stanza $i beneath the quiet moon at silver dawn',
+      ];
+      final fullBody = lines.join('\n');
+      const totalTokens = 32 * 9;
+      // Simulate real corpus: only returns a single 32-token window [0..32).
+      final firstWindow = RecitationCandidate(
+        passageId: 1,
+        poemId: 42,
+        poemKey: 'test:en:long',
+        poemTitle: 'Long Poem',
+        poemAuthorNames: 'Clara Bennett',
+        poemBody: fullBody,
+        startToken: 0,
+        endToken: 32,
+      );
+      when(
+        () => poetryRepository.findCandidatePassages(any()),
+      ).thenAnswer((_) async => [firstWindow]);
+
+      final cubit = RecitationCubit(poetryRepository: poetryRepository);
+      addTearDown(cubit.close);
+      cubit.start();
+
+      // Recite line by line from line 1 through line 32.
+      for (var i = 0; i < lines.length; i++) {
+        await cubit.onTranscript(lines.take(i + 1).join(' '));
+      }
+
+      verify(() => poetryRepository.findCandidatePassages(any())).called(1);
+      expect(cubit.state.located?.poemTitle, 'Long Poem');
+      expect(cubit.state.located?.startToken, 0);
+      expect(cubit.state.located?.endToken, totalTokens);
+      expect(cubit.state.score, 1.0);
+      expect(
+        cubit.state.feedback.where((w) => w.verdict == WordVerdict.correct),
+        hasLength(totalTokens),
+      );
+    });
+
+    test('extends single long 32-line transcript past the 32-token '
+        'candidate window', () async {
+      final lines = [
+        for (var i = 0; i < 32; i++)
+          'stanza $i beneath the quiet moon at silver dawn',
+      ];
+      final fullBody = lines.join('\n');
+      const totalTokens = 32 * 9;
+      final firstWindow = RecitationCandidate(
+        passageId: 1,
+        poemId: 42,
+        poemKey: 'test:en:long',
+        poemTitle: 'Long Poem',
+        poemAuthorNames: 'Clara Bennett',
+        poemBody: fullBody,
+        startToken: 0,
+        endToken: 32,
+      );
+      when(
+        () => poetryRepository.findCandidatePassages(any()),
+      ).thenAnswer((_) async => [firstWindow]);
+
+      final cubit = RecitationCubit(poetryRepository: poetryRepository);
+      addTearDown(cubit.close);
+      cubit.start();
+
+      await cubit.onTranscript(lines.join(' '));
+
+      expect(cubit.state.located?.poemTitle, 'Long Poem');
+      expect(cubit.state.located?.startToken, 0);
+      expect(cubit.state.located?.endToken, totalTokens);
+      expect(cubit.state.score, 1.0);
+      expect(
+        cubit.state.feedback.where((w) => w.verdict == WordVerdict.correct),
+        hasLength(totalTokens),
+      );
+    });
+
+    test('falls back to FTS5 lookup when switching to unrelated text or '
+        'exceeding poem length', () async {
+      when(
+        () => poetryRepository.findCandidatePassages(any()),
+      ).thenAnswer((_) async => [candidate()]);
+
+      final cubit = RecitationCubit(poetryRepository: poetryRepository);
+      addTearDown(cubit.close);
+      cubit.start();
+
+      // Initial match against The Raven (12 tokens).
+      await cubit.onTranscript('once upon a midnight dreary');
+      expect(cubit.state.located?.poemTitle, 'The Raven');
+      verify(() => poetryRepository.findCandidatePassages(any())).called(1);
+
+      // Completely unrelated utterance fails _tryExtendLocated score check.
+      await cubit.onTranscript('completely different poem words here now');
+      verify(() => poetryRepository.findCandidatePassages(any())).called(1);
+
+      // Re-locate, then pass > total + 16 tokens to hit length guard.
+      await cubit.onTranscript('once upon a midnight');
+      expect(cubit.state.located?.poemTitle, 'The Raven');
+      final tooLong = List.filled(40, 'unrelated').join(' ');
+      await cubit.onTranscript(tooLong);
+      expect(cubit.state.located, isNull);
+    });
   });
 }

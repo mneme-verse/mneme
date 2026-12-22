@@ -235,6 +235,25 @@ class RecitationCubit extends Cubit<RecitationState> {
       return;
     }
 
+    final currentLocated = state.located;
+    if (currentLocated != null) {
+      final extended = _tryExtendLocated(currentLocated, hypothesisKeys);
+      if (extended != null) {
+        _attempt++;
+        _pendingText = null;
+        emit(
+          state.copyWith(
+            hypothesis: text,
+            located: extended.passage,
+            feedback: extended.feedback,
+            extraWords: extended.extraWords,
+            score: extended.score,
+          ),
+        );
+        return;
+      }
+    }
+
     await _runLookupLoop(text, hypothesisKeys);
   }
 
@@ -318,8 +337,36 @@ class RecitationCubit extends Cubit<RecitationState> {
       start,
       normalized.tokens.length,
     );
+    final base = LocatedPassage(
+      poemId: target.poemId,
+      poemKey: target.poemKey,
+      poemTitle: target.poemTitle,
+      poemAuthorNames: target.poemAuthorNames,
+      normalizedText: normalized,
+      startToken: start,
+      endToken: end,
+    );
+    return _alignSpan(
+      base: base,
+      start: start,
+      end: end,
+      hypothesisKeys: hypothesisKeys,
+      passageId: 0,
+    );
+  }
+
+  _Located _alignSpan({
+    required LocatedPassage base,
+    required int start,
+    required int end,
+    required List<String> hypothesisKeys,
+    required int passageId,
+  }) {
+    final normalized = base.normalizedText;
+    final clampedStart = start.clamp(0, normalized.tokens.length);
+    final clampedEnd = end.clamp(clampedStart, normalized.tokens.length);
     final expectedKeys = [
-      for (var i = start; i < end; i++) normalized.tokens[i].key,
+      for (var i = clampedStart; i < clampedEnd; i++) normalized.tokens[i].key,
     ];
     final alignment = alignRecitation(
       expectedKeys: expectedKeys,
@@ -336,18 +383,18 @@ class RecitationCubit extends Cubit<RecitationState> {
         .length;
     return _Located(
       passage: LocatedPassage(
-        poemId: target.poemId,
-        poemKey: target.poemKey,
-        poemTitle: target.poemTitle,
-        poemAuthorNames: target.poemAuthorNames,
+        poemId: base.poemId,
+        poemKey: base.poemKey,
+        poemTitle: base.poemTitle,
+        poemAuthorNames: base.poemAuthorNames,
         normalizedText: normalized,
-        startToken: start,
-        endToken: end,
+        startToken: clampedStart,
+        endToken: clampedEnd,
       ),
       feedback: [
         for (final word in alignment.words)
           (
-            tokenIndex: word.tokenIndex + start,
+            tokenIndex: word.tokenIndex + clampedStart,
             verdict: word.verdict,
             heard: word.heard,
           ),
@@ -356,9 +403,37 @@ class RecitationCubit extends Cubit<RecitationState> {
       score: score,
       matchedWords: alignment.matchedWords,
       wrongWords: wrongWords,
-      poemId: target.poemId,
+      poemId: base.poemId,
+      passageId: passageId,
+    );
+  }
+
+  _Located? _tryExtendLocated(
+    LocatedPassage current,
+    List<String> hypothesisKeys,
+  ) {
+    final total = current.normalizedText.tokens.length;
+    final start = current.startToken.clamp(0, total);
+    final minEnd = current.endToken.clamp(start, total);
+    if (hypothesisKeys.length > (total - start) + 16) return null;
+    final desiredEnd = hypothesisKeys.length > (minEnd - start)
+        ? (start + hypothesisKeys.length + 32).clamp(minEnd, total)
+        : minEnd;
+    final aligned = _alignSpan(
+      base: current,
+      start: start,
+      end: desiredEnd,
+      hypothesisKeys: hypothesisKeys,
       passageId: 0,
     );
+    if (!isLocated(
+          matchedWords: aligned.matchedWords,
+          score: aligned.score,
+        ) ||
+        aligned.extraWords > hypothesisKeys.length ~/ 2) {
+      return null;
+    }
+    return aligned;
   }
 
   /// Selects the best alignment of [hypothesisKeys] across [candidates].
@@ -440,6 +515,21 @@ class RecitationCubit extends Cubit<RecitationState> {
           passageId: candidate.passageId,
         );
       }
+    }
+    if (best != null &&
+        hypothesisKeys.length >
+            (best.passage.endToken - best.passage.startToken) &&
+        best.passage.endToken < best.passage.normalizedText.tokens.length) {
+      final total = best.passage.normalizedText.tokens.length;
+      final extendedEnd = (best.passage.startToken + hypothesisKeys.length + 32)
+          .clamp(best.passage.endToken, total);
+      best = _alignSpan(
+        base: best.passage,
+        start: best.passage.startToken,
+        end: extendedEnd,
+        hypothesisKeys: hypothesisKeys,
+        passageId: best.passageId,
+      );
     }
     return best;
   }

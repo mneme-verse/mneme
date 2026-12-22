@@ -99,7 +99,7 @@ class PoetryRepository {
   ///
   /// Uses a CTE so FTS5 ranks and limits before joining `poem_passages` and
   /// `poems`. Stage 1 queries pairwise `AND` combinations of the longest
-  /// distinctive terms to avoid expensive stopword `OR` scans; Stage 2 falls
+  /// distinctive terms to avoid expensive common-word `OR` scans; Stage 2 falls
   /// back to an `OR` query of up to 6 distinctive terms when Stage 1 yields
   /// no hits or fewer than 2 terms are available. Empty input short-circuits
   /// to no candidates.

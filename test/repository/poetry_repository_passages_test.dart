@@ -94,7 +94,7 @@ void main() {
 
     test('falls back to OR when no pair matches both terms', () async {
       final candidates = await repository.findCandidatePassages(
-        const ['midnight', 'nonexistentword'],
+        const ['midnight', 'unmatched'],
       );
 
       expect(

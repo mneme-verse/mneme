@@ -10,9 +10,12 @@ microphone:
   3. Main-screen free recitation (HomePage -> Recite) -> download/loading
      progress bar -> live microphone level meter -> real tinyasr transcript &
      FTS5 lookup locating The Raven live -> Stop -> Saved.
-  4. Open poem -> Add to study -> Recite (cached model) -> Listening… &
+  4. Open poem -> In study -> Recite (cached model) -> Listening… &
      feedback -> Stop -> Saved.
   5. Review -> ChunkReviewPage -> Check by voice (cached model) -> Stop.
+  6. Long 24-line free recitation (HomePage -> Recite) across multiple
+     32-token passages -> real tinyasr transcript -> >= 80 correct words
+     matched across stanzas -> Stop -> Saved.
 """
 
 from __future__ import annotations
@@ -24,13 +27,16 @@ import http.server
 import json
 import os
 import re
+import shutil
 import socketserver
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import wave
 from pathlib import Path
 
 from playwright.sync_api import Page, sync_playwright
@@ -44,13 +50,101 @@ POEM_BODY = (
     "Once upon a midnight dreary, while I pondered, weak and weary\n"
     "Over many a quaint and curious volume of forgotten lore"
 )
-FIXTURE_WAV = Path(__file__).resolve().parent / "fixtures" / "the_raven_en.wav"
+LONG_POEM_TITLE = "Autumn Lantern"
+LONG_POEM_AUTHOR = "Clara Bennett"
+LONG_POEM_LINES = [
+    "Beneath the autumn moon I walked along the lane,",
+    "Where golden leaves fell softly past the windowpane.",
+    "The lantern flickered bright beside the garden gate,",
+    "And distant chapel bells announced the hour was late.",
+    "I paused to hear the wind go whispering through trees,",
+    "And felt the quiet chill arrive upon the breeze.",
+    "",
+    "Along the river wide the wooden bridges gleam,",
+    "Reflecting silver stars upon the moving stream.",
+    "A lonely heron rose above the reeds away,",
+    "Toward the misty ridge that waits for coming day.",
+    "No footstep broke the hush along the mossy stone,",
+    "As I stood watching dusk and listened all alone.",
+    "",
+    "Inside the oakwood hall a candle kept its flame,",
+    "And olden pages told of roads without a name.",
+    "Each leather book held maps of harbors past the tide,",
+    "Of snowy mountain walls and valleys deep and wide.",
+    "I turned the heavy page and traced the careful line,",
+    "Remembering the songs of orchards and the pine.",
+    "",
+    "At last the morning poured its gold on frosted grass,",
+    "And woke the waking birds to watch the shadows pass.",
+    "The lantern faded out as daylight filled the street,",
+    "And every crystal drop dissolved beneath my feet.",
+    "I closed the wooden gate and met the rising sun,",
+    "Glad that the long night watch had ended and was done.",
+]
+LONG_POEM_BODY = "\n".join(LONG_POEM_LINES)
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+FIXTURE_AUDIO = FIXTURES_DIR / "the_raven_en.ogg"
+LONG_FIXTURE_AUDIO = FIXTURES_DIR / "long_poem_en.ogg"
 CORPUS_MANIFEST_DART = (
     Path(__file__).resolve().parents[2]
     / "lib"
     / "resources"
     / "corpus_manifest.dart"
 )
+
+
+def decode_audio_to_temp_wav(src: Path) -> Path:
+    """Decodes an Ogg Opus fixture to a temporary 16 kHz mono PCM16 WAV file."""
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        wav_path = Path(tf.name)
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        try:
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(src),
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-f",
+                    "wav",
+                    str(wav_path),
+                ],
+                check=True,
+            )
+            return wav_path
+        except Exception:
+            wav_path.unlink(missing_ok=True)
+            raise
+    try:
+        import av
+        import numpy as np
+
+        with av.open(str(src)) as container:
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            parts = []
+            for frame in container.decode(stream):
+                for rframe in resampler.resample(frame):
+                    parts.append(rframe.to_ndarray().reshape(-1))
+            for rframe in resampler.resample(None):
+                parts.append(rframe.to_ndarray().reshape(-1))
+        pcm = np.concatenate(parts).astype(np.int16)
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm.tobytes())
+        return wav_path
+    except Exception:
+        wav_path.unlink(missing_ok=True)
+        raise
 
 
 def read_corpus_data_version() -> str:
@@ -215,6 +309,42 @@ def build_test_corpus_gz() -> tuple[bytes, dict]:
                 "INSERT INTO passages_fts (rowid, search_text) VALUES (?, ?)",
                 (pid, stext),
             )
+        # 24-line poem split into 32-token, stride-16 passage windows
+        # matching tool/builder.dart so Step 6 proves multi-passage tracking.
+        long_pid = 5
+        long_hash = hashlib.sha256(LONG_POEM_BODY.encode("utf-8")).hexdigest()
+        cur.execute(
+            "INSERT INTO authors (id, name, poem_count) VALUES (3, ?, 1)",
+            (LONG_POEM_AUTHOR,),
+        )
+        cur.execute(
+            "INSERT INTO poems (id, title, author_names, body, year, alt_titles, poem_key, language, content_hash) "
+            "VALUES (?, ?, ?, ?, '1920', NULL, 'test:en:autumn-lantern', 'en', ?)",
+            (long_pid, LONG_POEM_TITLE, LONG_POEM_AUTHOR, LONG_POEM_BODY, long_hash),
+        )
+        cur.execute(
+            "INSERT INTO poem_authors (poem_id, author_id) VALUES (?, 3)",
+            (long_pid,),
+        )
+        long_tokens = re.findall(r"[a-z]+", LONG_POEM_BODY.lower())
+        passage_id = 5
+        start_tok = 0
+        while start_tok < len(long_tokens):
+            end_tok = min(start_tok + 32, len(long_tokens))
+            window_text = " ".join(long_tokens[start_tok:end_tok])
+            cur.execute(
+                "INSERT INTO poem_passages (id, poem_id, start_token, end_token, search_text) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (passage_id, long_pid, start_tok, end_tok, window_text),
+            )
+            cur.execute(
+                "INSERT INTO passages_fts (rowid, search_text) VALUES (?, ?)",
+                (passage_id, window_text),
+            )
+            passage_id += 1
+            if end_tok == len(long_tokens):
+                break
+            start_tok += 16
         corpus_version = read_corpus_data_version()
         cur.execute("INSERT INTO metadata (key, value) VALUES ('language', 'en')")
         cur.execute(
@@ -421,15 +551,33 @@ def click_semantic(
     )
 
 
+def read_correct_tally(page: Page) -> int | None:
+    """Extracts the numeric 'correct' word count from RecitationPage semantics."""
+    snap = semantics_snapshot(page)
+    for i, node in enumerate(snap):
+        if (
+            node["role"] == "checkbox"
+            and node["label"].endswith("%")
+            and i + 1 < len(snap)
+            and snap[i + 1]["role"] == "checkbox"
+            and snap[i + 1]["label"].isdigit()
+        ):
+            return int(snap[i + 1]["label"])
+    return None
+
+
 def run_e2e(
     build_dir: Path,
     models_dir: Path,
     chrome_path: str | None,
     throttle_ms: int,
 ) -> None:
-    if not FIXTURE_WAV.exists():
-        raise FileNotFoundError(f"Missing audio fixture: {FIXTURE_WAV}")
+    for fixture in (FIXTURE_AUDIO, LONG_FIXTURE_AUDIO):
+        if not fixture.exists():
+            raise FileNotFoundError(f"Missing audio fixture: {fixture}")
     ensure_models(models_dir)
+    short_wav = decode_audio_to_temp_wav(FIXTURE_AUDIO)
+    long_wav = decode_audio_to_temp_wav(LONG_FIXTURE_AUDIO)
     corpus_gz, manifest = build_test_corpus_gz()
     server, port = start_server(build_dir, models_dir, corpus_gz, manifest, throttle_ms)
     base_url = f"http://127.0.0.1:{port}"
@@ -437,75 +585,80 @@ def run_e2e(
 
     page_errors: list[str] = []
     console_errors: list[str] = []
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+
+    def _fulfill_bytes(route, data: bytes, content_type: str) -> None:
+        route.fulfill(
+            status=200,
+            content_type=content_type,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+                "Content-Length": str(len(data)),
+            },
+            body=data,
+        )
+
+    def _fulfill_model(route, filename: str) -> None:
+        model_path = models_dir / filename
+        size = model_path.stat().st_size
+        if throttle_ms > 0 and filename == "en-ru-uk.tzf.gz":
+            time.sleep(min(throttle_ms, 800) / 1000.0)
+        route.fulfill(
+            status=200,
+            content_type="application/octet-stream",
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+                "Content-Length": str(size),
+            },
+            path=str(model_path),
+        )
+
+    def _install_routes(ctx) -> None:
+        # Redirect remote corpus and model fetches to local data so E2E is
+        # deterministic and offline-friendly inside CI (and avoids
+        # https->http protocol mismatch in route.continue_).
+        ctx.route(
+            "**/manifest.json",
+            lambda r: _fulfill_bytes(r, manifest_bytes, "application/json"),
+        )
+        ctx.route(
+            "**/en.db.gz",
+            lambda r: _fulfill_bytes(r, corpus_gz, "application/gzip"),
+        )
+        ctx.route(
+            "**/en-ru-uk.tzf.gz",
+            lambda r: _fulfill_model(r, "en-ru-uk.tzf.gz"),
+        )
+        ctx.route(
+            "**/silero_vad.onnx.gz",
+            lambda r: _fulfill_model(r, "silero_vad.onnx.gz"),
+        )
+
+    def _launch_browser(p, wav_path: Path):
+        launch_kwargs: dict = {
+            "headless": True,
+            "args": [
+                "--use-fake-ui-for-media-stream",
+                "--use-fake-device-for-media-stream",
+                f"--use-file-for-fake-audio-capture={wav_path}",
+                "--autoplay-policy=no-user-gesture-required",
+                "--no-sandbox",
+            ],
+        }
+        if chrome_path:
+            launch_kwargs["executable_path"] = chrome_path
+        return p.chromium.launch(**launch_kwargs)
 
     try:
         with sync_playwright() as p:
-            launch_kwargs: dict = {
-                "headless": True,
-                "args": [
-                    "--use-fake-ui-for-media-stream",
-                    "--use-fake-device-for-media-stream",
-                    f"--use-file-for-fake-audio-capture={FIXTURE_WAV}",
-                    "--autoplay-policy=no-user-gesture-required",
-                    "--no-sandbox",
-                ],
-            }
-            if chrome_path:
-                launch_kwargs["executable_path"] = chrome_path
-            browser = p.chromium.launch(**launch_kwargs)
+            browser = _launch_browser(p, short_wav)
             context = browser.new_context(
                 permissions=["microphone"],
                 viewport={"width": 1280, "height": 800},
             )
-
-            def _fulfill_bytes(route, data: bytes, content_type: str) -> None:
-                route.fulfill(
-                    status=200,
-                    content_type=content_type,
-                    headers={
-                        "Access-Control-Allow-Origin": "*",
-                        "Cross-Origin-Resource-Policy": "cross-origin",
-                        "Content-Length": str(len(data)),
-                    },
-                    body=data,
-                )
-
-            def _fulfill_model(route, filename: str) -> None:
-                model_path = models_dir / filename
-                size = model_path.stat().st_size
-                if throttle_ms > 0 and filename == "en-ru-uk.tzf.gz":
-                    time.sleep(min(throttle_ms, 800) / 1000.0)
-                route.fulfill(
-                    status=200,
-                    content_type="application/octet-stream",
-                    headers={
-                        "Access-Control-Allow-Origin": "*",
-                        "Cross-Origin-Resource-Policy": "cross-origin",
-                        "Content-Length": str(size),
-                    },
-                    path=str(model_path),
-                )
-
-            manifest_bytes = json.dumps(manifest).encode("utf-8")
-            # Redirect remote corpus and model fetches to local data so E2E is
-            # deterministic and offline-friendly inside CI (and avoids
-            # https->http protocol mismatch in route.continue_).
-            context.route(
-                "**/manifest.json",
-                lambda r: _fulfill_bytes(r, manifest_bytes, "application/json"),
-            )
-            context.route(
-                "**/en.db.gz",
-                lambda r: _fulfill_bytes(r, corpus_gz, "application/gzip"),
-            )
-            context.route(
-                "**/en-ru-uk.tzf.gz",
-                lambda r: _fulfill_model(r, "en-ru-uk.tzf.gz"),
-            )
-            context.route(
-                "**/silero_vad.onnx.gz",
-                lambda r: _fulfill_model(r, "silero_vad.onnx.gz"),
-            )
+            _install_routes(context)
 
             page = context.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))
@@ -524,6 +677,12 @@ def run_e2e(
             click_semantic(page, "English", role="button", exact=True)
             wait_for_text(page, "Authors", timeout_s=30)
             wait_for_text(page, "Edgar Allan Poe", timeout_s=20)
+            if not any(LONG_POEM_AUTHOR in s for s in all_labels(page)):
+                raise AssertionError(
+                    f"Missing {LONG_POEM_AUTHOR!r} on Authors screen; "
+                    "rebuild web with --dart-define=MNEME_CORPUS_BASE_URL=... "
+                    "so the E2E corpus loads instead of demo seed mode."
+                )
             print("  PASS: Onboarding completed")
 
             # 2) Settings: switch to tinyasr and verify persistence on reload
@@ -708,9 +867,77 @@ def run_e2e(
             print("  PASS: ChunkReviewPage voice check succeeded with cached model")
 
             browser.close()
+
+            # 6) Long 24-line free recitation across multiple 32-token passages
+            print("Step 6: Long 24-line free recitation (HomePage -> Recite)")
+            long_browser = _launch_browser(p, long_wav)
+            long_context = long_browser.new_context(
+                permissions=["microphone"],
+                viewport={"width": 1280, "height": 800},
+            )
+            _install_routes(long_context)
+            long_page = long_context.new_page()
+            long_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            long_page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text)
+                if msg.type == "error"
+                else None,
+            )
+
+            long_page.goto(base_url, wait_until="load", timeout=60000)
+            enable_semantics(long_page)
+            wait_for_text(long_page, "Select Language", timeout_s=20)
+            click_semantic(long_page, "English", role="button", exact=True)
+            wait_for_text(long_page, "Authors", timeout_s=30)
+            click_semantic(long_page, "Settings", role="button")
+            wait_for_text(long_page, "tinyasr (Zipformer)", timeout_s=10)
+            click_semantic(long_page, "tinyasr (Zipformer)")
+            long_page.wait_for_timeout(400)
+            click_semantic(long_page, "Back", role="button")
+            wait_for_text(long_page, "Authors", timeout_s=10)
+
+            click_semantic(long_page, "Recite", role="button")
+            wait_for_text(long_page, "Recite", timeout_s=10)
+            click_semantic(long_page, "Recite", role="button", last=True)
+            wait_for_text(long_page, "Listening", timeout_s=60)
+
+            max_correct = 0
+            saw_title = False
+            deadline = time.monotonic() + 110
+            while time.monotonic() < deadline:
+                labels_now = all_labels(long_page)
+                joined = " ".join(labels_now)
+                if LONG_POEM_TITLE in joined and "%" in joined:
+                    saw_title = True
+                count = read_correct_tally(long_page)
+                if count is not None and count > max_correct:
+                    max_correct = count
+                    print(f"    progress: correct={max_correct}")
+                if saw_title and max_correct >= 80:
+                    break
+                long_page.wait_for_timeout(1000)
+
+            assert saw_title, (
+                f"Long free recitation did not locate {LONG_POEM_TITLE!r}! "
+                f"Labels: {all_labels(long_page)[:25]}"
+            )
+            assert max_correct >= 80, (
+                f"Long free recitation only matched {max_correct} words "
+                "(expected >= 80 across multiple 32-token passages)!"
+            )
+            click_semantic(long_page, "Stop", role="button")
+            wait_for_text(long_page, "Saved", timeout_s=15)
+            print(
+                f"  PASS: Long 24-line recitation matched {max_correct} words "
+                "and saved to study"
+            )
+            long_browser.close()
     finally:
         server.shutdown()
         server.server_close()
+        short_wav.unlink(missing_ok=True)
+        long_wav.unlink(missing_ok=True)
 
     if page_errors:
         raise AssertionError(f"Uncaught page errors: {page_errors}")
