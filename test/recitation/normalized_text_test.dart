@@ -267,5 +267,15 @@ void main() {
       expect(clampedWin.start, 84);
       expect(clampedWin.end, 150);
     });
+
+    test("adds far bigrams anchored on one-character words", () {
+      final terms = extractRecitationVocabulary(
+        "я иду домой\nа потом спать",
+        nearStartToken: 4,
+        nearEndToken: 6,
+      );
+      expect(terms, contains("я иду"));
+      expect(terms, contains("а потом"));
+    });
   });
 }
