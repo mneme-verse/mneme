@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
 import 'package:mneme/recitation/audio/background_recitation_service.dart';
+import 'package:mneme/recitation/audio/pcm_rate_monitor.dart';
 import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/resources/wake_lock.dart';
@@ -179,11 +181,21 @@ class RecitationDriver {
         _lastText = null;
         _lastRecording = null;
         _recordedPcm = BytesBuilder();
+        final rateMonitor = PcmRateMonitor();
+        var rateWarned = false;
         _subscription = stream.listen(
           (chunk) {
             try {
               if (chunk.isNotEmpty) {
                 _recordedPcm?.add(chunk);
+                rateMonitor.add(chunk.length);
+                if (!rateWarned && rateMonitor.isMismatched) {
+                  rateWarned = true;
+                  debugPrint(
+                    'Microphone stream rate mismatch: expected 16000 Hz, '
+                    'got ${rateMonitor.effectiveSampleRate?.round()} Hz',
+                  );
+                }
               }
               final samples = _toFloat32(chunk);
               onAudioLevel?.call(_computeAudioLevel(samples));
