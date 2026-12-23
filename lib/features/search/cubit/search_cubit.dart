@@ -260,7 +260,7 @@ class SearchCubit extends Cubit<SearchState> {
       }
 
       if (ticket == _request) {
-        emit(
+        _safeEmit(
           SearchLoaded(
             corpusPoems,
             studyPoems: matchedStudyPoems,
@@ -274,8 +274,12 @@ class SearchCubit extends Cubit<SearchState> {
         );
       }
     } on Object catch (e) {
-      if (ticket == _request) emit(SearchError(e.toString()));
+      if (ticket == _request) _safeEmit(SearchError(e.toString()));
     }
+  }
+
+  void _safeEmit(SearchState next) {
+    if (!isClosed) emit(next);
   }
 
   static bool _matchesAuthor(Poem poem, String normalizedAuthor) {

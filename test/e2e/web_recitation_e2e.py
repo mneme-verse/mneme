@@ -692,7 +692,14 @@ def run_e2e(
             _install_routes(context)
 
             page = context.new_page()
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on(
+                "pageerror",
+                lambda err: page_errors.append(
+                    f"[page] {getattr(err, 'name', 'Error')}: "
+                    f"{getattr(err, 'message', err)}\n"
+                    f"{getattr(err, 'stack', '')}"
+                ),
+            )
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text)
@@ -904,7 +911,14 @@ def run_e2e(
             )
             _install_routes(long_context)
             long_page = long_context.new_page()
-            long_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            long_page.on(
+                "pageerror",
+                lambda err: page_errors.append(
+                    f"[long_page] {getattr(err, 'name', 'Error')}: "
+                    f"{getattr(err, 'message', err)}\n"
+                    f"{getattr(err, 'stack', '')}"
+                ),
+            )
             long_page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text)

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -5,8 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mocktail/mocktail.dart';
@@ -257,5 +261,57 @@ void main() {
             ),
       ],
     );
+  });
+
+  group('emit-after-close safety', () {
+    test('ReaderCubit ignores late load completion after close', () async {
+      final completer = Completer<Poem?>();
+      final mockRepo = MockPoetryRepository();
+      when(
+        () => mockRepo.getPoemById(any(), language: any(named: 'language')),
+      ).thenAnswer((_) => completer.future);
+
+      final cubit = ReaderCubit(mockRepo);
+      final future = cubit.load(1);
+      await cubit.close();
+      completer.complete(null);
+      await future;
+    });
+
+    test('SearchCubit ignores late query completion after close', () async {
+      final completer = Completer<List<AuthorListItem>>();
+      final mockRepo = MockPoetryRepository();
+      when(
+        () => mockRepo.searchAuthors(any(), any()),
+      ).thenAnswer((_) => completer.future);
+      when(
+        () => mockRepo.searchPoems(any(), any()),
+      ).thenAnswer((_) async => const []);
+
+      final cubit = SearchCubit(mockRepo, debounce: Duration.zero)
+        ..query('Poe', const ['en'], immediate: true);
+      await cubit.close();
+      completer.complete(const []);
+      await Future<void>.delayed(Duration.zero);
+    });
+
+    test('StudyCubit ignores late load completion after close', () async {
+      final completer = Completer<List<StudyChunk>>();
+      final mockStudy = MockStudyRepository();
+      final mockPoetry = MockPoetryRepository();
+      when(
+        () => mockStudy.studyChunks(
+          status: any(named: 'status'),
+          dueOnly: any(named: 'dueOnly'),
+        ),
+      ).thenAnswer((_) => completer.future);
+      when(mockStudy.duePoemKeys).thenAnswer((_) async => const []);
+
+      final cubit = StudyCubit(mockStudy, mockPoetry);
+      final future = cubit.load();
+      await cubit.close();
+      completer.complete(const []);
+      await future;
+    });
   });
 }
