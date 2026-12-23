@@ -30,8 +30,9 @@ runs:
           web/sqlite3.wasm
           web/drift_worker.js
           web/.drift-web-runtime.version
-          web/tinyasr
-        key: web-runtime-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'tool/fetch_web_runtime.sh') }}
+          web/tinyasr/tinyasr*.wasm
+          web/tinyasr/.tinyasr-wasm.version
+        key: web-runtime-v2-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'tool/fetch_web_runtime.sh') }}
 
     - name: 🗄️ Fetch Drift Web runtime
       if: steps.web_runtime_cache.outputs.cache-hit != 'true'

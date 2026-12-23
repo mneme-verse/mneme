@@ -15,7 +15,7 @@ const workerSource = fs.readFileSync(
   'utf8',
 );
 
-function createMockWasm() {
+function createMockWasm({ throwOnPush = false } = {}) {
   const buffer = new ArrayBuffer(1024 * 1024);
   let heapPtr = 64;
   const encoder = new TextEncoder();
@@ -99,6 +99,9 @@ function createMockWasm() {
       });
     },
     tinyasr_session_push(ptr, pcmPtr, nSamples) {
+      if (throwOnPush) {
+        throw new Error('push failed');
+      }
       const s = sessions.get(ptr);
       if (!s || s.freed) throw new Error('use after free');
       s.pushes++;
@@ -172,8 +175,8 @@ function createMockWasm() {
   };
 }
 
-function createHarness() {
-  const mock = createMockWasm();
+function createHarness({ throwOnPush = false } = {}) {
+  const mock = createMockWasm({ throwOnPush });
   const gzModel = zlib.gzipSync(Buffer.from('MODEL_BYTES'));
   const gzVad = zlib.gzipSync(Buffer.from('VAD_BYTES'));
 
@@ -264,7 +267,16 @@ function createHarness() {
     vocabulary: ['alpha', 'beta'],
   });
 
-  return { bridge: mainGlobal.MnemeTinyAsr, config, mock };
+  return {
+    bridge: mainGlobal.MnemeTinyAsr,
+    config,
+    mock,
+    triggerWorkerError(message) {
+      if (workerInstance && workerInstance.onerror) {
+        workerInstance.onerror({ message });
+      }
+    },
+  };
 }
 
 test('isAvailable checks Worker and WebAssembly', () => {
@@ -327,18 +339,92 @@ test('prepare, begin (beam=0), context biasing, events, finalize, and dispose', 
       ptr: 100,
       title: 'Poem Title',
       text: 'expected text line',
-      vocab: 'alpha\nbeta',
+      vocab: null,
       score: 0,
     },
     {
       ptr: 100,
       title: 'Updated Title',
       text: 'updated line',
-      vocab: 'gamma',
+      vocab: null,
       score: 0,
     },
   ]);
   assert.deepEqual(mock.freedSessions, [100]);
+});
+
+test('vocabulary falls back into description and clears when both empty', async () => {
+  const { bridge, mock } = createHarness();
+  const vocabOnlyConfig = JSON.stringify({
+    wasmBaseUrl: 'tinyasr/',
+    modelId: 'tinyasr-en-ru-uk',
+    modelUrl: 'https://raw.test/en-ru-uk.tzf.gz',
+    vadUrl: 'https://raw.test/silero_vad.onnx.gz',
+    language: 'ru',
+    vocabulary: ['  чудное ', '', ' мгновенье '],
+  });
+
+  const s = await bridge.prepare(vocabOnlyConfig);
+  bridge.begin(s);
+  bridge.setContext(
+    s,
+    JSON.stringify({ title: '  ', description: '', caption: '', score: 0 }),
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  await bridge.finalize(s);
+  bridge.dispose(s);
+
+  assert.deepEqual(mock.contextCalls, [
+    {
+      ptr: 100,
+      title: null,
+      text: 'чудное мгновенье',
+      vocab: null,
+      score: 0,
+    },
+    {
+      ptr: 100,
+      title: null,
+      text: null,
+      vocab: null,
+      score: 0,
+    },
+  ]);
+});
+
+test('setCallbacks pushes transcripts and async feed/worker errors', async () => {
+  const okHarness = createHarness();
+  const transcripts = [];
+  const errors = [];
+  const s1 = await okHarness.bridge.prepare(okHarness.config);
+  okHarness.bridge.setCallbacks(
+    s1,
+    (t) => transcripts.push(t),
+    (e) => errors.push(e),
+  );
+  okHarness.bridge.begin(s1);
+  okHarness.bridge.feed(s1, new Float32Array(1600));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(transcripts, ['hello world']);
+  assert.deepEqual(errors, []);
+
+  okHarness.triggerWorkerError('tinyasr crashed');
+  assert.deepEqual(errors, ['tinyasr crashed']);
+  assert.throws(() => okHarness.bridge.feed(s1, new Float32Array(16)), /tinyasr crashed/);
+
+  const errHarness = createHarness({ throwOnPush: true });
+  const pushErrors = [];
+  const s2 = await errHarness.bridge.prepare(errHarness.config);
+  errHarness.bridge.setCallbacks(
+    s2,
+    () => {},
+    (e) => pushErrors.push(e),
+  );
+  errHarness.bridge.begin(s2);
+  errHarness.bridge.feed(s2, new Float32Array(1600));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(pushErrors, ['push failed']);
+  assert.throws(() => errHarness.bridge.feed(s2, new Float32Array(16)), /push failed/);
 });
 
 test('late dispose from take 1 never frees take 2 session and models are cached', async () => {

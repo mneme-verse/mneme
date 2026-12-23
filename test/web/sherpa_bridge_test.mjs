@@ -19,10 +19,19 @@ const workerSource = fs.readFileSync(
  * sandboxes connected via an in-memory MessageChannel, with a controllable
  * mock sherpa-onnx WASM recognizer.
  */
-function createHarness({ prepareDelayMs = 0, withVad = false } = {}) {
+function createHarness({
+  prepareDelayMs = 0,
+  withVad = false,
+  withHotwords = false,
+  tokensText = '',
+  throwOnFeed = false,
+  throwOnDecode = false,
+} = {}) {
   const createdStreams = [];
   const freedStreams = [];
-  const vadStats = { resets: 0, flushes: 0, freed: 0 };
+  const vadStats = { resets: 0, flushes: 0, freed: 0, configs: [] };
+  const recognizerConfigs = [];
+  const hotwordCalls = [];
   let streamSeq = 0;
 
   // Mock CircularBuffer matching sherpa-onnx-vad.js API
@@ -58,7 +67,8 @@ function createHarness({ prepareDelayMs = 0, withVad = false } = {}) {
   // Mock Silero VAD: treats any window with max(|s|) >= 0.5 as speech and
   // quieter windows as silence; emits a segment when speech is followed by a
   // silence window or on flush().
-  function mockCreateVad() {
+  function mockCreateVad(_module, cfg) {
+    vadStats.configs.push(cfg);
     let activeSpeech = [];
     const segments = [];
     return {
@@ -118,93 +128,183 @@ function createHarness({ prepareDelayMs = 0, withVad = false } = {}) {
     };
   }
 
+  function makeMockModule() {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const heap = new Uint8Array(64 * 1024);
+    let heapPtr = 64;
+    const mod = {
+      FS: {
+        mkdir: () => {},
+        writeFile: () => {},
+      },
+      lengthBytesUTF8(str) {
+        return encoder.encode(str).length;
+      },
+      stringToUTF8(str, ptr, maxBytes) {
+        const bytes = encoder.encode(str + '\0');
+        heap.set(bytes.subarray(0, maxBytes), ptr);
+      },
+      _malloc(size) {
+        const ptr = heapPtr;
+        heapPtr += Math.max(8, (size + 7) & ~7);
+        return ptr;
+      },
+      _free() {},
+    };
+    function readStr(ptr) {
+      let end = ptr;
+      while (heap[end]) end++;
+      return decoder.decode(heap.subarray(ptr, end));
+    }
+    if (withHotwords) {
+      mod._SherpaOnnxCreateOfflineStreamWithHotwords = (_handle, hwPtr) => {
+        const hw = readStr(hwPtr);
+        const s = makeOfflineStream(hw);
+        hotwordCalls.push({ mode: 'offline', hotwords: hw, id: s.id });
+        return s.handle;
+      };
+      mod._SherpaOnnxCreateOnlineStreamWithHotwords = (_handle, hwPtr) => {
+        const hw = readStr(hwPtr);
+        const s = makeOnlineStream(hw);
+        hotwordCalls.push({ mode: 'online', hotwords: hw, id: s.id });
+        return s.handle;
+      };
+    }
+    return mod;
+  }
+
+  const streamByHandle = new Map();
+
+  function makeOnlineStream(hotwords = '') {
+    const id = ++streamSeq;
+    const s = {
+      id,
+      handle: id,
+      hotwords,
+      chunks: [],
+      freed: false,
+      finished: false,
+      acceptWaveform(_sr, samples) {
+        if (throwOnFeed) throw new Error('feed failed');
+        if (this.freed) throw new Error('use after free');
+        this.chunks.push(samples.length);
+      },
+      inputFinished() {
+        if (this.freed) throw new Error('use after free');
+        this.finished = true;
+      },
+      free() {
+        if (!this.freed) {
+          this.freed = true;
+          freedStreams.push(this.id);
+        }
+      },
+    };
+    createdStreams.push(s);
+    streamByHandle.set(id, s);
+    return s;
+  }
+
+  function makeOfflineStream(hotwords = '') {
+    const id = ++streamSeq;
+    const s = {
+      id,
+      handle: id,
+      hotwords,
+      totalSamples: 0,
+      freed: false,
+      acceptWaveform(_sr, samples) {
+        if (this.freed) throw new Error('use after free');
+        this.totalSamples += samples.length;
+      },
+      free() {
+        if (!this.freed) {
+          this.freed = true;
+          freedStreams.push(this.id);
+        }
+      },
+    };
+    createdStreams.push(s);
+    streamByHandle.set(id, s);
+    return s;
+  }
+
+  class MockOfflineStream {
+    constructor(handle) {
+      return streamByHandle.get(handle);
+    }
+  }
+
+  class MockOnlineStream {
+    constructor(handle) {
+      return streamByHandle.get(handle);
+    }
+  }
+
   // Worker sandbox
   const workerGlobal = {
     console,
     Promise,
+    Set,
     Uint8Array,
     Float32Array,
+    TextDecoder,
     URL,
     setTimeout,
     clearTimeout,
+    OfflineStream: MockOfflineStream,
+    OnlineStream: MockOnlineStream,
     importScripts: () => {},
-    fetch: async () => ({
+    fetch: async (url) => ({
       ok: true,
       clone() {
         return this;
       },
-      arrayBuffer: async () => new ArrayBuffer(8),
+      arrayBuffer: async () =>
+        url.endsWith('tokens.txt') && tokensText
+          ? new TextEncoder().encode(tokensText).buffer
+          : new ArrayBuffer(8),
     }),
     createSherpaOnnxAsrModule: async () => {
       if (prepareDelayMs > 0) {
         await new Promise((r) => setTimeout(r, prepareDelayMs));
       }
+      return makeMockModule();
+    },
+    createOnlineRecognizer: (_module, cfg) => {
+      recognizerConfigs.push({ mode: 'online', cfg });
       return {
-        FS: {
-          mkdir: () => {},
-          writeFile: () => {},
+        handle: 1,
+        createStream() {
+          return makeOnlineStream('');
         },
+        isReady: () => false,
+        decode: () => {},
+        getResult(s) {
+          return { text: `stream-${s.id}-chunks-${s.chunks.length}` };
+        },
+        free: () => {},
       };
     },
-    createOnlineRecognizer: () => ({
-      createStream() {
-        const s = {
-          id: ++streamSeq,
-          chunks: [],
-          freed: false,
-          finished: false,
-          acceptWaveform(_sr, samples) {
-            if (this.freed) throw new Error('use after free');
-            this.chunks.push(samples.length);
-          },
-          inputFinished() {
-            if (this.freed) throw new Error('use after free');
-            this.finished = true;
-          },
-          free() {
-            if (!this.freed) {
-              this.freed = true;
-              freedStreams.push(this.id);
-            }
-          },
-        };
-        createdStreams.push(s);
-        return s;
-      },
-      isReady: () => false,
-      decode: () => {},
-      getResult(s) {
-        return { text: `stream-${s.id}-chunks-${s.chunks.length}` };
-      },
-      free: () => {},
-    }),
     OfflineRecognizer: class MockOfflineRecognizer {
       constructor(cfg) {
         this.cfg = cfg;
+        this.handle = 2;
+        recognizerConfigs.push({ mode: 'offline', cfg });
       }
       createStream() {
-        const s = {
-          id: ++streamSeq,
-          totalSamples: 0,
-          freed: false,
-          acceptWaveform(_sr, samples) {
-            if (this.freed) throw new Error('use after free');
-            this.totalSamples += samples.length;
-          },
-          free() {
-            if (!this.freed) {
-              this.freed = true;
-              freedStreams.push(this.id);
-            }
-          },
-        };
-        createdStreams.push(s);
-        return s;
+        return makeOfflineStream('');
       }
-      decode() {}
+      decode() {
+        if (throwOnDecode) {
+          throw new Error('decode boom');
+        }
+      }
       getResult(s) {
+        const hwTag = s.hotwords ? `-hw` : '';
         return {
-          text: `offline-${s.id}-dim${this.cfg.featConfig.featureDim}-samples-${s.totalSamples}`,
+          text: `offline-${s.id}-dim${this.cfg.featConfig.featureDim}-samples-${s.totalSamples}${hwTag}`,
         };
       }
       free() {}
@@ -287,6 +387,13 @@ function createHarness({ prepareDelayMs = 0, withVad = false } = {}) {
     createdStreams,
     freedStreams,
     vadStats,
+    recognizerConfigs,
+    hotwordCalls,
+    triggerWorkerError(message) {
+      if (workerInstance && workerInstance.onerror) {
+        workerInstance.onerror({ message });
+      }
+    },
   };
 }
 
@@ -346,31 +453,61 @@ test('async prepare serializes cleanly before begin and feed', async () => {
   assert.equal(t1, 'stream-1-chunks-2');
 });
 
-test('offline GigaAM v4 mode falls back cleanly without VAD and supports back-to-back takes', async () => {
+test('offline GigaAM v4 falls back to adaptive energy VAD without Silero VAD', async () => {
   const { bridge, offlineConfig, createdStreams, freedStreams } =
     createHarness({ withVad: false });
+  const energyCfg = JSON.stringify({
+    ...JSON.parse(offlineConfig),
+    vad: {
+      sampleRate: 16000,
+      frameSize: 512,
+      minSpeechFrames: 2,
+      minSilenceFrames: 2,
+      preRollFrames: 1,
+      maxSpeechFrames: 100,
+    },
+  });
+  const speech = (n) => new Float32Array(n).fill(0.25);
+  const silence = (n) => new Float32Array(n).fill(0.0);
 
-  const s1 = await bridge.prepare(offlineConfig);
+  const s1 = await bridge.prepare(energyCfg);
   bridge.begin(s1);
-  bridge.feed(s1, new Float32Array(1600));
-  bridge.feed(s1, new Float32Array(800));
+  // Leading silence must be skipped.
+  bridge.feed(s1, silence(1024));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(createdStreams.length, 0);
+
+  // Speech + pause streams segment live (1 pre-roll + 2 voiced + 2 silence = 5 frames = 2560 samples).
+  bridge.feed(s1, speech(1024));
+  bridge.feed(s1, silence(1024));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(createdStreams.length, 1);
+  assert.equal(bridge.getText(s1), 'offline-1-dim64-samples-2560');
+
+  // Tail speech flushed on finalize.
+  bridge.feed(s1, speech(1024));
   const t1 = await bridge.finalize(s1);
   bridge.dispose(s1);
 
-  const s2 = await bridge.prepare(offlineConfig);
+  assert.equal(
+    t1,
+    'offline-1-dim64-samples-2560 offline-2-dim64-samples-1024',
+  );
+
+  // Take 2 resets energy VAD cleanly and ignores stale dispose.
+  const s2 = await bridge.prepare(energyCfg);
   bridge.begin(s2);
-  bridge.dispose(s1); // stale dispose must not clear take 2's buffer
-  bridge.feed(s2, new Float32Array(3200));
+  bridge.dispose(s1);
+  bridge.feed(s2, speech(1536));
   const t2 = await bridge.finalize(s2);
   bridge.dispose(s2);
 
-  assert.equal(t1, 'offline-1-dim64-samples-2400');
-  assert.equal(t2, 'offline-2-dim64-samples-3200');
-  assert.equal(createdStreams.length, 2);
-  assert.deepEqual(freedStreams, [1, 2]);
+  assert.equal(t2, 'offline-3-dim64-samples-1536');
+  assert.equal(createdStreams.length, 3);
+  assert.deepEqual(freedStreams, [1, 2, 3]);
 });
 
-test('offline GigaAM v4 with Silero VAD skips silence, streams segments live, and resets on take 2', async () => {
+test('offline GigaAM v4 with Silero VAD uses Android-aligned defaults and custom overrides', async () => {
   const { bridge, offlineConfig, createdStreams, freedStreams, vadStats } =
     createHarness({ withVad: true });
 
@@ -378,6 +515,12 @@ test('offline GigaAM v4 with Silero VAD skips silence, streams segments live, an
   const silence = (n) => new Float32Array(n).fill(0.0);
 
   const s1 = await bridge.prepare(offlineConfig);
+  assert.equal(vadStats.configs.length, 1);
+  assert.equal(vadStats.configs[0].sileroVad.minSilenceDuration, 0.768);
+  assert.equal(vadStats.configs[0].sileroVad.minSpeechDuration, 0.256);
+  assert.equal(vadStats.configs[0].sileroVad.windowSize, 512);
+  assert.equal(vadStats.configs[0].sileroVad.threshold, 0.5);
+
   bridge.begin(s1);
 
   // Leading silence should produce no decode streams.
@@ -404,8 +547,16 @@ test('offline GigaAM v4 with Silero VAD skips silence, streams segments live, an
   );
   assert.equal(vadStats.flushes, 1);
 
-  // Take 2 resets VAD cleanly and does not retain Take 1's segments.
-  const s2 = await bridge.prepare(offlineConfig);
+  // Take 2 with custom VAD overrides re-initializes Silero VAD and resets cleanly.
+  const customVadConfig = JSON.stringify({
+    ...JSON.parse(offlineConfig),
+    vad: { minSilenceDuration: 0.4, minSpeechDuration: 0.2, frameSize: 512 },
+  });
+  const s2 = await bridge.prepare(customVadConfig);
+  assert.equal(vadStats.configs.length, 2);
+  assert.equal(vadStats.configs[1].sileroVad.minSilenceDuration, 0.4);
+  assert.equal(vadStats.configs[1].sileroVad.minSpeechDuration, 0.2);
+
   bridge.begin(s2);
   bridge.feed(s2, speech(512));
   const t2 = await bridge.finalize(s2);
@@ -415,6 +566,145 @@ test('offline GigaAM v4 with Silero VAD skips silence, streams segments live, an
   assert.equal(createdStreams.length, 3);
   assert.deepEqual(freedStreams, [1, 2, 3]);
   assert.ok(vadStats.resets >= 2);
+});
+
+test('SentencePiece hotwords pre-tokenize cleanly and fall back to greedy_search without C API', async () => {
+  const mixedTokens = [
+    '<unk> 0',
+    '▁вер 1',
+    '▁Вер 2',
+    'ую 3',
+    '▁у 4',
+    '▁У 5',
+    '▁одно 6',
+    '<blk> 7',
+  ].join('\n');
+
+  // Without C API hotwords exports -> greedy_search.
+  const noHw = createHarness({ withHotwords: false, tokensText: mixedTokens });
+  const sNoHw = await noHw.bridge.prepare(noHw.offlineConfig);
+  assert.equal(noHw.recognizerConfigs[0].cfg.decodingMethod, 'greedy_search');
+  noHw.bridge.dispose(sNoHw);
+
+  // With C API hotwords exports -> modified_beam_search + validated hotword lines.
+  const hw = createHarness({
+    withVad: true,
+    withHotwords: true,
+    tokensText: mixedTokens,
+  });
+  const cfgWithVocab = JSON.stringify({
+    ...JSON.parse(hw.offlineConfig),
+    vocabulary: ['верую', 'одно', 'bad/slash', 'bad:colon', 'unknownword'],
+  });
+  const sHw = await hw.bridge.prepare(cfgWithVocab);
+  assert.equal(hw.recognizerConfigs[0].cfg.decodingMethod, 'modified_beam_search');
+  assert.equal(hw.recognizerConfigs[0].cfg.maxActivePaths, 4);
+  assert.equal(hw.recognizerConfigs[0].cfg.hotwordsScore, 1.5);
+
+  hw.bridge.begin(sHw);
+  hw.bridge.feed(sHw, new Float32Array(512).fill(0.8));
+  hw.bridge.feed(sHw, new Float32Array(512).fill(0.0));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hw.hotwordCalls.length, 1);
+  assert.equal(hw.hotwordCalls[0].mode, 'offline');
+  // 'верую' emits both original and flipped case; 1-piece 'одно', '/', ':',
+  // and unknown words are strictly skipped.
+  assert.equal(hw.hotwordCalls[0].hotwords, '▁вер ую\n▁Вер ую');
+  await hw.bridge.finalize(sHw);
+  hw.bridge.dispose(sHw);
+
+  // Uppercase-only token table uppercases vocabulary terms.
+  const upperTokens = ['<unk> 0', '▁MO 1', 'ON 2', '<blk> 3'].join('\n');
+  const upperHw = createHarness({ withHotwords: true, tokensText: upperTokens });
+  const onlineCfg = JSON.stringify({
+    ...JSON.parse(upperHw.config),
+    vocabulary: ['moon'],
+  });
+  const sUpper = await upperHw.bridge.prepare(onlineCfg);
+  assert.equal(
+    upperHw.recognizerConfigs[0].cfg.decodingMethod,
+    'modified_beam_search',
+  );
+  upperHw.bridge.begin(sUpper);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(upperHw.hotwordCalls.length, 1);
+  assert.equal(upperHw.hotwordCalls[0].mode, 'online');
+  assert.equal(upperHw.hotwordCalls[0].hotwords, '▁MO ON');
+  await upperHw.bridge.finalize(sUpper);
+  upperHw.bridge.dispose(sUpper);
+});
+
+test('offline mode retains up to 3 unboosted segments, re-decodes once on setVocabulary, and refreshes cache on take 2', async () => {
+  const tokens = ['<unk> 0', '▁вер 1', 'ую 2', '<blk> 3'].join('\n');
+  const { bridge, offlineConfig, hotwordCalls, createdStreams } = createHarness(
+    { withVad: true, withHotwords: true, tokensText: tokens },
+  );
+  const speech = () => new Float32Array(512).fill(0.8);
+  const silence = () => new Float32Array(512).fill(0.0);
+
+  const s1 = await bridge.prepare(offlineConfig);
+  const pushed = [];
+  bridge.setCallbacks(s1, (text) => pushed.push(text), () => {});
+  bridge.begin(s1);
+
+  // Emit 4 unboosted segments; only the first 3 are retained for re-decode.
+  for (let i = 0; i < 4; i++) {
+    bridge.feed(s1, speech());
+    bridge.feed(s1, silence());
+  }
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(createdStreams.length, 4);
+  assert.equal(hotwordCalls.length, 0);
+
+  // First non-empty vocabulary triggers one-shot re-decode of slots 0..2.
+  bridge.setVocabulary(s1, JSON.stringify(['верую']));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(hotwordCalls.length, 3);
+  assert.equal(createdStreams.length, 7);
+  assert.ok(pushed.at(-1).includes('-hw'));
+
+  // Second setVocabulary does NOT re-decode again.
+  bridge.setVocabulary(s1, JSON.stringify(['верую', 'еще']));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hotwordCalls.length, 3);
+  await bridge.finalize(s1);
+  bridge.dispose(s1);
+
+  // Take 2 on the SAME cached recognizer with empty vocabulary MUST NOT reuse
+  // stale hotwords from Take 1.
+  const s2 = await bridge.prepare(
+    JSON.stringify({ ...JSON.parse(offlineConfig), vocabulary: [] }),
+  );
+  bridge.begin(s2);
+  bridge.feed(s2, speech());
+  bridge.feed(s2, silence());
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hotwordCalls.length, 3);
+  await bridge.finalize(s2);
+  bridge.dispose(s2);
+});
+
+test('setCallbacks pushes transcripts and async feed/worker errors', async () => {
+  const errFeed = createHarness({ throwOnFeed: true });
+  const feedErrors = [];
+  const s1 = await errFeed.bridge.prepare(errFeed.config);
+  errFeed.bridge.setCallbacks(s1, () => {}, (e) => feedErrors.push(e));
+  errFeed.bridge.begin(s1);
+  errFeed.bridge.feed(s1, new Float32Array(1600));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(feedErrors, ['feed failed']);
+  assert.throws(() => errFeed.bridge.feed(s1, new Float32Array(16)), /feed failed/);
+
+  const crashHarness = createHarness();
+  const crashErrors = [];
+  const s2 = await crashHarness.bridge.prepare(crashHarness.config);
+  crashHarness.bridge.setCallbacks(s2, () => {}, (e) => crashErrors.push(e));
+  crashHarness.triggerWorkerError('sherpa crashed');
+  assert.deepEqual(crashErrors, ['sherpa crashed']);
+  assert.throws(
+    () => crashHarness.bridge.feed(s2, new Float32Array(16)),
+    /sherpa crashed/,
+  );
 });
 
 test('prepare reports downloading and loading progress events', async () => {

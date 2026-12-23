@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/engine/recitation_engine_config.dart';
 import 'package:mneme/recitation/engine/tinyasr_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 
@@ -89,19 +90,19 @@ class TinyAsrEngine {
   }
 
   void _applyContext({bool skipIfEmpty = false}) {
-    if (_hasExplicitContext) {
+    final payload = resolveTinyAsrContext(
+      title: _contextTitle,
+      text: _contextText,
+      vocabulary: _vocabulary,
+      score: _contextScore,
+    );
+    if (!payload.isEmpty) {
       _bindings.sessionSetContext(
         _session,
-        title: _contextTitle,
-        description: _contextText,
-        score: _contextScore,
-      );
-      _hasAppliedContext = true;
-    } else if (_vocabulary.isNotEmpty) {
-      _bindings.sessionSetContext(
-        _session,
-        description: _vocabulary.join(' '),
-        score: _contextScore,
+        title: payload.title,
+        description: payload.description,
+        caption: payload.caption,
+        score: payload.score,
       );
       _hasAppliedContext = true;
     } else if (!skipIfEmpty && _hasAppliedContext) {

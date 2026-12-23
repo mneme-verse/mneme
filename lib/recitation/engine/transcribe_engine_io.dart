@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/engine/recitation_engine_config.dart';
 import 'package:mneme/recitation/engine/tinyasr_bindings.dart';
 import 'package:mneme/recitation/engine/tinyasr_engine.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
@@ -301,10 +302,20 @@ class TranscribeEngine {
 
   /// Maximum pre-locate unboosted segments retained for one-shot re-decoding
   /// after vocabulary arrives (~45 s / < 3 MB RAM cap for O(1) memory).
-  static const int maxUnboostedSegments = 3;
+  static const int maxUnboostedSegments =
+      RecitationOfflineConfig.defaultMaxUnboostedSegments;
 
   /// Maximum total PCM samples retained across pre-locate unboosted segments.
-  static const int maxUnboostedSamples = 45 * 16000;
+  static const int maxUnboostedSamples =
+      RecitationOfflineConfig.defaultMaxUnboostedSamples;
+
+  /// Optional push callback invoked when background offline decoding or
+  /// post-locate re-decoding updates the transcript snapshot.
+  void Function(String text)? onText;
+
+  /// Optional push callback invoked when a background offline job fails while
+  /// the take is still active.
+  void Function(Object error)? onError;
 
   final List<String> _committedSegments = [];
   final List<(int slotIndex, Float32List pcm)> _unboostedSegments = [];
@@ -487,6 +498,7 @@ class TranscribeEngine {
     _offlineQueue = job
         .catchError((Object error, StackTrace stack) {
           _offlineError ??= (error, stack);
+          if (_active && !_disposed) onError?.call(error);
         })
         .whenComplete(() {
           _inFlightJobs--;
@@ -513,6 +525,7 @@ class TranscribeEngine {
       final text = await _transcribeOfflineSegment(segment);
       if (epoch != _takeEpoch || slotIndex >= _committedSegments.length) return;
       _committedSegments[slotIndex] = text.trim();
+      if (_active && !_disposed) onText?.call(_joinCommittedSegments());
     });
   }
 
@@ -546,6 +559,7 @@ class TranscribeEngine {
             return;
           }
           _committedSegments[slotIndex] = text.trim();
+          if (_active && !_disposed) onText?.call(_joinCommittedSegments());
         }
       });
     }
@@ -609,6 +623,8 @@ class TranscribeEngine {
   /// If an offline inference call is still running on a worker isolate,
   /// defers native teardown until that call completes.
   void dispose() {
+    onText = null;
+    onError = null;
     final tinyAsr = _tinyAsr;
     if (tinyAsr != null) {
       tinyAsr.dispose();

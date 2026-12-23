@@ -56,6 +56,8 @@ text = text.replace(
 extra_exports = """  SherpaOnnxAcceptWaveformOffline
   SherpaOnnxCreateOfflineRecognizer
   SherpaOnnxCreateOfflineStream
+  SherpaOnnxCreateOfflineStreamWithHotwords
+  SherpaOnnxCreateOnlineStreamWithHotwords
   SherpaOnnxDecodeMultipleOfflineStreams
   SherpaOnnxDecodeOfflineStream
   SherpaOnnxDestroyOfflineRecognizer

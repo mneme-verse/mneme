@@ -2,6 +2,8 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/engine/recitation_engine_config.dart';
+
 /// Voice Activity Detector for 16 kHz mono float32 PCM.
 ///
 /// Segments continuous microphone audio into speech utterances separated by
@@ -15,16 +17,16 @@ import 'dart:typed_data';
 class VoiceActivityDetector {
   /// Creates a VAD configured for 16 kHz mono float32 PCM.
   VoiceActivityDetector({
-    this.frameSize = 512,
-    this.speechThreshold = 0.015,
-    this.noiseFloorRatio = 2.5,
-    this.maxNoiseFloor = 0.02,
-    this.probThreshold = 0.5,
-    this.probNegThreshold = 0.35,
-    this.minSpeechFrames = 8,
-    this.minSilenceFrames = 24,
-    this.preRollFrames = 12,
-    this.maxSpeechFrames = 468,
+    this.frameSize = RecitationVadConfig.defaultFrameSize,
+    this.speechThreshold = RecitationVadConfig.defaultSpeechThreshold,
+    this.noiseFloorRatio = RecitationVadConfig.defaultNoiseFloorRatio,
+    this.maxNoiseFloor = RecitationVadConfig.defaultMaxNoiseFloor,
+    this.probThreshold = RecitationVadConfig.defaultProbThreshold,
+    this.probNegThreshold = RecitationVadConfig.defaultProbNegThreshold,
+    this.minSpeechFrames = RecitationVadConfig.defaultMinSpeechFrames,
+    this.minSilenceFrames = RecitationVadConfig.defaultMinSilenceFrames,
+    this.preRollFrames = RecitationVadConfig.defaultPreRollFrames,
+    this.maxSpeechFrames = RecitationVadConfig.defaultMaxSpeechFrames,
     this._scoreFrame,
     this._onReset,
   });

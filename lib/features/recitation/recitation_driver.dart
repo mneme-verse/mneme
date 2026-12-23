@@ -172,7 +172,16 @@ class RecitationDriver {
             if (!_disposed) onPrepareProgress?.call(progress);
           },
         );
-        engine.begin();
+        engine
+          ..onText = (text) {
+            if (!_listening || _disposed) return;
+            _deliverTranscript(text);
+          }
+          ..onError = (error) {
+            if (!_listening || _disposed) return;
+            unawaited(_fail(error));
+          }
+          ..begin();
         final stream = await _audio.startPcm16();
         _engine = engine;
         _listening = true;
@@ -188,14 +197,7 @@ class RecitationDriver {
               final samples = _toFloat32(chunk);
               onAudioLevel?.call(_computeAudioLevel(samples));
               engine.feed(samples);
-              final text = engine.text();
-              // Skip repeated unchanged snapshots so rapid audio chunks do
-              // not repeatedly cancel in-flight passage lookups.
-              if (text != _lastText) {
-                _lastText = text;
-                final pending = onTranscript(text);
-                if (pending is Future<void>) unawaited(pending);
-              }
+              _deliverTranscript(engine.text());
             } on Object catch (error) {
               // A broken engine must surface, not stall the take: tear it
               // down and report. Never rethrow into the stream (unhandled),
@@ -216,7 +218,10 @@ class RecitationDriver {
           },
         );
       } catch (_) {
-        engine.dispose();
+        engine
+          ..onText = null
+          ..onError = null
+          ..dispose();
         await _releaseKeepAlive();
         rethrow;
       }
@@ -253,6 +258,16 @@ class RecitationDriver {
     } on Object catch (_) {}
   }
 
+  /// Delivers a transcript snapshot once, skipping consecutive duplicates so
+  /// rapid audio chunks do not repeatedly cancel in-flight passage lookups.
+  void _deliverTranscript(String text) {
+    if (text != _lastText) {
+      _lastText = text;
+      final pending = onTranscript(text);
+      if (pending is Future<void>) unawaited(pending);
+    }
+  }
+
   /// Tears a broken take down and reports the failure through [onError].
   ///
   /// Releases the subscription, recorder, and session (skipping the final
@@ -274,6 +289,11 @@ class RecitationDriver {
     } on Object catch (_) {}
     final engine = _engine;
     _engine = null;
+    if (engine != null) {
+      engine
+        ..onText = null
+        ..onError = null;
+    }
     try {
       engine?.dispose();
     } on Object catch (_) {}
@@ -333,6 +353,9 @@ class RecitationDriver {
     final engine = _engine;
     _engine = null;
     if (engine == null) return;
+    engine
+      ..onText = null
+      ..onError = null;
     final String finalText;
     try {
       finalText = await engine.finalize();
@@ -352,8 +375,14 @@ class RecitationDriver {
     await _subscription?.cancel();
     _subscription = null;
     _audio.dispose();
-    _engine?.dispose();
+    final engine = _engine;
     _engine = null;
+    if (engine != null) {
+      engine
+        ..onText = null
+        ..onError = null
+        ..dispose();
+    }
     await _releaseKeepAlive();
   }
 
