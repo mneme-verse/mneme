@@ -161,5 +161,33 @@ void main() {
         expect(author.poemCount, 1);
       }
     });
+
+    test('searchAuthors folds ё/е, deduplicates, and respects limit', () async {
+      final ruDb = AppDatabase(NativeDatabase.memory());
+      addTearDown(ruDb.close);
+      await seedDatabase(ruDb, language: 'ru');
+      await ruDb
+          .into(ruDb.authors)
+          .insert(AuthorsCompanion.insert(name: 'Афанасий Фёт', poemCount: 10));
+      await ruDb
+          .into(ruDb.authors)
+          .insert(
+            AuthorsCompanion.insert(name: 'Edgar Allan Poe', poemCount: 1),
+          );
+      final multi = PoetryRepository.multi({'ru': ruDb, 'en': db});
+
+      expect(await multi.searchAuthors('   ', const ['ru', 'en']), isEmpty);
+      expect(await multi.searchAuthors('poe', const ['fr']), isEmpty);
+
+      final fet = await multi.searchAuthors('фет', const ['ru', 'en']);
+      expect(fet.map((item) => item.author.name), ['Афанасий Фёт']);
+
+      final poe = await multi.searchAuthors('poe', const ['ru', 'en']);
+      expect(poe, hasLength(1));
+      expect(poe.single.author.poemCount, 2);
+
+      final limited = await multi.searchAuthors('a', const ['en'], limit: 1);
+      expect(limited, hasLength(1));
+    });
   });
 }

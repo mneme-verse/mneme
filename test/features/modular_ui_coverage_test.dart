@@ -8,15 +8,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/view/app.dart';
 import 'package:mneme/db/database.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
-import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
-import 'package:mneme/features/search/view/search_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -34,11 +31,7 @@ class _MockResourceRepository extends Mock implements ResourceRepository {}
 
 class _MockCorpusManifestClient extends Mock implements CorpusManifestClient {}
 
-class _MockPoetryRepository extends Mock implements PoetryRepository {}
-
 class _MockSettingsCubit extends Mock implements SettingsCubit {}
-
-class _MockAuthorCubit extends Mock implements AuthorCubit {}
 
 class _MockOnboardingCubit extends Mock implements OnboardingCubit {}
 
@@ -103,10 +96,6 @@ Poem _samplePoem({
 
 void main() {
   final validSha = 'a' * 64;
-
-  setUpAll(() {
-    registerFallbackValue(SearchScope.library);
-  });
 
   group('SettingsPage offline modules section', () {
     late _MockSettingsCubit cubit;
@@ -389,73 +378,11 @@ void main() {
       expect(cubit.state.error, isA<StateError>());
       expect(cubit.state.activeModuleId, isNull);
     });
-
-    test(
-      'AuthorCubit emits downloadError when downloadAuthorPoems throws',
-      () async {
-        final poetry = _MockPoetryRepository();
-        final poems = [_samplePoem()];
-        when(
-          () => poetry.getPoemsByAuthor('Poet'),
-        ).thenAnswer((_) async => poems);
-        when(
-          () => poetry.downloadAuthorPoems('Poet'),
-        ).thenThrow(StateError('network down'));
-
-        final cubit = AuthorCubit(poetry);
-        addTearDown(cubit.close);
-        await cubit.load('Poet');
-        await cubit.downloadAllPoems('Poet');
-
-        expect(cubit.state, isA<AuthorLoaded>());
-        expect(
-          (cubit.state as AuthorLoaded).downloadError,
-          contains('network down'),
-        );
-      },
-    );
   });
 
   group(
-    'AuthorPage, ReaderPage, SearchPage, and OnboardingPage modular UI',
+    'HomeView, ReaderPage, and OnboardingPage modular UI',
     () {
-      testWidgets(
-        'AuthorPage renders offline download bar, error, and cloud icon',
-        (tester) async {
-          final cubit = _MockAuthorCubit();
-          final controller = StreamController<AuthorState>.broadcast();
-          addTearDown(controller.close);
-          when(() => cubit.stream).thenAnswer((_) => controller.stream);
-          when(() => cubit.downloadAllPoems(any())).thenAnswer((_) async {});
-
-          final poem = _samplePoem();
-          when(() => cubit.state).thenReturn(AuthorLoaded([poem]));
-
-          await tester.pumpWidget(
-            BlocProvider<AuthorCubit>.value(
-              value: cubit,
-              child: _wrap(const AuthorPoemsBody(authorName: 'Poet')),
-            ),
-          );
-          await tester.pump();
-
-          final btn = find.byKey(const ValueKey('author-download-offline'));
-          expect(btn, findsOne);
-          await tester.tap(btn);
-          verify(() => cubit.downloadAllPoems('Poet')).called(1);
-
-          final downloading = AuthorLoaded(
-            [poem],
-            isDownloading: true,
-            downloadError: 'Failed to load',
-          );
-          when(() => cubit.state).thenReturn(downloading);
-          controller.add(downloading);
-          await tester.pump();
-          expect(find.text('Failed to load'), findsOne);
-        },
-      );
-
       testWidgets('ReaderPage renders ReaderDownloading state', (tester) async {
         final cubit = _MockReaderCubit();
         when(() => cubit.stream).thenAnswer((_) => const Stream.empty());
@@ -474,13 +401,23 @@ void main() {
       });
 
       testWidgets(
-        'SearchPage renders hybrid search chip when semanticActive',
+        'HomeView renders hybrid search chip and undownloaded cloud icon',
         (tester) async {
           final cubit = _MockSearchCubit();
           when(() => cubit.stream).thenAnswer((_) => const Stream.empty());
+          when(
+            () => cubit.query(
+              any(),
+              any(),
+              studyOnly: any(named: 'studyOnly'),
+              authorFilter: any(named: 'authorFilter'),
+              languageFilter: any(named: 'languageFilter'),
+              immediate: any(named: 'immediate'),
+            ),
+          ).thenReturn(null);
           when(() => cubit.state).thenReturn(
             SearchLoaded(
-              [_samplePoem(bodyDownloaded: true)],
+              [_samplePoem()],
               queryText: 'moon',
               semanticActive: true,
             ),
@@ -489,11 +426,16 @@ void main() {
           await tester.pumpWidget(
             BlocProvider<SearchCubit>.value(
               value: cubit,
-              child: _wrap(const SearchView(activeLanguages: ['en'])),
+              child: _wrap(const HomeView(language: 'en', languages: ['en'])),
             ),
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('home-search-input')),
+            'moon',
           );
           await tester.pump();
           expect(find.byKey(const ValueKey('search-hybrid-chip')), findsOne);
+          expect(find.byIcon(Icons.cloud_download_outlined), findsOne);
         },
       );
 

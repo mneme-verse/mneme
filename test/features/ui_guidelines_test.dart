@@ -341,7 +341,7 @@ void main() {
     });
 
     testWidgets(
-      'HomeView Desktop shows permanent drawer and Recent poems toggle',
+      'HomeView Desktop shows unified 2-pane layout without drawer or tabs',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1;
@@ -356,17 +356,6 @@ void main() {
         final studyRepo = StudyRepository(studyDb);
         final poetryRepo = PoetryRepository(corpusDb, language: 'en');
         final resources = _MockResourceRepository();
-
-        for (var i = 1; i <= 6; i++) {
-          await studyRepo.recordRecentPoem(
-            poemKey: 'en:recent-$i',
-            poemId: 1,
-            title: 'Recent Poem $i',
-            authorNames: 'Poet $i',
-            language: 'en',
-            openedAt: DateTime.utc(2026, 12, i),
-          );
-        }
 
         await tester.pumpWidget(
           MultiRepositoryProvider(
@@ -385,20 +374,19 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const ValueKey('nav-study')), findsOneWidget);
-        expect(find.byKey(const ValueKey('nav-library')), findsOneWidget);
+        expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
         expect(
-          find.byKey(const ValueKey('recent-poems-toggle')),
+          find.byKey(const ValueKey('home-recite-button')),
           findsOneWidget,
         );
-        expect(find.text('Show all (6)'), findsOneWidget);
-        expect(find.text('Recent Poem 6'), findsOneWidget);
-        expect(find.text('Recent Poem 1'), findsNothing);
-
-        await tester.tap(find.byKey(const ValueKey('recent-poems-toggle')));
-        await tester.pumpAndSettle();
-        expect(find.text('Show less'), findsOneWidget);
-        expect(find.text('Recent Poem 1'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('home-settings-button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('nav-study')), findsNothing);
+        expect(find.byKey(const ValueKey('nav-library')), findsNothing);
+        expect(find.text('Nothing due'), findsOneWidget);
+        expect(find.text('Select a chunk or poem to review'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

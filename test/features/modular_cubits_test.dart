@@ -7,14 +7,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/db/database.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
+import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _MapShardLoader implements CorpusShardLoader {
@@ -85,7 +86,7 @@ void main() {
   });
 
   test(
-    'AuthorCubit.downloadAllPoems merges author shards and refreshes',
+    'PoetryRepository.downloadAuthorPoems and SearchCubit semanticActive',
     () async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
@@ -111,9 +112,14 @@ void main() {
         {'poem_id': 1, 'author_id': 1},
       ]);
 
+      final semantic = SemanticSearchService(
+        isModulePresent: (_) => true,
+        readModuleBytes: (_) async => null,
+      );
       final repo = PoetryRepository(
         db,
         language: 'en',
+        semanticSearch: semantic,
         shardLoader: _MapShardLoader({
           'en/a1': const ShardPayload(
             poemBodies: [(poemKey: 'en:1', body: 'Full poem text')],
@@ -122,16 +128,20 @@ void main() {
         }),
       );
 
-      final cubit = AuthorCubit(repo);
-      addTearDown(cubit.close);
-      await cubit.load('Poet');
-      expect((cubit.state as AuthorLoaded).hasUndownloadedPoems, isTrue);
+      final before = await repo.getPoemsByAuthor('Poet');
+      expect(before.single.bodyDownloaded, isFalse);
 
-      await cubit.downloadAllPoems();
-      final after = cubit.state as AuthorLoaded;
-      expect(after.hasUndownloadedPoems, isFalse);
-      expect(after.downloadedCount, 1);
-      expect(after.poems.single.body, 'Full poem text');
+      await repo.downloadAuthorPoems('Poet');
+      final after = await repo.getPoemsByAuthor('Poet');
+      expect(after.single.bodyDownloaded, isTrue);
+      expect(after.single.body, 'Full poem text');
+
+      final search = SearchCubit(repo, debounce: Duration.zero);
+      addTearDown(search.close);
+      search.query('Verse', const ['en'], immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(search.state, isA<SearchLoaded>());
+      expect((search.state as SearchLoaded).semanticActive, isTrue);
     },
   );
 

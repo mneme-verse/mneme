@@ -511,12 +511,12 @@ def wait_for_text(page: Page, substring: str, timeout_s: float = 25.0) -> None:
 
 def click_semantic(
     page: Page, substring: str, *, role: str | None = None, exact: bool = False,
-    last: bool = False, timeout_s: float = 15.0,
+    last: bool = False, min_x: float = 0.0, timeout_s: float = 15.0,
 ) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         hit = page.evaluate(
-            """([sub, role, exact, last]) => {
+            """([sub, role, exact, last, minX]) => {
                 const els = Array.from(document.querySelectorAll('flt-semantics'));
                 const matches = els.filter(e => {
                     if (role && (e.getAttribute('role') || '') !== role) return false;
@@ -524,6 +524,7 @@ def click_semantic(
                     const text = (e.textContent || '').trim();
                     const r = e.getBoundingClientRect();
                     if (r.width === 0 || r.height === 0) return false;
+                    if (r.left < minX) return false;
                     if (exact) return label === sub || text === sub;
                     return label.includes(sub) || text.includes(sub);
                 });
@@ -539,14 +540,14 @@ def click_semantic(
                 const r = el.getBoundingClientRect();
                 return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
             }""",
-            [substring, role, exact, last],
+            [substring, role, exact, last, min_x],
         )
         if hit:
             page.mouse.click(hit["x"], hit["y"])
             return
         page.wait_for_timeout(200)
     raise AssertionError(
-        f"Timed out clicking {substring!r} (role={role}). "
+        f"Timed out clicking {substring!r} (role={role}, min_x={min_x}). "
         f"Visible semantics: {all_labels(page)[:25]}"
     )
 
@@ -560,6 +561,31 @@ def read_correct_tally(page: Page) -> int | None:
     return None
 
 
+def type_in_search(page: Page, text: str) -> None:
+    """Focuses the fixed inline SearchBar and replaces its text."""
+    hit = page.evaluate(
+        """() => {
+            const el = document.querySelector(
+                'input, textarea, flt-semantics[role="textbox"]'
+            );
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return null;
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }"""
+    )
+    if hit:
+        page.mouse.click(hit["x"], hit["y"])
+    else:
+        # 1280x800 desktop left column SearchBar below header.
+        page.mouse.click(198, 86)
+    page.wait_for_timeout(150)
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+    page.keyboard.type(text)
+    page.wait_for_timeout(450)
+
+
 def complete_english_onboarding(page: Page) -> None:
     """Selects only English on multi-select onboarding and starts install."""
     wait_for_text(page, "Select Language", timeout_s=20)
@@ -568,7 +594,7 @@ def complete_english_onboarding(page: Page) -> None:
     click_semantic(page, "English")
     wait_for_text(page, "Continue (1)", timeout_s=10)
     click_semantic(page, "Continue (1)", role="button")
-    wait_for_text(page, "Library", timeout_s=30)
+    wait_for_text(page, "Due", timeout_s=30)
 
 
 def run_e2e(
@@ -666,7 +692,14 @@ def run_e2e(
             _install_routes(context)
 
             page = context.new_page()
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on(
+                "pageerror",
+                lambda err: page_errors.append(
+                    f"[page] {getattr(err, 'name', 'Error')}: "
+                    f"{getattr(err, 'message', err)}\n"
+                    f"{getattr(err, 'stack', '')}"
+                ),
+            )
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text)
@@ -675,17 +708,15 @@ def run_e2e(
             )
 
             # 1) Onboarding
-            print("Step 1: Onboarding -> English -> Library")
+            print("Step 1: Onboarding -> English -> Unified Home")
             page.goto(base_url, wait_until="load", timeout=60000)
             enable_semantics(page)
             complete_english_onboarding(page)
-            wait_for_text(page, "Edgar Allan Poe", timeout_s=20)
-            if not any(LONG_POEM_AUTHOR in s for s in all_labels(page)):
-                raise AssertionError(
-                    f"Missing {LONG_POEM_AUTHOR!r} on Library screen; "
-                    "rebuild web with --dart-define=MNEME_CORPUS_BASE_URL=... "
-                    "so the E2E corpus loads instead of demo seed mode."
-                )
+            wait_for_text(page, "Due", timeout_s=20)
+            type_in_search(page, "Autumn")
+            wait_for_text(page, LONG_POEM_AUTHOR, timeout_s=15)
+            click_semantic(page, "Clear search", role="button")
+            wait_for_text(page, "Due", timeout_s=10)
             print("  PASS: Onboarding completed")
 
             # 2) Settings: switch to tinyasr and verify persistence on reload
@@ -699,17 +730,17 @@ def run_e2e(
 
             page.reload(wait_until="load", timeout=60000)
             enable_semantics(page)
-            wait_for_text(page, "Library", timeout_s=30)
+            wait_for_text(page, "Due", timeout_s=30)
             assert not any("Select Language" == s for s in all_labels(page)), (
                 "Reloading after switching to tinyasr returned to onboarding!"
             )
             click_semantic(page, "Settings", role="button")
             wait_for_text(page, "tinyasr (Zipformer)", timeout_s=10)
             click_semantic(page, "Back", role="button")
-            wait_for_text(page, "Library", timeout_s=10)
+            wait_for_text(page, "Due", timeout_s=10)
             print("  PASS: Model switch persisted across reload")
 
-            # 3) Main-screen free recitation (HomePage -> Recite drawer FAB)
+            # 3) Main-screen free recitation (HomePage -> Recite header button)
             print("Step 3: Main-screen free recitation with real tinyasr.wasm & FTS5 lookup")
             click_semantic(page, "Recite", role="button")
             wait_for_text(page, "Ready to recite", timeout_s=10)
@@ -779,18 +810,17 @@ def run_e2e(
             print("  PASS: Stopped free recitation take, saved to study, and verified playback")
 
             click_semantic(page, "Back", role="button")
-            wait_for_text(page, "Library", timeout_s=10)
+            wait_for_text(page, "Due", timeout_s=10)
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
             print("Step 4: Poem-targeted RecitationPage with cached tinyasr.wasm")
-            click_semantic(page, "Library", role="button")
-            click_semantic(page, "Edgar Allan Poe")
+            type_in_search(page, "The Raven")
             wait_for_text(page, "The Raven", timeout_s=10)
-            click_semantic(page, "The Raven")
+            click_semantic(page, "The Raven\nEdgar Allan Poe")
             wait_for_text(page, "Once upon a midnight", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
-            click_semantic(page, "Recite", role="button")
+            click_semantic(page, "Recite", role="button", min_x=396)
             wait_for_text(page, "Reciting", timeout_s=10)
 
             # Click the Recite FAB (last button matching 'Recite').
@@ -842,9 +872,7 @@ def run_e2e(
             print("Step 5: ChunkReviewPage inline voice check")
             click_semantic(page, "Back", role="button")
             page.wait_for_timeout(300)
-            click_semantic(page, "Back", role="button")
-            wait_for_text(page, "Study", timeout_s=10)
-            click_semantic(page, "Study", role="button")
+            click_semantic(page, "Clear search", role="button")
             wait_for_text(page, "Due", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).
@@ -883,7 +911,14 @@ def run_e2e(
             )
             _install_routes(long_context)
             long_page = long_context.new_page()
-            long_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            long_page.on(
+                "pageerror",
+                lambda err: page_errors.append(
+                    f"[long_page] {getattr(err, 'name', 'Error')}: "
+                    f"{getattr(err, 'message', err)}\n"
+                    f"{getattr(err, 'stack', '')}"
+                ),
+            )
             long_page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text)
@@ -899,7 +934,7 @@ def run_e2e(
             click_semantic(long_page, "tinyasr (Zipformer)")
             long_page.wait_for_timeout(400)
             click_semantic(long_page, "Back", role="button")
-            wait_for_text(long_page, "Library", timeout_s=10)
+            wait_for_text(long_page, "Due", timeout_s=10)
 
             click_semantic(long_page, "Recite", role="button")
             wait_for_text(long_page, "Ready to recite", timeout_s=10)

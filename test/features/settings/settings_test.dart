@@ -1,11 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mneme/features/home/bloc/home_cubit.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
@@ -19,8 +17,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 class MockResourceRepository extends Mock implements ResourceRepository {}
 
 class MockPoetryRepository extends Mock implements PoetryRepository {}
-
-class MockHomeCubit extends MockCubit<HomeState> implements HomeCubit {}
 
 void main() {
   late MockResourceRepository resources;
@@ -408,10 +404,6 @@ void main() {
 
     testWidgets('HomeView settings button opens SettingsPage', (tester) async {
       final poetryRepo = MockPoetryRepository();
-      final homeCubit = MockHomeCubit();
-      when(
-        () => homeCubit.state,
-      ).thenReturn(HomeLoaded([], hasReachedMax: true));
       when(
         () => resources.isModelPresent(defaultSpeechModelId),
       ).thenReturn(true);
@@ -422,20 +414,15 @@ void main() {
             RepositoryProvider<PoetryRepository>.value(value: poetryRepo),
             RepositoryProvider<ResourceRepository>.value(value: resources),
           ],
-          child: MaterialApp(
+          child: const MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: BlocProvider<HomeCubit>.value(
-              value: homeCubit,
-              child: const HomeView(language: 'en'),
-            ),
+            home: HomePage(language: 'en'),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.menu));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('home-settings-button')));
       await tester.pumpAndSettle();
 

@@ -1,12 +1,18 @@
 import 'dart:io';
 
-import 'package:bloc_test/bloc_test.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/db/database.dart';
-import 'package:mneme/features/home/bloc/home_cubit.dart';
+import 'package:mneme/db/seed_data.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
+import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/settings/view/settings_page.dart';
+import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
@@ -14,278 +20,379 @@ import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
 
-class MockHomeCubit extends MockCubit<HomeState> implements HomeCubit {}
-
-class MockPoetryRepository extends Mock implements PoetryRepository {}
-
-class MockStudyRepository extends Mock implements StudyRepository {}
-
 class MockResourceRepository extends Mock implements ResourceRepository {}
 
 void main() {
+  setUp(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
   group('HomePage', () {
-    late HomeCubit homeCubit;
-    late PoetryRepository poetryRepository;
-    late StudyRepository studyRepository;
+    late AppDatabase enDb;
+    late AppDatabase ruDb;
+    late StudyDatabase studyDb;
+    late PoetryRepository poetry;
+    late StudyRepository study;
     late ResourceRepository resources;
 
-    setUp(() {
-      homeCubit = MockHomeCubit();
-      poetryRepository = MockPoetryRepository();
-      studyRepository = MockStudyRepository();
+    setUp(() async {
+      enDb = AppDatabase(NativeDatabase.memory());
+      ruDb = AppDatabase(NativeDatabase.memory());
+      studyDb = StudyDatabase(NativeDatabase.memory());
+      await seedDatabase(enDb, language: 'en');
+      await seedDatabase(ruDb, language: 'ru');
+      poetry = PoetryRepository.multi({'ru': ruDb, 'en': enDb});
+      study = StudyRepository(studyDb);
       resources = MockResourceRepository();
-      when(
-        () => resources.modelFile(any()),
-      ).thenReturn(File('model.gguf'));
-      when(() => homeCubit.state).thenReturn(HomeLoading());
-      when(
-        () => homeCubit.fetchAuthors(offset: any(named: 'offset')),
-      ).thenAnswer((_) async {});
-      when(
-        () => poetryRepository.getPoemsByAuthor(any()),
-      ).thenAnswer((_) async => []);
-      when(
-        () => studyRepository.recentPoems(
-          activeLanguages: any(named: 'activeLanguages'),
-        ),
-      ).thenAnswer((_) async => []);
-      when(
-        () => studyRepository.studyChunks(
-          status: any(named: 'status'),
-          dueOnly: any(named: 'dueOnly'),
-        ),
-      ).thenAnswer((_) async => []);
-      when(() => studyRepository.duePoemKeys()).thenAnswer((_) async => []);
+      when(() => resources.modelFile(any())).thenReturn(File('model.gguf'));
+      when(() => resources.isModelPresent(any())).thenReturn(true);
+    });
+
+    tearDown(() async {
+      await enDb.close();
+      await ruDb.close();
+      await studyDb.close();
     });
 
     Widget buildSubject({
       String language = 'en',
+      List<String>? languages,
       String? speechModelId,
+      PoetryRepository? overridePoetry,
+      bool includeStudy = true,
       Size size = const Size(390, 844),
     }) {
       return MultiRepositoryProvider(
         providers: [
-          RepositoryProvider.value(value: poetryRepository),
-          RepositoryProvider.value(value: studyRepository),
-          RepositoryProvider.value(value: resources),
+          RepositoryProvider<PoetryRepository>.value(
+            value: overridePoetry ?? poetry,
+          ),
+          if (includeStudy)
+            RepositoryProvider<StudyRepository>.value(
+              value: study,
+            ),
+          RepositoryProvider<ResourceRepository>.value(value: resources),
         ],
         child: MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: MediaQuery(
             data: MediaQueryData(size: size),
-            child: BlocProvider.value(
-              value: homeCubit,
-              child: HomeView(
-                language: language,
-                speechModelId: speechModelId,
-              ),
+            child: HomePage(
+              language: language,
+              languages: languages,
+              speechModelId: speechModelId,
             ),
           ),
         ),
       );
     }
 
-    testWidgets('renders CircularProgressIndicator when state is HomeLoading', (
+    testWidgets('mobile idle state shows search bar and calm study hint', (
       tester,
     ) async {
-      when(() => homeCubit.state).thenReturn(HomeLoading());
-      await tester.pumpWidget(buildSubject());
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    });
-
-    testWidgets('renders error text when state is HomeError', (tester) async {
-      when(() => homeCubit.state).thenReturn(HomeError('oops'));
-      await tester.pumpWidget(buildSubject());
-      expect(find.text('Error: oops'), findsOneWidget);
-    });
-
-    testWidgets('renders list of authors when state is HomeLoaded', (
-      tester,
-    ) async {
-      final authors = [
-        const Author(name: 'Author 1', poemCount: 5, id: 1),
-        const Author(name: 'Author 2', poemCount: 3, id: 2),
-      ];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject());
-
-      expect(find.text('Author 1'), findsOneWidget);
-      expect(find.text('5 poems'), findsOneWidget);
-      expect(find.text('Author 2'), findsOneWidget);
-    });
-
-    testWidgets('renders "No authors found" when list is empty', (
-      tester,
-    ) async {
-      when(
-        () => homeCubit.state,
-      ).thenReturn(HomeLoaded([], hasReachedMax: true));
-      await tester.pumpWidget(buildSubject());
-      expect(find.text('No authors found'), findsOneWidget);
-    });
-
-    testWidgets('taps search bar trigger to open SearchPage', (tester) async {
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject());
-
-      await tester.tap(find.byKey(const ValueKey('home-search-trigger')));
+      await tester.pumpWidget(buildSubject(languages: const ['en']));
       await tester.pumpAndSettle();
-      expect(find.byType(SearchBar), findsOneWidget);
-    });
 
-    testWidgets('switches to Study tab', (tester) async {
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject());
-
-      await tester.tap(find.text('Study'));
-      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-recite-fab')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home-settings-button')),
+        findsOneWidget,
+      );
+      expect(find.byType(TabBar), findsNothing);
+      expect(find.byType(Drawer), findsNothing);
       expect(find.text('Nothing due'), findsOneWidget);
+      expect(
+        find.text(
+          'Search for a poem above or tap Recite to start spaced repetition.',
+        ),
+        findsOneWidget,
+      );
     });
 
-    testWidgets('taps Recite FAB', (tester) async {
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject());
-
-      await tester.tap(find.byType(FloatingActionButton));
-      await tester.pumpAndSettle();
-      expect(find.text('Ready to recite'), findsOneWidget);
-      verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
-    });
-
-    testWidgets('taps Recite FAB for Russian uses GigaAM-v4 model', (
+    testWidgets('mobile inline search groups In study, Authors, and Poems', (
       tester,
     ) async {
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject(language: 'ru'));
+      final raven = (await poetry.searchPoems('Raven', ['en'])).first;
+      await study.addPoemToStudy(poemKey: raven.poemKey, poemBody: raven.body);
 
-      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pumpWidget(buildSubject(languages: const ['en']));
       await tester.pumpAndSettle();
-      verify(() => resources.modelFile(russianSpeechModelId)).called(1);
-    });
 
-    testWidgets('taps Recite FAB honors explicit speechModelId override', (
-      tester,
-    ) async {
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(
-        buildSubject(language: 'ru', speechModelId: defaultSpeechModelId),
+      await tester.enterText(
+        find.byKey(const ValueKey('home-search-input')),
+        'Poe',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('search-filter-study')),
+        findsOneWidget,
+      );
+      expect(find.text('In study'), findsNWidgets(2));
+      expect(find.text('Authors'), findsOneWidget);
+      expect(find.text('Poems'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('search-author-result-Edgar Allan Poe')),
+        findsOneWidget,
       );
 
-      await tester.tap(find.byType(FloatingActionButton));
+      // Tap chunk in search results opens ChunkReviewPage.
+      await tester.tap(find.byIcon(Icons.school_outlined).first);
       await tester.pumpAndSettle();
-      verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
-    });
-
-    testWidgets('taps author item on mobile opens AuthorPage', (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject());
-
-      await tester.tap(find.text('Author 1'));
+      expect(find.byType(ChunkReviewPage), findsOneWidget);
+      await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.byType(AppBar), findsOneWidget);
-    });
 
-    testWidgets('shows loading indicator when more items available', (
-      tester,
-    ) async {
-      final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
-      when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(buildSubject());
+      // Tap enrolled poem in search results opens ReaderPage.
+      await tester.tap(find.text('The Raven').first);
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderPage), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      // Tap corpus poem opens ReaderPage with clickable author link.
+      await tester.tap(find.text('Annabel Lee'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+      await tester.pumpAndSettle();
+
+      // Back on HomePage with author filter active and search text cleared.
+      expect(find.byKey(const ValueKey('search-author-chip')), findsOneWidget);
+      expect(find.text('Search in Edgar Allan Poe…'), findsOneWidget);
+
+      // Remove author filter chip returns to Study.
+      final chip = tester.widget<InputChip>(
+        find.byKey(const ValueKey('search-author-chip')),
+      );
+      chip.onDeleted!.call();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('search-author-chip')), findsNothing);
     });
 
     testWidgets(
-      'calls fetchAuthors on scroll to end when not at max',
+      'mobile study filter, fallback, language chips, and clear button',
       (tester) async {
-        final scrollController = ScrollController();
-        final authors = List.generate(
-          50,
-          (i) => Author(name: 'Author $i', poemCount: 5, id: i),
+        await tester.pumpWidget(
+          buildSubject(language: 'ru', languages: const ['ru', 'en']),
         );
-        when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-        when(() => homeCubit.fetchAuthors(offset: 50)).thenAnswer((_) async {});
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Raven',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        // Language badge EN appears when multiple languages active.
+        expect(find.text('EN'), findsOneWidget);
+
+        // Toggle In study filter -> empty state with fallback button.
+        await tester.tap(find.byKey(const ValueKey('search-filter-study')));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-fallback-library')),
+          findsOneWidget,
+        );
+
+        // Fallback clears studyOnly and shows corpus result again.
+        await tester.tap(find.byKey(const ValueKey('search-fallback-library')));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('The Raven'), findsOneWidget);
+
+        // Filter by Russian hides English poem.
+        await tester.tap(find.byKey(const ValueKey('search-lang-ru')));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('No matches found'), findsOneWidget);
+
+        // Filter by English shows it again.
+        await tester.tap(find.byKey(const ValueKey('search-lang-en')));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('The Raven'), findsOneWidget);
+
+        // Reset language filter to All.
+        await tester.tap(find.byKey(const ValueKey('search-lang-all')));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('EN'), findsOneWidget);
+
+        // Clear search button resets everything and returns to Study.
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.text('Nothing due'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'desktop 2-pane previews search poem, chunk, and updates author filter',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final raven = (await poetry.searchPoems('Raven', ['en'])).first;
+        await study.addPoemToStudy(
+          poemKey: raven.poemKey,
+          poemBody: raven.body,
+        );
 
         await tester.pumpWidget(
-          RepositoryProvider.value(
-            value: poetryRepository,
-            child: MaterialApp(
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: SizedBox(
-                height: 300,
-                child: BlocProvider.value(
-                  value: homeCubit,
-                  child: HomeView(
-                    language: 'en',
-                    scrollController: scrollController,
-                  ),
-                ),
-              ),
-            ),
+          buildSubject(
+            languages: const ['en'],
+            size: const Size(1280, 800),
           ),
         );
         await tester.pumpAndSettle();
 
-        scrollController.jumpTo(scrollController.position.maxScrollExtent);
-        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Poe',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
 
-        verify(() => homeCubit.fetchAuthors(offset: 50)).called(greaterThan(0));
+        // Tap enrolled poem and corpus poem in left pane.
+        await tester.tap(find.text('The Raven').first);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(ReaderView),
+            matching: find.text('Once upon a midnight dreary...'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Annabel Lee'));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(ReaderView),
+            matching: find.text('It was many and many a year ago...'),
+          ),
+          findsOneWidget,
+        );
+
+        // Click author link in right preview pane -> sets filter in left pane.
+        await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-author-chip')),
+          findsOneWidget,
+        );
+
+        // Tap a chunk in search results previews ChunkReviewPage on right.
+        await tester.tap(find.byIcon(Icons.school_outlined).first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChunkReviewPage), findsOneWidget);
+
+        // Clear author filter and verify Study queue returns.
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('search-author-chip')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('study-tab-selector')),
+          findsOneWidget,
+        );
+
+        // Header settings button opens SettingsPage.
+        await tester.tap(find.byKey(const ValueKey('home-settings-button')));
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsPage), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
       },
     );
 
     testWidgets(
-      'does not call fetchAuthors when hasReachedMax is true',
-      (tester) async {
-        final scrollController = ScrollController();
-        final authors = List.generate(
-          5,
-          (i) => Author(name: 'Author $i', poemCount: 5, id: i),
-        );
-        when(
-          () => homeCubit.state,
-        ).thenReturn(HomeLoaded(authors, hasReachedMax: true));
+      'taps Recite FAB honoring language and speechModelId override',
+      (
+        tester,
+      ) async {
+        await tester.pumpWidget(buildSubject(languages: const ['en']));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
+        await tester.pumpAndSettle();
+        expect(find.text('Ready to recite'), findsOneWidget);
+        verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
 
         await tester.pumpWidget(
-          RepositoryProvider.value(
-            value: poetryRepository,
-            child: MaterialApp(
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: BlocProvider.value(
-                value: homeCubit,
-                child: HomeView(
-                  language: 'en',
-                  scrollController: scrollController,
-                ),
-              ),
-            ),
+          buildSubject(
+            language: 'ru',
+            languages: const ['ru'],
+            speechModelId: defaultSpeechModelId,
           ),
         );
-
-        scrollController.jumpTo(scrollController.position.maxScrollExtent);
-        await tester.pump();
-
-        verifyNever(() => homeCubit.fetchAuthors(offset: any(named: 'offset')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
+        await tester.pumpAndSettle();
+        verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
       },
     );
 
-    testWidgets('route navigates to the home page', (tester) async {
+    testWidgets('taps Recite FAB for Russian uses GigaAM-v4 model', (
+      tester,
+    ) async {
       await tester.pumpWidget(
-        RepositoryProvider.value(
-          value: poetryRepository,
+        buildSubject(language: 'ru', languages: const ['ru']),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
+      await tester.pumpAndSettle();
+      verify(() => resources.modelFile(russianSpeechModelId)).called(1);
+    });
+
+    testWidgets('renders cleanly without StudyRepository and routes cleanly', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        buildSubject(
+          languages: const ['en'],
+          includeStudy: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Search for a poem above or tap Recite to start spaced repetition.',
+        ),
+        findsOneWidget,
+      );
+
+      // Desktop without StudyRepository also shows placeholder.
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        buildSubject(
+          languages: const ['en'],
+          includeStudy: false,
+          size: const Size(1280, 800),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Type a title, author, or line to search.'),
+        findsOneWidget,
+      );
+
+      // Route helper pushes HomePage.
+      await tester.pumpWidget(
+        RepositoryProvider<PoetryRepository>.value(
+          value: poetry,
           child: MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
@@ -302,7 +409,172 @@ void main() {
       );
       await tester.tap(find.text('go'));
       await tester.pumpAndSettle();
-      expect(find.text('Library'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
     });
+
+    testWidgets('resets stale languageFilter when active languages shrink', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        buildSubject(language: 'ru', languages: const ['ru', 'en']),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('home-search-input')),
+        'Raven',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('search-lang-en')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      // Shrink active languages to Russian only -> resets stale 'en' filter.
+      await tester.pumpWidget(
+        buildSubject(language: 'ru', languages: const ['ru']),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('search-lang-en')), findsNothing);
+    });
+
+    testWidgets(
+      'covers desktop study selection and edge cases',
+      (
+        tester,
+      ) async {
+        // 1) HomeView with languages == null uses [language].
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<StudyRepository>.value(value: study),
+            ],
+            child: BlocProvider(
+              create: (_) => SearchCubit(poetry),
+              child: const MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: HomeView(language: 'en'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
+
+        // 2) ReaderPage without StudyRepository handles ProviderNotFound.
+        await tester.pumpWidget(
+          RepositoryProvider<PoetryRepository>.value(
+            value: poetry,
+            child: const MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ReaderPage(poemId: 1, language: 'en'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('The Raven'), findsOneWidget);
+
+        // 3) Mobile StudyView whole-poem review forwards onAuthorTap & pops.
+        final raven = (await poetry.searchPoems('Raven', ['en'])).first;
+        await study.getOrCreateCard(raven.poemKey);
+        final ozymandias = (await poetry.searchPoems('Ozymandias', [
+          'en',
+        ])).first;
+        await study.addPoemToStudy(
+          poemKey: ozymandias.poemKey,
+          poemBody: ozymandias.body,
+        );
+        await studyDb
+            .update(studyDb.studyChunks)
+            .write(const StudyChunksCompanion(dueMillis: Value(0)));
+        await tester.pumpWidget(
+          buildSubject(languages: const ['en']),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('The Raven'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-author-chip')),
+          findsOneWidget,
+        );
+
+        // 4) Desktop 2-pane: select chunk, whole poem, tab switch, empty/chunk search.
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          buildSubject(
+            languages: const ['en'],
+            size: const Size(1280, 800),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // Clear author filter to return to Study queue.
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        // Tap due chunk card in left master pane.
+        await tester.tap(find.text('Ozymandias').first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChunkReviewPage), findsOneWidget);
+        // Tap whole-poem card in left master pane.
+        await tester.tap(find.text('The Raven').first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ReaderView), findsOneWidget);
+        // Switch Study tab chip in master-only mode.
+        await tester.tap(find.textContaining('Mistakes'));
+        await tester.pumpAndSettle();
+        expect(find.text('Select a chunk or poem to review'), findsOneWidget);
+
+        // Empty search results on desktop show searchEmptyPrompt on right pane.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'zzzznonexistent',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Type a title, author, or line to search.'),
+          findsOneWidget,
+        );
+
+        // Search matching ONLY a study chunk (no studyPoems, no poems)
+        // auto-previews chunk.
+        final chunkRows = await study.studyChunks(limit: 1);
+        expect(chunkRows, isNotEmpty);
+        await study.removePoemFromStudy(ozymandias.poemKey);
+        await studyDb
+            .into(studyDb.studyChunks)
+            .insert(
+              StudyChunksCompanion.insert(
+                poemKey: ozymandias.poemKey,
+                chunkIndex: 0,
+                startToken: 0,
+                endToken: 3,
+                startLine: 0,
+                endLine: 0,
+                excerpt: 'uniquechunktokenxyz',
+                status: 'unlearned',
+                totalWordsCount: 3,
+                state: 0,
+                dueMillis: 0,
+                updatedAtMillis: 0,
+              ),
+            );
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'uniquechunktokenxyz',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.byType(ChunkReviewPage), findsOneWidget);
+      },
+    );
   });
 }

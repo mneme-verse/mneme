@@ -7,12 +7,8 @@ import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
-import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
-import 'package:mneme/features/search/cubit/search_cubit.dart';
-import 'package:mneme/features/search/view/search_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
@@ -22,11 +18,7 @@ import 'package:mocktail/mocktail.dart';
 
 class MockReaderCubit extends MockCubit<ReaderState> implements ReaderCubit {}
 
-class MockSearchCubit extends MockCubit<SearchState> implements SearchCubit {}
-
 class MockStudyCubit extends MockCubit<StudyState> implements StudyCubit {}
-
-class MockAuthorCubit extends MockCubit<AuthorState> implements AuthorCubit {}
 
 class MockStudyRepository extends Mock implements StudyRepository {}
 
@@ -204,69 +196,62 @@ void main() {
         findsNothing,
       );
     });
-  });
-
-  group('SearchView', () {
-    late SearchCubit cubit;
-
-    setUp(() => cubit = MockSearchCubit());
-
-    testWidgets('typing queries the cubit with the language', (tester) async {
-      whenListen(
-        cubit,
-        const Stream<SearchState>.empty(),
-        initialState: const SearchInitial(),
-      );
-      await pumpLocalized(
-        tester,
-        BlocProvider.value(
-          value: cubit,
-          child: const SearchView(activeLanguages: ['ru']),
-        ),
-      );
-      await tester.enterText(find.byType(TextField), 'Pus');
-      verify(() => cubit.query('Pus', ['ru'])).called(1);
-    });
-
-    testWidgets('loading state renders a spinner', (tester) async {
-      whenListen(
-        cubit,
-        Stream<SearchState>.fromIterable(const [SearchLoading()]),
-        initialState: const SearchLoading(),
-      );
-      await pumpLocalized(
-        tester,
-        BlocProvider.value(
-          value: cubit,
-          child: const SearchView(activeLanguages: ['ru']),
-        ),
-      );
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    });
-
-    testWidgets('loaded results open the reader', (tester) async {
+    testWidgets('author names are clickable when onAuthorTap is supplied', (
+      tester,
+    ) async {
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await seedDatabase(db, language: 'en');
-      final poetry = PoetryRepository(db);
-      final poems = await poetry.searchPoems('Rav', ['en']);
+      final poem = (await PoetryRepository(db).getPoemById(1))!;
+      final multiAuthor = poem.copyWith(authorNames: 'Author One, Author Two');
       whenListen(
         cubit,
-        const Stream<SearchState>.empty(),
-        initialState: SearchLoaded(poems),
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(multiAuthor),
       );
+      final tapped = <String>[];
       await pumpLocalized(
         tester,
         BlocProvider.value(
           value: cubit,
-          child: const SearchView(activeLanguages: ['en']),
+          child: ReaderView(
+            reviewMode: false,
+            onAuthorTap: tapped.add,
+          ),
         ),
-        poetry: poetry,
       );
-      await tester.tap(find.text('The Raven'));
-      await tester.pumpAndSettle();
-      expect(find.text('Once upon a midnight dreary...'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+      await tester.tap(find.byKey(const ValueKey('reader-author-link-1')));
+      expect(tapped, ['Author One', 'Author Two']);
+    });
+
+    testWidgets('onStudyChanged fires when adding to study', (tester) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = (await PoetryRepository(db).getPoemById(1))!;
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem),
+      );
+      when(() => cubit.addToStudy()).thenAnswer((_) async => true);
+      var changed = 0;
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: ReaderView(
+            reviewMode: false,
+            onStudyChanged: () => changed++,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-study-button')));
+      await tester.pump();
+      expect(changed, 1);
     });
   });
 
@@ -299,6 +284,7 @@ void main() {
         BlocProvider.value(value: cubit, child: const StudyView()),
       );
       expect(find.text('Nothing due'), findsOneWidget);
+      expect(const StudyLoaded([]).totalDueCount, 0);
     });
   });
 
@@ -417,61 +403,6 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(loads, 0);
-    });
-  });
-
-  group('AuthorView navigation', () {
-    testWidgets('tapping a poem opens the reader', (tester) async {
-      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      await seedDatabase(db, language: 'en');
-      final poetry = PoetryRepository(db);
-      final AuthorCubit cubit = MockAuthorCubit();
-      final poems = await poetry.getPoemsByAuthor('Edgar Allan Poe');
-      whenListen(
-        cubit,
-        const Stream<AuthorState>.empty(),
-        initialState: AuthorLoaded(poems),
-      );
-      await pumpLocalized(
-        tester,
-        BlocProvider.value(
-          value: cubit,
-          child: const AuthorView(authorName: 'Edgar Allan Poe'),
-        ),
-        poetry: poetry,
-      );
-      await tester.tap(find.text('Annabel Lee'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('It was many and many a year ago...'),
-        findsOneWidget,
-      );
-    });
-  });
-
-  group('AuthorView', () {
-    late AuthorCubit cubit;
-
-    setUp(() => cubit = MockAuthorCubit());
-
-    testWidgets('missing cubit states are unreachable in order', (
-      tester,
-    ) async {
-      whenListen(
-        cubit,
-        const Stream<AuthorState>.empty(),
-        initialState: const AuthorLoading(),
-      );
-      await pumpLocalized(
-        tester,
-        BlocProvider.value(
-          value: cubit,
-          child: const AuthorView(authorName: 'Poe'),
-        ),
-      );
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
     });
   });
 

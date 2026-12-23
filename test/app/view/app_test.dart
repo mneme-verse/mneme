@@ -1,15 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
@@ -19,6 +21,10 @@ import 'package:mneme/resources/web_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUp(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
   group('App', () {
     testWidgets('renders onboarding when nothing is installed', (
       tester,
@@ -197,8 +203,6 @@ void main() {
       File(
         '${harness.modelDir.path}/$sileroVadModelId',
       ).writeAsStringSync('gate');
-      await tester.tap(find.byIcon(Icons.menu));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('home-settings-button')));
       await tester.pumpAndSettle();
       final modelTile = find.byKey(
@@ -402,6 +406,40 @@ void main() {
         expect(home.speechModelId, defaultSpeechModelId);
       },
     );
+    testWidgets('opens default study connection when no opener is supplied', (
+      tester,
+    ) async {
+      final docs = Directory.systemTemp.createTempSync('mneme-app-study');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (call) async => docs.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('plugins.flutter.io/path_provider'),
+              null,
+            ),
+      );
+      final model = speechModelForLanguage('en');
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'en',
+        'installed_corpus_version': corpusDataVersion,
+        'installed_model_id': model.id,
+        'installed_model_sha256': model.sha256,
+      });
+      final harness = _AppHarness()..installGateFiles(language: 'en');
+      await tester.pumpWidget(harness.build(useDefaultStudyOpener: true));
+      await tester.pump();
+      await tester.pump(Duration.zero);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(HomePage), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+    });
   });
 }
 
@@ -419,6 +457,7 @@ class _AppHarness {
     LockedResource? speechModel,
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
+    bool useDefaultStudyOpener = false,
   }) {
     return buildWithResources(
       resources: ResourceRepository(
@@ -429,6 +468,7 @@ class _AppHarness {
       speechModel: speechModel,
       client: client,
       manifestUrl: manifestUrl,
+      useDefaultStudyOpener: useDefaultStudyOpener,
     );
   }
 
@@ -437,6 +477,7 @@ class _AppHarness {
     LockedResource? speechModel,
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
+    bool useDefaultStudyOpener = false,
   }) {
     return App(
       databaseOpener: (language) {
@@ -444,6 +485,9 @@ class _AppHarness {
         openedLanguages.add(language);
         return db;
       },
+      studyDatabaseOpener: useDefaultStudyOpener
+          ? null
+          : () => StudyDatabase(NativeDatabase.memory()),
       resources: resources,
       manifestClient: CorpusManifestClient(
         client: client,

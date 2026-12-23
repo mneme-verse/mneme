@@ -311,7 +311,7 @@ class StudyCubit extends Cubit<StudyState> {
         }
       }
 
-      emit(
+      _safeEmit(
         StudyLoaded(
           due,
           dueChunks: dueChunks,
@@ -322,7 +322,11 @@ class StudyCubit extends Cubit<StudyState> {
         ),
       );
     } on Object catch (e) {
-      emit(StudyError(e.toString()));
+      _safeEmit(StudyError(e.toString()));
     }
+  }
+
+  void _safeEmit(StudyState next) {
+    if (!isClosed) emit(next);
   }
 }

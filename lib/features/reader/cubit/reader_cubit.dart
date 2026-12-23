@@ -62,21 +62,25 @@ class ReaderCubit extends Cubit<ReaderState> {
   final PoetryRepository _poetry;
   final StudyRepository? _study;
 
+  void _safeEmit(ReaderState next) {
+    if (!isClosed) emit(next);
+  }
+
   /// Loads the poem with [poemId] (disambiguated by [language] or [poemKey]
   /// when multiple language packs are active).
   Future<void> load(int poemId, {String? language, String? poemKey}) async {
     if (state is ReaderLoading) return;
-    emit(const ReaderLoading());
+    _safeEmit(const ReaderLoading());
     try {
       var poem = poemKey != null
           ? await _poetry.getPoemByKey(poemKey, language: language)
           : await _poetry.getPoemById(poemId, language: language);
       if (poem == null) {
-        emit(const ReaderMissing());
+        _safeEmit(const ReaderMissing());
         return;
       }
       if (!poem.bodyDownloaded && _poetry.shardLoader != null) {
-        emit(ReaderDownloading(poem));
+        _safeEmit(ReaderDownloading(poem));
         final hydrated = await _poetry.ensurePoemBodyLoaded(
           poem,
           language: language,
@@ -100,9 +104,9 @@ class ReaderCubit extends Cubit<ReaderState> {
           );
         } on Object catch (_) {}
       }
-      emit(ReaderLoaded(poem, isInStudy: inStudy));
+      _safeEmit(ReaderLoaded(poem, isInStudy: inStudy));
     } on Object catch (e) {
-      emit(ReaderError(e.toString()));
+      _safeEmit(ReaderError(e.toString()));
     }
   }
 
@@ -117,7 +121,7 @@ class ReaderCubit extends Cubit<ReaderState> {
       poemKey: current.poem.poemKey,
       poemBody: current.poem.body,
     );
-    emit(ReaderLoaded(current.poem, isInStudy: true));
+    _safeEmit(ReaderLoaded(current.poem, isInStudy: true));
     return true;
   }
 
@@ -127,7 +131,7 @@ class ReaderCubit extends Cubit<ReaderState> {
     final study = _study;
     if (current is! ReaderLoaded || study == null) return false;
     await study.removePoemFromStudy(current.poem.poemKey);
-    emit(ReaderLoaded(current.poem));
+    _safeEmit(ReaderLoaded(current.poem));
     return true;
   }
 

@@ -30,6 +30,10 @@ typedef AppDatabaseOpener = AppDatabase Function(String language);
 /// `null` when the module is not installed locally.
 typedef FtsDatabaseOpener = Future<FtsDatabase?> Function(String language);
 
+/// Opens the persistent study database. The app owns the returned database and
+/// closes it on dispose.
+typedef StudyDatabaseOpener = StudyDatabase Function();
+
 /// Root widget. Owns the open corpus databases for active languages and the
 /// repositories derived from them.
 class App extends StatefulWidget {
@@ -38,6 +42,7 @@ class App extends StatefulWidget {
     required this.resources,
     required this.manifestClient,
     this.ftsDatabaseOpener,
+    this.studyDatabaseOpener,
     this.prefs,
     this.speechModel,
     super.key,
@@ -45,6 +50,7 @@ class App extends StatefulWidget {
 
   final AppDatabaseOpener databaseOpener;
   final FtsDatabaseOpener? ftsDatabaseOpener;
+  final StudyDatabaseOpener? studyDatabaseOpener;
   final ResourceRepository resources;
   final CorpusManifestClient manifestClient;
 
@@ -201,7 +207,9 @@ class _AppState extends State<App> {
       for (final lang in languages) {
         _databases.putIfAbsent(lang, () => widget.databaseOpener(lang));
       }
-      _studyDatabase ??= StudyDatabase(openStudyConnection());
+      _studyDatabase ??=
+          widget.studyDatabaseOpener?.call() ??
+          StudyDatabase(openStudyConnection());
       _languages = List<String>.unmodifiable(languages);
       _language = languages.first;
       final primaryModelId =
