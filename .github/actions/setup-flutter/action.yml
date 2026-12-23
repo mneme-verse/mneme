@@ -1,0 +1,23 @@
+name: Setup Flutter
+description: Sets up the single pinned stable Flutter SDK with a shared cache key and optionally runs flutter pub get.
+
+inputs:
+  pub-get:
+    description: Whether to run flutter pub get after setting up Flutter.
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: 🐦 Setup Flutter
+      uses: subosito/flutter-action@v2.24.0
+      with:
+        flutter-version: '3.50.x'
+        channel: stable
+        cache: true
+
+    - name: 📦 Install Dependencies
+      if: inputs.pub-get == 'true'
+      shell: bash
+      run: flutter pub get

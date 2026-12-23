@@ -151,4 +151,41 @@ void main() {
     );
     expect(attempts, 2);
   });
+
+  test('defaultRetryDelay backs off exponentially and caps at 8s', () {
+    expect(
+      CorpusManifestClient.defaultRetryDelay(0),
+      const Duration(seconds: 1),
+    );
+    expect(
+      CorpusManifestClient.defaultRetryDelay(2),
+      const Duration(seconds: 4),
+    );
+    expect(
+      CorpusManifestClient.defaultRetryDelay(10),
+      const Duration(seconds: 8),
+    );
+  });
+
+  test('waits for positive retryDelay before retrying', () async {
+    var attempts = 0;
+    final delays = <Duration>[];
+    final client = CorpusManifestClient(
+      client: MockClient((request) async {
+        attempts++;
+        if (attempts == 1) return http.Response('unavailable', 503);
+        return http.Response(jsonEncode({'ru': entry(file: 'ru.db.gz')}), 200);
+      }),
+      retryDelay: (attempt) {
+        final delay = const Duration(milliseconds: 1) * (attempt + 1);
+        delays.add(delay);
+        return delay;
+      },
+    );
+
+    final pack = await client.packFor('ru');
+    expect(pack.file, 'ru.db.gz');
+    expect(attempts, 2);
+    expect(delays, [const Duration(milliseconds: 1)]);
+  });
 }
