@@ -1,29 +1,49 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/study/cubit/study_cubit.dart';
+import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
-/// Distraction-free poem page. Offers adding the poem to spaced repetition and
-/// launching recitation; in review mode a grade row records an FSRS rating and
-/// closes the page.
+/// Distraction-free poem reader. Centered serif reading column with clean
+/// action row (`Recite` + `Add to study` or `Practice` + `In study` badge),
+/// overflow `Remove from study` confirmation, and pinned `FsrsGradeBar` when
+/// embedded or opened in review mode.
 class ReaderPage extends StatelessWidget {
-  const ReaderPage({required this.poemId, this.reviewMode = false, super.key});
+  const ReaderPage({
+    required this.poemId,
+    this.poemKey,
+    this.language,
+    this.reviewMode = false,
+    super.key,
+  });
 
-  /// Database id of the poem to display.
   final int poemId;
-
-  /// Whether to show FSRS grade buttons.
+  final String? poemKey;
+  final String? language;
   final bool reviewMode;
 
-  /// Opens the reader for [poemId].
-  static Route<bool> route({required int poemId, bool reviewMode = false}) {
+  static Route<bool> route({
+    required int poemId,
+    String? poemKey,
+    String? language,
+    bool reviewMode = false,
+  }) {
     return MaterialPageRoute<bool>(
-      builder: (_) => ReaderPage(poemId: poemId, reviewMode: reviewMode),
+      builder: (_) => ReaderPage(
+        poemId: poemId,
+        poemKey: poemKey,
+        language: language,
+        reviewMode: reviewMode,
+      ),
     );
   }
 
@@ -42,115 +62,146 @@ class ReaderPage extends StatelessWidget {
         context.read<PoetryRepository>(),
         reviewMode ? context.read<StudyRepository>() : _maybeReadStudy(context),
         // ignore: discarded_futures -- fire and forget
-      )..load(poemId),
+      )..load(poemId, language: language, poemKey: poemKey),
       child: ReaderView(reviewMode: reviewMode),
     );
   }
 }
 
-/// Reader body; separated for testability.
+/// Reader body; separated for testability and Desktop embedded review.
 class ReaderView extends StatelessWidget {
-  const ReaderView({required this.reviewMode, super.key});
+  const ReaderView({
+    required this.reviewMode,
+    this.embedded = false,
+    this.onReviewCompleted,
+    super.key,
+  });
 
-  /// Whether to show FSRS grade buttons.
   final bool reviewMode;
+  final bool embedded;
+  final VoidCallback? onReviewCompleted;
 
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<ReaderCubit, ReaderState>(
       builder: (context, state) {
         final loaded = state is ReaderLoaded ? state : null;
+        final body = _ReaderBody(
+          state: state,
+          reviewMode: reviewMode,
+          onAddToStudy: () => _addToStudy(context),
+          onPractice: loaded == null ? null : () => _practice(context, loaded),
+          onRecite: loaded == null ? null : () => _recite(context, loaded),
+        );
+
+        final bottomBar = (loaded != null && reviewMode)
+            ? FsrsGradeBar(onGrade: _grade(context))
+            : null;
+
+        if (embedded) {
+          return Column(
+            children: [
+              Expanded(child: body),
+              ?bottomBar,
+            ],
+          );
+        }
+
         return Scaffold(
           appBar: AppBar(
             actions: [
-              if (loaded != null && !reviewMode) ...[
-                IconButton(
-                  key: const ValueKey('reader-study-button'),
-                  tooltip: loaded.isInStudy
-                      ? context.l10n.inStudy
-                      : context.l10n.addToStudy,
-                  icon: Icon(
-                    loaded.isInStudy
-                        ? Icons.bookmark_added
-                        : Icons.bookmark_add_outlined,
-                  ),
-                  onPressed: loaded.isInStudy
-                      ? null
-                      : () => _addToStudy(context),
-                ),
-                IconButton(
-                  key: const ValueKey('reader-recite-button'),
-                  tooltip: context.l10n.recite,
-                  icon: const Icon(Icons.mic),
-                  onPressed: () {
-                    final poem = loaded.poem;
-                    Navigator.of(context).push(
-                      RecitationPage.route(
-                        language: poem.language,
-                        target: RecitationTarget(
-                          poemId: poem.id,
-                          poemKey: poem.poemKey,
-                          poemTitle: poem.title,
-                          poemAuthorNames: poem.authorNames,
-                          poemBody: poem.body,
-                        ),
-                      ),
-                    );
+              if (loaded != null && loaded.isInStudy && !reviewMode)
+                PopupMenuButton<String>(
+                  key: const ValueKey('reader-overflow-menu'),
+                  tooltip: context.l10n.moreOptions,
+                  onSelected: (value) {
+                    if (value == 'remove') {
+                      _confirmRemoveFromStudy(context).ignore();
+                    }
                   },
+                  itemBuilder: (context) => [
+                    PopupMenuItem<String>(
+                      value: 'remove',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.bookmark_remove_outlined,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                          const SizedBox(width: 12),
+                          Text(context.l10n.removeFromStudy),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
             ],
           ),
-          body: switch (state) {
-            ReaderInitial() || ReaderLoading() => const Center(
-              child: CircularProgressIndicator(),
-            ),
-            ReaderMissing() => Center(
-              child: Text(context.l10n.poemNotFound),
-            ),
-            ReaderError(:final message) => Center(
-              child: Text(message),
-            ),
-            ReaderLoaded(:final poem, :final isInStudy) => ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                Text(
-                  poem.title,
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  poem.authorNames,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (isInStudy && !reviewMode) ...[
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Chip(
-                      key: const ValueKey('reader-in-study-chip'),
-                      avatar: const Icon(Icons.school, size: 16),
-                      label: Text(context.l10n.inStudy),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 24),
-                Text(
-                  poem.body,
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    height: 1.8,
-                  ),
-                ),
-                if (reviewMode) ...[
-                  const SizedBox(height: 32),
-                  _GradeRow(onGrade: _grade(context)),
-                ],
-              ],
-            ),
-          },
+          body: body,
+          bottomNavigationBar: bottomBar,
         );
       },
     );
+  }
+
+  void _recite(BuildContext context, ReaderLoaded loaded) {
+    final poem = loaded.poem;
+    Navigator.of(context).push(
+      RecitationPage.route(
+        language: poem.language,
+        target: RecitationTarget(
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          poemTitle: poem.title,
+          poemAuthorNames: poem.authorNames,
+          poemBody: poem.body,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _practice(BuildContext context, ReaderLoaded loaded) async {
+    StudyRepository? study;
+    try {
+      study = context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      study = null;
+    }
+    if (study == null) {
+      _recite(context, loaded);
+      return;
+    }
+    final poem = loaded.poem;
+    final rows = await study.chunksForPoem(poem.poemKey);
+    if (!context.mounted) return;
+    if (rows.isEmpty) {
+      _recite(context, loaded);
+      return;
+    }
+    final items = [
+      for (final row in rows)
+        StudyChunkItem(
+          chunkId: row.id,
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          poemTitle: poem.title,
+          authorNames: poem.authorNames,
+          language: poem.language,
+          poemBody: poem.body,
+          chunkIndex: row.chunkIndex,
+          startToken: row.startToken,
+          endToken: row.endToken,
+          startLine: row.startLine,
+          endLine: row.endLine,
+          excerpt: row.excerpt,
+          status: StudyChunkStatus.fromValue(row.status),
+          wrongWordsCount: row.wrongWordsCount,
+          totalWordsCount: row.totalWordsCount,
+          lastScore: row.lastScore,
+          mistakes: decodeMistakesJson(row.lastMistakesJson),
+        ),
+    ];
+    await Navigator.of(context).push(ChunkReviewPage.route(chunks: items));
   }
 
   Future<void> _addToStudy(BuildContext context) async {
@@ -162,41 +213,159 @@ class ReaderView extends StatelessWidget {
     }
   }
 
-  /// Grades the loaded poem and closes the page with `true`.
+  Future<void> _confirmRemoveFromStudy(BuildContext context) async {
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.removeFromStudyTitle),
+        content: Text(l10n.removeFromStudyBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.remove),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final removed = await context.read<ReaderCubit>().removeFromStudy();
+    if (removed && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.removedFromStudy)),
+      );
+    }
+  }
+
   void Function(fsrs.Rating) _grade(BuildContext context) {
     return (rating) {
-      // ignore: discarded_futures -- the page closes regardless
+      // ignore: discarded_futures -- the page closes or advances regardless
       context.read<ReaderCubit>().grade(rating).whenComplete(() {
-        if (context.mounted) Navigator.of(context).pop(true);
+        if (!context.mounted) return;
+        if (onReviewCompleted != null) {
+          onReviewCompleted!();
+        } else {
+          Navigator.of(context).pop(true);
+        }
       });
     };
   }
 }
 
-/// Four FSRS grade buttons in one row.
-class _GradeRow extends StatelessWidget {
-  const _GradeRow({required this.onGrade});
+class _ReaderBody extends StatelessWidget {
+  const _ReaderBody({
+    required this.state,
+    required this.reviewMode,
+    required this.onAddToStudy,
+    required this.onPractice,
+    required this.onRecite,
+  });
 
-  /// Called with the tapped rating.
-  final void Function(fsrs.Rating) onGrade;
+  final ReaderState state;
+  final bool reviewMode;
+  final VoidCallback onAddToStudy;
+  final VoidCallback? onPractice;
+  final VoidCallback? onRecite;
 
   @override
   Widget build(BuildContext context) {
-    final grades = [
-      (fsrs.Rating.again, context.l10n.gradeAgain),
-      (fsrs.Rating.hard, context.l10n.gradeHard),
-      (fsrs.Rating.good, context.l10n.gradeGood),
-      (fsrs.Rating.easy, context.l10n.gradeEasy),
-    ];
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        for (final (rating, label) in grades)
-          ElevatedButton(
-            onPressed: () => onGrade(rating),
-            child: Text(label),
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return switch (state) {
+      ReaderInitial() || ReaderLoading() => const Center(
+        child: CircularProgressIndicator(),
+      ),
+      ReaderMissing() => Center(child: Text(l10n.poemNotFound)),
+      ReaderError(:final message) => Center(child: Text(message)),
+      ReaderLoaded(:final poem, :final isInStudy) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  poem.title,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      poem.authorNames,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (isInStudy && !reviewMode)
+                      Chip(
+                        key: const ValueKey('reader-in-study-chip'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          Icons.school_outlined,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                        label: Text(l10n.inStudy),
+                      ),
+                  ],
+                ),
+                if (!reviewMode) ...[
+                  const SizedBox(height: 20),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 10,
+                    children: [
+                      FilledButton.icon(
+                        key: const ValueKey('reader-recite-button'),
+                        onPressed: onRecite,
+                        icon: const Icon(Icons.mic),
+                        label: Text(l10n.recite),
+                      ),
+                      if (isInStudy)
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('reader-practice-button'),
+                          onPressed: onPractice,
+                          icon: const Icon(Icons.school_outlined),
+                          label: Text(l10n.practice),
+                        )
+                      else
+                        OutlinedButton.icon(
+                          key: const ValueKey('reader-study-button'),
+                          onPressed: onAddToStudy,
+                          icon: const Icon(Icons.bookmark_add_outlined),
+                          label: Text(l10n.addToStudy),
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 28),
+                SelectableText(
+                  poem.body,
+                  style: MnemeTypography.poemStyle(context),
+                ),
+                const SizedBox(height: 40),
+              ],
+            ),
           ),
-      ],
-    );
+        ),
+      ),
+    };
   }
 }

@@ -7,12 +7,12 @@ part 'study_database.g.dart';
 ///
 /// Separate file from any downloadable corpus pack; keyed by stable poem
 /// keys so history survives corpus replacement.
-@DriftDatabase(tables: [StudyCards, StudyReviewLogs, StudyChunks])
+@DriftDatabase(tables: [StudyCards, StudyReviewLogs, StudyChunks, RecentPoems])
 class StudyDatabase extends _$StudyDatabase {
   StudyDatabase(super.e);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -20,6 +20,9 @@ class StudyDatabase extends _$StudyDatabase {
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         await m.createTable(studyChunks);
+      }
+      if (from < 3) {
+        await m.createTable(recentPoems);
       }
     },
   );

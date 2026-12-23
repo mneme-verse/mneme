@@ -212,7 +212,7 @@ void main() {
       ).thenReturn('Once upon a banana');
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('tally-wrong')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tally-substituted')), findsOneWidget);
     });
 
     testWidgets('a take locates the poem and reports feedback', (

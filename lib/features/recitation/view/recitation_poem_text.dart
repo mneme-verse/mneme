@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
@@ -11,8 +12,8 @@ final _trailingPunctuation = RegExp(r'''^[,.:;!?…»”’'")\]]+''');
 /// Readable green accent for correctly recited words across themes.
 Color recitationCorrectColor(Brightness brightness) {
   return brightness == Brightness.dark
-      ? const Color(0xFF81C784)
-      : const Color(0xFF1B6E35);
+      ? MnemeSemanticColors.dark.success
+      : MnemeSemanticColors.light.success;
 }
 
 /// Renders a located poem with its original line breaks, punctuation, and
@@ -39,12 +40,9 @@ class RecitationPoemText extends StatelessWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final baseStyle = DefaultTextStyle.of(
-      context,
-    ).style.merge(theme.textTheme.bodyLarge).copyWith(height: 1.8);
-    final correctStyle = baseStyle.copyWith(
-      color: recitationCorrectColor(theme.brightness),
-    );
+    final semantics = MnemeSemanticColors.of(context);
+    final baseStyle = MnemeTypography.poemStyle(context);
+    final correctStyle = baseStyle.copyWith(color: semantics.success);
     final pendingStyle = baseStyle.copyWith(
       color: colorScheme.onSurfaceVariant,
     );
@@ -65,12 +63,11 @@ class RecitationPoemText extends StatelessWidget {
       decorationStyle: TextDecorationStyle.dashed,
       decorationColor: colorScheme.error,
     );
-    final heardStyle = baseStyle.copyWith(
-      fontSize: (baseStyle.fontSize ?? 16) * 0.82,
-      height: 1.2,
+    final heardStyle = theme.textTheme.labelMedium!.copyWith(
       color: colorScheme.error,
       decoration: TextDecoration.lineThrough,
       decorationColor: colorScheme.error,
+      fontWeight: FontWeight.w600,
     );
 
     final original = normalizedText.original;
@@ -183,8 +180,6 @@ class RecitationPoemText extends StatelessWidget {
     required ColorScheme colorScheme,
     required TextStyle style,
   }) {
-    // Visual badge only: the expected word's semanticsLabel already
-    // announces both expected and heard words to screen readers.
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
       baseline: TextBaseline.alphabetic,

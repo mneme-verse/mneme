@@ -6,14 +6,38 @@ import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// SharedPreferences key for the user-selected speech model identifier.
+/// SharedPreferences key for the legacy single selected speech model ID.
 const selectedSpeechModelPrefKey = 'selected_model_id';
 
-/// Mutable holder for the currently active speech recognition model ID.
-class SelectedSpeechModel {
-  SelectedSpeechModel([this.value]);
+/// Returns the SharedPreferences key storing the selected speech model for
+/// [language].
+String selectedSpeechModelPrefKeyForLanguage(String language) =>
+    'selected_model_id_$language';
 
+/// SharedPreferences key for the active multi-select corpus languages.
+const selectedLanguagesPrefKey = 'selected_languages';
+
+/// Mutable holder for the currently active speech recognition model ID(s).
+class SelectedSpeechModel {
+  SelectedSpeechModel([this.value, Map<String, String>? byLanguage])
+    : byLanguage = byLanguage ?? <String, String>{};
+
+  /// Legacy / primary active speech model identifier.
   String? value;
+
+  /// Per-language selected speech model identifiers.
+  final Map<String, String> byLanguage;
+
+  /// Resolves the selected model id for [language], falling back to [value] or
+  /// the language's default model.
+  String forLanguage(String language) =>
+      byLanguage[language] ?? value ?? speechModelIdForLanguage(language);
+
+  /// Updates the selected model id for [language] and keeps [value] synced.
+  void setForLanguage(String language, String modelId) {
+    byLanguage[language] = modelId;
+    value = modelId;
+  }
 }
 
 /// One selectable speech model entry in [SettingsState].
@@ -33,28 +57,53 @@ class SettingsState {
     required this.language,
     required this.models,
     required this.selectedModelId,
+    List<String>? languages,
+    Map<String, List<SpeechModelOption>>? modelsByLanguage,
+    Map<String, String>? selectedModelIdsByLanguage,
     this.isWeb = false,
     this.downloadingModelId,
+    this.downloadingLanguage,
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.error,
-  });
+  }) : languages = languages ?? const <String>[],
+       modelsByLanguage =
+           modelsByLanguage ?? const <String, List<SpeechModelOption>>{},
+       selectedModelIdsByLanguage =
+           selectedModelIdsByLanguage ?? const <String, String>{};
 
   final String language;
+  final List<String> languages;
   final List<SpeechModelOption> models;
   final String selectedModelId;
+  final Map<String, List<SpeechModelOption>> modelsByLanguage;
+  final Map<String, String> selectedModelIdsByLanguage;
   final bool isWeb;
   final String? downloadingModelId;
+  final String? downloadingLanguage;
   final int receivedBytes;
   final int totalBytes;
   final Object? error;
 
   bool get isDownloading => downloadingModelId != null;
 
+  /// Returns options for [lang], falling back to [models] for single-language
+  /// callers.
+  List<SpeechModelOption> optionsFor(String lang) =>
+      modelsByLanguage[lang] ?? models;
+
+  /// Returns selected model ID for [lang], falling back to [selectedModelId].
+  String selectedIdFor(String lang) =>
+      selectedModelIdsByLanguage[lang] ?? selectedModelId;
+
   SettingsState copyWith({
+    List<String>? languages,
     List<SpeechModelOption>? models,
     String? selectedModelId,
+    Map<String, List<SpeechModelOption>>? modelsByLanguage,
+    Map<String, String>? selectedModelIdsByLanguage,
     String? downloadingModelId,
+    String? downloadingLanguage,
     bool clearDownloading = false,
     int? receivedBytes,
     int? totalBytes,
@@ -63,12 +112,19 @@ class SettingsState {
   }) {
     return SettingsState(
       language: language,
+      languages: languages ?? this.languages,
       models: models ?? this.models,
       selectedModelId: selectedModelId ?? this.selectedModelId,
+      modelsByLanguage: modelsByLanguage ?? this.modelsByLanguage,
+      selectedModelIdsByLanguage:
+          selectedModelIdsByLanguage ?? this.selectedModelIdsByLanguage,
       isWeb: isWeb,
       downloadingModelId: clearDownloading
           ? null
           : (downloadingModelId ?? this.downloadingModelId),
+      downloadingLanguage: clearDownloading
+          ? null
+          : (downloadingLanguage ?? this.downloadingLanguage),
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
       error: clearError ? null : (error ?? this.error),
@@ -76,13 +132,19 @@ class SettingsState {
   }
 }
 
-/// Resolves the persisted speech model ID for [language], falling back to the
-/// language's default model when none is stored or the stored ID is invalid.
+/// Resolves the persisted speech model ID for [language], checking the
+/// per-language preference first and falling back to legacy keys and defaults.
 String resolveSelectedSpeechModelId(
   SharedPreferences prefs,
   String language,
 ) {
   final available = availableSpeechModelsForLanguage(language);
+  final perLang = prefs.getString(
+    selectedSpeechModelPrefKeyForLanguage(language),
+  );
+  if (perLang != null && available.any((m) => m.id == perLang)) {
+    return perLang;
+  }
   final stored =
       prefs.getString(selectedSpeechModelPrefKey) ??
       prefs.getString('installed_model_id');
@@ -92,41 +154,94 @@ String resolveSelectedSpeechModelId(
   return speechModelIdForLanguage(language);
 }
 
+/// Resolves persisted active languages, falling back to legacy single
+/// `selected_language`.
+List<String> resolveSelectedLanguages(SharedPreferences prefs) {
+  final stored = prefs.getStringList(selectedLanguagesPrefKey);
+  if (stored != null && stored.isNotEmpty) {
+    return stored;
+  }
+  final legacy = prefs.getString('selected_language');
+  if (legacy != null && legacy.isNotEmpty) {
+    return <String>[legacy];
+  }
+  return const <String>[];
+}
+
 /// Manages speech recognition model selection and on-demand downloads.
 class SettingsCubit extends Cubit<SettingsState> {
   SettingsCubit({
     required String language,
     required ResourceRepository resources,
+    List<String>? languages,
     String? initialModelId,
+    Map<String, String>? initialModelsByLanguage,
     this._prefs,
     this._onModelChanged,
+    this._onLanguageModelChanged,
     bool isWeb = kIsWeb,
   }) : _language = language,
+       _languages = (languages != null && languages.isNotEmpty)
+           ? List<String>.unmodifiable(languages)
+           : <String>[language],
        _resources = resources,
        _isWeb = isWeb,
        super(
          SettingsState(
            language: language,
+           languages: (languages != null && languages.isNotEmpty)
+               ? List<String>.unmodifiable(languages)
+               : <String>[language],
            isWeb: isWeb,
-           models: [
-             for (final model in availableSpeechModelsForLanguage(language))
-               SpeechModelOption(
-                 resource: model,
-                 isInstalled: _isModelReady(resources, model.id, isWeb: isWeb),
-               ),
-           ],
+           models: _optionsForLanguage(resources, language, isWeb: isWeb),
            selectedModelId:
-               initialModelId ?? speechModelIdForLanguage(language),
+               initialModelId ??
+               initialModelsByLanguage?[language] ??
+               speechModelIdForLanguage(language),
+           modelsByLanguage: {
+             for (final lang
+                 in (languages != null && languages.isNotEmpty)
+                     ? languages
+                     : <String>[language])
+               lang: _optionsForLanguage(resources, lang, isWeb: isWeb),
+           },
+           selectedModelIdsByLanguage: {
+             for (final lang
+                 in (languages != null && languages.isNotEmpty)
+                     ? languages
+                     : <String>[language])
+               lang:
+                   initialModelsByLanguage?[lang] ??
+                   (lang == language && initialModelId != null
+                       ? initialModelId
+                       : speechModelIdForLanguage(lang)),
+           },
          ),
        );
 
   final String _language;
+  List<String> _languages;
   final ResourceRepository _resources;
   final SharedPreferences? _prefs;
   final void Function(String modelId)? _onModelChanged;
+  final void Function(String language, String modelId)? _onLanguageModelChanged;
   final bool _isWeb;
   StreamSubscription<ResourceState>? _subscription;
   var _canceled = false;
+
+  static List<SpeechModelOption> _optionsForLanguage(
+    ResourceRepository resources,
+    String language, {
+    required bool isWeb,
+  }) {
+    return [
+      for (final model in availableSpeechModelsForLanguage(language))
+        SpeechModelOption(
+          resource: model,
+          isInstalled: _isModelReady(resources, model.id, isWeb: isWeb),
+        ),
+    ];
+  }
 
   static bool _isModelReady(
     ResourceRepository resources,
@@ -143,27 +258,55 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<SharedPreferences> _resolvePrefs() async =>
       _prefs ?? SharedPreferences.getInstance();
 
+  /// Updates the displayed list of active languages (for example after the
+  /// user toggles a corpus language in Settings).
+  void updateLanguages(List<String> languages) {
+    if (languages.isEmpty) return;
+    _languages = List<String>.unmodifiable(languages);
+    final selectedMap = Map<String, String>.from(
+      state.selectedModelIdsByLanguage,
+    );
+    for (final lang in _languages) {
+      selectedMap.putIfAbsent(lang, () => speechModelIdForLanguage(lang));
+    }
+    emit(
+      state.copyWith(
+        languages: _languages,
+        modelsByLanguage: _buildAllOptions(),
+        selectedModelIdsByLanguage: selectedMap,
+      ),
+    );
+  }
+
   /// Loads the persisted selection and refreshes installed flags.
   Future<void> load() async {
     final prefs = await _resolvePrefs();
     if (isClosed) return;
     final selectedId = resolveSelectedSpeechModelId(prefs, _language);
+    final selectedMap = {
+      for (final lang in _languages)
+        lang: resolveSelectedSpeechModelId(prefs, lang),
+    };
     emit(
       state.copyWith(
+        languages: _languages,
         models: _buildOptions(),
         selectedModelId: selectedId,
+        modelsByLanguage: _buildAllOptions(),
+        selectedModelIdsByLanguage: selectedMap,
         clearError: true,
       ),
     );
   }
 
-  /// Switches the active speech recognition model to [modelId], downloading
-  /// the model (and its companion VAD model, if required) first if absent.
-  Future<void> selectModel(String modelId) async {
+  /// Switches the active speech recognition model to [modelId] for [language]
+  /// (defaults to the primary language), downloading if absent.
+  Future<void> selectModel(String modelId, {String? language}) async {
     if (state.isDownloading) return;
+    final targetLang = language ?? _language;
     final model = speechModelById(modelId);
     if (model == null) return;
-    if (modelId == state.selectedModelId &&
+    if (modelId == state.selectedIdFor(targetLang) &&
         _isModelReady(_resources, modelId, isWeb: _isWeb)) {
       return;
     }
@@ -172,16 +315,25 @@ class SettingsCubit extends Cubit<SettingsState> {
     final vadModel = requiredVadModelFor(model.id);
 
     if (_isModelReady(_resources, model.id, isWeb: _isWeb)) {
-      await _persistSelection(model);
+      await _persistSelection(targetLang, model);
       if (isClosed) return;
+      final nextSelected = {
+        ...state.selectedModelIdsByLanguage,
+        targetLang: model.id,
+      };
       emit(
         state.copyWith(
           models: _buildOptions(),
-          selectedModelId: model.id,
+          selectedModelId: targetLang == _language
+              ? model.id
+              : state.selectedModelId,
+          modelsByLanguage: _buildAllOptions(),
+          selectedModelIdsByLanguage: nextSelected,
           clearError: true,
         ),
       );
-      _onModelChanged?.call(model.id);
+      if (targetLang == _language) _onModelChanged?.call(model.id);
+      _onLanguageModelChanged?.call(targetLang, model.id);
       return;
     }
 
@@ -199,6 +351,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     emit(
       state.copyWith(
         downloadingModelId: model.id,
+        downloadingLanguage: targetLang,
         receivedBytes: 0,
         totalBytes: model.sizeBytes,
         clearError: true,
@@ -212,24 +365,34 @@ class SettingsCubit extends Cubit<SettingsState> {
         await _resources.installSpeechModel(vadModel);
         if (_canceled) throw InstallCanceledException(vadModel.id);
       }
-      await _persistSelection(model);
+      await _persistSelection(targetLang, model);
       if (isClosed) return;
+      final nextSelected = {
+        ...state.selectedModelIdsByLanguage,
+        targetLang: model.id,
+      };
       emit(
         state.copyWith(
           models: _buildOptions(),
-          selectedModelId: model.id,
+          selectedModelId: targetLang == _language
+              ? model.id
+              : state.selectedModelId,
+          modelsByLanguage: _buildAllOptions(),
+          selectedModelIdsByLanguage: nextSelected,
           clearDownloading: true,
           receivedBytes: 0,
           totalBytes: 0,
           clearError: true,
         ),
       );
-      _onModelChanged?.call(model.id);
+      if (targetLang == _language) _onModelChanged?.call(model.id);
+      _onLanguageModelChanged?.call(targetLang, model.id);
     } on InstallCanceledException {
       if (!isClosed) {
         emit(
           state.copyWith(
             models: _buildOptions(),
+            modelsByLanguage: _buildAllOptions(),
             clearDownloading: true,
             receivedBytes: 0,
             totalBytes: 0,
@@ -241,6 +404,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         emit(
           state.copyWith(
             models: _buildOptions(),
+            modelsByLanguage: _buildAllOptions(),
             clearDownloading: true,
             receivedBytes: 0,
             totalBytes: 0,
@@ -266,24 +430,28 @@ class SettingsCubit extends Cubit<SettingsState> {
     }
   }
 
-  Future<void> _persistSelection(LockedResource model) async {
+  Future<void> _persistSelection(String language, LockedResource model) async {
     final prefs = await _resolvePrefs();
-    await prefs.setString(selectedSpeechModelPrefKey, model.id);
+    await prefs.setString(
+      selectedSpeechModelPrefKeyForLanguage(language),
+      model.id,
+    );
+    if (language == _language) {
+      await prefs.setString(selectedSpeechModelPrefKey, model.id);
+    }
     if (!_isWeb) {
       await prefs.setString('installed_model_id', model.id);
       await prefs.setString('installed_model_sha256', model.sha256);
     }
   }
 
-  List<SpeechModelOption> _buildOptions() {
-    return [
-      for (final model in availableSpeechModelsForLanguage(_language))
-        SpeechModelOption(
-          resource: model,
-          isInstalled: _isModelReady(_resources, model.id, isWeb: _isWeb),
-        ),
-    ];
-  }
+  List<SpeechModelOption> _buildOptions() =>
+      _optionsForLanguage(_resources, _language, isWeb: _isWeb);
+
+  Map<String, List<SpeechModelOption>> _buildAllOptions() => {
+    for (final lang in _languages)
+      lang: _optionsForLanguage(_resources, lang, isWeb: _isWeb),
+  };
 
   @override
   Future<void> close() async {

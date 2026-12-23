@@ -552,18 +552,23 @@ def click_semantic(
 
 
 def read_correct_tally(page: Page) -> int | None:
-    """Extracts the numeric 'correct' word count from RecitationPage semantics."""
-    snap = semantics_snapshot(page)
-    for i, node in enumerate(snap):
-        if (
-            node["role"] == "checkbox"
-            and node["label"].endswith("%")
-            and i + 1 < len(snap)
-            and snap[i + 1]["role"] == "checkbox"
-            and snap[i + 1]["label"].isdigit()
-        ):
-            return int(snap[i + 1]["label"])
+    """Extracts the 'N correct' word count from RecitationPage semantics."""
+    for label in all_labels(page):
+        match = re.search(r"\b(\d+)\s+correct\b", label, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
     return None
+
+
+def complete_english_onboarding(page: Page) -> None:
+    """Selects only English on multi-select onboarding and starts install."""
+    wait_for_text(page, "Select Language", timeout_s=20)
+    # Default selection is Русский; toggle it off and enable English.
+    click_semantic(page, "Русский")
+    click_semantic(page, "English")
+    wait_for_text(page, "Continue (1)", timeout_s=10)
+    click_semantic(page, "Continue (1)", role="button")
+    wait_for_text(page, "Library", timeout_s=30)
 
 
 def run_e2e(
@@ -670,16 +675,14 @@ def run_e2e(
             )
 
             # 1) Onboarding
-            print("Step 1: Onboarding -> English -> Authors")
+            print("Step 1: Onboarding -> English -> Library")
             page.goto(base_url, wait_until="load", timeout=60000)
             enable_semantics(page)
-            wait_for_text(page, "Select Language", timeout_s=20)
-            click_semantic(page, "English", role="button", exact=True)
-            wait_for_text(page, "Authors", timeout_s=30)
+            complete_english_onboarding(page)
             wait_for_text(page, "Edgar Allan Poe", timeout_s=20)
             if not any(LONG_POEM_AUTHOR in s for s in all_labels(page)):
                 raise AssertionError(
-                    f"Missing {LONG_POEM_AUTHOR!r} on Authors screen; "
+                    f"Missing {LONG_POEM_AUTHOR!r} on Library screen; "
                     "rebuild web with --dart-define=MNEME_CORPUS_BASE_URL=... "
                     "so the E2E corpus loads instead of demo seed mode."
                 )
@@ -696,20 +699,20 @@ def run_e2e(
 
             page.reload(wait_until="load", timeout=60000)
             enable_semantics(page)
-            wait_for_text(page, "Authors", timeout_s=30)
+            wait_for_text(page, "Library", timeout_s=30)
             assert not any("Select Language" == s for s in all_labels(page)), (
                 "Reloading after switching to tinyasr returned to onboarding!"
             )
             click_semantic(page, "Settings", role="button")
             wait_for_text(page, "tinyasr (Zipformer)", timeout_s=10)
             click_semantic(page, "Back", role="button")
-            wait_for_text(page, "Authors", timeout_s=10)
+            wait_for_text(page, "Library", timeout_s=10)
             print("  PASS: Model switch persisted across reload")
 
-            # 3) Main-screen free recitation (HomePage -> Recite icon -> FAB)
+            # 3) Main-screen free recitation (HomePage -> Recite drawer FAB)
             print("Step 3: Main-screen free recitation with real tinyasr.wasm & FTS5 lookup")
             click_semantic(page, "Recite", role="button")
-            wait_for_text(page, "Recite", timeout_s=10)
+            wait_for_text(page, "Ready to recite", timeout_s=10)
             assert not any("The Raven" in s for s in all_labels(page)), (
                 "Main-screen Recite should start without a pre-selected target poem!"
             )
@@ -776,10 +779,11 @@ def run_e2e(
             print("  PASS: Stopped free recitation take, saved to study, and verified playback")
 
             click_semantic(page, "Back", role="button")
-            wait_for_text(page, "Authors", timeout_s=10)
+            wait_for_text(page, "Library", timeout_s=10)
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
             print("Step 4: Poem-targeted RecitationPage with cached tinyasr.wasm")
+            click_semantic(page, "Library", role="button")
             click_semantic(page, "Edgar Allan Poe")
             wait_for_text(page, "The Raven", timeout_s=10)
             click_semantic(page, "The Raven")
@@ -787,7 +791,7 @@ def run_e2e(
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
             click_semantic(page, "Recite", role="button")
-            wait_for_text(page, "Recite", timeout_s=10)
+            wait_for_text(page, "Reciting", timeout_s=10)
 
             # Click the Recite FAB (last button matching 'Recite').
             click_semantic(page, "Recite", role="button", last=True)
@@ -839,10 +843,8 @@ def run_e2e(
             click_semantic(page, "Back", role="button")
             page.wait_for_timeout(300)
             click_semantic(page, "Back", role="button")
-            page.wait_for_timeout(300)
-            click_semantic(page, "Back", role="button")
-            wait_for_text(page, "Authors", timeout_s=10)
-            click_semantic(page, "Review", role="button")
+            wait_for_text(page, "Study", timeout_s=10)
+            click_semantic(page, "Study", role="button")
             wait_for_text(page, "Due", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).
@@ -891,18 +893,16 @@ def run_e2e(
 
             long_page.goto(base_url, wait_until="load", timeout=60000)
             enable_semantics(long_page)
-            wait_for_text(long_page, "Select Language", timeout_s=20)
-            click_semantic(long_page, "English", role="button", exact=True)
-            wait_for_text(long_page, "Authors", timeout_s=30)
+            complete_english_onboarding(long_page)
             click_semantic(long_page, "Settings", role="button")
             wait_for_text(long_page, "tinyasr (Zipformer)", timeout_s=10)
             click_semantic(long_page, "tinyasr (Zipformer)")
             long_page.wait_for_timeout(400)
             click_semantic(long_page, "Back", role="button")
-            wait_for_text(long_page, "Authors", timeout_s=10)
+            wait_for_text(long_page, "Library", timeout_s=10)
 
             click_semantic(long_page, "Recite", role="button")
-            wait_for_text(long_page, "Recite", timeout_s=10)
+            wait_for_text(long_page, "Ready to recite", timeout_s=10)
             click_semantic(long_page, "Recite", role="button", last=True)
             wait_for_text(long_page, "Listening", timeout_s=60)
 

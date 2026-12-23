@@ -70,6 +70,9 @@ class _RecitationPlaybackBarState extends State<RecitationPlaybackBar> {
                   children: [
                     IconButton.filledTonal(
                       key: const ValueKey('recitation-playback-toggle'),
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
                       tooltip: state.isPlaying
                           ? l10n.pauseRecording
                           : l10n.playRecording,

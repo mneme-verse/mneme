@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
@@ -20,17 +21,11 @@ import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
 
 /// Live recitation page: microphone capture, offline transcription,
-/// and word feedback against the corpus.
-///
-/// When a [StudyRepository] is available in the widget tree, stopping a
-/// located take automatically records the poem and chunk outcomes into
-/// spaced repetition.
+/// and accessible word-level feedback against the corpus.
 class RecitationPage extends StatefulWidget {
-  /// Creates live recitation. [driver] injects a session driver;
-  /// production builds one from [modelId] or the installed speech model
-  /// for [language] on first build.
   const RecitationPage({
     this.language,
+    this.availableLanguages,
     this.modelId,
     this.driver,
     this.target,
@@ -38,27 +33,16 @@ class RecitationPage extends StatefulWidget {
     super.key,
   });
 
-  /// Active corpus language used to pick the installed speech model when
-  /// [modelId] is omitted, and used by web `sherpa-onnx` to pick the
-  /// matching streaming model.
   final String? language;
-
-  /// Explicit speech model identifier override matching the installed
-  /// model (e.g. flavor or test override).
+  final List<String>? availableLanguages;
   final String? modelId;
-
-  /// Prebuilt session driver, null when the page must build its own.
   final RecitationDriver? driver;
-
-  /// Optional target poem or chunk for focused checking without FTS search.
   final RecitationTarget? target;
-
-  /// Optional recording player override for testing playback.
   final RecordingPlayer? player;
 
-  /// Opens live recitation.
   static Route<bool> route({
     String? language,
+    List<String>? availableLanguages,
     String? modelId,
     RecitationDriver? driver,
     RecitationTarget? target,
@@ -67,6 +51,7 @@ class RecitationPage extends StatefulWidget {
     return MaterialPageRoute<bool>(
       builder: (_) => RecitationPage(
         language: language,
+        availableLanguages: availableLanguages,
         modelId: modelId,
         driver: driver,
         target: target,
@@ -81,8 +66,9 @@ class RecitationPage extends StatefulWidget {
 
 class _RecitationPageState extends State<RecitationPage> {
   late final RecitationCubit _cubit;
-  late final RecitationDriver _driver;
+  late RecitationDriver _driver;
   late final RecordingPlayer _player;
+  late String? _activeLanguage;
   StudyRepository? _study;
   String? _error;
   RecitationStudySummary? _studySummary;
@@ -92,18 +78,27 @@ class _RecitationPageState extends State<RecitationPage> {
   @override
   void initState() {
     super.initState();
-    // context.read is safe in initState (no subscription); owners are
-    // fixed for the page lifetime, so no didChangeDependencies tracking.
+    _activeLanguage = widget.language ?? widget.availableLanguages?.firstOrNull;
     _cubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
       target: widget.target,
     );
     _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);
+    _driver = _buildDriver(
+      language: _activeLanguage,
+      injectDriver: widget.driver,
+    );
+  }
+
+  RecitationDriver _buildDriver({
+    required String? language,
+    RecitationDriver? injectDriver,
+  }) {
     final modelId =
         widget.modelId ??
-        _maybeReadSelectedModel(context) ??
-        speechModelIdForLanguage(widget.language ?? '');
+        _maybeReadSelectedModel(context, language) ??
+        speechModelIdForLanguage(language ?? '');
     final vadModel = requiredVadModelFor(modelId);
     final target = widget.target;
     final targetNormalized = target == null
@@ -144,12 +139,12 @@ class _RecitationPageState extends State<RecitationPage> {
             startToken: initialWindow!.start,
             endToken: initialWindow.end,
           );
-    _driver =
-        widget.driver ??
+    final driver =
+        injectDriver ??
         RecitationDriver(
           modelPath: resolveRecitationModelPath(
             isWeb: kIsWeb,
-            language: widget.language,
+            language: language,
             modelId: modelId,
             nativeModelPath: () =>
                 context.read<ResourceRepository>().modelFile(modelId).path,
@@ -157,92 +152,109 @@ class _RecitationPageState extends State<RecitationPage> {
           vadModelPath: kIsWeb || vadModel == null
               ? null
               : context.read<ResourceRepository>().modelFile(vadModel.id).path,
-          language: widget.language,
+          language: language,
           vocabulary: initialVocabulary,
           contextTitle: initialContextTitle,
           contextText: initialContextText,
         );
-    if (widget.driver != null && initialVocabulary.isNotEmpty) {
-      _driver.setVocabulary(initialVocabulary);
+    if (injectDriver != null && initialVocabulary.isNotEmpty) {
+      driver.setVocabulary(initialVocabulary);
     }
-    if (widget.driver != null &&
+    if (injectDriver != null &&
         (initialContextTitle != null || initialContextText != null)) {
-      _driver.setContext(
+      driver.setContext(
         title: initialContextTitle,
         text: initialContextText,
       );
     }
     var boostedPoemId = target?.poemId;
     var boostedFrontier = target?.startToken ?? 0;
-    _driver.onTranscript = (text) async {
-      await _cubit.onTranscript(text);
-      final located = _cubit.state.located;
-      if (located == null) return;
-      final frontier = _readingFrontier(
-        _cubit.state.feedback,
-        fallback: located.startToken,
-      );
-      final poemChanged = located.poemId != boostedPoemId;
-      final frontierMoved = (frontier - boostedFrontier).abs() >= 20;
-      if (!poemChanged && !frontierMoved) return;
-      boostedPoemId = located.poemId;
-      boostedFrontier = frontier;
-      final window = recitationVocabularyWindow(
-        located.normalizedText,
-        frontierToken: frontier,
-        rangeStart: target?.startToken,
-        rangeEnd: target?.endToken,
-      );
-      final nearWindow = recitationVocabularyWindow(
-        located.normalizedText,
-        frontierToken: frontier,
-        rangeStart: target?.startToken,
-        rangeEnd: target?.endToken,
-        lookbehind: 8,
-        lookahead: 44,
-      );
-      _driver
-        ..setVocabulary(
-          extractVocabularyFromNormalized(
-            located.normalizedText,
-            startToken: window.start,
-            endToken: window.end,
-            nearStartToken: nearWindow.start,
-            nearEndToken: nearWindow.end,
-          ),
-        )
-        ..setContext(
-          title: located.poemTitle,
-          text: extractContextTextFromNormalized(
-            located.normalizedText,
-            startToken: window.start,
-            endToken: window.end,
-          ),
+    driver
+      ..onTranscript = (text) async {
+        await _cubit.onTranscript(text);
+        final located = _cubit.state.located;
+        if (located == null) return;
+        final frontier = _readingFrontier(
+          _cubit.state.feedback,
+          fallback: located.startToken,
         );
-    };
-    // Mid-take engine or microphone failures tear the take down inside
-    // the driver; render them instead of freezing on Listening.
-    _driver.onError = (error) {
-      _cubit.stop();
-      _audioLevel.value = 0;
-      if (mounted) {
-        setState(() {
-          _error = '$error';
-          _prepareProgress = null;
-        });
+        final poemChanged = located.poemId != boostedPoemId;
+        final frontierMoved = (frontier - boostedFrontier).abs() >= 20;
+        if (!poemChanged && !frontierMoved) return;
+        boostedPoemId = located.poemId;
+        boostedFrontier = frontier;
+        final window = recitationVocabularyWindow(
+          located.normalizedText,
+          frontierToken: frontier,
+          rangeStart: target?.startToken,
+          rangeEnd: target?.endToken,
+        );
+        final nearWindow = recitationVocabularyWindow(
+          located.normalizedText,
+          frontierToken: frontier,
+          rangeStart: target?.startToken,
+          rangeEnd: target?.endToken,
+          lookbehind: 8,
+          lookahead: 44,
+        );
+        driver
+          ..setVocabulary(
+            extractVocabularyFromNormalized(
+              located.normalizedText,
+              startToken: window.start,
+              endToken: window.end,
+              nearStartToken: nearWindow.start,
+              nearEndToken: nearWindow.end,
+            ),
+          )
+          ..setContext(
+            title: located.poemTitle,
+            text: extractContextTextFromNormalized(
+              located.normalizedText,
+              startToken: window.start,
+              endToken: window.end,
+            ),
+          );
       }
-    };
-    _driver.onPrepareProgress = (progress) {
-      if (mounted) setState(() => _prepareProgress = progress);
-    };
-    _driver.onAudioLevel = (level) {
-      if (!mounted) return;
-      final current = _audioLevel.value;
-      if (level == 0 && current == 0) return;
-      if (level == 0 || (current - level).abs() >= 0.02) {
-        _audioLevel.value = level;
+      ..onError = (error) {
+        _cubit.stop();
+        _audioLevel.value = 0;
+        if (mounted) {
+          setState(() {
+            _error = '$error';
+            _prepareProgress = null;
+          });
+        }
       }
-    };
+      ..onPrepareProgress = (progress) {
+        if (mounted) setState(() => _prepareProgress = progress);
+      }
+      ..onAudioLevel = (level) {
+        if (!mounted) return;
+        final current = _audioLevel.value;
+        if (level == 0 && current == 0) return;
+        if (level == 0 || (current - level).abs() >= 0.02) {
+          _audioLevel.value = level;
+        }
+      };
+    return driver;
+  }
+
+  void _switchLanguage(String language) {
+    if (language == _activeLanguage || _driver.isListening) return;
+    if (widget.driver != null) {
+      setState(() => _activeLanguage = language);
+      return;
+    }
+    final oldDriver = _driver
+      ..onPrepareProgress = null
+      ..onAudioLevel = null;
+    unawaited(oldDriver.dispose());
+    setState(() {
+      _activeLanguage = language;
+      _error = null;
+      _driver = _buildDriver(language: language);
+    });
   }
 
   static int _readingFrontier(
@@ -265,9 +277,13 @@ class _RecitationPageState extends State<RecitationPage> {
     }
   }
 
-  String? _maybeReadSelectedModel(BuildContext context) {
+  String? _maybeReadSelectedModel(BuildContext context, String? language) {
     try {
-      return context.read<SelectedSpeechModel>().value;
+      final holder = context.read<SelectedSpeechModel>();
+      if (language != null && holder.byLanguage.containsKey(language)) {
+        return holder.byLanguage[language];
+      }
+      return holder.value;
     } on ProviderNotFoundException {
       return null;
     }
@@ -285,9 +301,6 @@ class _RecitationPageState extends State<RecitationPage> {
     super.dispose();
   }
 
-  /// Starts a take; failures render instead of crashing or freezing.
-  /// Unexpected driver failures (platform plugin errors, recorder
-  /// faults) render like the known permission and engine cases.
   Future<void> _start() async {
     if (_prepareProgress != null || _driver.isListening) return;
     _audioLevel.value = 0;
@@ -328,8 +341,6 @@ class _RecitationPageState extends State<RecitationPage> {
     if (mounted) setState(() => _prepareProgress = null);
   }
 
-  /// Stops the take, keeping the last attempt visible, and persists the
-  /// located recitation into spaced repetition when available.
   Future<void> _stop() async {
     try {
       await _driver.stop();
@@ -367,6 +378,8 @@ class _RecitationPageState extends State<RecitationPage> {
 
   @override
   Widget build(BuildContext context) {
+    final languages = widget.availableLanguages ?? const <String>[];
+    final showLangSwitcher = widget.target == null && languages.length > 1;
     return BlocProvider.value(
       value: _cubit,
       child: _RecitationView(
@@ -377,6 +390,9 @@ class _RecitationPageState extends State<RecitationPage> {
         player: _player,
         studySummary: _studySummary,
         target: widget.target,
+        activeLanguage: _activeLanguage,
+        availableLanguages: showLangSwitcher ? languages : const <String>[],
+        onLanguageChanged: _switchLanguage,
         onStart: _start,
         onStop: _stop,
       ),
@@ -384,7 +400,6 @@ class _RecitationPageState extends State<RecitationPage> {
   }
 }
 
-/// Recitation body; separated for testability.
 class _RecitationView extends StatelessWidget {
   const _RecitationView({
     required this.error,
@@ -394,125 +409,224 @@ class _RecitationView extends StatelessWidget {
     required this.player,
     required this.studySummary,
     required this.target,
+    required this.activeLanguage,
+    required this.availableLanguages,
+    required this.onLanguageChanged,
     required this.onStart,
     required this.onStop,
   });
 
-  /// Engine or permission failure, null while healthy.
   final String? error;
-
-  /// Whether a take is in progress.
   final bool isListening;
-
-  /// Engine preparation progress while loading/downloading, null when idle.
   final TranscribePrepareProgress? prepareProgress;
-
-  /// Live RMS microphone level in `0.0..1.0` while listening.
   final ValueListenable<double> audioLevel;
-
-  /// Player for the most recent completed recording.
   final RecordingPlayer player;
-
-  /// Outcome of saving the completed take into spaced repetition, if any.
   final RecitationStudySummary? studySummary;
-
-  /// Target poem/chunk when practicing a specific passage.
   final RecitationTarget? target;
-
-  /// Starts a take.
+  final String? activeLanguage;
+  final List<String> availableLanguages;
+  final ValueChanged<String> onLanguageChanged;
   final Future<void> Function() onStart;
-
-  /// Stops the take.
   final Future<void> Function() onStop;
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
-    final summary = studySummary;
+    final scheme = theme.colorScheme;
+
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n.recite)),
+      appBar: AppBar(title: Text(l10n.recite)),
       body: BlocBuilder<RecitationCubit, RecitationState>(
         builder: (context, state) {
-          final error = this.error ?? state.error?.toString();
+          final resolvedError = error ?? state.error?.toString();
           final located = state.located;
-          return Column(
+
+          final mainContent = ListView(
+            padding: const EdgeInsets.all(24),
             children: [
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.all(24),
-                  children: [
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: Text(
-                          error,
-                          style: TextStyle(color: theme.colorScheme.error),
-                        ),
-                      ),
-                    if (summary != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: _StudySavedBanner(summary: summary),
-                      ),
-                    if (located != null) ...[
-                      Text(
-                        located.poemTitle,
-                        style: theme.textTheme.headlineSmall,
-                      ),
-                      if (located.poemAuthorNames.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          located.poemAuthorNames,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+              if (target != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.menu_book_outlined, color: scheme.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                l10n.recitingPoem,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                              ),
+                              Text(
+                                target!.poemTitle,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                      const SizedBox(height: 12),
-                      _FeedbackSummary(
-                        score: state.score,
-                        feedback: state.feedback,
-                      ),
-                      const SizedBox(height: 24),
-                      RecitationPoemText(
-                        normalizedText: located.normalizedText,
-                        feedback: state.feedback,
-                      ),
-                    ] else if (state.hypothesis.isNotEmpty)
-                      Text(
-                        state.hypothesis,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          height: 1.6,
-                        ),
-                      )
-                    else if (target != null) ...[
-                      Text(
-                        target!.poemTitle,
-                        style: theme.textTheme.headlineSmall,
-                      ),
-                      if (target!.poemAuthorNames.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          target!.poemAuthorNames,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                        if (activeLanguage != null)
+                          Chip(
+                            label: Text(activeLanguage!.toUpperCase()),
+                            visualDensity: VisualDensity.compact,
                           ),
-                        ),
                       ],
-                    ],
-                  ],
+                    ),
+                  ),
                 ),
-              ),
-              _RecitationControls(
-                isListening: isListening,
-                prepareProgress: prepareProgress,
-                audioLevel: audioLevel,
-                player: player,
-                onStart: onStart,
-                onStop: onStop,
-              ),
+              if (availableLanguages.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final lang in availableLanguages)
+                        ChoiceChip(
+                          key: ValueKey('recitation-lang-$lang'),
+                          label: Text(lang.toUpperCase()),
+                          selected: lang == activeLanguage,
+                          onSelected: isListening
+                              ? null
+                              : (_) => onLanguageChanged(lang),
+                        ),
+                    ],
+                  ),
+                ),
+              if (resolvedError != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Text(
+                    resolvedError,
+                    style: TextStyle(color: scheme.error),
+                  ),
+                ),
+              if (studySummary != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _StudySavedBanner(summary: studySummary!),
+                ),
+              if (located != null) ...[
+                Text(
+                  located.poemTitle,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (located.poemAuthorNames.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    located.poemAuthorNames,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                _FeedbackSummary(
+                  score: state.score,
+                  feedback: state.feedback,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  l10n.recitationLegend,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                RecitationPoemText(
+                  normalizedText: located.normalizedText,
+                  feedback: state.feedback,
+                ),
+              ] else if (state.hypothesis.isNotEmpty)
+                Text(
+                  state.hypothesis,
+                  style: MnemeTypography.poemStyle(context).copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                )
+              else if (target != null) ...[
+                Text(
+                  target!.poemTitle,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (target!.poemAuthorNames.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    target!.poemAuthorNames,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ] else
+                _RecitationWelcomeState(
+                  onBrowseLibrary: () => Navigator.of(context).maybePop(),
+                ),
             ],
+          );
+
+          final controls = _RecitationControls(
+            isListening: isListening,
+            prepareProgress: prepareProgress,
+            audioLevel: audioLevel,
+            player: player,
+            onStart: onStart,
+            onStop: onStop,
+          );
+
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth >= 840) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 720),
+                          child: mainContent,
+                        ),
+                      ),
+                    ),
+                    VerticalDivider(width: 1, color: scheme.outlineVariant),
+                    SizedBox(
+                      width: 340,
+                      child: ColoredBox(
+                        color: scheme.surfaceContainerLow,
+                        child: controls,
+                      ),
+                    ),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  Expanded(child: mainContent),
+                  controls,
+                ],
+              );
+            },
           );
         },
       ),
@@ -520,7 +634,59 @@ class _RecitationView extends StatelessWidget {
   }
 }
 
-/// Banner confirming that the finished take was saved to spaced repetition.
+class _RecitationWelcomeState extends StatelessWidget {
+  const _RecitationWelcomeState({required this.onBrowseLibrary});
+
+  final VoidCallback onBrowseLibrary;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.mic_none, size: 32, color: scheme.primary),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            l10n.recitationEmptyTitle,
+            style: theme.textTheme.headlineSmall,
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Text(
+              l10n.recitationEmptySubtitle,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
+          const SizedBox(height: 20),
+          OutlinedButton.icon(
+            onPressed: onBrowseLibrary,
+            icon: const Icon(Icons.menu_book_outlined),
+            label: Text(l10n.browseLibrary),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _StudySavedBanner extends StatelessWidget {
   const _StudySavedBanner({required this.summary});
 
@@ -530,6 +696,7 @@ class _StudySavedBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = context.l10n;
+    final semantics = MnemeSemanticColors.of(context);
     final hasMistakes = summary.mistakeChunks > 0;
     final label = hasMistakes
         ? l10n.savedWithMistakes(summary.mistakeChunks)
@@ -538,10 +705,10 @@ class _StudySavedBanner extends StatelessWidget {
               : l10n.savedToStudy);
     final background = hasMistakes
         ? theme.colorScheme.errorContainer
-        : theme.colorScheme.secondaryContainer;
+        : semantics.successContainer;
     final foreground = hasMistakes
         ? theme.colorScheme.onErrorContainer
-        : theme.colorScheme.onSecondaryContainer;
+        : semantics.onSuccessContainer;
     return DecoratedBox(
       key: const ValueKey('recitation-study-saved'),
       decoration: BoxDecoration(
@@ -571,7 +738,6 @@ class _StudySavedBanner extends StatelessWidget {
   }
 }
 
-/// Pinned bottom microphone control bar, reachable while reading long poems.
 class _RecitationControls extends StatelessWidget {
   const _RecitationControls({
     required this.isListening,
@@ -582,22 +748,11 @@ class _RecitationControls extends StatelessWidget {
     required this.onStop,
   });
 
-  /// Whether a take is in progress.
   final bool isListening;
-
-  /// Engine preparation progress while loading/downloading, null when idle.
   final TranscribePrepareProgress? prepareProgress;
-
-  /// Live RMS microphone level in `0.0..1.0` while listening.
   final ValueListenable<double> audioLevel;
-
-  /// Player for the most recent completed recording.
   final RecordingPlayer player;
-
-  /// Starts a take.
   final Future<void> Function() onStart;
-
-  /// Stops the take.
   final Future<void> Function() onStop;
 
   @override
@@ -610,7 +765,7 @@ class _RecitationControls extends StatelessWidget {
         : formatPrepareLabel(l10n, progress);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
+        color: theme.colorScheme.surfaceContainerLow,
         border: Border(
           top: BorderSide(color: theme.colorScheme.outlineVariant),
         ),
@@ -633,71 +788,65 @@ class _RecitationControls extends StatelessWidget {
                     return const SizedBox.shrink();
                   }
                   return Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                     child: RecitationPlaybackBar(player: player),
                   );
                 },
               ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (progress != null)
-                        FloatingActionButton(
-                          onPressed: null,
-                          tooltip: prepareLabel,
-                          child: const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2.5),
-                          ),
-                        )
-                      else if (isListening)
-                        FloatingActionButton(
-                          onPressed: onStop,
-                          tooltip: l10n.stop,
-                          backgroundColor: theme.colorScheme.errorContainer,
-                          foregroundColor: theme.colorScheme.onErrorContainer,
-                          child: const Icon(Icons.stop),
-                        )
-                      else
-                        FloatingActionButton(
-                          onPressed: onStart,
-                          tooltip: l10n.recite,
-                          child: const Icon(Icons.mic),
-                        ),
-                      const SizedBox(height: 8),
-                      Text(
-                        prepareLabel ??
-                            (isListening ? l10n.listening : l10n.recite),
-                        style: theme.textTheme.labelLarge,
+                  if (progress != null)
+                    FloatingActionButton.large(
+                      onPressed: null,
+                      tooltip: prepareLabel,
+                      child: const SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
                       ),
-                      if (isListening && progress == null) ...[
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: 140,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: ValueListenableBuilder<double>(
-                              valueListenable: audioLevel,
-                              builder: (context, level, _) =>
-                                  LinearProgressIndicator(
-                                    key: const ValueKey(
-                                      'recitation-audio-level',
-                                    ),
-                                    value: level,
-                                    minHeight: 6,
-                                  ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
+                    )
+                  else if (isListening)
+                    FloatingActionButton.large(
+                      onPressed: onStop,
+                      tooltip: l10n.stop,
+                      backgroundColor: theme.colorScheme.errorContainer,
+                      foregroundColor: theme.colorScheme.onErrorContainer,
+                      child: const Icon(Icons.stop),
+                    )
+                  else
+                    FloatingActionButton.large(
+                      onPressed: onStart,
+                      tooltip: l10n.recite,
+                      child: const Icon(Icons.mic),
+                    ),
+                  const SizedBox(height: 10),
+                  Text(
+                    prepareLabel ??
+                        (isListening ? l10n.listening : l10n.recite),
+                    style: theme.textTheme.labelLarge,
+                    textAlign: TextAlign.center,
                   ),
+                  if (isListening && progress == null) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: 180,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: audioLevel,
+                          builder: (context, level, _) =>
+                              LinearProgressIndicator(
+                                key: const ValueKey('recitation-audio-level'),
+                                value: level,
+                                minHeight: 6,
+                              ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -731,28 +880,30 @@ String formatPrepareLabel(
   return l10n.preparingSpeechModel;
 }
 
-/// Score and correct/wrong/pending tallies over the located window.
 class _FeedbackSummary extends StatelessWidget {
   const _FeedbackSummary({required this.score, required this.feedback});
 
-  /// Match precision of the located window.
   final double score;
-
-  /// Per-word feedback in poem-token order.
   final List<WordFeedback> feedback;
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final semantics = MnemeSemanticColors.of(context);
     var correct = 0;
-    var wrong = 0;
+    var skipped = 0;
+    var substituted = 0;
     var pending = 0;
     for (final word in feedback) {
       switch (word.verdict) {
         case WordVerdict.correct:
           correct++;
+        case WordVerdict.wrong when word.heard != null:
+          substituted++;
         case WordVerdict.wrong:
-          wrong++;
+          skipped++;
         case WordVerdict.pending:
           pending++;
       }
@@ -766,51 +917,65 @@ class _FeedbackSummary extends StatelessWidget {
           key: const ValueKey('recitation-score'),
           label: Text('${(score * 100).round()}%'),
         ),
-        _Tally(
-          count: correct,
-          color: recitationCorrectColor(theme.brightness),
-          semantics: 'correct',
+        _VerdictChip(
+          key: const ValueKey('tally-correct'),
+          icon: Icons.check_circle_outline,
+          label: l10n.verdictCorrect(correct),
+          background: semantics.successContainer,
+          foreground: semantics.onSuccessContainer,
         ),
-        _Tally(
-          count: wrong,
-          color: theme.colorScheme.error,
-          semantics: 'wrong',
-        ),
-        _Tally(
-          count: pending,
-          color: theme.colorScheme.outline,
-          semantics: 'pending',
-        ),
+        if (skipped > 0)
+          _VerdictChip(
+            key: const ValueKey('tally-skipped'),
+            icon: Icons.remove_circle_outline,
+            label: l10n.verdictSkipped(skipped),
+            background: semantics.warningContainer,
+            foreground: semantics.onWarningContainer,
+          ),
+        if (substituted > 0)
+          _VerdictChip(
+            key: const ValueKey('tally-substituted'),
+            icon: Icons.error_outline,
+            label: l10n.verdictSubstituted(substituted),
+            background: scheme.errorContainer,
+            foreground: scheme.onErrorContainer,
+          ),
+        if (pending > 0)
+          _VerdictChip(
+            key: const ValueKey('tally-pending'),
+            icon: Icons.more_horiz,
+            label: '$pending',
+            background: scheme.surfaceContainerHighest,
+            foreground: scheme.onSurfaceVariant,
+          ),
       ],
     );
   }
 }
 
-/// One colored tally chip.
-class _Tally extends StatelessWidget {
-  const _Tally({
-    required this.count,
-    required this.color,
-    required this.semantics,
+class _VerdictChip extends StatelessWidget {
+  const _VerdictChip({
+    required this.icon,
+    required this.label,
+    required this.background,
+    required this.foreground,
+    super.key,
   });
 
-  /// Words with this verdict.
-  final int count;
-
-  /// Chip color.
-  final Color color;
-
-  /// Accessibility label.
-  final String semantics;
+  final IconData icon;
+  final String label;
+  final Color background;
+  final Color foreground;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: semantics,
-      child: Chip(
-        key: ValueKey('tally-$semantics'),
-        avatar: CircleAvatar(backgroundColor: color),
-        label: Text('$count'),
+    return Chip(
+      avatar: Icon(icon, size: 16, color: foreground),
+      backgroundColor: background,
+      side: BorderSide.none,
+      label: Text(
+        label,
+        style: TextStyle(color: foreground, fontWeight: FontWeight.w600),
       ),
     );
   }
