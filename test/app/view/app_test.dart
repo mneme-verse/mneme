@@ -425,6 +425,7 @@ class _AppHarness {
       manifestClient: CorpusManifestClient(
         client: client,
         manifestUrl: Uri.parse(manifestUrl),
+        retryDelay: (_) => Duration.zero,
       ),
       speechModel: speechModel,
       prefs: SharedPreferences.getInstance(),

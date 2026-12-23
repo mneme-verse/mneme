@@ -49,10 +49,43 @@ permissions:
   pull-requests: write
 
 jobs:
-  # Builds and deploys an isolated Cloudflare Pages preview for every PR,
-  # then posts/updates a comment with the live staging URL.
-  pr-staging:
-    if: github.event_name == 'pull_request'
+  changes:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 🔍 Detect changed web paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            web:
+              - 'lib/**'
+              - 'web/**'
+              - 'assets/**'
+              - 'test/web/**'
+              - 'test/e2e/**'
+              - 'tool/assemble_web_site.py'
+              - 'tool/build_sherpa_wasm.sh'
+              - 'tool/fetch_web_runtime.sh'
+              - 'pubspec.yaml'
+              - 'pubspec.lock'
+              - 'l10n.yaml'
+              - '.github/workflows/web.yaml'
+              - '.github/actions/setup-flutter/**'
+              - '.github/actions/setup-sherpa-wasm/**'
+
+  # Builds the PR web bundle once and shares it with parallel staging deploy
+  # and Playwright E2E jobs.
+  pr-build:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout
@@ -61,35 +94,11 @@ jobs:
       - name: 🧪 Test web ASR bridges
         run: node --test test/web/audio_player_test.mjs test/web/sherpa_bridge_test.mjs test/web/tinyasr_bridge_test.mjs
 
-      - name: ⚡ Cache sherpa-onnx WASM runtime
-        id: sherpa_cache
-        uses: actions/cache@v4
-        with:
-          path: web/sherpa/sherpa-onnx-*
-          key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
-
-      - name: 🗣️ Build sherpa-onnx WASM runtime
-        if: steps.sherpa_cache.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth=1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
-          /tmp/emsdk/emsdk install 4.0.23
-          /tmp/emsdk/emsdk activate 4.0.23
-          # shellcheck disable=SC1091
-          source /tmp/emsdk/emsdk_env.sh
-          bash tool/build_sherpa_wasm.sh web/sherpa
-
-      - name: 🗄️ Fetch Drift Web runtime
-        run: bash tool/fetch_web_runtime.sh
+      - name: 🗣️ Setup web runtimes
+        uses: ./.github/actions/setup-sherpa-wasm
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          flutter-version: '3.50.x'
-          channel: stable
-          cache: true
-
-      - name: 📦 Install Dependencies
-        run: flutter pub get
+        uses: ./.github/actions/setup-flutter
 
       - name: 🌐 Build Flutter Web (PR staging)
         env:
@@ -101,20 +110,29 @@ jobs:
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
             --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
 
-      - name: ⚡ Cache tinyasr E2E models
-        uses: actions/cache@v4
+      - name: 📤 Upload PR web build artifact
+        uses: actions/upload-artifact@v4
         with:
-          path: ~/.cache/mneme-e2e-models
-          key: tinyasr-e2e-models-27a9038d667b49350b529dfcadb45c210f98be75
+          name: web-build-pr-${{ github.event.pull_request.number }}
+          path: build/web
+          retention-days: 1
+          if-no-files-found: error
 
-      - name: 🎭 Run Playwright web E2E tests
-        run: |
-          python3 -m venv /tmp/e2e-venv
-          /tmp/e2e-venv/bin/pip install --quiet playwright av numpy
-          /tmp/e2e-venv/bin/playwright install --with-deps chromium
-          /tmp/e2e-venv/bin/python test/e2e/web_recitation_e2e.py \
-            --build-dir build/web \
-            --models-dir "$HOME/.cache/mneme-e2e-models"
+  # Assembles and deploys an isolated Cloudflare Pages preview in parallel with
+  # Playwright E2E so reviewers get a staging URL as soon as the build finishes.
+  pr-staging:
+    needs: pr-build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 📥 Download PR web build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-build-pr-${{ github.event.pull_request.number }}
+          path: build/web
 
       - name: 🧩 Assemble PR staging site
         run: |
@@ -135,7 +153,7 @@ jobs:
 
       - name: 🚀 Deploy PR staging to Cloudflare Pages
         id: cf_staging
-        if: github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -177,14 +195,77 @@ jobs:
               -f body="$body" >/dev/null
           fi
 
+  # Runs Playwright E2E tests against the built PR bundle in parallel with
+  # staging deployment. Reuses the preinstalled Google Chrome and ffmpeg on
+  # ubuntu-latest to avoid downloading Chromium/av/numpy on every run.
+  pr-e2e:
+    needs: pr-build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 📥 Download PR web build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-build-pr-${{ github.event.pull_request.number }}
+          path: build/web
+
+      - name: 🐍 Detect Python version
+        id: pyver
+        run: echo "version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
+
+      - name: ⚡ Cache Playwright venv
+        id: e2e_venv_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mneme-e2e-venv
+          key: e2e-venv-${{ runner.os }}-py${{ steps.pyver.outputs.version }}-playwright-v1
+
+      - name: 🎭 Setup Playwright venv
+        if: steps.e2e_venv_cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$HOME/.cache/mneme-e2e-venv"
+          pkgs=(playwright)
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "ffmpeg not found; adding av and numpy fallback dependencies."
+            pkgs+=(av numpy)
+          fi
+          "$HOME/.cache/mneme-e2e-venv/bin/pip" install --quiet "${pkgs[@]}"
+
+      - name: 🌐 Ensure browser available
+        run: |
+          if [ -x /usr/bin/google-chrome ]; then
+            echo "Using preinstalled /usr/bin/google-chrome."
+          else
+            "$HOME/.cache/mneme-e2e-venv/bin/playwright" install --only-shell chromium
+          fi
+
+      - name: ⚡ Cache tinyasr E2E models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mneme-e2e-models
+          key: tinyasr-e2e-models-27a9038d667b49350b529dfcadb45c210f98be75
+
+      - name: 🎭 Run Playwright web E2E tests
+        run: |
+          "$HOME/.cache/mneme-e2e-venv/bin/python" test/e2e/web_recitation_e2e.py \
+            --build-dir build/web \
+            --models-dir "$HOME/.cache/mneme-e2e-models"
+
   # Builds main (/main/), downloads all web-enabled GitHub Release bundles
   # (/vX.Y.Z/), generates /versions.json + switcher, and deploys production
-  # to Cloudflare Pages.
+  # to Cloudflare Pages. Also warms the tinyasr E2E models cache on main so
+  # PRs inherit it instead of re-downloading per branch.
   deploy-production:
+    needs: changes
     if: >-
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_call' ||
-      (github.event_name == 'workflow_dispatch' && inputs.deploy_production == true)
+      !failure() && !cancelled() && (
+        (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.web == 'true') ||
+        github.event_name == 'workflow_call' ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_production == true)
+      )
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout (main)
@@ -192,35 +273,11 @@ jobs:
         with:
           ref: main
 
-      - name: ⚡ Cache sherpa-onnx WASM runtime
-        id: sherpa_cache
-        uses: actions/cache@v4
-        with:
-          path: web/sherpa/sherpa-onnx-*
-          key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
-
-      - name: 🗣️ Build sherpa-onnx WASM runtime
-        if: steps.sherpa_cache.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth=1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
-          /tmp/emsdk/emsdk install 4.0.23
-          /tmp/emsdk/emsdk activate 4.0.23
-          # shellcheck disable=SC1091
-          source /tmp/emsdk/emsdk_env.sh
-          bash tool/build_sherpa_wasm.sh web/sherpa
-
-      - name: 🗄️ Fetch Drift Web runtime
-        run: bash tool/fetch_web_runtime.sh
+      - name: 🗣️ Setup web runtimes
+        uses: ./.github/actions/setup-sherpa-wasm
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          flutter-version: '3.50.x'
-          channel: stable
-          cache: true
-
-      - name: 📦 Install Dependencies
-        run: flutter pub get
+        uses: ./.github/actions/setup-flutter
 
       - name: 🌐 Build Flutter Web (main)
         env:
@@ -231,6 +288,22 @@ jobs:
             --base-href /main/ \
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
             --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+
+      - name: ⚡ Cache tinyasr E2E models (warm for PRs)
+        id: e2e_models_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mneme-e2e-models
+          key: tinyasr-e2e-models-27a9038d667b49350b529dfcadb45c210f98be75
+
+      - name: 📥 Warm tinyasr E2E models cache
+        if: steps.e2e_models_cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.cache/mneme-e2e-models"
+          base="https://raw.githubusercontent.com/dkaraush/tinyasr/27a9038d667b49350b529dfcadb45c210f98be75/models"
+          for file in en-ru-uk.tzf.gz silero_vad.onnx.gz; do
+            curl -fsSL "$base/$file" -o "$HOME/.cache/mneme-e2e-models/$file"
+          done
 
       - name: 📦 Download web-enabled release bundles
         env:

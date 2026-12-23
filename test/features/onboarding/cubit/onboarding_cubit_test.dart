@@ -135,6 +135,7 @@ void main() {
       manifestClient: CorpusManifestClient(
         client: client,
         manifestUrl: manifestUrl,
+        retryDelay: (_) => Duration.zero,
       ),
       speechModel: fakeSpeechModel,
       wakeLock: wakeLock ?? FakeWakeLock(),
@@ -207,6 +208,7 @@ void main() {
         manifestClient: CorpusManifestClient(
           client: fakeClient(),
           manifestUrl: manifestUrl,
+          retryDelay: (_) => Duration.zero,
         ),
         speechModel: fakeSpeechModel,
       );
@@ -667,6 +669,7 @@ void main() {
         manifestClient: CorpusManifestClient(
           client: client,
           manifestUrl: Uri.parse('https://example.test/manifest.json'),
+          retryDelay: (_) => Duration.zero,
         ),
         speechModel: fakeSpeechModel,
         wakeLock: FakeWakeLock(),
@@ -782,6 +785,7 @@ void main() {
           manifestClient: CorpusManifestClient(
             client: client,
             manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
           ),
           wakeLock: FakeWakeLock(),
         );
@@ -864,6 +868,7 @@ void main() {
           manifestClient: CorpusManifestClient(
             client: client,
             manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
           ),
           speechModel: fakeRuModel,
           vadModel: fakeVadModel,
@@ -907,6 +912,7 @@ void main() {
           manifestClient: CorpusManifestClient(
             client: fakeClient(),
             manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
           ),
           speechModel: fakeSpeechModel,
           prefs: await SharedPreferences.getInstance(),
@@ -973,6 +979,7 @@ void main() {
           manifestClient: CorpusManifestClient(
             client: fakeClient(),
             manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
           ),
           speechModel: fakeSpeechModel,
           prefs: await SharedPreferences.getInstance(),
@@ -1006,6 +1013,7 @@ void main() {
           manifestClient: CorpusManifestClient(
             client: fakeClient(),
             manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
           ),
           speechModel: fakeSpeechModel,
           prefs: await SharedPreferences.getInstance(),

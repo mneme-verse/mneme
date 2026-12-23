@@ -1,8 +1,9 @@
 # Release publication.
 #
-# App: pushing a tag `v*` builds a production arm64 APK and attaches it
-# (plus its SHA-256) to the GitHub Release for that tag. App release tags
-# (`v*`) and corpus data tags (`data-v*`) stay separate.
+# App: pushing a tag `v*` builds a production arm64 APK and web bundle in
+# parallel and attaches them (plus SHA-256 checksums) to the GitHub Release
+# for that tag. App release tags (`v*`) and corpus data tags (`data-v*`)
+# stay separate.
 #
 # Signing: the APK is signed with the stable release keystore from these
 # repository secrets (Settings > Secrets > Actions). A stable certificate
@@ -43,15 +44,30 @@ permissions:
   pull-requests: write
 
 jobs:
+  # Ensures the GitHub Release exists before apk and web-release upload their
+  # assets in parallel.
+  prepare-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🏷️ Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes='Production release APK with SHA-256 checksum. Installs over any earlier build signed with the stable release key.'
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes"
+
   apk:
     if: startsWith(github.ref, 'refs/tags/v')
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
         with:
-          submodules: recursive
-          # Full history: versionCode is the commit count.
+          # Full history: versionCode is the commit count. Submodules are
+          # initialized lazily by build-android-native on cache miss only.
           fetch-depth: 0
 
       - name: ☕ Setup Java
@@ -60,101 +76,14 @@ jobs:
           distribution: zulu
           java-version: '17'
 
-      - name: 🗣️ Build transcribe.cpp for arm64
-        run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-24" 2>&1 | tail -n 1
-          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/28.2.13676358"
-          # Android builds go through a wrapper (tool/cmake) that forces
-          # plain .so names: versioned files never reach the APK and the
-          # loader resolves each dependency by exact filename. Desktop
-          # builds configure the tree directly and keep versioned names.
-          cmake -S "${{ github.workspace }}/tool/cmake" -B /tmp/transcribe-android \
-            -DTRANSCRIBE_SOURCE_DIR="${{ github.workspace }}/third_party/transcribe.cpp" \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-24 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DTRANSCRIBE_BUILD_SHARED=ON \
-            -DTRANSCRIBE_BUILD_TESTS=OFF \
-            -DTRANSCRIBE_BUILD_EXAMPLES=OFF \
-            -DTRANSCRIBE_BUILD_TOOLS=OFF > /tmp/transcribe-cmake.log 2>&1
-          cmake --build /tmp/transcribe-android -j "$(nproc)" > /tmp/transcribe-build.log 2>&1
-          # libtranscribe.so links ggml siblings by DT_NEEDED names, and
-          # those siblings may link further bundled libraries: stage the
-          # top library plus the transitive DT_NEEDED closure found in the
-          # build tree. Anything unresolvable is a system library.
-          # Bundling only the top library fails at dlopen time.
-          top=$(find /tmp/transcribe-android -name 'libtranscribe.so' | head -n 1)
-          test -n "$top" || { tail -n 30 /tmp/transcribe-build.log; exit 1; }
-          mkdir -p /tmp/transcribe-jni android/app/src/main/jniLibs/arm64-v8a
-          cp -L "$top" /tmp/transcribe-jni/libtranscribe.so
-          staged="libtranscribe.so"
-          needed() { readelf -d "$1" | grep -o '\[lib[^]]*\]' | tr -d '[]'; }
-          queue=$(needed /tmp/transcribe-jni/libtranscribe.so)
-          echo "DT_NEEDED closure seed: $queue"
-          while [ -n "$queue" ]; do
-            next=""
-            for name in $queue; do
-              case " $staged " in *" $name "*) continue;; esac
-              src=$(find /tmp/transcribe-android -name "$name" | head -n 1)
-              if [ -z "$src" ]; then echo "system library: $name"; continue; fi
-              cp -L "$src" "/tmp/transcribe-jni/$name"
-              staged="$staged $name"
-              next="$next $(needed "/tmp/transcribe-jni/$name")"
-            done
-            queue="$next"
-          done
-          echo "staged:$staged"
-          count=$(ls /tmp/transcribe-jni/*.so* | wc -l)
-          test "$count" -ge 4 || { echo "::error::expected at least 4 staged libs, got $count:$staged"; exit 1; }
-          cp /tmp/transcribe-jni/*.so* android/app/src/main/jniLibs/arm64-v8a/
-          ls -la android/app/src/main/jniLibs/arm64-v8a/
-
-      - name: 🦀 Setup Rust for arm64
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: 🗣️ Build tinyasr for arm64
-        run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          NDK_BIN="$SDK_ROOT/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
-          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
-          cargo rustc \
-            --manifest-path "${{ github.workspace }}/third_party/tinyasr/Cargo.toml" \
-            --target aarch64-linux-android \
-            --release \
-            --features c-api \
-            --crate-type cdylib \
-            --target-dir /tmp/tinyasr-android
-          cp /tmp/tinyasr-android/aarch64-linux-android/release/libtinyasr.so \
-            android/app/src/main/jniLibs/arm64-v8a/libtinyasr.so
-          ls -lh android/app/src/main/jniLibs/arm64-v8a/libtinyasr.so
+      - name: 🗣️ Build or restore native arm64 libraries
+        uses: ./.github/actions/build-android-native
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          flutter-version: '3.50.x'
-          channel: stable
-          cache: true
+        uses: ./.github/actions/setup-flutter
 
-      - name: ⚡ Cache Gradle dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/transforms-4
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      - name: 📦 Install Dependencies
-        run: flutter pub get
+      - name: ⚡ Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: 🔑 Stable release keystore
         env:
@@ -180,7 +109,7 @@ jobs:
           ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD }}
-          # The NDK step above already staged arm64 libs in jniLibs; skip
+          # The native action above already staged arm64 libs in jniLibs; skip
           # the host hook compile.
           MNEME_SKIP_NATIVE_HOOK: '1'
         run: |
@@ -205,6 +134,7 @@ jobs:
             grep -q "/$lib$" <<< "$apk_contents" || { echo "::error::APK is missing $lib"; exit 1; }
           done
           echo "APK native libraries verified."
+
       - name: 🚀 Publish to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -213,48 +143,21 @@ jobs:
           out="mneme-${GITHUB_REF_NAME}-production-arm64.apk"
           cp "$src" "$out"
           sha256sum "$out" | tee "$out.sha256"
-          notes='Production release APK with SHA-256 checksum. Installs over any earlier build signed with the stable release key.'
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$notes"
           gh release upload "$GITHUB_REF_NAME" "$out" "$out.sha256" --clobber
 
   web-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: apk
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
-      - name: ⚡ Cache sherpa-onnx WASM runtime
-        id: sherpa_cache
-        uses: actions/cache@v4
-        with:
-          path: web/sherpa/sherpa-onnx-*
-          key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
-
-      - name: 🗣️ Build sherpa-onnx WASM runtime
-        if: steps.sherpa_cache.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth=1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
-          /tmp/emsdk/emsdk install 4.0.23
-          /tmp/emsdk/emsdk activate 4.0.23
-          # shellcheck disable=SC1091
-          source /tmp/emsdk/emsdk_env.sh
-          bash tool/build_sherpa_wasm.sh web/sherpa
-
-      - name: 🗄️ Fetch Drift Web runtime
-        run: bash tool/fetch_web_runtime.sh
+      - name: 🗣️ Setup web runtimes
+        uses: ./.github/actions/setup-sherpa-wasm
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          flutter-version: '3.50.x'
-          channel: stable
-          cache: true
-
-      - name: 📦 Install Dependencies
-        run: flutter pub get
+        uses: ./.github/actions/setup-flutter
 
       - name: 🌐 Build Flutter Web (${{ github.ref_name }})
         env:
@@ -294,14 +197,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: 🐦 Setup Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          flutter-version: '3.50.x'
-          channel: stable
-          cache: true
-
-      - name: 📦 Install Dependencies
-        run: flutter pub get
+        uses: ./.github/actions/setup-flutter
 
       - name: 🌳 Build corpus pack
         run: |
@@ -320,6 +216,7 @@ jobs:
             exit 1
           fi
           ls assets/database/
+
       - name: 📤 Publish data release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
