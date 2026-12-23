@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:mneme/recitation/audio/pcm_stream_normalizer.dart';
 import 'package:record/record.dart';
 
 /// PCM16 microphone source for the transcription engine.
@@ -33,8 +34,11 @@ class RecordAudioInput implements AudioInput {
   RecordAudioInput({AudioRecorder? recorder})
     : _recorder = recorder ?? AudioRecorder();
 
+  static const _targetSampleRate = 16000;
+
   final AudioRecorder _recorder;
   StreamSubscription<RecordState>? _stateSubscription;
+  PcmStreamNormalizer? _normalizer;
   var _capturing = false;
 
   @override
@@ -44,21 +48,45 @@ class RecordAudioInput implements AudioInput {
   Future<Stream<Uint8List>> startPcm16() async {
     await _stateSubscription?.cancel();
     _stateSubscription = null;
-    final stream = await _recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: 16000,
-        numChannels: 1,
-        audioInterruption: AudioInterruptionMode.none,
-      ),
+    final normalizer = PcmStreamNormalizer(
+      onRateChanged: (rate) {
+        debugPrint(
+          'Microphone stream resampled: expected $_targetSampleRate Hz, '
+          'detected ${rate.round()} Hz',
+        );
+      },
     );
+    _normalizer = normalizer;
+    await _recorder.setOnConfigChanged((config) {
+      if (!identical(_normalizer, normalizer)) return;
+      normalizer.updateDeclaredFormat(
+        sampleRate: config.sampleRate,
+        numChannels: config.numChannels,
+      );
+    });
+    final Stream<Uint8List> stream;
+    try {
+      stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _targetSampleRate,
+          numChannels: 1,
+          audioInterruption: AudioInterruptionMode.none,
+        ),
+      );
+    } catch (_) {
+      _normalizer = null;
+      unawaited(_clearOnConfigChangedBestEffort());
+      rethrow;
+    }
     _capturing = true;
     _stateSubscription = _recorder.onStateChanged().listen((state) {
       if (_capturing && state == RecordState.pause) {
+        _normalizer?.resetTiming();
         unawaited(_resumeBestEffort());
       }
     });
-    return stream;
+    return stream.map(normalizer.process).where((chunk) => chunk.isNotEmpty);
   }
 
   Future<void> _resumeBestEffort() async {
@@ -67,19 +95,29 @@ class RecordAudioInput implements AudioInput {
     } on Object catch (_) {}
   }
 
+  Future<void> _clearOnConfigChangedBestEffort() async {
+    try {
+      await _recorder.setOnConfigChanged(null);
+    } on Object catch (_) {}
+  }
+
   @override
   Future<void> stop() async {
     _capturing = false;
+    _normalizer = null;
     await _stateSubscription?.cancel();
     _stateSubscription = null;
+    await _clearOnConfigChangedBestEffort();
     await _recorder.stop();
   }
 
   @override
   void dispose() {
     _capturing = false;
+    _normalizer = null;
     unawaited(_stateSubscription?.cancel());
     _stateSubscription = null;
+    unawaited(_clearOnConfigChangedBestEffort());
     unawaited(_recorder.dispose());
   }
 }
