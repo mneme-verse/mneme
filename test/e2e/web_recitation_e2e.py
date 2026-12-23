@@ -809,7 +809,7 @@ def run_e2e(
             print("Step 4: Poem-targeted RecitationPage with cached tinyasr.wasm")
             type_in_search(page, "The Raven")
             wait_for_text(page, "The Raven", timeout_s=10)
-            click_semantic(page, "The Raven")
+            click_semantic(page, "The Raven\nEdgar Allan Poe")
             wait_for_text(page, "Once upon a midnight", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
