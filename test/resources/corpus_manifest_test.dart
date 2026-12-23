@@ -37,10 +37,7 @@ void main() {
 
     expect(pack.file, 'ru.db.gz');
     final url = client.packUrl(pack);
-    expect(
-      url.toString(),
-      '${corpusReleaseBase(corpusReleaseTag)}ru.db.gz',
-    );
+    expect(url.toString(), '${corpusReleaseBase(corpusReleaseTag)}ru.db.gz');
   });
 
   test('manifest-controlled file names cannot traverse directories', () async {
@@ -88,10 +85,7 @@ void main() {
   });
 
   test('manifest exception describes the problem', () {
-    expect(
-      const CorpusManifestException('gone').toString(),
-      contains('gone'),
-    );
+    expect(const CorpusManifestException('gone').toString(), contains('gone'));
   });
 
   test('retries transient network and 503 errors before succeeding', () async {
@@ -145,10 +139,7 @@ void main() {
       requestTimeout: const Duration(milliseconds: 20),
     );
 
-    await expectLater(
-      client.packFor('ru'),
-      throwsA(isA<TimeoutException>()),
-    );
+    await expectLater(client.packFor('ru'), throwsA(isA<TimeoutException>()));
     expect(attempts, 2);
   });
 
@@ -188,4 +179,38 @@ void main() {
     expect(attempts, 2);
     expect(delays, [const Duration(milliseconds: 1)]);
   });
+
+  test('fetchAllPacks returns valid entries and skips invalid ones', () async {
+    final client = clientFor({
+      'ru': {...entry(file: 'ru.db.gz'), 'size': 114134356},
+      'en': {...entry(file: 'en.db.gz'), 'size': 149180066},
+      'license': {'text': 'CC BY-SA 4.0'},
+      'de': {...entry(file: 'de.db.gz'), 'schema_version': 1},
+    });
+
+    final packs = await client.fetchAllPacks();
+    expect(packs.keys, unorderedEquals(['ru', 'en']));
+    expect(packs['ru']!.sizeBytes, 114134356);
+    expect(packs['en']!.sizeBytes, 149180066);
+  });
+
+  test(
+    'fetchAllPacks with retry: false makes a single attempt on 503',
+    () async {
+      var attempts = 0;
+      final client = CorpusManifestClient(
+        client: MockClient((request) async {
+          attempts++;
+          return http.Response('unavailable', 503);
+        }),
+        retryDelay: (_) => Duration.zero,
+      );
+
+      await expectLater(
+        client.fetchAllPacks(retry: false),
+        throwsA(isA<CorpusManifestException>()),
+      );
+      expect(attempts, 1);
+    },
+  );
 }

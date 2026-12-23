@@ -188,10 +188,7 @@ void main() {
       await requested.future;
       final second = cubit.selectLanguage('ru');
       gate.complete();
-      await expectLater(
-        first,
-        throwsA(isA<InstallCanceledException>()),
-      );
+      await expectLater(first, throwsA(isA<InstallCanceledException>()));
       await second;
       expect(wakeLock.acquires, 2);
       expect(wakeLock.releases, 2);
@@ -293,10 +290,7 @@ void main() {
       await cubit.close();
       expect(wakeLock.releases, 1);
       acquireGate.complete();
-      await expectLater(
-        pending,
-        throwsA(isA<InstallCanceledException>()),
-      );
+      await expectLater(pending, throwsA(isA<InstallCanceledException>()));
       expect(wakeLock.acquires, 1);
       expect(wakeLock.releases, 2);
     });
@@ -343,13 +337,10 @@ void main() {
           return http.Response.bytes(corpusBytes, 200);
         });
         var acquires = 0;
-        final wakeLock = _GatedWakeLock(
-          () async {
-            acquires++;
-            if (acquires == 1) await acquireGate.future;
-          },
-          releaseThrows: true,
-        );
+        final wakeLock = _GatedWakeLock(() async {
+          acquires++;
+          if (acquires == 1) await acquireGate.future;
+        }, releaseThrows: true);
         final cubit = buildCubit(client, wakeLock: wakeLock);
         addTearDown(cubit.close);
         final first = cubit.selectLanguage('ru');
@@ -366,10 +357,7 @@ void main() {
         expect(wakeLock.acquires, 2);
         acquireGate.complete();
         manifestGate.complete();
-        await expectLater(
-          first,
-          throwsA(isA<InstallCanceledException>()),
-        );
+        await expectLater(first, throwsA(isA<InstallCanceledException>()));
         await second;
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 2);
@@ -415,16 +403,13 @@ void main() {
           return http.Response.bytes(corpusBytes, 200);
         });
         var acquires = 0;
-        final wakeLock = _GatedWakeLock(
-          () async {
-            // Snapshot per call: a resumed call must not re-read the counter
-            // after its await, or a later call's increment parks it again.
-            final call = ++acquires;
-            if (call == 1) await firstGate.future;
-            if (call == 2) await secondGate.future;
-          },
-          releaseThrows: true,
-        );
+        final wakeLock = _GatedWakeLock(() async {
+          // Snapshot per call: a resumed call must not re-read the counter
+          // after its await, or a later call's increment parks it again.
+          final call = ++acquires;
+          if (call == 1) await firstGate.future;
+          if (call == 2) await secondGate.future;
+        }, releaseThrows: true);
         final cubit = buildCubit(client, wakeLock: wakeLock);
         addTearDown(cubit.close);
         final first = cubit.selectLanguage('ru');
@@ -445,10 +430,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         manifestGate.complete();
-        await expectLater(
-          first,
-          throwsA(isA<InstallCanceledException>()),
-        );
+        await expectLater(first, throwsA(isA<InstallCanceledException>()));
         await second;
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 3);
@@ -468,13 +450,10 @@ void main() {
           if (!acquireGate.isCompleted) acquireGate.complete();
         });
         var acquires = 0;
-        final wakeLock = _GatedWakeLock(
-          () async {
-            final call = ++acquires;
-            if (call == 1) await acquireGate.future;
-          },
-          releaseThrows: true,
-        );
+        final wakeLock = _GatedWakeLock(() async {
+          final call = ++acquires;
+          if (call == 1) await acquireGate.future;
+        }, releaseThrows: true);
         final cubit = buildCubit(fakeClient(), wakeLock: wakeLock);
         addTearDown(cubit.close);
         final first = cubit.selectLanguage('ru');
@@ -486,10 +465,7 @@ void main() {
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 2);
         acquireGate.complete();
-        await expectLater(
-          first,
-          throwsA(isA<InstallCanceledException>()),
-        );
+        await expectLater(first, throwsA(isA<InstallCanceledException>()));
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 3);
       },
@@ -502,10 +478,7 @@ void main() {
         wakeLock: wakeLock,
       );
       addTearDown(cubit.close);
-      await expectLater(
-        cubit.selectLanguage('ru'),
-        throwsA(isA<Exception>()),
-      );
+      await expectLater(cubit.selectLanguage('ru'), throwsA(isA<Exception>()));
       expect(wakeLock.acquires, 1);
       expect(wakeLock.releases, 1);
     });
@@ -583,10 +556,7 @@ void main() {
         expect(prefs.getString('selected_language'), 'ru');
         expect(prefs.getBool('onboarding_completed'), true);
         expect(prefs.getString('installed_corpus_version'), '1.0+2');
-        expect(
-          prefs.getString('installed_model_id'),
-          fakeSpeechModel.id,
-        );
+        expect(prefs.getString('installed_model_id'), fakeSpeechModel.id);
         expect(
           prefs.getString('installed_model_sha256'),
           fakeSpeechModel.sha256,
@@ -687,10 +657,7 @@ void main() {
       }
       cubit.cancel();
       resume.complete();
-      await expectLater(
-        pending,
-        throwsA(isA<InstallCanceledException>()),
-      );
+      await expectLater(pending, throwsA(isA<InstallCanceledException>()));
       expect(cubit.state.phase, OnboardingPhase.failed);
     });
 
@@ -731,10 +698,7 @@ void main() {
       // manifest; the first must fail without touching the new run.
       final second = cubit.selectLanguage('ru');
       gate.complete();
-      await expectLater(
-        first,
-        throwsA(isA<InstallCanceledException>()),
-      );
+      await expectLater(first, throwsA(isA<InstallCanceledException>()));
       await second;
       expect(cubit.state.phase, OnboardingPhase.completed);
     });
@@ -1027,6 +991,109 @@ void main() {
         gate.complete();
         await expectLater(pending, throwsA(isA<InstallCanceledException>()));
         expect(service.stops, greaterThanOrEqualTo(2));
+      },
+    );
+
+    test('estimatedCorpusPackMbFor prefers live sizes and falls back', () {
+      expect(estimatedCorpusPackMbFor('ru'), 109);
+      expect(estimatedCorpusPackMbFor('en'), 142);
+      expect(estimatedCorpusPackMbFor('fr'), 120);
+      expect(
+        estimatedCorpusPackMbFor(
+          'ru',
+          corpusPackBytes: const {'ru': 100 * 1024 * 1024},
+        ),
+        100,
+      );
+    });
+
+    test(
+      'loadCorpusSizes updates state from manifest and preserves on reset',
+      () async {
+        final manifestBody = utf8.encode(
+          json.encode({
+            'ru': {
+              'file': 'ru.db.gz',
+              'name': 'Русский',
+              'size': 114134356,
+              'sha256': corpusSha256,
+              'version': corpusDataVersion,
+              'schema_version': 2,
+            },
+            'en': {
+              'file': 'en.db.gz',
+              'name': 'English',
+              'size': 149180066,
+              'sha256': corpusSha256,
+              'version': corpusDataVersion,
+              'schema_version': 2,
+            },
+          }),
+        );
+        final client = MockClient((request) async {
+          if (request.url == manifestUrl) {
+            return http.Response.bytes(manifestBody, 200);
+          }
+          return http.Response('not found', 404);
+        });
+        final cubit = buildCubit(client);
+        addTearDown(cubit.close);
+
+        await cubit.loadCorpusSizes();
+        expect(cubit.state.corpusPackBytes, {'ru': 114134356, 'en': 149180066});
+
+        await expectLater(
+          cubit.selectLanguage('ru'),
+          throwsA(isA<Exception>()),
+        );
+        expect(cubit.state.phase, OnboardingPhase.failed);
+        expect(cubit.state.corpusPackBytes, {'ru': 114134356, 'en': 149180066});
+
+        cubit.resetToLanguageSelection();
+        expect(cubit.state.phase, OnboardingPhase.languageSelection);
+        expect(cubit.state.corpusPackBytes, {'ru': 114134356, 'en': 149180066});
+      },
+    );
+
+    test(
+      'loadCorpusSizes ignores empty, failed, installing, and closed states',
+      () async {
+        final emptyClient = MockClient(
+          (_) async => http.Response(json.encode(<String, Object>{}), 200),
+        );
+        final emptyCubit = buildCubit(emptyClient);
+        addTearDown(emptyCubit.close);
+        await emptyCubit.loadCorpusSizes();
+        expect(emptyCubit.state.corpusPackBytes, isEmpty);
+
+        final failClient = MockClient((_) async => http.Response('nope', 503));
+        final failCubit = buildCubit(failClient);
+        addTearDown(failCubit.close);
+        await failCubit.loadCorpusSizes();
+        expect(failCubit.state.corpusPackBytes, isEmpty);
+
+        final gate = Completer<void>();
+        final slowClient = MockClient((_) async {
+          await gate.future;
+          return http.Response(
+            json.encode({
+              'ru': {
+                'file': 'ru.db.gz',
+                'size': 123456,
+                'sha256': corpusSha256,
+                'version': corpusDataVersion,
+                'schema_version': 2,
+              },
+            }),
+            200,
+          );
+        });
+        final closedCubit = buildCubit(slowClient);
+        final pending = closedCubit.loadCorpusSizes();
+        await closedCubit.close();
+        gate.complete();
+        await pending;
+        expect(closedCubit.state.corpusPackBytes, isEmpty);
       },
     );
   });
