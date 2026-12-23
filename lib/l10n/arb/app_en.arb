@@ -626,5 +626,38 @@
     "moreOptions": "More options",
     "@moreOptions": {
         "description": "Tooltip for overflow menu button"
+    },
+    "removeChunkFromStudy": "Remove chunk from study",
+    "@removeChunkFromStudy": {
+        "description": "Overflow action removing a single poem chunk from spaced repetition"
+    },
+    "removePoemFromStudy": "Remove poem from study",
+    "@removePoemFromStudy": {
+        "description": "Overflow action removing an entire poem from spaced repetition"
+    },
+    "removeChunkFromStudyTitle": "Remove chunk from study?",
+    "@removeChunkFromStudyTitle": {
+        "description": "Confirmation dialog title when removing a single chunk from study"
+    },
+    "removeChunkFromStudyBody": "This removes this passage from spaced repetition. Other chunks of the poem stay in study.",
+    "@removeChunkFromStudyBody": {
+        "description": "Confirmation dialog body when removing a single chunk from study"
+    },
+    "removedChunkFromStudy": "Chunk removed from study",
+    "@removedChunkFromStudy": {
+        "description": "Snackbar confirming single chunk removal from study"
+    },
+    "searchInAuthorHint": "Search in {author}…",
+    "@searchInAuthorHint": {
+        "description": "Hint text for searching poems within the currently open author",
+        "placeholders": {
+            "author": {
+                "type": "String"
+            }
+        }
+    },
+    "clearSearch": "Clear search",
+    "@clearSearch": {
+        "description": "Tooltip and button label to clear the search query"
     }
 }

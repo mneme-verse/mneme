@@ -422,6 +422,125 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     );
   }
 
+  Widget _buildOverflowMenu(BuildContext context) {
+    final l10n = context.l10n;
+    final errorColor = Theme.of(context).colorScheme.error;
+    return PopupMenuButton<String>(
+      key: const ValueKey('chunk-review-overflow-menu'),
+      tooltip: l10n.moreOptions,
+      onSelected: (value) {
+        if (value == 'remove_chunk') {
+          _confirmRemove(entirePoem: false).ignore();
+        } else if (value == 'remove_poem') {
+          _confirmRemove(entirePoem: true).ignore();
+        }
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          value: 'remove_chunk',
+          child: Row(
+            children: [
+              Icon(Icons.delete_outline, color: errorColor),
+              const SizedBox(width: 12),
+              Flexible(child: Text(l10n.removeChunkFromStudy)),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'remove_poem',
+          child: Row(
+            children: [
+              Icon(Icons.bookmark_remove_outlined, color: errorColor),
+              const SizedBox(width: 12),
+              Flexible(child: Text(l10n.removePoemFromStudy)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _confirmRemove({required bool entirePoem}) async {
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          entirePoem
+              ? l10n.removeFromStudyTitle
+              : l10n.removeChunkFromStudyTitle,
+        ),
+        content: Text(
+          entirePoem ? l10n.removeFromStudyBody : l10n.removeChunkFromStudyBody,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.remove),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final study = context.read<StudyRepository>();
+    final item = _current;
+    unawaited(_player.pause());
+    if (_driver?.isListening ?? false) {
+      try {
+        await _driver?.stop();
+      } on Object catch (_) {}
+      _recitationCubit.stop();
+    }
+    if (entirePoem) {
+      await study.removePoemFromStudy(item.poemKey);
+    } else {
+      await study.removeChunkFromStudy(item.chunkId);
+    }
+    _dirty = true;
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          entirePoem ? l10n.removedFromStudy : l10n.removedChunkFromStudy,
+        ),
+      ),
+    );
+    if (widget.embedded) {
+      widget.onCompleted?.call();
+      return;
+    }
+    final remaining = _chunks
+        .where(
+          (chunk) => entirePoem
+              ? chunk.poemKey != item.poemKey
+              : chunk.chunkId != item.chunkId,
+        )
+        .toList();
+    if (remaining.isEmpty) {
+      Navigator.of(context).pop(true);
+      return;
+    }
+    final nextIndex = _index >= remaining.length
+        ? remaining.length - 1
+        : _index;
+    setState(() {
+      _chunks = remaining;
+      _index = nextIndex;
+      _mode = _defaultMode(_chunks[_index]);
+      _voiceError = null;
+      _studySummary = null;
+    });
+    _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -465,6 +584,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                       onPressed: _openFullPoem,
                       icon: const Icon(Icons.menu_book_outlined),
                     ),
+                    _buildOverflowMenu(context),
                   ],
                 ),
               ),
@@ -810,6 +930,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
               onPressed: _openFullPoem,
               icon: const Icon(Icons.menu_book_outlined),
             ),
+            _buildOverflowMenu(context),
           ],
         ),
         body: content,

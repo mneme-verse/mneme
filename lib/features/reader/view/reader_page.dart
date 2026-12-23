@@ -98,9 +98,18 @@ class ReaderView extends StatelessWidget {
             ? FsrsGradeBar(onGrade: _grade(context))
             : null;
 
+        final showOverflow = loaded != null && loaded.isInStudy;
         if (embedded) {
           return Column(
             children: [
+              if (showOverflow)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: _buildOverflowMenu(context),
+                  ),
+                ),
               Expanded(child: body),
               ?bottomBar,
             ],
@@ -109,38 +118,39 @@ class ReaderView extends StatelessWidget {
 
         return Scaffold(
           appBar: AppBar(
-            actions: [
-              if (loaded != null && loaded.isInStudy && !reviewMode)
-                PopupMenuButton<String>(
-                  key: const ValueKey('reader-overflow-menu'),
-                  tooltip: context.l10n.moreOptions,
-                  onSelected: (value) {
-                    if (value == 'remove') {
-                      _confirmRemoveFromStudy(context).ignore();
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    PopupMenuItem<String>(
-                      value: 'remove',
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.bookmark_remove_outlined,
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                          const SizedBox(width: 12),
-                          Flexible(child: Text(context.l10n.removeFromStudy)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-            ],
+            actions: [if (showOverflow) _buildOverflowMenu(context)],
           ),
           body: body,
           bottomNavigationBar: bottomBar,
         );
       },
+    );
+  }
+
+  Widget _buildOverflowMenu(BuildContext context) {
+    return PopupMenuButton<String>(
+      key: const ValueKey('reader-overflow-menu'),
+      tooltip: context.l10n.moreOptions,
+      onSelected: (value) {
+        if (value == 'remove') {
+          _confirmRemoveFromStudy(context).ignore();
+        }
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          value: 'remove',
+          child: Row(
+            children: [
+              Icon(
+                Icons.bookmark_remove_outlined,
+                color: Theme.of(context).colorScheme.error,
+              ),
+              const SizedBox(width: 12),
+              Flexible(child: Text(context.l10n.removeFromStudy)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -242,6 +252,13 @@ class ReaderView extends StatelessWidget {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.removedFromStudy)),
       );
+      if (reviewMode) {
+        if (onReviewCompleted != null) {
+          onReviewCompleted!();
+        } else {
+          Navigator.of(context).pop(true);
+        }
+      }
     }
   }
 

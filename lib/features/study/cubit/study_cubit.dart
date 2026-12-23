@@ -178,6 +178,19 @@ class StudyCubit extends Cubit<StudyState> {
     emit(current.copyWith(activeTab: tab));
   }
 
+  /// Removes a single chunk from study and reloads the queue if deleted.
+  Future<bool> removeChunk(int chunkId) async {
+    final removed = await _study.removeChunkFromStudy(chunkId);
+    if (removed) await load();
+    return removed;
+  }
+
+  /// Removes a poem and all its chunks from study, then reloads the queue.
+  Future<void> removePoem(String poemKey) async {
+    await _study.removePoemFromStudy(poemKey);
+    await load();
+  }
+
   /// Reloads due reviews, mistake chunks, and unlearned chunks.
   Future<void> load({List<String>? languages}) async {
     if (state is StudyLoading) return;

@@ -253,6 +253,10 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                       unawaited(_openChunkReview(context, activeChunks, i));
                     }
                   },
+                  onRemoveChunk: () =>
+                      _confirmRemoveChunk(context, activeChunks[i]),
+                  onRemovePoem: () =>
+                      _confirmRemovePoem(context, activeChunks[i].poemKey),
                 ),
               for (final poem in activePoems)
                 Padding(
@@ -280,7 +284,30 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      trailing: const Icon(Icons.chevron_right),
+                      trailing: PopupMenuButton<String>(
+                        key: ValueKey('poem-card-menu-${poem.poemKey}'),
+                        tooltip: l10n.moreOptions,
+                        onSelected: (value) {
+                          if (value == 'remove_poem') {
+                            _confirmRemovePoem(context, poem.poemKey).ignore();
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem<String>(
+                            value: 'remove_poem',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.bookmark_remove_outlined,
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                                const SizedBox(width: 12),
+                                Flexible(child: Text(l10n.removeFromStudy)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                       onTap: () {
                         if (isDesktop) {
                           setState(() {
@@ -392,6 +419,73 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
       unawaited(context.read<StudyCubit>().load());
     }
   }
+
+  Future<void> _confirmRemoveChunk(
+    BuildContext context,
+    StudyChunkItem item,
+  ) async {
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.removeChunkFromStudyTitle),
+        content: Text(l10n.removeChunkFromStudyBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.remove),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final removed = await context.read<StudyCubit>().removeChunk(item.chunkId);
+    if (removed && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.removedChunkFromStudy)),
+      );
+    }
+  }
+
+  Future<void> _confirmRemovePoem(BuildContext context, String poemKey) async {
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.removeFromStudyTitle),
+        content: Text(l10n.removeFromStudyBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.remove),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    await context.read<StudyCubit>().removePoem(poemKey);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.removedFromStudy)),
+      );
+    }
+  }
 }
 
 class _EmbeddedWholePoemReview extends StatelessWidget {
@@ -496,11 +590,15 @@ class _ChunkCard extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.onTap,
+    required this.onRemoveChunk,
+    required this.onRemovePoem,
   });
 
   final StudyChunkItem item;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback onRemoveChunk;
+  final VoidCallback onRemovePoem;
 
   @override
   Widget build(BuildContext context) {
@@ -573,6 +671,55 @@ class _ChunkCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                    ),
+                    PopupMenuButton<String>(
+                      key: ValueKey('chunk-card-menu-${item.chunkId}'),
+                      tooltip: l10n.moreOptions,
+                      icon: const Icon(Icons.more_vert, size: 20),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      onSelected: (value) {
+                        if (value == 'remove_chunk') {
+                          onRemoveChunk();
+                        } else if (value == 'remove_poem') {
+                          onRemovePoem();
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        PopupMenuItem<String>(
+                          value: 'remove_chunk',
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.delete_outline,
+                                color: scheme.error,
+                              ),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                child: Text(l10n.removeChunkFromStudy),
+                              ),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem<String>(
+                          value: 'remove_poem',
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.bookmark_remove_outlined,
+                                color: scheme.error,
+                              ),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                child: Text(l10n.removePoemFromStudy),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

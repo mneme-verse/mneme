@@ -671,6 +671,7 @@ class _DesktopAuthorDetail extends StatelessWidget {
         // ignore: discarded_futures -- fire and forget
         ..load(authorName),
       child: AuthorPoemsBody(
+        authorName: authorName,
         header: Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Column(

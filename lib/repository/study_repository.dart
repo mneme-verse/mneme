@@ -322,15 +322,27 @@ class StudyRepository {
     return _db.transaction(() async {
       final existing = await chunksForPoem(poemKey);
       if (existing.isEmpty) return false;
-      return _reconcileChunks(poemKey, chunks, at.millisecondsSinceEpoch);
+      final validSpans = <(int, int)>{
+        for (final chunk in chunks) (chunk.startToken, chunk.endToken),
+      };
+      final hasObsolete = existing.any(
+        (row) => !validSpans.contains((row.startToken, row.endToken)),
+      );
+      return _reconcileChunks(
+        poemKey,
+        chunks,
+        at.millisecondsSinceEpoch,
+        insertMissing: hasObsolete,
+      );
     });
   }
 
   Future<bool> _reconcileChunks(
     String poemKey,
     List<PoemChunk> chunks,
-    int atMillis,
-  ) async {
+    int atMillis, {
+    bool insertMissing = true,
+  }) async {
     final existing = await chunksForPoem(poemKey);
     final existingBySpan = <(int, int), StudyChunk>{
       for (final row in existing) (row.startToken, row.endToken): row,
@@ -352,6 +364,7 @@ class StudyRepository {
     for (final chunk in chunks) {
       final match = existingBySpan[(chunk.startToken, chunk.endToken)];
       if (match == null) {
+        if (!insertMissing) continue;
         await _db
             .into(_db.studyChunks)
             .insert(
@@ -796,23 +809,49 @@ class StudyRepository {
     return query.get();
   }
 
+  Future<void> _deletePoemCard(String poemKey) async {
+    final card = await (_db.select(
+      _db.studyCards,
+    )..where((row) => row.poemKey.equals(poemKey))).getSingleOrNull();
+    if (card != null) {
+      await (_db.delete(
+        _db.studyReviewLogs,
+      )..where((log) => log.cardId.equals(card.id))).go();
+      await (_db.delete(
+        _db.studyCards,
+      )..where((row) => row.id.equals(card.id))).go();
+    }
+  }
+
   /// Removes a poem card, its review logs, and all of its study chunks.
   Future<void> removePoemFromStudy(String poemKey) {
     return _db.transaction(() async {
-      final card = await (_db.select(
-        _db.studyCards,
-      )..where((row) => row.poemKey.equals(poemKey))).getSingleOrNull();
-      if (card != null) {
-        await (_db.delete(
-          _db.studyReviewLogs,
-        )..where((log) => log.cardId.equals(card.id))).go();
-        await (_db.delete(
-          _db.studyCards,
-        )..where((row) => row.id.equals(card.id))).go();
-      }
+      await _deletePoemCard(poemKey);
       await (_db.delete(
         _db.studyChunks,
       )..where((chunk) => chunk.poemKey.equals(poemKey))).go();
+    });
+  }
+
+  /// Removes a single study chunk by [chunkId].
+  ///
+  /// When it was the last remaining chunk for its poem, also removes the
+  /// parent poem card and review logs so it does not resurface as a whole-poem
+  /// due review. Returns `true` if a chunk row was deleted.
+  Future<bool> removeChunkFromStudy(int chunkId) {
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).getSingleOrNull();
+      if (existing == null) return false;
+      await (_db.delete(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).go();
+      final remaining = await chunksForPoem(existing.poemKey);
+      if (remaining.isEmpty) {
+        await _deletePoemCard(existing.poemKey);
+      }
+      return true;
     });
   }
 
