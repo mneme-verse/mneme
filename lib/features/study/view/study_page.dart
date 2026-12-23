@@ -58,20 +58,138 @@ class StudyPage extends StatelessWidget {
   }
 }
 
+/// Active item selected in the Study queue on Desktop master-detail layouts.
+sealed class StudySelection {
+  const StudySelection();
+}
+
+/// Selected chunk item along with its sibling queue list.
+class StudyChunkSelection extends StudySelection {
+  const StudyChunkSelection({required this.chunks, required this.index});
+
+  final List<StudyChunkItem> chunks;
+  final int index;
+}
+
+/// Selected whole-poem review item.
+class StudyPoemSelection extends StudySelection {
+  const StudyPoemSelection(this.review);
+
+  final DueReview review;
+}
+
+/// Resolves [current] against [state]'s active tab items, falling back to the
+/// first available chunk or poem when [current] is null or stale.
+StudySelection? resolveStudySelection(
+  StudyLoaded state,
+  StudySelection? current,
+) {
+  final activeChunks = switch (state.activeTab) {
+    StudyTab.due => state.dueChunks,
+    StudyTab.mistakes => state.mistakeChunks,
+    StudyTab.unlearned => state.unlearnedChunks,
+  };
+  final activePoems = state.activeTab == StudyTab.due
+      ? state.due
+      : const <DueReview>[];
+
+  if (current is StudyChunkSelection && current.index < current.chunks.length) {
+    final targetId = current.chunks[current.index].chunkId;
+    final idx = activeChunks.indexWhere((c) => c.chunkId == targetId);
+    if (idx != -1) {
+      return StudyChunkSelection(chunks: activeChunks, index: idx);
+    }
+  } else if (current is StudyPoemSelection) {
+    final targetKey = current.review.poemKey;
+    final idx = activePoems.indexWhere((p) => p.poemKey == targetKey);
+    if (idx != -1) {
+      return StudyPoemSelection(activePoems[idx]);
+    }
+  }
+
+  if (activeChunks.isNotEmpty) {
+    return StudyChunkSelection(chunks: activeChunks, index: 0);
+  }
+  if (activePoems.isNotEmpty) {
+    return StudyPoemSelection(activePoems.first);
+  }
+  return null;
+}
+
+/// Detail pane rendering the currently selected Study chunk or whole poem.
+class StudyDetailPane extends StatelessWidget {
+  const StudyDetailPane({
+    required this.selection,
+    required this.onCompleted,
+    this.speechModelId,
+    this.onAuthorTap,
+    super.key,
+  });
+
+  final StudySelection? selection;
+  final String? speechModelId;
+  final VoidCallback onCompleted;
+  final ValueChanged<String>? onAuthorTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = selection;
+    if (current is StudyChunkSelection) {
+      final chunk = current.chunks[current.index];
+      return ChunkReviewPage(
+        key: ValueKey('embedded-chunk-${chunk.chunkId}'),
+        chunks: current.chunks,
+        initialIndex: current.index,
+        speechModelId: speechModelId,
+        embedded: true,
+        onCompleted: onCompleted,
+      );
+    }
+    if (current is StudyPoemSelection) {
+      return _EmbeddedWholePoemReview(
+        key: ValueKey('embedded-poem-${current.review.poemKey}'),
+        review: current.review,
+        onCompleted: onCompleted,
+        onAuthorTap: onAuthorTap,
+      );
+    }
+    final theme = Theme.of(context);
+    return Center(
+      child: Text(
+        context.l10n.selectItemToReview,
+        style: theme.textTheme.bodyLarge?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
 /// Study body; separated for testability and embedding inside `HomePage`.
 class StudyView extends StatelessWidget {
   const StudyView({
     this.speechModelId,
     this.embedded = false,
+    this.desktopMasterOnly = false,
+    this.externalSelection,
+    this.onSelectionChanged,
     this.onOpenSettings,
     this.onDueCountChanged,
+    this.onAuthorTap,
     super.key,
   });
 
   final String? speechModelId;
   final bool embedded;
+
+  /// When `true`, renders only the queue list and delegates right-pane display
+  /// to the host widget using [externalSelection] and [onSelectionChanged].
+  final bool desktopMasterOnly;
+  final StudySelection? externalSelection;
+  final ValueChanged<StudySelection?>? onSelectionChanged;
   final VoidCallback? onOpenSettings;
   final ValueChanged<int>? onDueCountChanged;
+  final ValueChanged<String>? onAuthorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +208,11 @@ class StudyView extends StatelessWidget {
           StudyLoaded() => _StudyLoadedBody(
             state: state,
             speechModelId: speechModelId,
+            desktopMasterOnly: desktopMasterOnly,
+            externalSelection: externalSelection,
+            onSelectionChanged: onSelectionChanged,
             onOpenSettings: onOpenSettings,
+            onAuthorTap: onAuthorTap,
           ),
         };
       },
@@ -109,20 +231,27 @@ class _StudyLoadedBody extends StatefulWidget {
   const _StudyLoadedBody({
     required this.state,
     required this.speechModelId,
+    required this.desktopMasterOnly,
+    required this.externalSelection,
+    required this.onSelectionChanged,
     required this.onOpenSettings,
+    required this.onAuthorTap,
   });
 
   final StudyLoaded state;
   final String? speechModelId;
+  final bool desktopMasterOnly;
+  final StudySelection? externalSelection;
+  final ValueChanged<StudySelection?>? onSelectionChanged;
   final VoidCallback? onOpenSettings;
+  final ValueChanged<String>? onAuthorTap;
 
   @override
   State<_StudyLoadedBody> createState() => _StudyLoadedBodyState();
 }
 
 class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
-  int? _selectedChunkIndex;
-  DueReview? _selectedPoem;
+  StudySelection? _selection;
 
   @override
   Widget build(BuildContext context) {
@@ -140,24 +269,21 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
         ? state.due
         : const <DueReview>[];
 
-    // Clamp stale selection when reloading or changing tabs.
-    final hasSelectedPoem =
-        _selectedPoem != null &&
-        activePoems.any((p) => p.poemKey == _selectedPoem!.poemKey);
-    final selectedChunkIdx =
-        (_selectedChunkIndex != null &&
-            _selectedChunkIndex! < activeChunks.length)
-        ? _selectedChunkIndex
-        : (!hasSelectedPoem && activeChunks.isNotEmpty ? 0 : null);
-    final selectedPoem = hasSelectedPoem
-        ? _selectedPoem
-        : (selectedChunkIdx == null && activePoems.isNotEmpty
-              ? activePoems.first
-              : null);
+    final effectiveSelection = resolveStudySelection(
+      state,
+      widget.desktopMasterOnly ? widget.externalSelection : _selection,
+    );
+    final selectedChunkId = effectiveSelection is StudyChunkSelection
+        ? effectiveSelection.chunks[effectiveSelection.index].chunkId
+        : null;
+    final selectedPoemKey = effectiveSelection is StudyPoemSelection
+        ? effectiveSelection.review.poemKey
+        : null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isDesktop = constraints.maxWidth >= 840;
+        final isMasterDetail =
+            widget.desktopMasterOnly || constraints.maxWidth >= 840;
 
         final queueList = ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -242,13 +368,20 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
               for (var i = 0; i < activeChunks.length; i++)
                 _ChunkCard(
                   item: activeChunks[i],
-                  selected: isDesktop && selectedChunkIdx == i,
+                  selected:
+                      isMasterDetail &&
+                      selectedChunkId == activeChunks[i].chunkId,
                   onTap: () {
-                    if (isDesktop) {
-                      setState(() {
-                        _selectedChunkIndex = i;
-                        _selectedPoem = null;
-                      });
+                    if (isMasterDetail) {
+                      final next = StudyChunkSelection(
+                        chunks: activeChunks,
+                        index: i,
+                      );
+                      if (widget.desktopMasterOnly) {
+                        widget.onSelectionChanged?.call(next);
+                      } else {
+                        setState(() => _selection = next);
+                      }
                     } else {
                       unawaited(_openChunkReview(context, activeChunks, i));
                     }
@@ -263,10 +396,7 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Card(
                     clipBehavior: Clip.antiAlias,
-                    color:
-                        (isDesktop &&
-                            selectedChunkIdx == null &&
-                            selectedPoem?.poemKey == poem.poemKey)
+                    color: (isMasterDetail && selectedPoemKey == poem.poemKey)
                         ? scheme.secondaryContainer.withValues(alpha: 0.45)
                         : null,
                     child: ListTile(
@@ -309,11 +439,13 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                         ],
                       ),
                       onTap: () {
-                        if (isDesktop) {
-                          setState(() {
-                            _selectedChunkIndex = null;
-                            _selectedPoem = poem;
-                          });
+                        if (isMasterDetail) {
+                          final next = StudyPoemSelection(poem);
+                          if (widget.desktopMasterOnly) {
+                            widget.onSelectionChanged?.call(next);
+                          } else {
+                            setState(() => _selection = next);
+                          }
                         } else {
                           unawaited(
                             _openPoemReview(
@@ -332,44 +464,21 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
           ],
         );
 
-        if (!isDesktop) return queueList;
-
-        Widget detailPane;
-        if (selectedChunkIdx != null &&
-            selectedChunkIdx < activeChunks.length) {
-          detailPane = ChunkReviewPage(
-            key: ValueKey(
-              'embedded-chunk-${activeChunks[selectedChunkIdx].chunkId}',
-            ),
-            chunks: activeChunks,
-            initialIndex: selectedChunkIdx,
-            speechModelId: widget.speechModelId,
-            embedded: true,
-            onCompleted: () => unawaited(context.read<StudyCubit>().load()),
-          );
-        } else if (selectedPoem != null) {
-          detailPane = _EmbeddedWholePoemReview(
-            key: ValueKey('embedded-poem-${selectedPoem.poemKey}'),
-            review: selectedPoem,
-            onCompleted: () => unawaited(context.read<StudyCubit>().load()),
-          );
-        } else {
-          detailPane = Center(
-            child: Text(
-              l10n.selectItemToReview,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          );
-        }
+        if (!isMasterDetail || widget.desktopMasterOnly) return queueList;
 
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(width: 380, child: queueList),
             VerticalDivider(width: 1, color: scheme.outlineVariant),
-            Expanded(child: detailPane),
+            Expanded(
+              child: StudyDetailPane(
+                selection: effectiveSelection,
+                speechModelId: widget.speechModelId,
+                onAuthorTap: widget.onAuthorTap,
+                onCompleted: () => unawaited(context.read<StudyCubit>().load()),
+              ),
+            ),
           ],
         );
       },
@@ -377,10 +486,11 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
   }
 
   void _selectTab(StudyTab tab) {
-    setState(() {
-      _selectedChunkIndex = null;
-      _selectedPoem = null;
-    });
+    if (widget.desktopMasterOnly) {
+      widget.onSelectionChanged?.call(null);
+    } else {
+      setState(() => _selection = null);
+    }
     context.read<StudyCubit>().selectTab(tab);
   }
 
@@ -413,6 +523,12 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
         poemKey: poemKey,
         language: language,
         reviewMode: true,
+        onAuthorTap: widget.onAuthorTap == null
+            ? null
+            : (author) {
+                Navigator.of(context).pop();
+                widget.onAuthorTap!(author);
+              },
       ),
     );
     if (graded == true && context.mounted) {
@@ -492,11 +608,13 @@ class _EmbeddedWholePoemReview extends StatelessWidget {
   const _EmbeddedWholePoemReview({
     required this.review,
     required this.onCompleted,
+    this.onAuthorTap,
     super.key,
   });
 
   final DueReview review;
   final VoidCallback onCompleted;
+  final ValueChanged<String>? onAuthorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -515,6 +633,7 @@ class _EmbeddedWholePoemReview extends StatelessWidget {
         reviewMode: true,
         embedded: true,
         onReviewCompleted: onCompleted,
+        onAuthorTap: onAuthorTap,
       ),
     );
   }

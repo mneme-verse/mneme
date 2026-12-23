@@ -7,21 +7,12 @@ import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
-/// Scope selector for contextual search.
-enum SearchScope {
-  /// Search only inside enrolled poems and study chunks.
-  study,
-
-  /// Search across all active corpus languages.
-  library,
-}
-
 /// Search states: exactly one is visible at a time.
 sealed class SearchState {
   const SearchState();
 }
 
-/// No query entered yet.
+/// No query or author filter active.
 class SearchInitial extends SearchState {
   const SearchInitial();
 }
@@ -31,28 +22,46 @@ class SearchLoading extends SearchState {
   const SearchLoading();
 }
 
-/// Results for the latest settled query.
+/// Results for the latest settled query across Study, Authors, and Library.
 class SearchLoaded extends SearchState {
   const SearchLoaded(
     this.poems, {
+    this.studyPoems = const <Poem>[],
     this.chunks = const <StudyChunkItem>[],
-    this.scope = SearchScope.library,
+    this.authors = const <AuthorListItem>[],
     this.queryText = '',
+    this.studyOnly = false,
+    this.authorFilter,
+    this.languageFilter,
   });
 
-  /// Matching poems, at most the requested limit.
+  /// Matching corpus poems not already listed in [studyPoems].
   final List<Poem> poems;
 
-  /// Matching study chunks when searching in [SearchScope.study].
+  /// Matching enrolled poems from study.
+  final List<Poem> studyPoems;
+
+  /// Matching study chunks.
   final List<StudyChunkItem> chunks;
 
-  /// Scope under which these results were fetched.
-  final SearchScope scope;
+  /// Matching authors shown as filter chips when browsing without an author
+  /// filter.
+  final List<AuthorListItem> authors;
 
   /// Query text that produced these results.
   final String queryText;
 
-  bool get isEmpty => poems.isEmpty && chunks.isEmpty;
+  /// Whether results are restricted to enrolled study items.
+  final bool studyOnly;
+
+  /// Active author filter, if any.
+  final String? authorFilter;
+
+  /// Active language filter, if any.
+  final String? languageFilter;
+
+  bool get isEmpty =>
+      poems.isEmpty && studyPoems.isEmpty && chunks.isEmpty && authors.isEmpty;
 }
 
 /// The latest query failed.
@@ -63,12 +72,13 @@ class SearchError extends SearchState {
   final String message;
 }
 
-/// Debounced as-you-type search supporting both Library and In-Study scopes.
+/// Debounced as-you-type unified search across Study chunks/poems, Authors,
+/// and the full corpus.
 class SearchCubit extends Cubit<SearchState> {
   SearchCubit(
     this._poetry, {
     this.study,
-    this._debounce = const Duration(milliseconds: 300),
+    this._debounce = const Duration(milliseconds: 250),
   }) : super(const SearchInitial());
 
   final PoetryRepository _poetry;
@@ -77,108 +87,213 @@ class SearchCubit extends Cubit<SearchState> {
   Timer? _timer;
   int _request = 0;
 
-  /// Restarts the settle window for [query]; empty queries reset to initial.
+  /// Restarts the settle window for [query] and active filters.
+  ///
+  /// When both [query] and [authorFilter] are empty, resets to
+  /// [SearchInitial]. Pass `immediate: true` when toggling filters or clearing.
   void query(
     String query,
     List<String> activeLanguages, {
-    SearchScope scope = SearchScope.library,
+    bool studyOnly = false,
+    String? authorFilter,
+    String? languageFilter,
+    bool immediate = false,
   }) {
     _timer?.cancel();
     final trimmed = query.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty && authorFilter == null) {
       _request++;
       emit(const SearchInitial());
       return;
     }
+
+    final effectiveLanguages =
+        languageFilter != null && activeLanguages.contains(languageFilter)
+        ? <String>[languageFilter]
+        : activeLanguages;
+
     emit(const SearchLoading());
     final ticket = ++_request;
-    _timer = Timer(_debounce, () async {
-      try {
-        final studyRepo = study;
-        if (scope == SearchScope.study && studyRepo != null) {
-          final lower = trimmed.toLowerCase();
-          final allChunks = await studyRepo.studyChunks(limit: 200);
-          final enrolledKeys = await studyRepo.studiedPoemKeys();
-          final poemCache = <String, Poem?>{};
-          Future<Poem?> resolvePoem(String key) async {
-            if (poemCache.containsKey(key)) return poemCache[key];
-            final poem = await _poetry.getPoemByKey(key);
-            poemCache[key] = poem;
-            return poem;
-          }
 
-          final matchedChunks = <StudyChunkItem>[];
-          for (final row in allChunks) {
-            final poem = await resolvePoem(row.poemKey);
-            if (poem == null) continue;
-            if (activeLanguages.isNotEmpty &&
-                !activeLanguages.contains(poem.language)) {
-              continue;
-            }
-            final haystack = '${row.excerpt} ${poem.title} ${poem.authorNames}'
-                .toLowerCase();
-            if (haystack.contains(lower)) {
-              matchedChunks.add(
-                StudyChunkItem(
-                  chunkId: row.id,
-                  poemId: poem.id,
-                  poemKey: poem.poemKey,
-                  poemTitle: poem.title,
-                  authorNames: poem.authorNames,
-                  language: poem.language,
-                  poemBody: poem.body,
-                  chunkIndex: row.chunkIndex,
-                  startToken: row.startToken,
-                  endToken: row.endToken,
-                  startLine: row.startLine,
-                  endLine: row.endLine,
-                  excerpt: row.excerpt,
-                  status: StudyChunkStatus.fromValue(row.status),
-                  wrongWordsCount: row.wrongWordsCount,
-                  totalWordsCount: row.totalWordsCount,
-                  lastScore: row.lastScore,
-                  mistakes: decodeMistakesJson(row.lastMistakesJson),
-                ),
-              );
-            }
-          }
+    Future<void> run() => _execute(
+      ticket: ticket,
+      rawQuery: query,
+      trimmed: trimmed,
+      effectiveLanguages: effectiveLanguages,
+      studyOnly: studyOnly,
+      authorFilter: authorFilter,
+      languageFilter: languageFilter,
+    );
 
-          final matchedPoems = <Poem>[];
-          for (final key in enrolledKeys) {
-            final poem = await resolvePoem(key);
-            if (poem == null) continue;
-            if (activeLanguages.isNotEmpty &&
-                !activeLanguages.contains(poem.language)) {
-              continue;
-            }
-            final haystack = '${poem.title} ${poem.authorNames} ${poem.body}'
-                .toLowerCase();
-            if (haystack.contains(lower)) {
-              matchedPoems.add(poem);
-            }
-          }
+    if (immediate || _debounce == Duration.zero) {
+      unawaited(run());
+    } else {
+      _timer = Timer(_debounce, () => unawaited(run()));
+    }
+  }
 
-          if (ticket == _request) {
-            emit(
-              SearchLoaded(
-                matchedPoems,
-                chunks: matchedChunks,
-                scope: scope,
-                queryText: trimmed,
-              ),
+  Future<void> _execute({
+    required int ticket,
+    required String rawQuery,
+    required String trimmed,
+    required List<String> effectiveLanguages,
+    required bool studyOnly,
+    required String? authorFilter,
+    required String? languageFilter,
+  }) async {
+    try {
+      final normalizedQuery = normalizeForSearch(trimmed);
+      final normalizedAuthor = authorFilter == null
+          ? null
+          : normalizeForSearch(authorFilter);
+
+      final matchedChunks = <StudyChunkItem>[];
+      final matchedStudyPoems = <Poem>[];
+
+      final studyRepo = study;
+      if (studyRepo != null) {
+        final allChunks = await studyRepo.studyChunks(limit: 200);
+        final enrolledKeys = await studyRepo.studiedPoemKeys();
+        final poemCache = <String, Poem?>{};
+
+        Future<Poem?> resolvePoem(String key) async {
+          if (poemCache.containsKey(key)) return poemCache[key];
+          final poem = await _poetry.getPoemByKey(key);
+          poemCache[key] = poem;
+          return poem;
+        }
+
+        for (final row in allChunks) {
+          final poem = await resolvePoem(row.poemKey);
+          if (poem == null) continue;
+          if (effectiveLanguages.isNotEmpty &&
+              !effectiveLanguages.contains(poem.language)) {
+            continue;
+          }
+          if (normalizedAuthor != null &&
+              !_matchesAuthor(poem, normalizedAuthor)) {
+            continue;
+          }
+          if (normalizedQuery.isNotEmpty) {
+            final haystack = normalizeForSearch(
+              '${row.excerpt} ${poem.title} ${poem.authorNames}',
             );
+            if (!haystack.contains(normalizedQuery)) continue;
           }
-          return;
+          matchedChunks.add(
+            StudyChunkItem(
+              chunkId: row.id,
+              poemId: poem.id,
+              poemKey: poem.poemKey,
+              poemTitle: poem.title,
+              authorNames: poem.authorNames,
+              language: poem.language,
+              poemBody: poem.body,
+              chunkIndex: row.chunkIndex,
+              startToken: row.startToken,
+              endToken: row.endToken,
+              startLine: row.startLine,
+              endLine: row.endLine,
+              excerpt: row.excerpt,
+              status: StudyChunkStatus.fromValue(row.status),
+              wrongWordsCount: row.wrongWordsCount,
+              totalWordsCount: row.totalWordsCount,
+              lastScore: row.lastScore,
+              mistakes: decodeMistakesJson(row.lastMistakesJson),
+            ),
+          );
         }
 
-        final poems = await _poetry.searchPoems(query, activeLanguages);
-        if (ticket == _request) {
-          emit(SearchLoaded(poems, queryText: trimmed));
+        for (final key in enrolledKeys) {
+          final poem = await resolvePoem(key);
+          if (poem == null) continue;
+          if (effectiveLanguages.isNotEmpty &&
+              !effectiveLanguages.contains(poem.language)) {
+            continue;
+          }
+          if (normalizedAuthor != null &&
+              !_matchesAuthor(poem, normalizedAuthor)) {
+            continue;
+          }
+          if (normalizedQuery.isNotEmpty &&
+              !_matchesPoem(poem, normalizedQuery)) {
+            continue;
+          }
+          matchedStudyPoems.add(poem);
         }
-      } on Object catch (e) {
-        if (ticket == _request) emit(SearchError(e.toString()));
       }
-    });
+
+      var matchedAuthors = const <AuthorListItem>[];
+      var corpusPoems = const <Poem>[];
+
+      if (!studyOnly) {
+        final studyKeySet = {for (final p in matchedStudyPoems) p.poemKey};
+        if (authorFilter != null) {
+          final byAuthor = await _poetry.getPoemsByAuthor(
+            authorFilter,
+            language: languageFilter,
+          );
+          corpusPoems = [
+            for (final poem in byAuthor)
+              if ((effectiveLanguages.isEmpty ||
+                      effectiveLanguages.contains(poem.language)) &&
+                  !studyKeySet.contains(poem.poemKey) &&
+                  (normalizedQuery.isEmpty ||
+                      _matchesPoem(poem, normalizedQuery)))
+                poem,
+          ];
+        } else {
+          final foundAuthors = await _poetry.searchAuthors(
+            trimmed,
+            effectiveLanguages,
+          );
+          final foundPoems = await _poetry.searchPoems(
+            rawQuery,
+            effectiveLanguages,
+          );
+          matchedAuthors = foundAuthors;
+          corpusPoems = [
+            for (final poem in foundPoems)
+              if (!studyKeySet.contains(poem.poemKey)) poem,
+          ];
+        }
+      }
+
+      if (ticket == _request) {
+        emit(
+          SearchLoaded(
+            corpusPoems,
+            studyPoems: matchedStudyPoems,
+            chunks: matchedChunks,
+            authors: matchedAuthors,
+            queryText: trimmed,
+            studyOnly: studyOnly,
+            authorFilter: authorFilter,
+            languageFilter: languageFilter,
+          ),
+        );
+      }
+    } on Object catch (e) {
+      if (ticket == _request) emit(SearchError(e.toString()));
+    }
+  }
+
+  static bool _matchesAuthor(Poem poem, String normalizedAuthor) {
+    final names = normalizeForSearch(poem.authorNames);
+    return names.split(',').any((part) => part.trim() == normalizedAuthor) ||
+        names.contains(normalizedAuthor);
+  }
+
+  static bool _matchesPoem(Poem poem, String normalizedQuery) {
+    if (normalizeForSearch(poem.title).contains(normalizedQuery)) return true;
+    if (normalizeForSearch(poem.authorNames).contains(normalizedQuery)) {
+      return true;
+    }
+    final alt = poem.altTitles;
+    if (alt != null && normalizeForSearch(alt).contains(normalizedQuery)) {
+      return true;
+    }
+    return normalizeForSearch(poem.body).contains(normalizedQuery);
   }
 
   @override

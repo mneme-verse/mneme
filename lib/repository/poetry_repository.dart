@@ -208,6 +208,57 @@ class PoetryRepository {
     return merged.sublist(offset, end > merged.length ? merged.length : end);
   }
 
+  /// Searches authors across [activeLanguages] using `е`/`ё`-normalized
+  /// substring matching, sorted by poem count descending and deduplicated by
+  /// name.
+  Future<List<AuthorListItem>> searchAuthors(
+    String query,
+    List<String> activeLanguages, {
+    int limit = 8,
+  }) async {
+    final normalized = normalizeForSearch(query.trim());
+    if (normalized.isEmpty) return const <AuthorListItem>[];
+
+    final entries = _entriesFor(
+      activeLanguages,
+      restrictToExisting: _databases.length > 1,
+    ).toList();
+    if (entries.isEmpty) return const <AuthorListItem>[];
+
+    final lists = await Future.wait([
+      for (final entry in entries)
+        () async {
+          final db = entry.value;
+          final rows =
+              await (db.select(db.authors)..orderBy([
+                    (t) => OrderingTerm(
+                      expression: t.poemCount,
+                      mode: OrderingMode.desc,
+                    ),
+                  ]))
+                  .get();
+          return [
+            for (final author in rows)
+              if (normalizeForSearch(author.name).contains(normalized))
+                AuthorListItem(author: author, language: entry.key),
+          ];
+        }(),
+    ]);
+
+    final merged = [for (final list in lists) ...list]
+      ..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
+
+    final seen = <String>{};
+    final result = <AuthorListItem>[];
+    for (final item in merged) {
+      if (seen.add(item.author.name)) {
+        result.add(item);
+        if (result.length >= limit) break;
+      }
+    }
+    return result;
+  }
+
   /// Get metadata value by key.
   Future<String?> getMetadata(String key, {String? language}) async {
     final db =
@@ -403,6 +454,11 @@ class PoetryRepository {
     return result;
   }
 }
+
+/// Lowercases [value] and folds Russian `ё` to `е` for case- and
+/// diaresis-insensitive matching.
+String normalizeForSearch(String value) =>
+    value.toLowerCase().replaceAll('ё', 'е');
 
 /// Turns a raw query into an FTS5 prefix query on its last term, so
 /// as-you-type input narrows results (`Pus` matches `Pushkin`). Terms that

@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -166,35 +165,6 @@ void main() {
     );
   });
 
-  group('AuthorCubit', () {
-    blocTest<AuthorCubit, AuthorState>(
-      'repository failure emits error',
-      build: () {
-        final failing = MockPoetryRepository();
-        when(
-          () => failing.getPoemsByAuthor(any()),
-        ).thenThrow(Exception('db gone'));
-        return AuthorCubit(failing);
-      },
-      act: (cubit) => cubit.load('Poe'),
-      expect: () => [const AuthorLoading(), isA<AuthorError>()],
-    );
-
-    blocTest<AuthorCubit, AuthorState>(
-      'loads the author poems',
-      build: () => AuthorCubit(repo),
-      act: (cubit) => cubit.load('Edgar Allan Poe'),
-      expect: () => [
-        const AuthorLoading(),
-        isA<AuthorLoaded>().having(
-          (state) => state.poems.length,
-          'count',
-          2,
-        ),
-      ],
-    );
-  });
-
   group('SearchCubit', () {
     late MockPoetryRepository failing;
 
@@ -205,21 +175,30 @@ void main() {
       build: () => SearchCubit(failing),
       act: (cubit) => cubit.query('   ', ['en']),
       expect: () => [const SearchInitial()],
-      verify: (_) => verifyNever(() => failing.searchPoems(any(), any())),
+      verify: (_) {
+        verifyNever(() => failing.searchPoems(any(), any()));
+        verifyNever(() => failing.searchAuthors(any(), any()));
+      },
     );
 
     blocTest<SearchCubit, SearchState>(
-      'debounced query settles into one result',
+      'debounced query settles into poem and author results',
       build: () => SearchCubit(repo, debounce: Duration.zero),
-      act: (cubit) => cubit.query('Rav', ['en']),
+      act: (cubit) => cubit.query('Poe', ['en']),
       wait: const Duration(milliseconds: 20),
       expect: () => [
         const SearchLoading(),
-        isA<SearchLoaded>().having(
-          (state) => state.poems.map((poem) => poem.title),
-          'titles',
-          contains('The Raven'),
-        ),
+        isA<SearchLoaded>()
+            .having(
+              (state) => state.poems.map((poem) => poem.title),
+              'titles',
+              contains('The Raven'),
+            )
+            .having(
+              (state) => state.authors.map((a) => a.author.name),
+              'authors',
+              contains('Edgar Allan Poe'),
+            ),
       ],
     );
 
@@ -228,7 +207,7 @@ void main() {
       build: () {
         final failing = MockPoetryRepository();
         when(
-          () => failing.searchPoems(any(), any()),
+          () => failing.searchAuthors(any(), any()),
         ).thenThrow(Exception('db gone'));
         return SearchCubit(failing, debounce: Duration.zero);
       },
@@ -254,6 +233,28 @@ void main() {
           'titles',
           contains('Annabel Lee'),
         ),
+      ],
+    );
+
+    blocTest<SearchCubit, SearchState>(
+      'author filter loads poems for author with empty query',
+      build: () => SearchCubit(repo, debounce: Duration.zero),
+      act: (cubit) => cubit.query(
+        '',
+        ['en'],
+        authorFilter: 'Edgar Allan Poe',
+        immediate: true,
+      ),
+      wait: const Duration(milliseconds: 20),
+      expect: () => [
+        const SearchLoading(),
+        isA<SearchLoaded>()
+            .having((state) => state.authors, 'authors', isEmpty)
+            .having(
+              (state) => state.poems.map((p) => p.title),
+              'titles',
+              containsAll(['The Raven', 'Annabel Lee']),
+            ),
       ],
     );
   });

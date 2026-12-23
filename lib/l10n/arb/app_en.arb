@@ -188,7 +188,7 @@
     "@noUnlearnedChunks": {
         "description": "Empty state for unlearned tab"
     },
-    "nothingDueHint": "Recite a poem or add one from the reader to start spaced repetition.",
+    "nothingDueHint": "Search for a poem above or tap Recite to start spaced repetition.",
     "@nothingDueHint": {
         "description": "Helpful hint shown when the study queue is empty"
     },
@@ -526,13 +526,13 @@
     "@recitationEmptyTitle": {
         "description": "Title on the untargeted Recitation welcome state"
     },
-    "recitationEmptySubtitle": "Pick a poem from the Library or tap a line below to start practicing aloud.",
+    "recitationEmptySubtitle": "Search for a poem or tap Recite below to start practicing aloud.",
     "@recitationEmptySubtitle": {
         "description": "Subtitle on the untargeted Recitation welcome state"
     },
-    "browseLibrary": "Browse library",
+    "browseLibrary": "Back to search",
     "@browseLibrary": {
-        "description": "Button to return to Library from empty Recitation state"
+        "description": "Button to return to Home search from empty Recitation state"
     },
     "recitingPoem": "Reciting",
     "@recitingPoem": {
@@ -597,7 +597,7 @@
     "@corpusLanguages": {
         "description": "Settings section for active poem libraries"
     },
-    "corpusLanguagesHint": "Filter Library, Study, and Search to these languages.",
+    "corpusLanguagesHint": "Filter Search and Study to these languages.",
     "@corpusLanguagesHint": {
         "description": "Helper description for corpus languages settings"
     },
