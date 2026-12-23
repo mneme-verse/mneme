@@ -511,12 +511,12 @@ def wait_for_text(page: Page, substring: str, timeout_s: float = 25.0) -> None:
 
 def click_semantic(
     page: Page, substring: str, *, role: str | None = None, exact: bool = False,
-    last: bool = False, timeout_s: float = 15.0,
+    last: bool = False, min_x: float = 0.0, timeout_s: float = 15.0,
 ) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         hit = page.evaluate(
-            """([sub, role, exact, last]) => {
+            """([sub, role, exact, last, minX]) => {
                 const els = Array.from(document.querySelectorAll('flt-semantics'));
                 const matches = els.filter(e => {
                     if (role && (e.getAttribute('role') || '') !== role) return false;
@@ -524,6 +524,7 @@ def click_semantic(
                     const text = (e.textContent || '').trim();
                     const r = e.getBoundingClientRect();
                     if (r.width === 0 || r.height === 0) return false;
+                    if (r.left < minX) return false;
                     if (exact) return label === sub || text === sub;
                     return label.includes(sub) || text.includes(sub);
                 });
@@ -539,14 +540,14 @@ def click_semantic(
                 const r = el.getBoundingClientRect();
                 return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
             }""",
-            [substring, role, exact, last],
+            [substring, role, exact, last, min_x],
         )
         if hit:
             page.mouse.click(hit["x"], hit["y"])
             return
         page.wait_for_timeout(200)
     raise AssertionError(
-        f"Timed out clicking {substring!r} (role={role}). "
+        f"Timed out clicking {substring!r} (role={role}, min_x={min_x}). "
         f"Visible semantics: {all_labels(page)[:25]}"
     )
 
@@ -812,7 +813,7 @@ def run_e2e(
             wait_for_text(page, "Once upon a midnight", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
-            click_semantic(page, "Recite", role="button", last=True)
+            click_semantic(page, "Recite", role="button", min_x=396)
             wait_for_text(page, "Reciting", timeout_s=10)
 
             # Click the Recite FAB (last button matching 'Recite').
