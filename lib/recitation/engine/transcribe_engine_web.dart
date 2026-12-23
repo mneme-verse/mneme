@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/engine/recitation_engine_config.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -19,6 +20,16 @@ external JSPromise<JSString> _jsPrepare(
   JSString configJson,
   JSFunction? onProgress,
 );
+
+@JS('MnemeSherpaAsr.setCallbacks')
+external void _jsSetCallbacks(
+  JSString sessionId,
+  JSFunction onTranscript,
+  JSFunction onError,
+);
+
+@JS('MnemeSherpaAsr.setVocabulary')
+external void _jsSetVocabulary(JSString sessionId, JSString vocabJson);
 
 @JS('MnemeSherpaAsr.begin')
 external void _jsBegin(JSString sessionId);
@@ -42,6 +53,13 @@ external JSBoolean _tinyIsAvailable();
 external JSPromise<JSString> _tinyPrepare(
   JSString configJson,
   JSFunction? onProgress,
+);
+
+@JS('MnemeTinyAsr.setCallbacks')
+external void _tinySetCallbacks(
+  JSString sessionId,
+  JSFunction onTranscript,
+  JSFunction onError,
 );
 
 @JS('MnemeTinyAsr.begin')
@@ -75,7 +93,7 @@ class TranscribeEngine {
     String? contextTitle,
     String? contextText,
   }) : _languageOverride = language,
-       _vocabulary = List<String>.of(vocabulary),
+       _vocabulary = List<String>.unmodifiable(vocabulary),
        _contextTitle = contextTitle?.trim(),
        _contextText = contextText?.trim();
 
@@ -85,19 +103,34 @@ class TranscribeEngine {
   String? _contextTitle;
   String? _contextText;
   String? _sessionId;
+  TinyAsrContextPayload? _lastPushedTinyContext;
+  List<String>? _lastPushedSherpaVocabulary;
   var _active = false;
   var _disposed = false;
+
+  /// Optional push callback invoked when the worker publishes an updated
+  /// transcript snapshot while the take is active.
+  void Function(String text)? onText;
+
+  /// Optional push callback invoked when the worker reports an asynchronous
+  /// error while the take is active.
+  void Function(Object error)? onError;
 
   bool get _isTinyAsr => _modelPath.startsWith('tinyasr:');
 
   String get version => _isTinyAsr ? 'tinyasr-wasm' : 'sherpa-onnx-wasm';
 
-  /// Updates boosted vocabulary phrases for `tinyasr` sessions.
+  /// Updates boosted vocabulary phrases for both `tinyasr` and `sherpa-onnx`
+  /// sessions.
   void setVocabulary(List<String> vocabulary) {
-    _vocabulary = List<String>.of(vocabulary);
+    _vocabulary = List<String>.unmodifiable(vocabulary);
     final id = _sessionId;
-    if (_isTinyAsr && id != null && !_disposed) {
-      _pushTinyContext(id);
+    if (id != null && !_disposed) {
+      if (_isTinyAsr) {
+        _pushTinyContext(id);
+      } else {
+        _pushSherpaVocabulary(id);
+      }
     }
   }
 
@@ -112,14 +145,45 @@ class TranscribeEngine {
   }
 
   void _pushTinyContext(String sessionId) {
-    _tinySetContext(
-      sessionId.toJS,
-      jsonEncode({
-        'title': _contextTitle,
-        'text': _contextText,
-        'vocabulary': _vocabulary,
-      }).toJS,
+    final payload = resolveTinyAsrContext(
+      title: _contextTitle,
+      text: _contextText,
+      vocabulary: _vocabulary,
     );
+    if (payload == _lastPushedTinyContext) return;
+    _lastPushedTinyContext = payload;
+    _tinySetContext(sessionId.toJS, jsonEncode(payload.toJson()).toJS);
+  }
+
+  void _pushSherpaVocabulary(String sessionId) {
+    final previous = _lastPushedSherpaVocabulary;
+    if (previous != null && _stringListsEqual(previous, _vocabulary)) return;
+    _lastPushedSherpaVocabulary = List<String>.unmodifiable(_vocabulary);
+    _jsSetVocabulary(sessionId.toJS, jsonEncode(_vocabulary).toJS);
+  }
+
+  void _attachCallbacks(String sessionId) {
+    final onTranscript = ((JSString text) {
+      if (_active && !_disposed) onText?.call(text.toDart);
+    }).toJS;
+    final onWorkerError = ((JSString error) {
+      if (_active && !_disposed) {
+        onError?.call(TranscribeEngineException(error.toDart));
+      }
+    }).toJS;
+    if (_isTinyAsr) {
+      _tinySetCallbacks(sessionId.toJS, onTranscript, onWorkerError);
+    } else {
+      _jsSetCallbacks(sessionId.toJS, onTranscript, onWorkerError);
+    }
+  }
+
+  static bool _stringListsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   String get _language {
@@ -180,6 +244,7 @@ class TranscribeEngine {
 
     final spec = webSherpaModelFor(_language);
     final modelDirUrl = modelsBase.resolve('${spec.id}/');
+    final initialVocab = List<String>.unmodifiable(_vocabulary);
     final config = {
       'wasmBaseUrl': resolveSherpaWasmBaseUrl().toString(),
       'modelId': spec.id,
@@ -187,6 +252,9 @@ class TranscribeEngine {
       'mode': spec.mode,
       'modelType': spec.modelType,
       'featureDim': spec.featureDim,
+      'vocabulary': initialVocab,
+      'vad': RecitationVadConfig.defaults.toJson(),
+      'offline': RecitationOfflineConfig.defaults.toJson(),
       if (spec.mode == 'offline')
         'vadModelUrl': modelsBase.resolve('silero_vad.onnx').toString(),
       'encoderUrl': modelDirUrl.resolve(spec.encoder).toString(),
@@ -205,6 +273,9 @@ class TranscribeEngine {
         throw const TranscribeEngineException('engine is disposed');
       }
       _sessionId = id;
+      _lastPushedSherpaVocabulary = initialVocab;
+      _attachCallbacks(id);
+      _pushSherpaVocabulary(id);
     } on TranscribeEngineException {
       rethrow;
     } on Object catch (error) {
@@ -221,15 +292,20 @@ class TranscribeEngine {
       );
     }
 
+    final initialContext = resolveTinyAsrContext(
+      title: _contextTitle,
+      text: _contextText,
+      vocabulary: _vocabulary,
+    );
     final config = {
       'wasmBaseUrl': resolveTinyAsrWasmBaseUrl().toString(),
       'modelId': tinyAsrEnRuUkModel.id,
       'modelUrl': tinyAsrEnRuUkModel.url,
       'vadUrl': tinyAsrVadModel.url,
       'language': _language,
-      'contextTitle': _contextTitle,
-      'contextText': _contextText,
-      'vocabulary': _vocabulary,
+      'context': initialContext.toJson(),
+      'contextTitle': initialContext.title,
+      'contextText': initialContext.description,
     };
 
     try {
@@ -242,6 +318,9 @@ class TranscribeEngine {
         throw const TranscribeEngineException('engine is disposed');
       }
       _sessionId = id;
+      _lastPushedTinyContext = initialContext;
+      _attachCallbacks(id);
+      _pushTinyContext(id);
     } on TranscribeEngineException {
       rethrow;
     } on Object catch (error) {
@@ -308,6 +387,8 @@ class TranscribeEngine {
   }
 
   void dispose() {
+    onText = null;
+    onError = null;
     if (_disposed) return;
     _disposed = true;
     _active = false;

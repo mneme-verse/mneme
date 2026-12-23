@@ -10,23 +10,483 @@
 'use strict';
 
 var MODEL_CACHE = 'mneme-sherpa-models-v1';
-var VAD_WINDOW_SIZE = 512;
+var DEFAULT_VAD_CONFIG = {
+  sampleRate: 16000,
+  frameSize: 512,
+  speechThreshold: 0.015,
+  noiseFloorRatio: 2.5,
+  maxNoiseFloor: 0.02,
+  probThreshold: 0.5,
+  probNegThreshold: 0.35,
+  minSpeechFrames: 8,
+  minSilenceFrames: 24,
+  preRollFrames: 12,
+  maxSpeechFrames: 468,
+  minSpeechDuration: (8 * 512) / 16000,
+  minSilenceDuration: (24 * 512) / 16000,
+  maxSpeechDuration: 15,
+};
+var DEFAULT_OFFLINE_CONFIG = {
+  maxUnboostedSegments: 3,
+  maxUnboostedSamples: 45 * 16000,
+  beamSize: 4,
+  hotwordsScore: 1.5,
+};
 var wasmModule = null;
 var wasmLoadedFrom = null;
+var loadedModule = null;
+var loadedTokenTable = null;
 var recognizer = null;
 var vad = null;
 var vadBuffer = null;
+var energyVad = null;
+var activeVadConfig = Object.assign({}, DEFAULT_VAD_CONFIG);
+var activeOfflineConfig = Object.assign({}, DEFAULT_OFFLINE_CONFIG);
+var activeVocabulary = [];
+var encodedHotwords = '';
 var loadedModelId = null;
 var loadedMode = 'online';
 var loadedVadUrl = null;
+var loadedVadKey = '';
 var vadAttemptedUrl = null;
 var stream = null;
-var offlineChunks = [];
-var offlineSampleCount = 0;
 var vadSegmentsText = [];
+var unboostedSegments = [];
+var unboostedSamples = 0;
 var activeSessionId = null;
 var lastText = '';
 var messageQueue = Promise.resolve();
+
+function finiteOr(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function resolveVadConfig(raw) {
+  var src = raw && typeof raw === 'object' ? raw : {};
+  var sampleRate = finiteOr(src.sampleRate, DEFAULT_VAD_CONFIG.sampleRate);
+  var frameSize = Math.max(
+    1,
+    Math.round(finiteOr(src.frameSize, DEFAULT_VAD_CONFIG.frameSize))
+  );
+  var minSpeechFrames = Math.max(
+    1,
+    Math.round(finiteOr(src.minSpeechFrames, DEFAULT_VAD_CONFIG.minSpeechFrames))
+  );
+  var minSilenceFrames = Math.max(
+    1,
+    Math.round(
+      finiteOr(src.minSilenceFrames, DEFAULT_VAD_CONFIG.minSilenceFrames)
+    )
+  );
+  var preRollFrames = Math.max(
+    0,
+    Math.round(finiteOr(src.preRollFrames, DEFAULT_VAD_CONFIG.preRollFrames))
+  );
+  var maxSpeechFrames = Math.max(
+    minSpeechFrames,
+    Math.round(finiteOr(src.maxSpeechFrames, DEFAULT_VAD_CONFIG.maxSpeechFrames))
+  );
+  var minSpeechDuration = finiteOr(
+    src.minSpeechDuration,
+    (minSpeechFrames * frameSize) / sampleRate
+  );
+  var minSilenceDuration = finiteOr(
+    src.minSilenceDuration,
+    (minSilenceFrames * frameSize) / sampleRate
+  );
+  var maxSpeechDuration = finiteOr(
+    src.maxSpeechDuration,
+    DEFAULT_VAD_CONFIG.maxSpeechDuration
+  );
+  return {
+    sampleRate: sampleRate,
+    frameSize: frameSize,
+    speechThreshold: finiteOr(
+      src.speechThreshold,
+      DEFAULT_VAD_CONFIG.speechThreshold
+    ),
+    noiseFloorRatio: finiteOr(
+      src.noiseFloorRatio,
+      DEFAULT_VAD_CONFIG.noiseFloorRatio
+    ),
+    maxNoiseFloor: finiteOr(
+      src.maxNoiseFloor,
+      DEFAULT_VAD_CONFIG.maxNoiseFloor
+    ),
+    probThreshold: finiteOr(
+      src.probThreshold,
+      finiteOr(src.threshold, DEFAULT_VAD_CONFIG.probThreshold)
+    ),
+    probNegThreshold: finiteOr(
+      src.probNegThreshold,
+      DEFAULT_VAD_CONFIG.probNegThreshold
+    ),
+    minSpeechFrames: minSpeechFrames,
+    minSilenceFrames: minSilenceFrames,
+    preRollFrames: preRollFrames,
+    maxSpeechFrames: maxSpeechFrames,
+    minSpeechDuration: minSpeechDuration,
+    minSilenceDuration: minSilenceDuration,
+    maxSpeechDuration: maxSpeechDuration,
+  };
+}
+
+function vadConfigKey(cfg) {
+  return [
+    cfg.frameSize,
+    cfg.probThreshold,
+    cfg.minSilenceDuration,
+    cfg.minSpeechDuration,
+    cfg.maxSpeechDuration,
+  ].join('|');
+}
+
+function resolveOfflineConfig(raw) {
+  var src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    maxUnboostedSegments: Math.max(
+      0,
+      Math.round(
+        finiteOr(
+          src.maxUnboostedSegments,
+          DEFAULT_OFFLINE_CONFIG.maxUnboostedSegments
+        )
+      )
+    ),
+    maxUnboostedSamples: Math.max(
+      0,
+      Math.round(
+        finiteOr(
+          src.maxUnboostedSamples,
+          DEFAULT_OFFLINE_CONFIG.maxUnboostedSamples
+        )
+      )
+    ),
+    beamSize: Math.max(
+      1,
+      Math.round(finiteOr(src.beamSize, DEFAULT_OFFLINE_CONFIG.beamSize))
+    ),
+    hotwordsScore: finiteOr(
+      src.hotwordsScore,
+      DEFAULT_OFFLINE_CONFIG.hotwordsScore
+    ),
+  };
+}
+
+function normalizeVocabulary(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  for (var i = 0; i < raw.length; i++) {
+    if (typeof raw[i] !== 'string') continue;
+    var trimmed = raw[i].trim();
+    if (trimmed.length > 0) out.push(trimmed);
+  }
+  return out;
+}
+
+function computeRms(samples) {
+  if (!samples || samples.length === 0) return 0;
+  var sum = 0;
+  for (var i = 0; i < samples.length; i++) {
+    var s = samples[i];
+    sum += s * s;
+  }
+  return Math.sqrt(sum / samples.length);
+}
+
+function concatFloat32Frames(frames) {
+  var total = 0;
+  for (var i = 0; i < frames.length; i++) {
+    total += frames[i].length;
+  }
+  var out = new Float32Array(total);
+  var offset = 0;
+  for (var j = 0; j < frames.length; j++) {
+    out.set(frames[j], offset);
+    offset += frames[j].length;
+  }
+  return out;
+}
+
+function createEnergyVad(cfg) {
+  var frameSize = cfg.frameSize;
+  var speechThreshold = cfg.speechThreshold;
+  var noiseFloorRatio = cfg.noiseFloorRatio;
+  var maxNoiseFloor = cfg.maxNoiseFloor;
+  var minSpeechFrames = cfg.minSpeechFrames;
+  var minSilenceFrames = cfg.minSilenceFrames;
+  var preRollFrames = cfg.preRollFrames;
+  var maxSpeechFrames = cfg.maxSpeechFrames;
+
+  var pendingSamples = [];
+  var preRoll = [];
+  var activeFrames = [];
+  var inSpeech = false;
+  var voicedFrames = 0;
+  var silentFrames = 0;
+  var processedFrames = 0;
+  var emittedAny = false;
+  var noiseFloor = 0.002;
+
+  function reset() {
+    pendingSamples = [];
+    preRoll = [];
+    activeFrames = [];
+    inSpeech = false;
+    voicedFrames = 0;
+    silentFrames = 0;
+    processedFrames = 0;
+    emittedAny = false;
+    noiseFloor = 0.002;
+  }
+
+  function processFrame(frame) {
+    var energy = computeRms(frame);
+    var threshold = Math.max(speechThreshold, noiseFloor * noiseFloorRatio);
+    var isSpeech = energy >= threshold;
+    if (!inSpeech && !isSpeech) {
+      var clamped = Math.min(energy, maxNoiseFloor);
+      noiseFloor = noiseFloor * 0.95 + clamped * 0.05;
+    }
+
+    if (!inSpeech) {
+      if (isSpeech) {
+        inSpeech = true;
+        voicedFrames = 1;
+        silentFrames = 0;
+        activeFrames = preRoll.slice();
+        activeFrames.push(frame);
+        preRoll = [];
+      } else {
+        preRoll.push(frame);
+        while (preRoll.length > preRollFrames) {
+          preRoll.shift();
+        }
+      }
+      return null;
+    }
+
+    activeFrames.push(frame);
+    if (isSpeech) {
+      voicedFrames++;
+      silentFrames = 0;
+    } else {
+      silentFrames++;
+    }
+
+    var pauseReached = silentFrames >= minSilenceFrames;
+    var limitReached = activeFrames.length >= maxSpeechFrames;
+    if (!pauseReached && !limitReached) return null;
+
+    var segment = null;
+    if (voicedFrames >= minSpeechFrames) {
+      segment = concatFloat32Frames(activeFrames);
+      emittedAny = true;
+    }
+    activeFrames = [];
+    inSpeech = false;
+    voicedFrames = 0;
+    silentFrames = 0;
+    return segment;
+  }
+
+  function accept(samples) {
+    if (!samples || samples.length === 0) return [];
+    for (var i = 0; i < samples.length; i++) {
+      pendingSamples.push(samples[i]);
+    }
+    var completed = [];
+    var offset = 0;
+    while (pendingSamples.length - offset >= frameSize) {
+      var frame = new Float32Array(frameSize);
+      for (var j = 0; j < frameSize; j++) {
+        frame[j] = pendingSamples[offset + j];
+      }
+      offset += frameSize;
+      processedFrames++;
+      var seg = processFrame(frame);
+      if (seg) completed.push(seg);
+    }
+    if (offset > 0) {
+      pendingSamples.splice(0, offset);
+    }
+    return completed;
+  }
+
+  function flush() {
+    var segment = null;
+    if (inSpeech) {
+      if (pendingSamples.length > 0) {
+        activeFrames.push(new Float32Array(pendingSamples));
+      }
+      if (voicedFrames >= minSpeechFrames || !emittedAny) {
+        segment = concatFloat32Frames(activeFrames);
+        emittedAny = true;
+      }
+    } else if (!emittedAny && processedFrames === 0 && pendingSamples.length > 0) {
+      var tail = new Float32Array(pendingSamples);
+      if (computeRms(tail) > 0) {
+        segment = tail;
+        emittedAny = true;
+      }
+    }
+    reset();
+    return segment;
+  }
+
+  return {
+    accept: accept,
+    flush: flush,
+    reset: reset,
+  };
+}
+
+function parseTokensTable(bytes) {
+  var tokenSet = new Set();
+  var maxPieceLen = 0;
+  var hasWordStartMarker = false;
+  var hasUpper = false;
+  var hasLower = false;
+  if (!bytes || bytes.length === 0 || typeof TextDecoder !== 'function') {
+    return {
+      tokenSet: tokenSet,
+      maxPieceLen: 0,
+      hasWordStartMarker: false,
+      uppercaseOnly: false,
+    };
+  }
+  var text = new TextDecoder('utf-8').decode(bytes);
+  var lines = text.split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) {
+    var trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    var spaceIdx = trimmed.indexOf(' ');
+    var tabIdx = trimmed.indexOf('\t');
+    var sepIdx = spaceIdx === -1 ? tabIdx : (tabIdx === -1 ? spaceIdx : Math.min(spaceIdx, tabIdx));
+    var tok = sepIdx === -1 ? trimmed : trimmed.slice(0, sepIdx);
+    if (!tok || (tok.charAt(0) === '<' && tok.charAt(tok.length - 1) === '>')) {
+      continue;
+    }
+    tokenSet.add(tok);
+    if (tok.length > maxPieceLen) maxPieceLen = tok.length;
+    if (tok.charAt(0) === '\u2581') hasWordStartMarker = true;
+    if (!hasUpper && /[A-ZА-ЯЁ]/.test(tok)) hasUpper = true;
+    if (!hasLower && /[a-zа-яё]/.test(tok)) hasLower = true;
+  }
+  return {
+    tokenSet: tokenSet,
+    maxPieceLen: maxPieceLen,
+    hasWordStartMarker: hasWordStartMarker,
+    uppercaseOnly: hasUpper && !hasLower,
+  };
+}
+
+function flipFirstLetter(term) {
+  var trimmed = term.trim();
+  if (!trimmed) return '';
+  var code = trimmed.charCodeAt(0);
+  var flipped = null;
+  if (code >= 0x61 && code <= 0x7a) {
+    flipped = String.fromCharCode(code - 32);
+  } else if (code >= 0x41 && code <= 0x5a) {
+    flipped = String.fromCharCode(code + 32);
+  } else if (code >= 0x0410 && code <= 0x042f) {
+    flipped = String.fromCharCode(code + 0x20);
+  } else if (code >= 0x0430 && code <= 0x044f) {
+    flipped = String.fromCharCode(code - 0x20);
+  } else if (code === 0x0401) {
+    flipped = String.fromCharCode(0x0451);
+  } else if (code === 0x0451) {
+    flipped = String.fromCharCode(0x0401);
+  }
+  if (!flipped) return '';
+  return flipped + trimmed.slice(1);
+}
+
+function tokenizeWordToPieces(word, table) {
+  var s = table.hasWordStartMarker ? '\u2581' + word : word;
+  var pieces = [];
+  var pos = 0;
+  while (pos < s.length) {
+    var maxLen = Math.min(table.maxPieceLen, s.length - pos);
+    var matched = null;
+    for (var len = maxLen; len >= 1; len--) {
+      var cand = s.slice(pos, pos + len);
+      if (table.tokenSet.has(cand)) {
+        matched = cand;
+        break;
+      }
+    }
+    if (!matched) return null;
+    pieces.push(matched);
+    pos += matched.length;
+  }
+  return pieces;
+}
+
+function encodePhraseToHotwordLine(term, table) {
+  var words = term.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  var allPieces = [];
+  for (var i = 0; i < words.length; i++) {
+    var pieces = tokenizeWordToPieces(words[i], table);
+    if (!pieces) return null;
+    for (var j = 0; j < pieces.length; j++) {
+      var piece = pieces[j];
+      if (
+        !table.tokenSet.has(piece) ||
+        piece.charAt(0) === ':' ||
+        piece.indexOf('/') !== -1
+      ) {
+        return null;
+      }
+      allPieces.push(piece);
+    }
+  }
+  if (allPieces.length < 2 || allPieces[0].charAt(0) !== '\u2581') {
+    return null;
+  }
+  return allPieces.join(' ');
+}
+
+function encodeVocabularyHotwords(vocabulary, table) {
+  if (
+    !table ||
+    !table.hasWordStartMarker ||
+    !Array.isArray(vocabulary) ||
+    vocabulary.length === 0
+  ) {
+    return '';
+  }
+  var seen = new Set();
+  var lines = [];
+  for (var i = 0; i < vocabulary.length; i++) {
+    var raw = vocabulary[i];
+    if (typeof raw !== 'string') continue;
+    var term = raw.trim();
+    if (!term || term.indexOf('/') !== -1 || term.indexOf(':') !== -1) {
+      continue;
+    }
+    var variants = [];
+    if (table.uppercaseOnly) {
+      variants.push(term.toUpperCase());
+    } else {
+      variants.push(term);
+      var flipped = flipFirstLetter(term);
+      if (flipped && flipped !== term) {
+        variants.push(flipped);
+      }
+    }
+    for (var v = 0; v < variants.length; v++) {
+      var line = encodePhraseToHotwordLine(variants[v], table);
+      if (line && !seen.has(line)) {
+        seen.add(line);
+        lines.push(line);
+      }
+    }
+  }
+  return lines.join('\n');
+}
 
 var MAX_FETCH_RETRIES = 3;
 
@@ -256,6 +716,7 @@ function freeVad() {
     vadBuffer = null;
   }
   loadedVadUrl = null;
+  loadedVadKey = '';
   vadAttemptedUrl = null;
 }
 
@@ -264,23 +725,80 @@ function clearActiveStream() {
     stream.free();
     stream = null;
   }
-  offlineChunks = [];
-  offlineSampleCount = 0;
   vadSegmentsText = [];
+  unboostedSegments = [];
+  unboostedSamples = 0;
   if (vad) {
     vad.reset();
   }
   if (vadBuffer) {
     vadBuffer.reset();
   }
+  if (energyVad) {
+    energyVad.reset();
+  }
   activeSessionId = null;
+}
+
+function createOfflineStreamWithHotwords(hotwords) {
+  if (
+    hotwords &&
+    loadedModule &&
+    typeof loadedModule._SherpaOnnxCreateOfflineStreamWithHotwords === 'function' &&
+    typeof OfflineStream === 'function' &&
+    recognizer.handle
+  ) {
+    var len = loadedModule.lengthBytesUTF8(hotwords) + 1;
+    var ptr = loadedModule._malloc(len);
+    var handle = 0;
+    try {
+      loadedModule.stringToUTF8(hotwords, ptr, len);
+      handle = loadedModule._SherpaOnnxCreateOfflineStreamWithHotwords(
+        recognizer.handle,
+        ptr
+      );
+    } finally {
+      loadedModule._free(ptr);
+    }
+    if (handle) {
+      return new OfflineStream(handle, loadedModule);
+    }
+  }
+  return recognizer.createStream();
+}
+
+function createOnlineStreamWithHotwords(hotwords) {
+  if (
+    hotwords &&
+    loadedModule &&
+    typeof loadedModule._SherpaOnnxCreateOnlineStreamWithHotwords === 'function' &&
+    typeof OnlineStream === 'function' &&
+    recognizer.handle
+  ) {
+    var len = loadedModule.lengthBytesUTF8(hotwords) + 1;
+    var ptr = loadedModule._malloc(len);
+    var handle = 0;
+    try {
+      loadedModule.stringToUTF8(hotwords, ptr, len);
+      handle = loadedModule._SherpaOnnxCreateOnlineStreamWithHotwords(
+        recognizer.handle,
+        ptr
+      );
+    } finally {
+      loadedModule._free(ptr);
+    }
+    if (handle) {
+      return new OnlineStream(handle, loadedModule);
+    }
+  }
+  return recognizer.createStream();
 }
 
 function decodeOfflineSamples(samples) {
   if (!samples || samples.length === 0) return '';
-  var offlineStream = recognizer.createStream();
+  var offlineStream = createOfflineStreamWithHotwords(encodedHotwords);
   try {
-    offlineStream.acceptWaveform(16000, samples);
+    offlineStream.acceptWaveform(activeVadConfig.sampleRate, samples);
     recognizer.decode(offlineStream);
     var offlineResult = recognizer.getResult(offlineStream);
     return (
@@ -291,7 +809,52 @@ function decodeOfflineSamples(samples) {
   }
 }
 
-function drainVadSegments(emitLive) {
+function joinSegments(segments) {
+  var out = '';
+  for (var i = 0; i < segments.length; i++) {
+    var seg = segments[i];
+    if (!seg) continue;
+    if (out.length > 0) out += ' ';
+    out += seg;
+  }
+  return out;
+}
+
+function emitJoinedTranscript(emitLive) {
+  var joined = joinSegments(vadSegmentsText);
+  if (joined !== lastText) {
+    lastText = joined;
+    if (emitLive) {
+      self.postMessage({
+        type: 'transcript',
+        sessionId: activeSessionId,
+        text: joined,
+      });
+    }
+  }
+  return joined;
+}
+
+function processOfflineSegment(samples, isFinal) {
+  if (!samples || samples.length === 0) return false;
+  var slotIndex = vadSegmentsText.length;
+  vadSegmentsText.push('');
+  if (
+    activeVocabulary.length === 0 &&
+    !isFinal &&
+    unboostedSegments.length < activeOfflineConfig.maxUnboostedSegments &&
+    unboostedSamples + samples.length <= activeOfflineConfig.maxUnboostedSamples
+  ) {
+    var copy = new Float32Array(samples);
+    unboostedSegments.push({ slotIndex: slotIndex, samples: copy });
+    unboostedSamples += copy.length;
+  }
+  var segText = decodeOfflineSamples(samples);
+  vadSegmentsText[slotIndex] = segText;
+  return Boolean(segText);
+}
+
+function drainVadSegments(emitLive, isFinal) {
   var changed = false;
   while (vad && !vad.isEmpty()) {
     var segment = vad.front();
@@ -299,28 +862,17 @@ function drainVadSegments(emitLive) {
     if (!segment || !segment.samples || segment.samples.length === 0) {
       continue;
     }
-    var segText = decodeOfflineSamples(segment.samples);
-    if (segText) {
-      vadSegmentsText.push(segText);
+    if (processOfflineSegment(segment.samples, Boolean(isFinal))) {
       changed = true;
     }
   }
   if (changed) {
-    var joined = vadSegmentsText.join(' ');
-    if (joined !== lastText) {
-      lastText = joined;
-      if (emitLive) {
-        self.postMessage({
-          type: 'transcript',
-          sessionId: activeSessionId,
-          text: joined,
-        });
-      }
-    }
+    emitJoinedTranscript(emitLive);
   }
 }
 
-async function prepareVad(Module, vadModelUrl, onProgress) {
+async function prepareVad(Module, vadModelUrl, vadCfg, onProgress) {
+  var desiredKey = vadConfigKey(vadCfg);
   if (
     !vadModelUrl ||
     typeof createVad !== 'function' ||
@@ -330,7 +882,12 @@ async function prepareVad(Module, vadModelUrl, onProgress) {
     vadAttemptedUrl = vadModelUrl || null;
     return;
   }
-  if (vad && vadBuffer && loadedVadUrl === vadModelUrl) {
+  if (
+    vad &&
+    vadBuffer &&
+    loadedVadUrl === vadModelUrl &&
+    loadedVadKey === desiredKey
+  ) {
     return;
   }
   freeVad();
@@ -342,31 +899,32 @@ async function prepareVad(Module, vadModelUrl, onProgress) {
     var vadConfig = {
       sileroVad: {
         model: '/models/silero_vad.onnx',
-        threshold: 0.5,
-        minSilenceDuration: 0.5,
-        minSpeechDuration: 0.25,
-        maxSpeechDuration: 15,
-        windowSize: VAD_WINDOW_SIZE,
+        threshold: vadCfg.probThreshold,
+        minSilenceDuration: vadCfg.minSilenceDuration,
+        minSpeechDuration: vadCfg.minSpeechDuration,
+        maxSpeechDuration: vadCfg.maxSpeechDuration,
+        windowSize: vadCfg.frameSize,
       },
       tenVad: {
         model: '',
-        threshold: 0.5,
-        minSilenceDuration: 0.5,
-        minSpeechDuration: 0.25,
-        maxSpeechDuration: 15,
+        threshold: vadCfg.probThreshold,
+        minSilenceDuration: vadCfg.minSilenceDuration,
+        minSpeechDuration: vadCfg.minSpeechDuration,
+        maxSpeechDuration: vadCfg.maxSpeechDuration,
         windowSize: 256,
       },
-      sampleRate: 16000,
+      sampleRate: vadCfg.sampleRate,
       numThreads: 1,
       provider: 'cpu',
       debug: 0,
       bufferSizeInSeconds: 60,
     };
     vad = createVad(Module, vadConfig);
-    vadBuffer = new CircularBuffer(30 * 16000, Module);
+    vadBuffer = new CircularBuffer(30 * vadCfg.sampleRate, Module);
     loadedVadUrl = vadModelUrl;
+    loadedVadKey = desiredKey;
   } catch (err) {
-    console.warn('Silero VAD init failed, falling back to full-take decoding:', err);
+    console.warn('Silero VAD init failed, falling back to energy VAD:', err);
     freeVad();
     vadAttemptedUrl = vadModelUrl;
   }
@@ -376,12 +934,28 @@ async function prepareRecognizer(config) {
   var Module = await ensureWasmLoaded(config.wasmBaseUrl);
   var mode = config.mode === 'offline' ? 'offline' : 'online';
   var desiredVadUrl = mode === 'offline' ? config.vadModelUrl || null : null;
+
+  activeVadConfig = resolveVadConfig(config.vad);
+  activeOfflineConfig = resolveOfflineConfig(config.offline);
+  activeVocabulary = normalizeVocabulary(config.vocabulary);
+  var desiredVadKey = vadConfigKey(activeVadConfig);
+
   if (
     recognizer &&
     loadedModelId === config.modelId &&
-    loadedMode === mode &&
-    vadAttemptedUrl === desiredVadUrl
+    loadedMode === mode
   ) {
+    encodedHotwords = encodeVocabularyHotwords(
+      activeVocabulary,
+      loadedTokenTable
+    );
+    if (
+      mode === 'offline' &&
+      (vadAttemptedUrl !== desiredVadUrl ||
+        (desiredVadUrl && loadedVadUrl === desiredVadUrl && loadedVadKey !== desiredVadKey))
+    ) {
+      await prepareVad(Module, desiredVadUrl, activeVadConfig, null);
+    }
     return;
   }
 
@@ -402,7 +976,15 @@ async function prepareRecognizer(config) {
     ['tokens.txt', config.tokensUrl],
   ];
 
-  var hasVadDownload = Boolean(desiredVadUrl && !(vad && vadBuffer && loadedVadUrl === desiredVadUrl));
+  var hasVadDownload = Boolean(
+    desiredVadUrl &&
+      !(
+        vad &&
+        vadBuffer &&
+        loadedVadUrl === desiredVadUrl &&
+        loadedVadKey === desiredVadKey
+      )
+  );
   var tracker = createDownloadTracker(files.length + (hasVadDownload ? 1 : 0));
 
   var downloaded = await Promise.all(
@@ -415,19 +997,33 @@ async function prepareRecognizer(config) {
     })
   );
 
+  var tokensBytes = null;
   for (var i = 0; i < downloaded.length; i++) {
     var fileName = downloaded[i][0];
     var fileBytes = downloaded[i][1];
+    if (fileName === 'tokens.txt') {
+      tokensBytes = fileBytes;
+    }
     Module.FS.writeFile(modelDir + '/' + fileName, fileBytes);
   }
 
+  loadedModule = Module;
+  loadedTokenTable = parseTokensTable(tokensBytes);
+  encodedHotwords = encodeVocabularyHotwords(activeVocabulary, loadedTokenTable);
+
   var featureDim = Number(config.featureDim) || 80;
   var modelType = config.modelType || '';
+  var supportsOfflineHotwords = Boolean(
+    Module && typeof Module._SherpaOnnxCreateOfflineStreamWithHotwords === 'function'
+  );
+  var supportsOnlineHotwords = Boolean(
+    Module && typeof Module._SherpaOnnxCreateOnlineStreamWithHotwords === 'function'
+  );
 
   if (mode === 'offline') {
     var offlineConfig = {
       featConfig: {
-        sampleRate: 16000,
+        sampleRate: activeVadConfig.sampleRate,
         featureDim: featureDim,
       },
       modelConfig: {
@@ -442,13 +1038,17 @@ async function prepareRecognizer(config) {
         debug: 0,
         modelType: modelType,
       },
-      decodingMethod: 'greedy_search',
-      maxActivePaths: 4,
+      decodingMethod: supportsOfflineHotwords
+        ? 'modified_beam_search'
+        : 'greedy_search',
+      maxActivePaths: activeOfflineConfig.beamSize,
+      hotwordsScore: activeOfflineConfig.hotwordsScore,
     };
     var vadIndex = files.length;
     await prepareVad(
       Module,
       desiredVadUrl,
+      activeVadConfig,
       hasVadDownload
         ? function (received, total, force) {
             tracker.update(vadIndex, received, total, force);
@@ -464,7 +1064,7 @@ async function prepareRecognizer(config) {
     freeVad();
     var onlineConfig = {
       featConfig: {
-        sampleRate: 16000,
+        sampleRate: activeVadConfig.sampleRate,
         featureDim: featureDim,
       },
       modelConfig: {
@@ -485,14 +1085,16 @@ async function prepareRecognizer(config) {
         modelingUnit: '',
         bpeVocab: '',
       },
-      decodingMethod: 'greedy_search',
-      maxActivePaths: 4,
+      decodingMethod: supportsOnlineHotwords
+        ? 'modified_beam_search'
+        : 'greedy_search',
+      maxActivePaths: activeOfflineConfig.beamSize,
       enableEndpoint: 0,
       rule1MinTrailingSilence: 2.4,
       rule2MinTrailingSilence: 1.2,
       rule3MinUtteranceLength: 20,
       hotwordsFile: '',
-      hotwordsScore: 1.5,
+      hotwordsScore: activeOfflineConfig.hotwordsScore,
       ctcFstDecoderConfig: { graph: '', maxActive: 3000 },
       ruleFsts: '',
       ruleFars: '',
@@ -511,11 +1113,39 @@ function beginStream(sessionId) {
     throw new Error('Recognizer not prepared');
   }
   clearActiveStream();
+  energyVad = createEnergyVad(activeVadConfig);
   if (loadedMode === 'online') {
-    stream = recognizer.createStream();
+    stream = createOnlineStreamWithHotwords(encodedHotwords);
   }
   activeSessionId = sessionId || null;
   lastText = '';
+}
+
+function setVocabulary(sessionId, vocabulary) {
+  if (sessionId && activeSessionId && sessionId !== activeSessionId) {
+    return;
+  }
+  var wasEmpty = activeVocabulary.length === 0;
+  activeVocabulary = normalizeVocabulary(vocabulary);
+  encodedHotwords = encodeVocabularyHotwords(activeVocabulary, loadedTokenTable);
+  if (
+    wasEmpty &&
+    activeVocabulary.length > 0 &&
+    loadedMode === 'offline' &&
+    activeSessionId &&
+    unboostedSegments.length > 0
+  ) {
+    var toRedecode = unboostedSegments.slice();
+    unboostedSegments = [];
+    unboostedSamples = 0;
+    for (var i = 0; i < toRedecode.length; i++) {
+      var entry = toRedecode[i];
+      if (entry.slotIndex < vadSegmentsText.length) {
+        vadSegmentsText[entry.slotIndex] = decodeOfflineSamples(entry.samples);
+      }
+    }
+    emitJoinedTranscript(true);
+  }
 }
 
 function feedSamples(sessionId, samples) {
@@ -524,21 +1154,33 @@ function feedSamples(sessionId, samples) {
   if (loadedMode === 'offline') {
     if (!activeSessionId) return;
     if (vad && vadBuffer) {
+      var windowSize = activeVadConfig.frameSize;
       vadBuffer.push(samples);
-      while (vadBuffer.size() >= VAD_WINDOW_SIZE) {
-        var windowSamples = vadBuffer.get(vadBuffer.head(), VAD_WINDOW_SIZE);
-        vadBuffer.pop(VAD_WINDOW_SIZE);
+      while (vadBuffer.size() >= windowSize) {
+        var windowSamples = vadBuffer.get(vadBuffer.head(), windowSize);
+        vadBuffer.pop(windowSize);
         vad.acceptWaveform(windowSamples);
       }
-      drainVadSegments(true);
+      drainVadSegments(true, false);
       return;
     }
-    offlineChunks.push(samples);
-    offlineSampleCount += samples.length;
+    if (!energyVad) {
+      energyVad = createEnergyVad(activeVadConfig);
+    }
+    var segments = energyVad.accept(samples);
+    var changed = false;
+    for (var i = 0; i < segments.length; i++) {
+      if (processOfflineSegment(segments[i], false)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      emitJoinedTranscript(true);
+    }
     return;
   }
   if (!stream) return;
-  stream.acceptWaveform(16000, samples);
+  stream.acceptWaveform(activeVadConfig.sampleRate, samples);
   while (recognizer.isReady(stream)) {
     recognizer.decode(stream);
   }
@@ -566,6 +1208,8 @@ function finalizeStream(sessionId) {
       lastText = '';
       return '';
     }
+    unboostedSegments = [];
+    unboostedSamples = 0;
     if (vad && vadBuffer) {
       try {
         var remaining = vadBuffer.size();
@@ -575,27 +1219,22 @@ function finalizeStream(sessionId) {
           vad.acceptWaveform(tail);
         }
         vad.flush();
-        drainVadSegments(false);
-        var vadFinalText = vadSegmentsText.join(' ').trim();
+        drainVadSegments(false, true);
+        var vadFinalText = joinSegments(vadSegmentsText).trim();
         lastText = vadFinalText;
         return vadFinalText;
       } finally {
         clearActiveStream();
       }
     }
-    if (offlineSampleCount === 0) {
-      clearActiveStream();
-      lastText = '';
-      return '';
-    }
-    var merged = new Float32Array(offlineSampleCount);
-    var offset = 0;
-    for (var i = 0; i < offlineChunks.length; i++) {
-      merged.set(offlineChunks[i], offset);
-      offset += offlineChunks[i].length;
-    }
     try {
-      var offlineText = decodeOfflineSamples(merged);
+      if (energyVad) {
+        var energyTail = energyVad.flush();
+        if (energyTail && energyTail.length > 0) {
+          processOfflineSegment(energyTail, true);
+        }
+      }
+      var offlineText = joinSegments(vadSegmentsText).trim();
       lastText = offlineText;
       return offlineText;
     } finally {
@@ -606,7 +1245,10 @@ function finalizeStream(sessionId) {
   if (!stream) return lastText;
   // Append 0.6s of trailing silence so the streaming Zipformer flushes the
   // final words cleanly.
-  stream.acceptWaveform(16000, new Float32Array(9600));
+  stream.acceptWaveform(
+    activeVadConfig.sampleRate,
+    new Float32Array(Math.round(activeVadConfig.sampleRate * 0.6))
+  );
   stream.inputFinished();
   while (recognizer.isReady(stream)) {
     recognizer.decode(stream);
@@ -639,6 +1281,10 @@ async function handleMessage(msg) {
         beginStream(msg.sessionId);
         self.postMessage({ id: id, ok: true });
         break;
+      case 'setVocabulary':
+        setVocabulary(msg.sessionId, msg.vocabulary);
+        self.postMessage({ id: id, ok: true });
+        break;
       case 'feed':
         feedSamples(msg.sessionId, msg.samples);
         break;
@@ -654,11 +1300,20 @@ async function handleMessage(msg) {
         break;
     }
   } catch (err) {
-    self.postMessage({
-      id: id,
-      ok: false,
-      error: err && err.message ? err.message : String(err),
-    });
+    var message = err && err.message ? err.message : String(err);
+    if (id) {
+      self.postMessage({
+        id: id,
+        ok: false,
+        error: message,
+      });
+    } else {
+      self.postMessage({
+        type: 'error',
+        sessionId: msg.sessionId || activeSessionId,
+        error: message,
+      });
+    }
   }
 }
 

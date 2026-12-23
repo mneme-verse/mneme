@@ -863,12 +863,82 @@ void main() {
       expect(errors, hasLength(1));
       expect(failingDriver.lastRecording, isNull);
     });
+
+    test(
+      'delivers async engine onText pushes without waiting for next chunk and '
+      'deduplicates polling',
+      () async {
+        late TranscribeEngine created;
+        final delivered = <String>[];
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          audio: audio,
+          wakeLock: _FakeWakeLock(),
+          backgroundService: _FakeBackgroundRecitationService(),
+          onTranscript: delivered.add,
+          openEngine: (path) =>
+              created = TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        created.onText?.call('heard words');
+        expect(delivered, ['heard words']);
+
+        // Subsequent chunk polling the same snapshot does not duplicate.
+        audio.pushChunk(pcm16([1, 2, 3, 4]));
+        await Future<void>.delayed(Duration.zero);
+        expect(delivered, ['heard words']);
+
+        await driver.stop();
+        expect(created.onText, isNull);
+        expect(created.onError, isNull);
+      },
+    );
+
+    test(
+      'tears down take when engine emits async onError callback',
+      () async {
+        late TranscribeEngine created;
+        final errors = <Object>[];
+        final errorReported = Completer<Object>();
+        final driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          audio: audio,
+          wakeLock: _FakeWakeLock(),
+          backgroundService: _FakeBackgroundRecitationService(),
+          onTranscript: transcripts.add,
+          onError: (e) {
+            errors.add(e);
+            if (!errorReported.isCompleted) errorReported.complete(e);
+          },
+          openEngine: (path) =>
+              created = TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        created.onError?.call(const TranscribeEngineException('worker crash'));
+        await errorReported.future;
+        expect(driver.isListening, isFalse);
+        expect(errors, hasLength(1));
+        expect(errors.single.toString(), contains('worker crash'));
+        expect(created.onText, isNull);
+        expect(created.onError, isNull);
+      },
+    );
   });
 }
 
 class _ProgressForwardingEngine extends Fake implements TranscribeEngine {
   _ProgressForwardingEngine(this._path);
   final String _path;
+
+  @override
+  void Function(String text)? onText;
+
+  @override
+  void Function(Object error)? onError;
 
   @override
   Future<void> prepare({

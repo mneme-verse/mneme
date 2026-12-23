@@ -19,7 +19,8 @@ var wasmLoadedFrom = null;
 var loadedModels = new Map();
 var activeModelsPtr = 0;
 var activeLanguage = 'en';
-var activeContext = { title: '', text: '', vocabulary: [] };
+var activeContext = { title: '', description: '', caption: '', score: 0 };
+var hasAppliedContext = false;
 var sessionPtr = 0;
 var activeSessionId = null;
 var committedWords = [];
@@ -276,43 +277,80 @@ function freeSession() {
   }
   sessionPtr = 0;
   activeSessionId = null;
+  hasAppliedContext = false;
   committedWords = [];
   partialWords = [];
 }
 
 function normalizeContext(ctx) {
   if (!ctx || typeof ctx !== 'object') {
-    return { title: '', text: '', vocabulary: [] };
+    return { title: '', description: '', caption: '', score: 0 };
   }
   var title = typeof ctx.title === 'string' ? ctx.title.trim() : '';
+  var description =
+    typeof ctx.description === 'string' ? ctx.description.trim() : '';
   var text = typeof ctx.text === 'string' ? ctx.text.trim() : '';
+  var caption = typeof ctx.caption === 'string' ? ctx.caption.trim() : '';
+  var score =
+    typeof ctx.score === 'number' && Number.isFinite(ctx.score) ? ctx.score : 0;
+  var resolvedDesc = description || text;
+  if (title || resolvedDesc) {
+    return {
+      title: title,
+      description: resolvedDesc,
+      caption: caption,
+      score: score,
+    };
+  }
   var vocab = Array.isArray(ctx.vocabulary)
-    ? ctx.vocabulary.filter(function (w) {
-        return typeof w === 'string' && w.trim().length > 0;
-      })
+    ? ctx.vocabulary
+        .filter(function (w) {
+          return typeof w === 'string' && w.trim().length > 0;
+        })
+        .map(function (w) {
+          return w.trim();
+        })
     : [];
-  return { title: title, text: text, vocabulary: vocab };
+  if (vocab.length > 0) {
+    return {
+      title: '',
+      description: vocab.join(' '),
+      caption: '',
+      score: score,
+    };
+  }
+  return { title: '', description: '', caption: '', score: score };
 }
 
-function applyContext(ptr, ctx) {
+function applyContext(ptr, ctx, skipIfEmpty) {
   if (!ptr || !wasmExports || !wasmExports.tinyasr_session_set_context) return;
   var normalized = normalizeContext(ctx);
-  var vocabText = normalized.vocabulary.join('\n');
-  var titleBuf = normalized.title ? putCString(normalized.title) : null;
-  var textBuf = normalized.text ? putCString(normalized.text) : null;
-  var vocabBuf = vocabText ? putCString(vocabText) : null;
-  try {
-    wasmExports.tinyasr_session_set_context(
-      ptr,
-      titleBuf ? titleBuf[0] : 0,
-      textBuf ? textBuf[0] : 0,
-      vocabBuf ? vocabBuf[0] : 0,
-      0
-    );
-  } finally {
-    freeBuf(titleBuf);
-    freeBuf(textBuf);
-    freeBuf(vocabBuf);
+  var hasAny = Boolean(
+    normalized.title || normalized.description || normalized.caption
+  );
+  if (hasAny) {
+    var titleBuf = normalized.title ? putCString(normalized.title) : null;
+    var descBuf = normalized.description
+      ? putCString(normalized.description)
+      : null;
+    var captionBuf = normalized.caption ? putCString(normalized.caption) : null;
+    try {
+      wasmExports.tinyasr_session_set_context(
+        ptr,
+        titleBuf ? titleBuf[0] : 0,
+        descBuf ? descBuf[0] : 0,
+        captionBuf ? captionBuf[0] : 0,
+        normalized.score
+      );
+      hasAppliedContext = true;
+    } finally {
+      freeBuf(titleBuf);
+      freeBuf(descBuf);
+      freeBuf(captionBuf);
+    }
+  } else if (!skipIfEmpty && hasAppliedContext) {
+    wasmExports.tinyasr_session_set_context(ptr, 0, 0, 0, 0);
+    hasAppliedContext = false;
   }
 }
 
@@ -370,11 +408,13 @@ async function prepareModels(config) {
   activeLanguage = typeof config.language === 'string' && config.language
     ? config.language
     : 'en';
-  activeContext = normalizeContext({
-    title: config.contextTitle,
-    text: config.contextText,
-    vocabulary: config.vocabulary,
-  });
+  activeContext = normalizeContext(
+    config.context || {
+      title: config.contextTitle,
+      text: config.contextText,
+      vocabulary: config.vocabulary,
+    }
+  );
 
   if (loadedModels.has(key)) {
     activeModelsPtr = loadedModels.get(key);
@@ -448,13 +488,8 @@ function beginSession(sessionId) {
   }
   activeSessionId = sessionId || null;
   lastText = '';
-  if (
-    activeContext.title ||
-    activeContext.text ||
-    activeContext.vocabulary.length > 0
-  ) {
-    applyContext(sessionPtr, activeContext);
-  }
+  hasAppliedContext = false;
+  applyContext(sessionPtr, activeContext, true);
 }
 
 function updateContext(sessionId, ctx) {
@@ -463,7 +498,7 @@ function updateContext(sessionId, ctx) {
   }
   activeContext = normalizeContext(ctx);
   if (sessionPtr) {
-    applyContext(sessionPtr, activeContext);
+    applyContext(sessionPtr, activeContext, false);
   }
 }
 
@@ -561,11 +596,20 @@ async function handleMessage(msg) {
         break;
     }
   } catch (err) {
-    self.postMessage({
-      id: id,
-      ok: false,
-      error: err && err.message ? err.message : String(err),
-    });
+    var message = err && err.message ? err.message : String(err);
+    if (id) {
+      self.postMessage({
+        id: id,
+        ok: false,
+        error: message,
+      });
+    } else {
+      self.postMessage({
+        type: 'error',
+        sessionId: msg.sessionId || activeSessionId,
+        error: message,
+      });
+    }
   }
 }
 

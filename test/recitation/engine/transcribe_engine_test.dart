@@ -619,5 +619,68 @@ void main() {
         verifyNever(() => bindings.freeVadSession(any(), any()));
       },
     );
+
+    test(
+      'pushes onText on background decode/re-decode and onError when active',
+      () async {
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+
+        Float32List speech(int n) => Float32List(n)..fillRange(0, n, 0.25);
+        final silence = Float32List(16 * 3);
+        final pushed = <String>[];
+        final errors = <Object>[];
+        var shouldFail = false;
+        var call = 0;
+
+        final engine =
+            TranscribeEngine(
+                'model.gguf',
+                open: () => bindings,
+                vad: VoiceActivityDetector(
+                  frameSize: 16,
+                  minSpeechFrames: 2,
+                  minSilenceFrames: 2,
+                  preRollFrames: 0,
+                ),
+                runOffline: (session, pcm) async {
+                  if (shouldFail) {
+                    throw const TranscribeEngineException('async boom');
+                  }
+                  call++;
+                  return call == 1 ? 'draft' : 'refined';
+                },
+              )
+              ..onText = pushed.add
+              ..onError = errors.add
+              ..begin()
+              ..feed(speech(16 * 3))
+              ..feed(silence);
+        await Future<void>.delayed(Duration.zero);
+        expect(pushed, ['draft']);
+
+        engine.setVocabulary(const ['refined']);
+        await Future<void>.delayed(Duration.zero);
+        expect(pushed, ['draft', 'refined']);
+
+        shouldFail = true;
+        engine
+          ..feed(speech(16 * 3))
+          ..feed(silence);
+        await Future<void>.delayed(Duration.zero);
+        expect(errors, hasLength(1));
+        expect(errors.single.toString(), contains('async boom'));
+
+        // Calling finalize surfaces the recorded error and clears callbacks.
+        await expectLater(
+          engine.finalize(),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+        engine.dispose();
+        expect(engine.onText, isNull);
+        expect(engine.onError, isNull);
+      },
+    );
   });
 }

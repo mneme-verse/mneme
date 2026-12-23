@@ -16,6 +16,18 @@
     return new URL('tinyasr/mneme_tinyasr_worker.js', base).toString();
   }
 
+  function reportSessionError(sessionId, err) {
+    var message = err && err.message ? err.message : String(err);
+    var session = sessionId ? sessions.get(sessionId) : null;
+    if (!session) return;
+    session.error = message;
+    if (typeof session.onError === 'function') {
+      try {
+        session.onError(message);
+      } catch (_) {}
+    }
+  }
+
   function ensureWorker() {
     if (sharedWorker) return sharedWorker;
     sharedWorker = new global.Worker(workerUrl());
@@ -24,8 +36,21 @@
       if (msg.type === 'transcript') {
         var targetId = msg.sessionId || activeSessionId;
         if (targetId && sessions.has(targetId)) {
-          sessions.get(targetId).text = msg.text || '';
+          var session = sessions.get(targetId);
+          session.text = msg.text || '';
+          if (typeof session.onTranscript === 'function') {
+            try {
+              session.onTranscript(session.text);
+            } catch (_) {}
+          }
         }
+        return;
+      }
+      if (msg.type === 'error') {
+        reportSessionError(
+          msg.sessionId || activeSessionId,
+          msg.error || 'tinyasr worker error'
+        );
         return;
       }
       if (msg.type === 'progress') {
@@ -58,6 +83,9 @@
         entry.reject(err);
       });
       pending.clear();
+      sessions.forEach(function (_session, sid) {
+        reportSessionError(sid, err);
+      });
       sharedWorker = null;
     };
     return sharedWorker;
@@ -87,17 +115,32 @@
       activePrepareProgress = null;
     }
     var sessionId = 'tinyasr-' + nextSessionId++;
-    sessions.set(sessionId, { text: '' });
+    sessions.set(sessionId, {
+      text: '',
+      error: null,
+      onTranscript: null,
+      onError: null,
+    });
     activeSessionId = sessionId;
     return sessionId;
+  }
+
+  function setCallbacks(sessionId, onTranscript, onError) {
+    var session = sessions.get(sessionId);
+    if (!session) return;
+    session.onTranscript = typeof onTranscript === 'function' ? onTranscript : null;
+    session.onError = typeof onError === 'function' ? onError : null;
   }
 
   function begin(sessionId) {
     var session = sessions.get(sessionId);
     if (!session) return;
     session.text = '';
+    session.error = null;
     activeSessionId = sessionId;
-    request({ type: 'begin', sessionId: sessionId }).catch(function () {});
+    request({ type: 'begin', sessionId: sessionId }).catch(function (err) {
+      reportSessionError(sessionId, err);
+    });
   }
 
   function setContext(sessionId, contextJson) {
@@ -107,11 +150,20 @@
       type: 'setContext',
       sessionId: sessionId,
       context: context,
-    }).catch(function () {});
+    }).catch(function (err) {
+      reportSessionError(sessionId, err);
+    });
   }
 
   function feed(sessionId, float32Pcm) {
-    if (!sessions.has(sessionId) || !sharedWorker) return;
+    var session = sessions.get(sessionId);
+    if (!session) return;
+    if (session.error) {
+      var pendingErr = session.error;
+      session.error = null;
+      throw new Error(pendingErr);
+    }
+    if (!sharedWorker) return;
     // Copy into an independent transferable buffer so Dart's typed view is untouched.
     var copy = new Float32Array(float32Pcm.length);
     copy.set(float32Pcm);
@@ -147,6 +199,7 @@
   global.MnemeTinyAsr = {
     isAvailable: isAvailable,
     prepare: prepare,
+    setCallbacks: setCallbacks,
     begin: begin,
     feed: feed,
     getText: getText,
