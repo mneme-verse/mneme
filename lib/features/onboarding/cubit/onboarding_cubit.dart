@@ -10,8 +10,19 @@ import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Approximate corpus pack download size in MB used for upfront estimates.
-const int estimatedCorpusPackMb = 45;
+/// Returns the compressed corpus pack download size in MB for [language],
+/// preferring live byte counts from [corpusPackBytes] (loaded from
+/// `manifest.json`) and falling back to [fallbackCorpusPackBytes].
+int estimatedCorpusPackMbFor(
+  String language, {
+  Map<String, int> corpusPackBytes = const <String, int>{},
+}) {
+  final bytes =
+      corpusPackBytes[language] ??
+      fallbackCorpusPackBytes[language] ??
+      defaultFallbackCorpusPackBytes;
+  return (bytes / (1024 * 1024)).round();
+}
 
 /// Phases of first-run resource installation.
 enum OnboardingPhase {
@@ -40,6 +51,7 @@ class OnboardingState {
     this.selectedLanguages = const <String>['ru'],
     this.installedLanguages = const <String>[],
     this.useCompactModel = false,
+    this.corpusPackBytes = const <String, int>{},
     this.resource,
     this.receivedBytes = 0,
     this.totalBytes = 0,
@@ -49,6 +61,7 @@ class OnboardingState {
   const OnboardingState.languageSelection({
     this.selectedLanguages = const <String>['ru'],
     this.useCompactModel = false,
+    this.corpusPackBytes = const <String, int>{},
   }) : phase = OnboardingPhase.languageSelection,
        language = null,
        installedLanguages = const <String>[],
@@ -62,6 +75,7 @@ class OnboardingState {
   final List<String> selectedLanguages;
   final List<String> installedLanguages;
   final bool useCompactModel;
+  final Map<String, int> corpusPackBytes;
   final OnboardingResource? resource;
   final int receivedBytes;
   final int totalBytes;
@@ -73,6 +87,7 @@ class OnboardingState {
     List<String>? selectedLanguages,
     List<String>? installedLanguages,
     bool? useCompactModel,
+    Map<String, int>? corpusPackBytes,
     OnboardingResource? resource,
     int? receivedBytes,
     int? totalBytes,
@@ -84,6 +99,7 @@ class OnboardingState {
       selectedLanguages: selectedLanguages ?? this.selectedLanguages,
       installedLanguages: installedLanguages ?? this.installedLanguages,
       useCompactModel: useCompactModel ?? this.useCompactModel,
+      corpusPackBytes: corpusPackBytes ?? this.corpusPackBytes,
       resource: resource,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
@@ -96,14 +112,20 @@ class OnboardingState {
 const onboardingLanguages = ['ru', 'en'];
 
 /// Computes an honest upfront download estimate in megabytes using real
-/// locked model byte sizes from `resource_locks.dart`.
+/// locked model byte sizes from `resource_locks.dart` and live or fallback
+/// corpus pack sizes.
 int estimateOnboardingDownloadMb({
   required List<String> languages,
   required bool useCompactModel,
+  Map<String, int> corpusPackBytes = const <String, int>{},
   bool isWeb = kIsWeb,
 }) {
   if (languages.isEmpty) return 0;
-  final corpusMb = languages.length * estimatedCorpusPackMb;
+  final corpusMb = languages.fold<int>(
+    0,
+    (sum, lang) =>
+        sum + estimatedCorpusPackMbFor(lang, corpusPackBytes: corpusPackBytes),
+  );
   if (isWeb) return corpusMb;
 
   final modelBytes = <String, int>{};
@@ -188,6 +210,26 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   void toggleCompactModel({required bool value}) {
     if (state.phase != OnboardingPhase.languageSelection) return;
     emit(state.copyWith(useCompactModel: value));
+  }
+
+  /// Fetches published corpus pack sizes from `manifest.json` so upfront
+  /// estimates reflect the actual release instead of static fallbacks.
+  Future<void> loadCorpusSizes() async {
+    try {
+      final packs = await _manifestClient.fetchAllPacks(retry: false);
+      if (isClosed || state.phase != OnboardingPhase.languageSelection) {
+        return;
+      }
+      final sizes = <String, int>{
+        for (final entry in packs.entries) entry.key: entry.value.sizeBytes,
+      };
+      if (sizes.isEmpty) return;
+      emit(
+        state.copyWith(corpusPackBytes: Map<String, int>.unmodifiable(sizes)),
+      );
+    } on Object catch (_) {
+      // Offline or unreachable manifest: keep per-language fallback sizes.
+    }
   }
 
   /// Starts installing resources for a single [language] (kept for backward
@@ -278,6 +320,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         language: primaryLanguage,
         selectedLanguages: List<String>.unmodifiable(normalized),
         useCompactModel: useCompact,
+        corpusPackBytes: state.corpusPackBytes,
         resource: OnboardingResource.corpus,
       ),
     );
@@ -415,6 +458,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       OnboardingState.languageSelection(
         selectedLanguages: state.selectedLanguages,
         useCompactModel: state.useCompactModel,
+        corpusPackBytes: state.corpusPackBytes,
       ),
     );
   }

@@ -5,9 +5,8 @@ import 'package:http/http.dart' as http;
 
 /// Base URL of the published schema-two corpus release. The trailing slash
 /// keeps [Uri.resolve] inside the tag directory instead of replacing it.
-Uri corpusReleaseBase(String tag) => Uri.parse(
-  'https://github.com/mneme-verse/mneme/releases/download/$tag/',
-);
+Uri corpusReleaseBase(String tag) =>
+    Uri.parse('https://github.com/mneme-verse/mneme/releases/download/$tag/');
 
 /// Corpus data version written by `tool/builder.dart` (`generateManifest`)
 /// and published by `tool/publish_data.dart` as release `data-v<version>`.
@@ -22,6 +21,17 @@ String corpusReleaseTagFor(String version) => 'data-v$version';
 
 /// Current corpus release tag, derived from [corpusDataVersion].
 const corpusReleaseTag = 'data-v$corpusDataVersion';
+
+/// Fallback compressed pack sizes in bytes for [corpusDataVersion], used for
+/// upfront download estimates before `manifest.json` loads or when offline.
+const Map<String, int> fallbackCorpusPackBytes = {
+  'ru': 114134356,
+  'en': 149180066,
+};
+
+/// Fallback compressed pack size in bytes for languages not listed in
+/// [fallbackCorpusPackBytes].
+const int defaultFallbackCorpusPackBytes = 120 * 1024 * 1024;
 
 /// One language pack from the published `manifest.json`.
 class CorpusPackInfo {
@@ -86,7 +96,31 @@ class CorpusManifestClient {
   /// violate the schema-two contract (`sha256` hex, positive size,
   /// `schema_version` 2, file exactly `<language>.db.gz`).
   Future<CorpusPackInfo> packFor(String language) async {
-    final response = await _fetchManifest();
+    final manifest = _decodeManifest(await _fetchManifest());
+    return _parsePack(language, manifest[language]);
+  }
+
+  /// Fetches and validates all schema-two packs in `manifest.json`.
+  ///
+  /// Non-pack or invalid entries (e.g. metadata keys) are skipped so upfront
+  /// size previews do not fail on unrelated manifest entries.
+  Future<Map<String, CorpusPackInfo>> fetchAllPacks({bool retry = true}) async {
+    final manifest = _decodeManifest(await _fetchManifest(retry: retry));
+    final packs = <String, CorpusPackInfo>{};
+    for (final entry in manifest.entries) {
+      try {
+        packs[entry.key] = _parsePack(entry.key, entry.value);
+      } on CorpusManifestException {
+        // Skip metadata or entries for other schema versions.
+      }
+    }
+    return packs;
+  }
+
+  /// Download URL for [pack] inside the same release as the manifest.
+  Uri packUrl(CorpusPackInfo pack) => manifestUrl.resolve(pack.file);
+
+  Map<String, dynamic> _decodeManifest(http.Response response) {
     if (response.statusCode != 200) {
       throw CorpusManifestException(
         'manifest fetch failed: HTTP ${response.statusCode}',
@@ -102,9 +136,10 @@ class CorpusManifestClient {
     if (decoded is! Map<String, dynamic>) {
       throw const CorpusManifestException('manifest is not a JSON object');
     }
-    final manifest = decoded;
+    return decoded;
+  }
 
-    final entry = manifest[language];
+  CorpusPackInfo _parsePack(String language, Object? entry) {
     if (entry is! Map<String, dynamic>) {
       throw CorpusManifestException(
         'manifest has no entry for "$language" and no fallback is allowed',
@@ -127,9 +162,7 @@ class CorpusManifestClient {
 
     final size = entry['size'];
     if (size is! int || size <= 0) {
-      throw CorpusManifestException(
-        'entry "$language" lacks a positive size',
-      );
+      throw CorpusManifestException('entry "$language" lacks a positive size');
     }
 
     // The connection layer probes `<language>.db.gz` and the installer
@@ -152,20 +185,18 @@ class CorpusManifestClient {
     );
   }
 
-  /// Download URL for [pack] inside the same release as the manifest.
-  Uri packUrl(CorpusPackInfo pack) => manifestUrl.resolve(pack.file);
-
-  Future<http.Response> _fetchManifest() async {
+  Future<http.Response> _fetchManifest({bool retry = true}) async {
+    final retryLimit = retry ? maxRetries : 0;
     for (var attempt = 0; ; attempt++) {
       try {
         final response = await _client.get(manifestUrl).timeout(requestTimeout);
-        if (!_isTransientStatus(response.statusCode) || attempt >= maxRetries) {
+        if (!_isTransientStatus(response.statusCode) || attempt >= retryLimit) {
           return response;
         }
       } on http.ClientException {
-        if (attempt >= maxRetries) rethrow;
+        if (attempt >= retryLimit) rethrow;
       } on TimeoutException {
-        if (attempt >= maxRetries) rethrow;
+        if (attempt >= retryLimit) rethrow;
       }
       final delay = retryDelay(attempt);
       if (delay > Duration.zero) {

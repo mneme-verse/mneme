@@ -28,15 +28,12 @@ void main() {
         initialState: const OnboardingState.languageSelection(),
       );
       when(() => onboardingCubit.toggleLanguage(any())).thenReturn(null);
-      when(
-        () => onboardingCubit.toggleCompactModel(value: any(named: 'value')),
-      ).thenReturn(null);
-      when(
-        () => onboardingCubit.installLanguages(any()),
-      ).thenAnswer((_) async {});
-      when(
-        () => onboardingCubit.selectLanguage(any()),
-      ).thenAnswer((_) async {});
+      when(() => onboardingCubit.toggleCompactModel(value: any(named: 'value')))
+          .thenReturn(null);
+      when(() => onboardingCubit.installLanguages(any()))
+          .thenAnswer((_) async {});
+      when(() => onboardingCubit.selectLanguage(any()))
+          .thenAnswer((_) async {});
     });
 
     Widget buildSubject() {
@@ -66,9 +63,7 @@ void main() {
       );
     });
 
-    testWidgets('toggles language and installs on Continue', (
-      tester,
-    ) async {
+    testWidgets('toggles language and installs on Continue', (tester) async {
       await tester.pumpWidget(buildSubject());
       await tester.tap(find.text('English'));
       verify(() => onboardingCubit.toggleLanguage('en')).called(1);
@@ -192,6 +187,49 @@ void main() {
       );
       await tester.pump();
       expect(completedWith, 'ru');
+    });
+
+    testWidgets('displays per-language fallback and live corpus sizes', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: BlocProvider.value(
+            value: onboardingCubit,
+            child: const OnboardingView(isWeb: true),
+          ),
+        ),
+      );
+      expect(find.text('Corpus ~109 MB'), findsOneWidget);
+      expect(find.text('Corpus ~142 MB'), findsOneWidget);
+      expect(find.text('Estimated download: ~109 MB'), findsOneWidget);
+
+      const liveState = OnboardingState.languageSelection(
+        selectedLanguages: ['ru', 'en'],
+        corpusPackBytes: {'ru': 120 * 1024 * 1024, 'en': 160 * 1024 * 1024},
+      );
+      final liveCubit = MockOnboardingCubit();
+      whenListen(
+        liveCubit,
+        Stream.value(liveState),
+        initialState: liveState,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: BlocProvider<OnboardingCubit>.value(
+            value: liveCubit,
+            child: const OnboardingView(isWeb: true),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Corpus ~120 MB'), findsOneWidget);
+      expect(find.text('Corpus ~160 MB'), findsOneWidget);
+      expect(find.text('Estimated download: ~280 MB'), findsOneWidget);
     });
   });
 

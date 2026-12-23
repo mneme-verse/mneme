@@ -311,11 +311,7 @@ class PoeTreeBuilder {
 
     await Future.wait<void>(
       corpora.map(
-        (lang) => downloadAndExtractCorpus(
-          lang,
-          zenodoBaseUrl,
-          tempDir,
-        ),
+        (lang) => downloadAndExtractCorpus(lang, zenodoBaseUrl, tempDir),
       ),
     );
   }
@@ -375,9 +371,7 @@ class PoeTreeBuilder {
         if (response.statusCode == 200) {
           await zipFile.writeAsBytes(response.bodyBytes);
           final sizeMB = response.bodyBytes.length / 1024 / 1024;
-          print(
-            '     ✓ [$lang] Downloaded ${sizeMB.toStringAsFixed(1)} MB',
-          );
+          print('     ✓ [$lang] Downloaded ${sizeMB.toStringAsFixed(1)} MB');
 
           // Extract zip file
           print('     📦 [$lang] Extracting...');
@@ -453,9 +447,7 @@ class PoeTreeBuilder {
           print('  ⏭️  Skipping $langCode (database already exists)');
           continue;
         }
-        print(
-          '  ♻️  Rebuilding $langCode (missing or stale build marker)',
-        );
+        print('  ♻️  Rebuilding $langCode (missing or stale build marker)');
       }
 
       // Delete existing database for this language if cleaning
@@ -518,9 +510,7 @@ class PoeTreeBuilder {
       var langStanzaPoems = 0;
       final batches = <List<File>>[];
       for (var i = 0; i < uniqueJsonFiles.length; i += _dbInsertBatchSize) {
-        batches.add(
-          uniqueJsonFiles.skip(i).take(_dbInsertBatchSize).toList(),
-        );
+        batches.add(uniqueJsonFiles.skip(i).take(_dbInsertBatchSize).toList());
       }
 
       print(
@@ -728,28 +718,26 @@ class PoeTreeBuilder {
     final dbDir = Directory(dbOutputDir);
     if (!dbDir.existsSync()) return;
 
-    final dbFiles = dbDir.listSync().whereType<File>().where(
-      (f) {
-        if (!f.path.endsWith('.db')) return false;
+    final dbFiles = dbDir.listSync().whereType<File>().where((f) {
+      if (!f.path.endsWith('.db')) return false;
 
-        // Extract language code from filename (e.g., "en.db" -> "en")
-        final filename = path.basename(f.path);
-        final lang = filename.substring(0, filename.length - 3);
+      // Extract language code from filename (e.g., "en.db" -> "en")
+      final filename = path.basename(f.path);
+      final lang = filename.substring(0, filename.length - 3);
 
-        if (!selectedLanguages.contains(lang)) return false;
+      if (!selectedLanguages.contains(lang)) return false;
 
-        // Recompress when the database is newer than its archive, so a
-        // rebuilt database never ships behind a stale pack.
-        final gzFile = File(path.setExtension(f.path, '.db.gz'));
-        if (gzFile.existsSync() &&
-            !f.lastModifiedSync().isAfter(gzFile.lastModifiedSync())) {
-          print('     ⏭️  Skipping $lang compression (already compressed)');
-          return false;
-        }
+      // Recompress when the database is newer than its archive, so a
+      // rebuilt database never ships behind a stale pack.
+      final gzFile = File(path.setExtension(f.path, '.db.gz'));
+      if (gzFile.existsSync() &&
+          !f.lastModifiedSync().isAfter(gzFile.lastModifiedSync())) {
+        print('     ⏭️  Skipping $lang compression (already compressed)');
+        return false;
+      }
 
-        return true;
-      },
-    ).toList();
+      return true;
+    }).toList();
 
     if (dbFiles.isEmpty) {
       print('No databases found to compress.');
@@ -760,9 +748,7 @@ class PoeTreeBuilder {
 
     // Note: We don't delete during compression
     // Deletion happens in _cleanFilesAfter if --clean-after=db is specified
-    await Future.wait(
-      dbFiles.map((file) => compressor(file.path)),
-    );
+    await Future.wait(dbFiles.map((file) => compressor(file.path)));
   }
 
   /// Generate manifest.json for all .db.gz files
@@ -803,7 +789,7 @@ class PoeTreeBuilder {
       final sha256Hash = sha256.convert(bytes).toString();
 
       // Uncompressed size, from the sibling .db when it still exists
-      final rawDb = File(path.setExtension(file.path, '.db'));
+      final rawDb = File(path.withoutExtension(file.path));
       final uncompressedSize = rawDb.existsSync() ? rawDb.lengthSync() : size;
 
       manifest[lang] = {
@@ -1124,9 +1110,7 @@ Future<List<Map<String, dynamic>>> runBatchInIsolate(
   String langCode,
   Map<String, List<String>> altTitlesMap,
 ) {
-  return Isolate.run(
-    () => processBatch(filePaths, langCode, altTitlesMap),
-  );
+  return Isolate.run(() => processBatch(filePaths, langCode, altTitlesMap));
 }
 
 /// Compress a single file using GZip.

@@ -185,7 +185,7 @@ void main() {
   });
 
   group('OnboardingCubit multi-language & compact model', () {
-    test('estimateOnboardingDownloadMb uses real model sizes', () {
+    test('estimateOnboardingDownloadMb uses real model and corpus sizes', () {
       final ruFull = estimateOnboardingDownloadMb(
         languages: ['ru'],
         useCompactModel: false,
@@ -201,9 +201,17 @@ void main() {
         useCompactModel: true,
         isWeb: false,
       );
-      expect(ruFull, greaterThan(250));
-      expect(ruEnFull, greaterThan(950));
-      expect(ruEnCompact, lessThan(150));
+      final ruLive = estimateOnboardingDownloadMb(
+        languages: ['ru'],
+        useCompactModel: false,
+        corpusPackBytes: const {'ru': 100 * 1024 * 1024},
+        isWeb: true,
+      );
+      expect(ruFull, greaterThan(340));
+      expect(ruEnFull, greaterThan(1150));
+      expect(ruEnCompact, greaterThan(250));
+      expect(ruEnCompact, lessThan(320));
+      expect(ruLive, 100);
     });
 
     test('installs shared compact model once for multiple languages', () async {
@@ -220,9 +228,8 @@ void main() {
           sizeBytes: any(named: 'sizeBytes'),
         ),
       ).thenAnswer((_) async => File('/tmp/pack'));
-      when(
-        () => resources.installSpeechModel(any()),
-      ).thenAnswer((_) async => File('/tmp/model'));
+      when(() => resources.installSpeechModel(any()))
+          .thenAnswer((_) async => File('/tmp/model'));
       when(() => manifest.packFor('ru')).thenAnswer(
         (_) async => const CorpusPackInfo(
           language: 'ru',
@@ -241,9 +248,8 @@ void main() {
           version: '1.0+1',
         ),
       );
-      when(() => manifest.packUrl(any())).thenReturn(
-        Uri.parse('https://example.test/pack.db.gz'),
-      );
+      when(() => manifest.packUrl(any()))
+          .thenReturn(Uri.parse('https://example.test/pack.db.gz'));
 
       final prefs = await SharedPreferences.getInstance();
       final cubit = OnboardingCubit(
@@ -288,10 +294,7 @@ void main() {
           home: Scaffold(
             body: Align(
               alignment: Alignment.bottomCenter,
-              child: SizedBox(
-                width: 400,
-                child: FsrsGradeBar(onGrade: (_) {}),
-              ),
+              child: SizedBox(width: 400, child: FsrsGradeBar(onGrade: (_) {})),
             ),
           ),
         ),
@@ -339,9 +342,7 @@ void main() {
 
     testWidgets(
       'HomeView Desktop shows permanent drawer and Recent poems toggle',
-      (
-        tester,
-      ) async {
+      (tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);

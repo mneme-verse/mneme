@@ -180,48 +180,42 @@ void main() {
       expect(result!['body'], 'First stanza\n\nSecond stanza');
     });
 
-    test(
-      'does not duplicate blank lines already present between stanzas',
-      () {
-        final json = {
-          'title': 'Spaced Poem',
-          'author': {'name': 'Author'},
-          'body': [
-            {'stanza_id': 0, 'text': 'First'},
-            {'stanza_id': 0, 'text': ''},
-            {'stanza_id': 1, 'text': 'Second'},
-            {'stanza_id': 2, 'text': ''},
-            {'stanza_id': 2, 'text': 'Third'},
-          ],
-        };
+    test('does not duplicate blank lines already present between stanzas', () {
+      final json = {
+        'title': 'Spaced Poem',
+        'author': {'name': 'Author'},
+        'body': [
+          {'stanza_id': 0, 'text': 'First'},
+          {'stanza_id': 0, 'text': ''},
+          {'stanza_id': 1, 'text': 'Second'},
+          {'stanza_id': 2, 'text': ''},
+          {'stanza_id': 2, 'text': 'Third'},
+        ],
+      };
 
-        final result = extractPoemData(json, 'en');
+      final result = extractPoemData(json, 'en');
 
-        expect(result, isNotNull);
-        expect(result!['body'], 'First\n\nSecond\n\nThird');
-      },
-    );
+      expect(result, isNotNull);
+      expect(result!['body'], 'First\n\nSecond\n\nThird');
+    });
 
-    test(
-      'keeps lines together when stanza_id is false, null, or omitted',
-      () {
-        final json = {
-          'title': 'No Stanza IDs',
-          'author': {'name': 'Author'},
-          'body': [
-            {'stanza_id': false, 'text': 'Line 1'},
-            {'stanza_id': null, 'text': 'Line 2'},
-            {'text': 'Line 3'},
-            {'id_stanza': null, 'text': 'Line 4'},
-          ],
-        };
+    test('keeps lines together when stanza_id is false, null, or omitted', () {
+      final json = {
+        'title': 'No Stanza IDs',
+        'author': {'name': 'Author'},
+        'body': [
+          {'stanza_id': false, 'text': 'Line 1'},
+          {'stanza_id': null, 'text': 'Line 2'},
+          {'text': 'Line 3'},
+          {'id_stanza': null, 'text': 'Line 4'},
+        ],
+      };
 
-        final result = extractPoemData(json, 'en');
+      final result = extractPoemData(json, 'en');
 
-        expect(result, isNotNull);
-        expect(result!['body'], 'Line 1\nLine 2\nLine 3\nLine 4');
-      },
-    );
+      expect(result, isNotNull);
+      expect(result!['body'], 'Line 1\nLine 2\nLine 3\nLine 4');
+    });
   });
 
   group('PoeTreeBuilder', () {
@@ -234,9 +228,8 @@ void main() {
       const lang = 'en';
       const zipUrl = 'https://zenodo.org/records/17414036/files/en.zip';
 
-      when(
-        mockClient.get(Uri.parse(zipUrl)),
-      ).thenAnswer((_) async => http.Response('zip-content', 200));
+      when(mockClient.get(Uri.parse(zipUrl)))
+          .thenAnswer((_) async => http.Response('zip-content', 200));
 
       // Execute
       await builder.downloadAndExtractCorpus(
@@ -264,9 +257,7 @@ void main() {
       const lang = 'en';
       const zipUrl = 'https://zenodo.org/records/17414036/files/en.zip';
       var calls = 0;
-      when(
-        mockClient.get(Uri.parse(zipUrl)),
-      ).thenAnswer((_) async {
+      when(mockClient.get(Uri.parse(zipUrl))).thenAnswer((_) async {
         calls++;
         if (calls == 1) return http.Response('try later', 504);
         return http.Response('zip-content', 200);
@@ -291,9 +282,7 @@ void main() {
       const lang = 'en';
       const zipUrl = 'https://zenodo.org/records/17414036/files/en.zip';
       var calls = 0;
-      when(
-        mockClient.get(Uri.parse(zipUrl)),
-      ).thenAnswer((_) async {
+      when(mockClient.get(Uri.parse(zipUrl))).thenAnswer((_) async {
         calls++;
         return http.Response('unavailable', 503);
       });
@@ -307,15 +296,17 @@ void main() {
       );
 
       expect(calls, 8);
-      expect(
-        waits.map((wait) => wait.inSeconds),
-        [30, 60, 90, 120, 150, 180, 210],
-      );
+      expect(waits.map((wait) => wait.inSeconds), [
+        30,
+        60,
+        90,
+        120,
+        150,
+        180,
+        210,
+      ]);
       expect(builder.extractedZips, isEmpty);
-      expect(
-        File(path.join(tempDir.path, 'en.zip')).existsSync(),
-        isFalse,
-      );
+      expect(File(path.join(tempDir.path, 'en.zip')).existsSync(), isFalse);
     });
 
     test('downloadOrExtractCorpus skips download if zip exists', () async {
@@ -325,9 +316,8 @@ void main() {
         dbOutputDir: tempDir.path,
       );
       const lang = 'en';
-      File(
-        path.join(tempDir.path, 'en.zip'),
-      ).writeAsStringSync('existing-content');
+      File(path.join(tempDir.path, 'en.zip'))
+          .writeAsStringSync('existing-content');
 
       // Execute
       await builder.downloadAndExtractCorpus(
@@ -480,139 +470,129 @@ void main() {
       await db.close();
     });
 
-    test(
-      'resolves authors via snapshot and overrides, merges variants, '
-      'deduplicates per poem, and indexes FTS',
-      () async {
-        final snapshotDir = Directory(path.join(tempDir.path, 'author_names'))
-          ..createSync();
-        File(path.join(snapshotDir.path, 'ru.json')).writeAsStringSync(
-          jsonEncode({
-            'Sadovskoj B. A.': {
-              'name': 'Борис Александрович Садовской',
-              'source': 'wikidata',
-              'wiki': 'Q4404810',
-            },
-            'Sadovskoj B.A.': {
-              'name': 'Борис Александрович Садовской',
-              'source': 'wikidata',
-              'wiki': 'Q4404810',
-            },
-            'Fedorov B.M.': {
-              'name': 'Wrong Name',
-              'source': 'fallback',
-            },
-          }),
-        );
-        final overridesFile =
-            File(
-              path.join(tempDir.path, 'author_overrides.json'),
-            )..writeAsStringSync(
+    test('resolves authors via snapshot and overrides, merges variants, '
+        'deduplicates per poem, and indexes FTS', () async {
+      final snapshotDir = Directory(path.join(tempDir.path, 'author_names'))
+        ..createSync();
+      File(path.join(snapshotDir.path, 'ru.json')).writeAsStringSync(
+        jsonEncode({
+          'Sadovskoj B. A.': {
+            'name': 'Борис Александрович Садовской',
+            'source': 'wikidata',
+            'wiki': 'Q4404810',
+          },
+          'Sadovskoj B.A.': {
+            'name': 'Борис Александрович Садовской',
+            'source': 'wikidata',
+            'wiki': 'Q4404810',
+          },
+          'Fedorov B.M.': {'name': 'Wrong Name', 'source': 'fallback'},
+        }),
+      );
+      final overridesFile =
+          File(path.join(tempDir.path, 'author_overrides.json'))
+            ..writeAsStringSync(
               jsonEncode({
-                'ru': {
-                  'Fedorov B.M.': 'Борис Михайлович Фёдоров',
-                },
+                'ru': {'Fedorov B.M.': 'Борис Михайлович Фёдоров'},
               }),
             );
 
-        final builder = PoeTreeBuilder(
-          dbOutputDir: tempDir.path,
-          authorNamesDir: snapshotDir.path,
-          authorOverridesPath: overridesFile.path,
-        );
-        const lang = 'ru';
-        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+      final builder = PoeTreeBuilder(
+        dbOutputDir: tempDir.path,
+        authorNamesDir: snapshotDir.path,
+        authorOverridesPath: overridesFile.path,
+      );
+      const lang = 'ru';
+      final langDir = Directory(path.join(tempDir.path, lang))..createSync();
 
-        // Both raw variants resolve to the same author on one poem.
-        File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
-          jsonEncode({
-            'id': 1,
-            'title': 'Стихотворение 1',
-            'author': [
-              {'name': 'Sadovskoj B. A.'},
-              {'name': 'Sadovskoj B.A.'},
-            ],
-            'body': [
-              {'text': 'Строка 1'},
-            ],
-          }),
-        );
-        // Second poem by the second raw variant should merge count.
-        File(path.join(langDir.path, 'p2.json')).writeAsStringSync(
-          jsonEncode({
-            'id': 2,
-            'title': 'Стихотворение 2',
-            'author': {'name': 'Sadovskoj B.A.'},
-            'body': [
-              {'text': 'Строка 2'},
-            ],
-          }),
-        );
-        // Override beats snapshot.
-        File(path.join(langDir.path, 'p3.json')).writeAsStringSync(
-          jsonEncode({
-            'id': 3,
-            'title': 'Стихотворение 3',
-            'author': {'name': 'Fedorov B.M.'},
-            'body': [
-              {'text': 'Строка 3'},
-            ],
-          }),
-        );
-        // Anonymous marker is localized.
-        File(path.join(langDir.path, 'p4.json')).writeAsStringSync(
-          jsonEncode({
-            'id': 4,
-            'title': 'Стихотворение 4',
-            'author': {'name': '[anonymous]'},
-            'body': [
-              {'text': 'Строка 4'},
-            ],
-          }),
-        );
+      // Both raw variants resolve to the same author on one poem.
+      File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
+        jsonEncode({
+          'id': 1,
+          'title': 'Стихотворение 1',
+          'author': [
+            {'name': 'Sadovskoj B. A.'},
+            {'name': 'Sadovskoj B.A.'},
+          ],
+          'body': [
+            {'text': 'Строка 1'},
+          ],
+        }),
+      );
+      // Second poem by the second raw variant should merge count.
+      File(path.join(langDir.path, 'p2.json')).writeAsStringSync(
+        jsonEncode({
+          'id': 2,
+          'title': 'Стихотворение 2',
+          'author': {'name': 'Sadovskoj B.A.'},
+          'body': [
+            {'text': 'Строка 2'},
+          ],
+        }),
+      );
+      // Override beats snapshot.
+      File(path.join(langDir.path, 'p3.json')).writeAsStringSync(
+        jsonEncode({
+          'id': 3,
+          'title': 'Стихотворение 3',
+          'author': {'name': 'Fedorov B.M.'},
+          'body': [
+            {'text': 'Строка 3'},
+          ],
+        }),
+      );
+      // Anonymous marker is localized.
+      File(path.join(langDir.path, 'p4.json')).writeAsStringSync(
+        jsonEncode({
+          'id': 4,
+          'title': 'Стихотворение 4',
+          'author': {'name': '[anonymous]'},
+          'body': [
+            {'text': 'Строка 4'},
+          ],
+        }),
+      );
 
-        await builder.buildDatabase(tempDir, [lang], {});
+      await builder.buildDatabase(tempDir, [lang], {});
 
-        final db = AppDatabase(
-          NativeDatabase(File(path.join(tempDir.path, 'ru.db'))),
-        );
+      final db = AppDatabase(
+        NativeDatabase(File(path.join(tempDir.path, 'ru.db'))),
+      );
 
-        final authors = await db.authors.select().get();
-        expect(authors, hasLength(3));
-        final sadovskoj = authors.firstWhere(
-          (a) => a.name == 'Борис Александрович Садовской',
-        );
-        final fedorov = authors.firstWhere(
-          (a) => a.name == 'Борис Михайлович Фёдоров',
-        );
-        final anon = authors.firstWhere((a) => a.name == 'Неизвестный автор');
-        expect(sadovskoj.poemCount, 2);
-        expect(fedorov.poemCount, 1);
-        expect(anon.poemCount, 1);
+      final authors = await db.authors.select().get();
+      expect(authors, hasLength(3));
+      final sadovskoj = authors.firstWhere(
+        (a) => a.name == 'Борис Александрович Садовской',
+      );
+      final fedorov = authors.firstWhere(
+        (a) => a.name == 'Борис Михайлович Фёдоров',
+      );
+      final anon = authors.firstWhere((a) => a.name == 'Неизвестный автор');
+      expect(sadovskoj.poemCount, 2);
+      expect(fedorov.poemCount, 1);
+      expect(anon.poemCount, 1);
 
-        final p1 =
-            await (db.poems.select()
-                  ..where((t) => t.title.equals('Стихотворение 1')))
-                .getSingle();
-        expect(p1.authorNames, 'Борис Александрович Садовской');
+      final p1 =
+          await (db.poems.select()
+                ..where((t) => t.title.equals('Стихотворение 1')))
+              .getSingle();
+      expect(p1.authorNames, 'Борис Александрович Садовской');
 
-        final p1Links =
-            await (db.poemAuthors.select()
-                  ..where((t) => t.poemId.equals(p1.id)))
-                .get();
-        expect(p1Links, hasLength(1));
+      final p1Links =
+          await (db.poemAuthors.select()..where((t) => t.poemId.equals(p1.id)))
+              .get();
+      expect(p1Links, hasLength(1));
 
-        final ftsRows = await db
-            .customSelect(
-              'SELECT rowid FROM poems_fts WHERE poems_fts MATCH ?',
-              variables: [drift.Variable.withString('Садовской')],
-            )
-            .get();
-        expect(ftsRows, hasLength(2));
+      final ftsRows = await db
+          .customSelect(
+            'SELECT rowid FROM poems_fts WHERE poems_fts MATCH ?',
+            variables: [drift.Variable.withString('Садовской')],
+          )
+          .get();
+      expect(ftsRows, hasLength(2));
 
-        await db.close();
-      },
-    );
+      await db.close();
+    });
 
     test(
       'buildDatabase fails and removes db when corpus has zero stanza breaks',
@@ -646,53 +626,50 @@ void main() {
       },
     );
 
-    test(
-      'buildDatabase succeeds when stanza_id breaks are present',
-      () async {
-        final builder = PoeTreeBuilder(
-          dbOutputDir: tempDir.path,
-          minPoemsForStanzaCheck: 2,
-        );
-        const lang = 'ru';
-        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+    test('buildDatabase succeeds when stanza_id breaks are present', () async {
+      final builder = PoeTreeBuilder(
+        dbOutputDir: tempDir.path,
+        minPoemsForStanzaCheck: 2,
+      );
+      const lang = 'ru';
+      final langDir = Directory(path.join(tempDir.path, lang))..createSync();
 
-        File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
-          jsonEncode({
-            'id': 'pu6-001-02',
-            'title': 'Onegin',
-            'author': {'name': 'Pushkin'},
-            'body': [
-              {'stanza_id': 0, 'text': 'First stanza line'},
-              {'stanza_id': 1, 'text': 'Second stanza line'},
-            ],
-          }),
-        );
-        File(path.join(langDir.path, 'p2.json')).writeAsStringSync(
-          jsonEncode({
-            'id': 'single',
-            'title': 'Short Poem',
-            'author': {'name': 'Pushkin'},
-            'body': [
-              {'stanza_id': 0, 'text': 'Only stanza line'},
-            ],
-          }),
-        );
+      File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
+        jsonEncode({
+          'id': 'pu6-001-02',
+          'title': 'Onegin',
+          'author': {'name': 'Pushkin'},
+          'body': [
+            {'stanza_id': 0, 'text': 'First stanza line'},
+            {'stanza_id': 1, 'text': 'Second stanza line'},
+          ],
+        }),
+      );
+      File(path.join(langDir.path, 'p2.json')).writeAsStringSync(
+        jsonEncode({
+          'id': 'single',
+          'title': 'Short Poem',
+          'author': {'name': 'Pushkin'},
+          'body': [
+            {'stanza_id': 0, 'text': 'Only stanza line'},
+          ],
+        }),
+      );
 
-        await builder.buildDatabase(tempDir, [lang], {});
+      await builder.buildDatabase(tempDir, [lang], {});
 
-        final dbFile = File(path.join(tempDir.path, 'ru.db'));
-        expect(dbFile.existsSync(), isTrue);
-        expect(PoeTreeBuilder.readCorpusBuildMarker(dbFile), isNotNull);
+      final dbFile = File(path.join(tempDir.path, 'ru.db'));
+      expect(dbFile.existsSync(), isTrue);
+      expect(PoeTreeBuilder.readCorpusBuildMarker(dbFile), isNotNull);
 
-        final db = AppDatabase(NativeDatabase(dbFile));
-        final onegin =
-            await (db.poems.select()
-                  ..where((t) => t.poemKey.equals('poetree:ru:pu6-001-02')))
-                .getSingle();
-        expect(onegin.body, 'First stanza line\n\nSecond stanza line');
-        await db.close();
-      },
-    );
+      final db = AppDatabase(NativeDatabase(dbFile));
+      final onegin =
+          await (db.poems.select()
+                ..where((t) => t.poemKey.equals('poetree:ru:pu6-001-02')))
+              .getSingle();
+      expect(onegin.body, 'First stanza line\n\nSecond stanza line');
+      await db.close();
+    });
 
     test('generateManifest creates manifest with license', () async {
       final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
@@ -715,15 +692,32 @@ void main() {
 
       expect(enEntry.containsKey('license'), isTrue);
       final licenseParam = enEntry['license'] as Map<String, dynamic>;
-      expect(
-        licenseParam['text'],
-        contains('CC BY-SA 4.0'),
-      );
+      expect(licenseParam['text'], contains('CC BY-SA 4.0'));
       expect(
         licenseParam['url'],
         'https://creativecommons.org/licenses/by-sa/4.0/',
       );
     });
+
+    test(
+      'generateManifest reads uncompressed_size from sibling .db file',
+      () async {
+        final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
+        File(path.join(tempDir.path, 'en.db'))
+            .writeAsBytesSync(List<int>.filled(10, 42));
+        File(path.join(tempDir.path, 'en.db.gz')).writeAsBytesSync([1, 2, 3]);
+
+        await builder.generateManifest();
+
+        final manifestFile = File(path.join(tempDir.path, 'manifest.json'));
+        final json =
+            jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+        final enEntry = json['en'] as Map<String, dynamic>;
+
+        expect(enEntry['size'], 3);
+        expect(enEntry['uncompressed_size'], 10);
+      },
+    );
 
     test('compressDatabases only compresses selected languages', () async {
       // Track which files were compressed
@@ -786,9 +780,7 @@ void main() {
 
       // Create .db and .db.gz files
       File(path.join(tempDir.path, 'en.db')).writeAsBytesSync([1, 2, 3, 4]);
-      File(
-        path.join(tempDir.path, 'en.db.gz'),
-      ).writeAsBytesSync([5, 6, 7, 8]);
+      File(path.join(tempDir.path, 'en.db.gz')).writeAsBytesSync([5, 6, 7, 8]);
 
       // Attempt compression
       await builder.compressDatabases(['en']);
@@ -797,9 +789,8 @@ void main() {
       expect(compressedFiles, isEmpty);
 
       // Verify .db file is unchanged
-      final dbContent = File(
-        path.join(tempDir.path, 'en.db'),
-      ).readAsBytesSync();
+      final dbContent = File(path.join(tempDir.path, 'en.db'))
+          .readAsBytesSync();
       expect(dbContent, [1, 2, 3, 4]);
     });
 
@@ -848,9 +839,7 @@ void main() {
       expect(PoeTreeBuilder.readCorpusBuildMarker(partial), isNull);
 
       sqlite3.open(partial.path)
-        ..execute(
-          "INSERT INTO metadata VALUES ('builder_complete', '1.0+2');",
-        )
+        ..execute("INSERT INTO metadata VALUES ('builder_complete', '1.0+2');")
         ..close();
       expect(PoeTreeBuilder.readCorpusBuildMarker(partial), '1.0+2');
     });

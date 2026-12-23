@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
@@ -50,12 +52,16 @@ class OnboardingPage extends StatelessWidget {
     final effectiveIsWeb =
         isWeb || speechModel?.id == webSpeechModelResource.id;
     return BlocProvider(
-      create: (_) => OnboardingCubit(
-        resources: resources,
-        manifestClient: manifestClient,
-        speechModel: speechModel,
-        isWeb: effectiveIsWeb,
-      ),
+      create: (_) {
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: manifestClient,
+          speechModel: speechModel,
+          isWeb: effectiveIsWeb,
+        );
+        unawaited(cubit.loadCorpusSizes());
+        return cubit;
+      },
       child: OnboardingView(
         onCompleted: onCompleted,
         onLanguagesCompleted: onLanguagesCompleted,
@@ -138,18 +144,22 @@ class _LanguageSelector extends StatelessWidget {
   final bool isWeb;
 
   String _languageSubtitle(String language) {
+    final corpusMb = estimatedCorpusPackMbFor(
+      language,
+      corpusPackBytes: state.corpusPackBytes,
+    );
     if (isWeb) {
-      return 'Corpus ~$estimatedCorpusPackMb MB';
+      return 'Corpus ~$corpusMb MB';
     }
     if (state.useCompactModel) {
-      return 'Corpus ~$estimatedCorpusPackMb MB · shared compact model';
+      return 'Corpus ~$corpusMb MB · shared compact model';
     }
     final model = speechModelForLanguage(language);
     final vad = requiredVadModelFor(model.id);
     final modelMb = ((model.sizeBytes + (vad?.sizeBytes ?? 0)) / (1024 * 1024))
         .round();
-    final total = estimatedCorpusPackMb + modelMb;
-    return 'Corpus ~$estimatedCorpusPackMb MB + '
+    final total = corpusMb + modelMb;
+    return 'Corpus ~$corpusMb MB + '
         'model ~$modelMb MB (~$total MB)';
   }
 
@@ -163,6 +173,7 @@ class _LanguageSelector extends StatelessWidget {
     final totalMb = estimateOnboardingDownloadMb(
       languages: selected,
       useCompactModel: state.useCompactModel,
+      corpusPackBytes: state.corpusPackBytes,
       isWeb: isWeb,
     );
 
