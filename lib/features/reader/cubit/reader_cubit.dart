@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc/bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/database.dart';
@@ -43,26 +45,45 @@ class ReaderError extends ReaderState {
   final String message;
 }
 
-/// Loads one poem for distraction-free reading, lets the learner enroll it in
-/// spaced repetition, and in review mode records an FSRS grade for it.
+/// Loads one poem for distraction-free reading, records recent history, lets
+/// the learner enroll or remove it from spaced repetition, and in review mode
+/// records an FSRS grade for it.
 class ReaderCubit extends Cubit<ReaderState> {
   ReaderCubit(this._poetry, [this._study]) : super(const ReaderInitial());
 
   final PoetryRepository _poetry;
   final StudyRepository? _study;
 
-  /// Loads the poem with [poemId].
-  Future<void> load(int poemId) async {
+  /// Loads the poem with [poemId] (disambiguated by [language] or [poemKey]
+  /// when multiple language packs are active).
+  Future<void> load(int poemId, {String? language, String? poemKey}) async {
     if (state is ReaderLoading) return;
     emit(const ReaderLoading());
     try {
-      final poem = await _poetry.getPoemById(poemId);
+      final poem = poemKey != null
+          ? await _poetry.getPoemByKey(poemKey, language: language)
+          : await _poetry.getPoemById(poemId, language: language);
       if (poem == null) {
         emit(const ReaderMissing());
       } else {
         final study = _study;
         final inStudy =
             study != null && await study.isStudyingPoem(poem.poemKey);
+        if (study != null) {
+          try {
+            unawaited(
+              study
+                  .recordRecentPoem(
+                    poemKey: poem.poemKey,
+                    poemId: poem.id,
+                    title: poem.title,
+                    authorNames: poem.authorNames,
+                    language: poem.language,
+                  )
+                  .catchError((Object _) {}),
+            );
+          } on Object catch (_) {}
+        }
         emit(ReaderLoaded(poem, isInStudy: inStudy));
       }
     } on Object catch (e) {
@@ -82,6 +103,16 @@ class ReaderCubit extends Cubit<ReaderState> {
       poemBody: current.poem.body,
     );
     emit(ReaderLoaded(current.poem, isInStudy: true));
+    return true;
+  }
+
+  /// Removes the loaded poem and its chunks from spaced repetition.
+  Future<bool> removeFromStudy() async {
+    final current = state;
+    final study = _study;
+    if (current is! ReaderLoaded || study == null) return false;
+    await study.removePoemFromStudy(current.poem.poemKey);
+    emit(ReaderLoaded(current.poem));
     return true;
   }
 

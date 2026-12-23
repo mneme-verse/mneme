@@ -38,13 +38,31 @@ void main() {
         () => resources.modelFile(any()),
       ).thenReturn(File('model.gguf'));
       when(() => homeCubit.state).thenReturn(HomeLoading());
-      // Mock fetchAuthors to avoid null errors if called in initState/builder
       when(
         () => homeCubit.fetchAuthors(offset: any(named: 'offset')),
       ).thenAnswer((_) async {});
+      when(
+        () => poetryRepository.getPoemsByAuthor(any()),
+      ).thenAnswer((_) async => []);
+      when(
+        () => studyRepository.recentPoems(
+          activeLanguages: any(named: 'activeLanguages'),
+        ),
+      ).thenAnswer((_) async => []);
+      when(
+        () => studyRepository.studyChunks(
+          status: any(named: 'status'),
+          dueOnly: any(named: 'dueOnly'),
+        ),
+      ).thenAnswer((_) async => []);
+      when(() => studyRepository.duePoemKeys()).thenAnswer((_) async => []);
     });
 
-    Widget buildSubject() {
+    Widget buildSubject({
+      String language = 'en',
+      String? speechModelId,
+      Size size = const Size(390, 844),
+    }) {
       return MultiRepositoryProvider(
         providers: [
           RepositoryProvider.value(value: poetryRepository),
@@ -54,9 +72,15 @@ void main() {
         child: MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: BlocProvider.value(
-            value: homeCubit,
-            child: const HomeView(language: 'en'),
+          home: MediaQuery(
+            data: MediaQueryData(size: size),
+            child: BlocProvider.value(
+              value: homeCubit,
+              child: HomeView(
+                language: language,
+                speechModelId: speechModelId,
+              ),
+            ),
           ),
         ),
       );
@@ -101,106 +125,76 @@ void main() {
       expect(find.text('No authors found'), findsOneWidget);
     });
 
-    testWidgets('taps search button', (tester) async {
+    testWidgets('taps search bar trigger to open SearchPage', (tester) async {
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
       await tester.pumpWidget(buildSubject());
 
-      await tester.tap(find.widgetWithIcon(IconButton, Icons.search));
+      await tester.tap(find.byKey(const ValueKey('home-search-trigger')));
       await tester.pumpAndSettle();
-      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byType(SearchBar), findsOneWidget);
     });
 
-    testWidgets('taps study button', (tester) async {
+    testWidgets('switches to Study tab', (tester) async {
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
       await tester.pumpWidget(buildSubject());
 
-      await tester.tap(find.widgetWithIcon(IconButton, Icons.school));
+      await tester.tap(find.text('Study'));
       await tester.pumpAndSettle();
-      expect(find.text('Review'), findsOneWidget);
+      expect(find.text('Nothing due'), findsOneWidget);
     });
-    testWidgets('taps mic button', (tester) async {
+
+    testWidgets('taps Recite FAB', (tester) async {
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
       await tester.pumpWidget(buildSubject());
 
-      await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
+      await tester.tap(find.byType(FloatingActionButton));
       await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.mic), findsWidgets);
+      expect(find.text('Ready to recite'), findsOneWidget);
       verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
     });
 
-    testWidgets('taps mic button for Russian uses GigaAM-v4 model', (
+    testWidgets('taps Recite FAB for Russian uses GigaAM-v4 model', (
       tester,
     ) async {
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      await tester.pumpWidget(
-        MultiRepositoryProvider(
-          providers: [
-            RepositoryProvider.value(value: poetryRepository),
-            RepositoryProvider.value(value: studyRepository),
-            RepositoryProvider.value(value: resources),
-          ],
-          child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: BlocProvider.value(
-              value: homeCubit,
-              child: const HomeView(language: 'ru'),
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(buildSubject(language: 'ru'));
 
-      await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
+      await tester.tap(find.byType(FloatingActionButton));
       await tester.pumpAndSettle();
       verify(() => resources.modelFile(russianSpeechModelId)).called(1);
     });
 
-    testWidgets('taps mic button honors explicit speechModelId override', (
+    testWidgets('taps Recite FAB honors explicit speechModelId override', (
       tester,
     ) async {
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
       await tester.pumpWidget(
-        MultiRepositoryProvider(
-          providers: [
-            RepositoryProvider.value(value: poetryRepository),
-            RepositoryProvider.value(value: studyRepository),
-            RepositoryProvider.value(value: resources),
-          ],
-          child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: BlocProvider.value(
-              value: homeCubit,
-              child: const HomeView(
-                language: 'ru',
-                speechModelId: defaultSpeechModelId,
-              ),
-            ),
-          ),
-        ),
+        buildSubject(language: 'ru', speechModelId: defaultSpeechModelId),
       );
 
-      await tester.tap(find.widgetWithIcon(IconButton, Icons.mic));
+      await tester.tap(find.byType(FloatingActionButton));
       await tester.pumpAndSettle();
       verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
     });
 
-    testWidgets('taps author item', (tester) async {
+    testWidgets('taps author item on mobile opens AuthorPage', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final authors = [const Author(name: 'Author 1', poemCount: 5, id: 1)];
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
-      when(
-        () => poetryRepository.getPoemsByAuthor(any()),
-      ).thenAnswer((_) async => []);
       await tester.pumpWidget(buildSubject());
 
       await tester.tap(find.text('Author 1'));
       await tester.pumpAndSettle();
-      expect(find.byType(AppBar), findsWidgets);
+      expect(find.byType(AppBar), findsOneWidget);
     });
 
     testWidgets('shows loading indicator when more items available', (
@@ -210,7 +204,6 @@ void main() {
       when(() => homeCubit.state).thenReturn(HomeLoaded(authors));
       await tester.pumpWidget(buildSubject());
 
-      // Should show an extra loading indicator at the end
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
     });
 
@@ -246,7 +239,6 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Jump to end of list to trigger pagination
         scrollController.jumpTo(scrollController.position.maxScrollExtent);
         await tester.pump();
 
@@ -283,7 +275,6 @@ void main() {
           ),
         );
 
-        // Jump to end
         scrollController.jumpTo(scrollController.position.maxScrollExtent);
         await tester.pump();
 
@@ -311,7 +302,7 @@ void main() {
       );
       await tester.tap(find.text('go'));
       await tester.pumpAndSettle();
-      expect(find.text('Authors'), findsOneWidget);
+      expect(find.text('Library'), findsOneWidget);
     });
   });
 }

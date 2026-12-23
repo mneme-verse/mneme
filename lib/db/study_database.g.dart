@@ -2037,6 +2037,452 @@ class StudyChunksCompanion extends UpdateCompanion<StudyChunk> {
   }
 }
 
+class $RecentPoemsTable extends RecentPoems
+    with TableInfo<$RecentPoemsTable, RecentPoem> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $RecentPoemsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _poemKeyMeta = const VerificationMeta(
+    'poemKey',
+  );
+  @override
+  late final GeneratedColumn<String> poemKey = GeneratedColumn<String>(
+    'poem_key',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 1,
+      maxTextLength: 256,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _poemIdMeta = const VerificationMeta('poemId');
+  @override
+  late final GeneratedColumn<int> poemId = GeneratedColumn<int>(
+    'poem_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _authorNamesMeta = const VerificationMeta(
+    'authorNames',
+  );
+  @override
+  late final GeneratedColumn<String> authorNames = GeneratedColumn<String>(
+    'author_names',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _languageMeta = const VerificationMeta(
+    'language',
+  );
+  @override
+  late final GeneratedColumn<String> language = GeneratedColumn<String>(
+    'language',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 1,
+      maxTextLength: 16,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lastOpenedMillisMeta = const VerificationMeta(
+    'lastOpenedMillis',
+  );
+  @override
+  late final GeneratedColumn<int> lastOpenedMillis = GeneratedColumn<int>(
+    'last_opened_millis',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    poemKey,
+    poemId,
+    title,
+    authorNames,
+    language,
+    lastOpenedMillis,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'recent_poems';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<RecentPoem> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('poem_key')) {
+      context.handle(
+        _poemKeyMeta,
+        poemKey.isAcceptableOrUnknown(data['poem_key']!, _poemKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_poemKeyMeta);
+    }
+    if (data.containsKey('poem_id')) {
+      context.handle(
+        _poemIdMeta,
+        poemId.isAcceptableOrUnknown(data['poem_id']!, _poemIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_poemIdMeta);
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_titleMeta);
+    }
+    if (data.containsKey('author_names')) {
+      context.handle(
+        _authorNamesMeta,
+        authorNames.isAcceptableOrUnknown(
+          data['author_names']!,
+          _authorNamesMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_authorNamesMeta);
+    }
+    if (data.containsKey('language')) {
+      context.handle(
+        _languageMeta,
+        language.isAcceptableOrUnknown(data['language']!, _languageMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_languageMeta);
+    }
+    if (data.containsKey('last_opened_millis')) {
+      context.handle(
+        _lastOpenedMillisMeta,
+        lastOpenedMillis.isAcceptableOrUnknown(
+          data['last_opened_millis']!,
+          _lastOpenedMillisMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_lastOpenedMillisMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {poemKey};
+  @override
+  RecentPoem map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return RecentPoem(
+      poemKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}poem_key'],
+      )!,
+      poemId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}poem_id'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      authorNames: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}author_names'],
+      )!,
+      language: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}language'],
+      )!,
+      lastOpenedMillis: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}last_opened_millis'],
+      )!,
+    );
+  }
+
+  @override
+  $RecentPoemsTable createAlias(String alias) {
+    return $RecentPoemsTable(attachedDatabase, alias);
+  }
+}
+
+class RecentPoem extends DataClass implements Insertable<RecentPoem> {
+  /// Stable poem identity matching `StudyCards.poemKey`.
+  final String poemKey;
+
+  /// Database row id of the poem inside its language pack.
+  final int poemId;
+
+  /// Display title of the poem.
+  final String title;
+
+  /// Comma-separated author names.
+  final String authorNames;
+
+  /// Corpus language code (`ru`, `en`).
+  final String language;
+
+  /// UTC epoch milliseconds when the poem was last opened.
+  final int lastOpenedMillis;
+  const RecentPoem({
+    required this.poemKey,
+    required this.poemId,
+    required this.title,
+    required this.authorNames,
+    required this.language,
+    required this.lastOpenedMillis,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['poem_key'] = Variable<String>(poemKey);
+    map['poem_id'] = Variable<int>(poemId);
+    map['title'] = Variable<String>(title);
+    map['author_names'] = Variable<String>(authorNames);
+    map['language'] = Variable<String>(language);
+    map['last_opened_millis'] = Variable<int>(lastOpenedMillis);
+    return map;
+  }
+
+  RecentPoemsCompanion toCompanion(bool nullToAbsent) {
+    return RecentPoemsCompanion(
+      poemKey: Value(poemKey),
+      poemId: Value(poemId),
+      title: Value(title),
+      authorNames: Value(authorNames),
+      language: Value(language),
+      lastOpenedMillis: Value(lastOpenedMillis),
+    );
+  }
+
+  factory RecentPoem.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return RecentPoem(
+      poemKey: serializer.fromJson<String>(json['poemKey']),
+      poemId: serializer.fromJson<int>(json['poemId']),
+      title: serializer.fromJson<String>(json['title']),
+      authorNames: serializer.fromJson<String>(json['authorNames']),
+      language: serializer.fromJson<String>(json['language']),
+      lastOpenedMillis: serializer.fromJson<int>(json['lastOpenedMillis']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'poemKey': serializer.toJson<String>(poemKey),
+      'poemId': serializer.toJson<int>(poemId),
+      'title': serializer.toJson<String>(title),
+      'authorNames': serializer.toJson<String>(authorNames),
+      'language': serializer.toJson<String>(language),
+      'lastOpenedMillis': serializer.toJson<int>(lastOpenedMillis),
+    };
+  }
+
+  RecentPoem copyWith({
+    String? poemKey,
+    int? poemId,
+    String? title,
+    String? authorNames,
+    String? language,
+    int? lastOpenedMillis,
+  }) => RecentPoem(
+    poemKey: poemKey ?? this.poemKey,
+    poemId: poemId ?? this.poemId,
+    title: title ?? this.title,
+    authorNames: authorNames ?? this.authorNames,
+    language: language ?? this.language,
+    lastOpenedMillis: lastOpenedMillis ?? this.lastOpenedMillis,
+  );
+  RecentPoem copyWithCompanion(RecentPoemsCompanion data) {
+    return RecentPoem(
+      poemKey: data.poemKey.present ? data.poemKey.value : this.poemKey,
+      poemId: data.poemId.present ? data.poemId.value : this.poemId,
+      title: data.title.present ? data.title.value : this.title,
+      authorNames: data.authorNames.present
+          ? data.authorNames.value
+          : this.authorNames,
+      language: data.language.present ? data.language.value : this.language,
+      lastOpenedMillis: data.lastOpenedMillis.present
+          ? data.lastOpenedMillis.value
+          : this.lastOpenedMillis,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RecentPoem(')
+          ..write('poemKey: $poemKey, ')
+          ..write('poemId: $poemId, ')
+          ..write('title: $title, ')
+          ..write('authorNames: $authorNames, ')
+          ..write('language: $language, ')
+          ..write('lastOpenedMillis: $lastOpenedMillis')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    poemKey,
+    poemId,
+    title,
+    authorNames,
+    language,
+    lastOpenedMillis,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is RecentPoem &&
+          other.poemKey == this.poemKey &&
+          other.poemId == this.poemId &&
+          other.title == this.title &&
+          other.authorNames == this.authorNames &&
+          other.language == this.language &&
+          other.lastOpenedMillis == this.lastOpenedMillis);
+}
+
+class RecentPoemsCompanion extends UpdateCompanion<RecentPoem> {
+  final Value<String> poemKey;
+  final Value<int> poemId;
+  final Value<String> title;
+  final Value<String> authorNames;
+  final Value<String> language;
+  final Value<int> lastOpenedMillis;
+  final Value<int> rowid;
+  const RecentPoemsCompanion({
+    this.poemKey = const Value.absent(),
+    this.poemId = const Value.absent(),
+    this.title = const Value.absent(),
+    this.authorNames = const Value.absent(),
+    this.language = const Value.absent(),
+    this.lastOpenedMillis = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  RecentPoemsCompanion.insert({
+    required String poemKey,
+    required int poemId,
+    required String title,
+    required String authorNames,
+    required String language,
+    required int lastOpenedMillis,
+    this.rowid = const Value.absent(),
+  }) : poemKey = Value(poemKey),
+       poemId = Value(poemId),
+       title = Value(title),
+       authorNames = Value(authorNames),
+       language = Value(language),
+       lastOpenedMillis = Value(lastOpenedMillis);
+  static Insertable<RecentPoem> custom({
+    Expression<String>? poemKey,
+    Expression<int>? poemId,
+    Expression<String>? title,
+    Expression<String>? authorNames,
+    Expression<String>? language,
+    Expression<int>? lastOpenedMillis,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (poemKey != null) 'poem_key': poemKey,
+      if (poemId != null) 'poem_id': poemId,
+      if (title != null) 'title': title,
+      if (authorNames != null) 'author_names': authorNames,
+      if (language != null) 'language': language,
+      if (lastOpenedMillis != null) 'last_opened_millis': lastOpenedMillis,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  RecentPoemsCompanion copyWith({
+    Value<String>? poemKey,
+    Value<int>? poemId,
+    Value<String>? title,
+    Value<String>? authorNames,
+    Value<String>? language,
+    Value<int>? lastOpenedMillis,
+    Value<int>? rowid,
+  }) {
+    return RecentPoemsCompanion(
+      poemKey: poemKey ?? this.poemKey,
+      poemId: poemId ?? this.poemId,
+      title: title ?? this.title,
+      authorNames: authorNames ?? this.authorNames,
+      language: language ?? this.language,
+      lastOpenedMillis: lastOpenedMillis ?? this.lastOpenedMillis,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (poemKey.present) {
+      map['poem_key'] = Variable<String>(poemKey.value);
+    }
+    if (poemId.present) {
+      map['poem_id'] = Variable<int>(poemId.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (authorNames.present) {
+      map['author_names'] = Variable<String>(authorNames.value);
+    }
+    if (language.present) {
+      map['language'] = Variable<String>(language.value);
+    }
+    if (lastOpenedMillis.present) {
+      map['last_opened_millis'] = Variable<int>(lastOpenedMillis.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RecentPoemsCompanion(')
+          ..write('poemKey: $poemKey, ')
+          ..write('poemId: $poemId, ')
+          ..write('title: $title, ')
+          ..write('authorNames: $authorNames, ')
+          ..write('language: $language, ')
+          ..write('lastOpenedMillis: $lastOpenedMillis, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$StudyDatabase extends GeneratedDatabase {
   _$StudyDatabase(QueryExecutor e) : super(e);
   $StudyDatabaseManager get managers => $StudyDatabaseManager(this);
@@ -2045,6 +2491,7 @@ abstract class _$StudyDatabase extends GeneratedDatabase {
     this,
   );
   late final $StudyChunksTable studyChunks = $StudyChunksTable(this);
+  late final $RecentPoemsTable recentPoems = $RecentPoemsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -2053,6 +2500,7 @@ abstract class _$StudyDatabase extends GeneratedDatabase {
     studyCards,
     studyReviewLogs,
     studyChunks,
+    recentPoems,
   ];
 }
 
@@ -3240,6 +3688,238 @@ typedef $$StudyChunksTableProcessedTableManager =
       StudyChunk,
       PrefetchHooks Function()
     >;
+typedef $$RecentPoemsTableCreateCompanionBuilder =
+    RecentPoemsCompanion Function({
+      required String poemKey,
+      required int poemId,
+      required String title,
+      required String authorNames,
+      required String language,
+      required int lastOpenedMillis,
+      Value<int> rowid,
+    });
+typedef $$RecentPoemsTableUpdateCompanionBuilder =
+    RecentPoemsCompanion Function({
+      Value<String> poemKey,
+      Value<int> poemId,
+      Value<String> title,
+      Value<String> authorNames,
+      Value<String> language,
+      Value<int> lastOpenedMillis,
+      Value<int> rowid,
+    });
+
+class $$RecentPoemsTableFilterComposer
+    extends Composer<_$StudyDatabase, $RecentPoemsTable> {
+  $$RecentPoemsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get poemKey => $composableBuilder(
+    column: $table.poemKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get poemId => $composableBuilder(
+    column: $table.poemId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authorNames => $composableBuilder(
+    column: $table.authorNames,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get language => $composableBuilder(
+    column: $table.language,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lastOpenedMillis => $composableBuilder(
+    column: $table.lastOpenedMillis,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$RecentPoemsTableOrderingComposer
+    extends Composer<_$StudyDatabase, $RecentPoemsTable> {
+  $$RecentPoemsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get poemKey => $composableBuilder(
+    column: $table.poemKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get poemId => $composableBuilder(
+    column: $table.poemId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authorNames => $composableBuilder(
+    column: $table.authorNames,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get language => $composableBuilder(
+    column: $table.language,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get lastOpenedMillis => $composableBuilder(
+    column: $table.lastOpenedMillis,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$RecentPoemsTableAnnotationComposer
+    extends Composer<_$StudyDatabase, $RecentPoemsTable> {
+  $$RecentPoemsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get poemKey =>
+      $composableBuilder(column: $table.poemKey, builder: (column) => column);
+
+  GeneratedColumn<int> get poemId =>
+      $composableBuilder(column: $table.poemId, builder: (column) => column);
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get authorNames => $composableBuilder(
+    column: $table.authorNames,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get language =>
+      $composableBuilder(column: $table.language, builder: (column) => column);
+
+  GeneratedColumn<int> get lastOpenedMillis => $composableBuilder(
+    column: $table.lastOpenedMillis,
+    builder: (column) => column,
+  );
+}
+
+class $$RecentPoemsTableTableManager
+    extends
+        RootTableManager<
+          _$StudyDatabase,
+          $RecentPoemsTable,
+          RecentPoem,
+          $$RecentPoemsTableFilterComposer,
+          $$RecentPoemsTableOrderingComposer,
+          $$RecentPoemsTableAnnotationComposer,
+          $$RecentPoemsTableCreateCompanionBuilder,
+          $$RecentPoemsTableUpdateCompanionBuilder,
+          (
+            RecentPoem,
+            BaseReferences<_$StudyDatabase, $RecentPoemsTable, RecentPoem>,
+          ),
+          RecentPoem,
+          PrefetchHooks Function()
+        > {
+  $$RecentPoemsTableTableManager(_$StudyDatabase db, $RecentPoemsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$RecentPoemsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$RecentPoemsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$RecentPoemsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> poemKey = const Value.absent(),
+                Value<int> poemId = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String> authorNames = const Value.absent(),
+                Value<String> language = const Value.absent(),
+                Value<int> lastOpenedMillis = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => RecentPoemsCompanion(
+                poemKey: poemKey,
+                poemId: poemId,
+                title: title,
+                authorNames: authorNames,
+                language: language,
+                lastOpenedMillis: lastOpenedMillis,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String poemKey,
+                required int poemId,
+                required String title,
+                required String authorNames,
+                required String language,
+                required int lastOpenedMillis,
+                Value<int> rowid = const Value.absent(),
+              }) => RecentPoemsCompanion.insert(
+                poemKey: poemKey,
+                poemId: poemId,
+                title: title,
+                authorNames: authorNames,
+                language: language,
+                lastOpenedMillis: lastOpenedMillis,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$RecentPoemsTable, RecentPoem>(table),
+                  BaseReferences<
+                    _$StudyDatabase,
+                    $RecentPoemsTable,
+                    RecentPoem
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$RecentPoemsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$StudyDatabase,
+      $RecentPoemsTable,
+      RecentPoem,
+      $$RecentPoemsTableFilterComposer,
+      $$RecentPoemsTableOrderingComposer,
+      $$RecentPoemsTableAnnotationComposer,
+      $$RecentPoemsTableCreateCompanionBuilder,
+      $$RecentPoemsTableUpdateCompanionBuilder,
+      (
+        RecentPoem,
+        BaseReferences<_$StudyDatabase, $RecentPoemsTable, RecentPoem>,
+      ),
+      RecentPoem,
+      PrefetchHooks Function()
+    >;
 
 class $StudyDatabaseManager {
   final _$StudyDatabase _db;
@@ -3250,4 +3930,6 @@ class $StudyDatabaseManager {
       $$StudyReviewLogsTableTableManager(_db, _db.studyReviewLogs);
   $$StudyChunksTableTableManager get studyChunks =>
       $$StudyChunksTableTableManager(_db, _db.studyChunks);
+  $$RecentPoemsTableTableManager get recentPoems =>
+      $$RecentPoemsTableTableManager(_db, _db.recentPoems);
 }

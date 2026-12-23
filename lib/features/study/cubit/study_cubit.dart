@@ -6,7 +6,13 @@ import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
 /// One due poem review row (used when a poem card has no chunk rows yet).
-typedef DueReview = ({int poemId, String title, String authorNames});
+typedef DueReview = ({
+  int poemId,
+  String title,
+  String authorNames,
+  String poemKey,
+  String language,
+});
 
 /// Filter tabs on the study screen.
 enum StudyTab {
@@ -111,6 +117,7 @@ class StudyLoaded extends StudyState {
     this.mistakeChunks = const [],
     this.unlearnedChunks = const [],
     this.activeTab = StudyTab.due,
+    this.pausedCount = 0,
   });
 
   /// Due poem-level reviews, earliest first.
@@ -128,6 +135,12 @@ class StudyLoaded extends StudyState {
   /// Currently selected tab.
   final StudyTab activeTab;
 
+  /// Number of stored study items whose language is currently disabled.
+  final int pausedCount;
+
+  /// Total items currently due across chunks and whole poems.
+  int get totalDueCount => dueChunks.length + due.length;
+
   StudyLoaded copyWith({required StudyTab activeTab}) {
     return StudyLoaded(
       due,
@@ -135,6 +148,7 @@ class StudyLoaded extends StudyState {
       mistakeChunks: mistakeChunks,
       unlearnedChunks: unlearnedChunks,
       activeTab: activeTab,
+      pausedCount: pausedCount,
     );
   }
 }
@@ -150,11 +164,12 @@ class StudyError extends StudyState {
 /// Loads FSRS due queues, mistake chunks, and unlearned chunks with poem
 /// metadata for display.
 class StudyCubit extends Cubit<StudyState> {
-  /// Creates a study queue over the study and poetry repositories.
-  StudyCubit(this._study, this._poetry) : super(const StudyInitial());
+  StudyCubit(this._study, this._poetry, {this.activeLanguages})
+    : super(const StudyInitial());
 
   final StudyRepository _study;
   final PoetryRepository _poetry;
+  final List<String>? activeLanguages;
 
   /// Switches the active filter tab without reloading from disk.
   void selectTab(StudyTab tab) {
@@ -163,12 +178,26 @@ class StudyCubit extends Cubit<StudyState> {
     emit(current.copyWith(activeTab: tab));
   }
 
+  /// Removes a single chunk from study and reloads the queue if deleted.
+  Future<bool> removeChunk(int chunkId) async {
+    final removed = await _study.removeChunkFromStudy(chunkId);
+    if (removed) await load();
+    return removed;
+  }
+
+  /// Removes a poem and all its chunks from study, then reloads the queue.
+  Future<void> removePoem(String poemKey) async {
+    await _study.removePoemFromStudy(poemKey);
+    await load();
+  }
+
   /// Reloads due reviews, mistake chunks, and unlearned chunks.
-  Future<void> load() async {
+  Future<void> load({List<String>? languages}) async {
     if (state is StudyLoading) return;
     final previousTab = state is StudyLoaded
         ? (state as StudyLoaded).activeTab
         : StudyTab.due;
+    final filterLangs = languages ?? activeLanguages;
     emit(const StudyLoading());
     try {
       final poemCache = <String, Poem?>{};
@@ -213,11 +242,29 @@ class StudyCubit extends Cubit<StudyState> {
       }
       final keys = await _study.duePoemKeys();
 
+      var pausedCount = 0;
+      final countedPaused = <String>{};
+      bool isAllowed(Poem? poem, String poemKey) {
+        if (poem == null) {
+          if (filterLangs != null && filterLangs.isNotEmpty) {
+            if (countedPaused.add(poemKey)) pausedCount++;
+          }
+          return false;
+        }
+        if (filterLangs != null &&
+            filterLangs.isNotEmpty &&
+            !filterLangs.contains(poem.language)) {
+          if (countedPaused.add(poemKey)) pausedCount++;
+          return false;
+        }
+        return true;
+      }
+
       Future<List<StudyChunkItem>> mapChunks(List<StudyChunk> rows) async {
         final items = <StudyChunkItem>[];
         for (final row in rows) {
           final poem = await resolvePoem(row.poemKey);
-          if (poem == null) continue;
+          if (!isAllowed(poem, row.poemKey) || poem == null) continue;
           items.add(
             StudyChunkItem(
               chunkId: row.id,
@@ -253,10 +300,14 @@ class StudyCubit extends Cubit<StudyState> {
       for (final key in keys) {
         if (dueChunkPoemKeys.contains(key)) continue;
         final poem = await resolvePoem(key);
-        if (poem != null) {
-          due.add(
-            (poemId: poem.id, title: poem.title, authorNames: poem.authorNames),
-          );
+        if (isAllowed(poem, key) && poem != null) {
+          due.add((
+            poemId: poem.id,
+            title: poem.title,
+            authorNames: poem.authorNames,
+            poemKey: poem.poemKey,
+            language: poem.language,
+          ));
         }
       }
 
@@ -267,6 +318,7 @@ class StudyCubit extends Cubit<StudyState> {
           mistakeChunks: mistakeChunks,
           unlearnedChunks: unlearnedChunks,
           activeTab: previousTab,
+          pausedCount: pausedCount,
         ),
       );
     } on Object catch (e) {

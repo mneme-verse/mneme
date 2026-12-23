@@ -197,11 +197,19 @@ void main() {
       File(
         '${harness.modelDir.path}/$sileroVadModelId',
       ).writeAsStringSync('gate');
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('home-settings-button')));
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey('speech-model-$russianSpeechModelId')),
+      final modelTile = find.byKey(
+        const ValueKey('speech-model-$russianSpeechModelId'),
       );
+      await tester.scrollUntilVisible(
+        modelTile,
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(modelTile);
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -277,7 +285,16 @@ void main() {
         harness.build(speechModel: model, client: client),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Русский'));
+      await tester.pump();
       await tester.tap(find.text('English'));
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('onboarding-continue-button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('onboarding-continue-button')),
+      );
       // Installs use real filesystem I/O, which needs real time between
       // frames inside widget tests.
       for (var i = 0; i < 30 && harness.openedLanguages.isEmpty; i++) {
@@ -365,7 +382,13 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tester.tap(find.text('Русский'));
+        await tester.pump();
         await tester.tap(find.text('English'));
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('onboarding-continue-button')),
+        );
         for (var i = 0; i < 30 && harness.openedLanguages.isEmpty; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 200)),

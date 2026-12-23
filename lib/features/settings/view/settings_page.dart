@@ -3,43 +3,65 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
+    show onboardingLanguages;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Settings screen allowing the user to switch between speech recognition
-/// models (e.g. GigaAM v4 / Nemotron 3.5 and tinyasr).
+/// Settings screen with Appearance switcher, live serif font-size slider,
+/// multi-select corpus languages, and per-language speech recognition models.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     required this.language,
+    this.languages,
     this.initialModelId,
+    this.initialModelsByLanguage,
     this.prefs,
     this.onModelChanged,
+    this.onLanguageModelChanged,
+    this.onToggleLanguage,
     this.isWeb = kIsWeb,
     super.key,
   });
 
   final String language;
+  final List<String>? languages;
   final String? initialModelId;
+  final Map<String, String>? initialModelsByLanguage;
   final SharedPreferences? prefs;
   final void Function(String modelId)? onModelChanged;
+  final void Function(String language, String modelId)? onLanguageModelChanged;
+  final Future<void> Function(String language, {required bool enabled})?
+  onToggleLanguage;
   final bool isWeb;
 
   static Route<void> route({
     required String language,
+    List<String>? languages,
     String? initialModelId,
+    Map<String, String>? initialModelsByLanguage,
     SharedPreferences? prefs,
     void Function(String modelId)? onModelChanged,
+    void Function(String language, String modelId)? onLanguageModelChanged,
+    Future<void> Function(String language, {required bool enabled})?
+    onToggleLanguage,
     bool isWeb = kIsWeb,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => SettingsPage(
         language: language,
+        languages: languages,
         initialModelId: initialModelId,
+        initialModelsByLanguage: initialModelsByLanguage,
         prefs: prefs,
         onModelChanged: onModelChanged,
+        onLanguageModelChanged: onLanguageModelChanged,
+        onToggleLanguage: onToggleLanguage,
         isWeb: isWeb,
       ),
     );
@@ -51,89 +73,34 @@ class SettingsPage extends StatelessWidget {
       create: (context) {
         final cubit = SettingsCubit(
           language: language,
+          languages: languages,
           resources: context.read<ResourceRepository>(),
           initialModelId: initialModelId,
+          initialModelsByLanguage: initialModelsByLanguage,
           prefs: prefs,
           onModelChanged: onModelChanged,
+          onLanguageModelChanged: onLanguageModelChanged,
           isWeb: isWeb,
         );
         unawaited(cubit.load());
         return cubit;
       },
-      child: const SettingsView(),
+      child: SettingsView(onToggleLanguage: onToggleLanguage),
     );
   }
 }
 
 /// Settings screen body; separated for testability.
-class SettingsView extends StatelessWidget {
-  const SettingsView({super.key});
+class SettingsView extends StatefulWidget {
+  const SettingsView({this.onToggleLanguage, super.key});
+
+  final Future<void> Function(String language, {required bool enabled})?
+  onToggleLanguage;
 
   static const int _bytesPerMegabyte = 1024 * 1024;
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.settings)),
-      body: BlocBuilder<SettingsCubit, SettingsState>(
-        builder: (context, state) {
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Text(
-                l10n.speechModel,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              if (state.isWeb)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(
-                    l10n.webModelSwitchNote,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              if (state.error != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Card(
-                    color: Theme.of(context).colorScheme.errorContainer,
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Text(
-                        '${l10n.speechModelDownloadFailed}: ${state.error}',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onErrorContainer,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              for (final option in state.models)
-                _ModelOptionTile(
-                  option: option,
-                  selectedModelId: state.selectedModelId,
-                  isWeb: state.isWeb,
-                  downloadingModelId: state.downloadingModelId,
-                  receivedBytes: state.receivedBytes,
-                  totalBytes: state.totalBytes,
-                  onSelect: () => unawaited(
-                    context.read<SettingsCubit>().selectModel(
-                      option.resource.id,
-                    ),
-                  ),
-                  onCancel: () =>
-                      context.read<SettingsCubit>().cancelDownload(),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
+  State<SettingsView> createState() => _SettingsViewState();
 
   static String _modelTitle(
     AppLocalizations l10n,
@@ -175,12 +142,298 @@ class SettingsView extends StatelessWidget {
   }
 }
 
+class _SettingsViewState extends State<SettingsView> {
+  String? _busyLanguage;
+
+  AppPreferencesCubit? _maybeReadPrefs(BuildContext context) {
+    try {
+      return context.read<AppPreferencesCubit>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  Future<void> _toggleLanguage(
+    BuildContext context,
+    SettingsState state,
+    String lang,
+    bool enabled,
+  ) async {
+    final l10n = context.l10n;
+    final active = state.languages.isNotEmpty
+        ? state.languages
+        : <String>[state.language];
+    if (!enabled && active.length <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.atLeastOneLanguageRequired)),
+      );
+      return;
+    }
+    final callback = widget.onToggleLanguage;
+    if (callback == null) return;
+    setState(() => _busyLanguage = lang);
+    try {
+      await callback(lang, enabled: enabled);
+      if (!context.mounted) return;
+      final next = List<String>.from(active);
+      if (enabled && !next.contains(lang)) next.add(lang);
+      if (!enabled) next.remove(lang);
+      context.read<SettingsCubit>().updateLanguages(next);
+    } on Object catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _busyLanguage = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final prefsCubit = _maybeReadPrefs(context);
+
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.settings)),
+      body: BlocBuilder<SettingsCubit, SettingsState>(
+        builder: (context, state) {
+          final activeLanguages = state.languages.isNotEmpty
+              ? state.languages
+              : <String>[state.language];
+
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  if (prefsCubit != null)
+                    BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
+                      bloc: prefsCubit,
+                      builder: (context, prefsState) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            l10n.appearance,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SegmentedButton<ThemeMode>(
+                            key: const ValueKey('settings-theme-mode'),
+                            segments: [
+                              ButtonSegment<ThemeMode>(
+                                value: ThemeMode.system,
+                                label: Text(l10n.themeSystem),
+                                icon: const Icon(
+                                  Icons.brightness_auto_outlined,
+                                ),
+                              ),
+                              ButtonSegment<ThemeMode>(
+                                value: ThemeMode.light,
+                                label: Text(l10n.themeLight),
+                                icon: const Icon(Icons.light_mode_outlined),
+                              ),
+                              ButtonSegment<ThemeMode>(
+                                value: ThemeMode.dark,
+                                label: Text(l10n.themeDark),
+                                icon: const Icon(Icons.dark_mode_outlined),
+                              ),
+                            ],
+                            selected: {prefsState.themeMode},
+                            onSelectionChanged: (selection) => unawaited(
+                              prefsCubit.setThemeMode(selection.first),
+                            ),
+                          ),
+                          const SizedBox(height: 24),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                l10n.readingFontSize,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                '${prefsState.poemFontSize.round()} px',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Slider(
+                            key: const ValueKey('settings-font-size-slider'),
+                            min: MnemeTypography.minPoemFontSize,
+                            max: MnemeTypography.maxPoemFontSize,
+                            divisions: 10,
+                            value: prefsState.poemFontSize,
+                            label: '${prefsState.poemFontSize.round()}',
+                            onChanged: (value) =>
+                                unawaited(prefsCubit.setPoemFontSize(value)),
+                          ),
+                          Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Text(
+                                l10n.readingFontPreview,
+                                style: MnemeTypography.poemStyle(
+                                  context,
+                                  fontSize: prefsState.poemFontSize,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 28),
+                        ],
+                      ),
+                    ),
+                  if (widget.onToggleLanguage != null) ...[
+                    Text(
+                      l10n.corpusLanguages,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      l10n.corpusLanguagesHint,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Card(
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: [
+                          for (final lang in onboardingLanguages) ...[
+                            if (lang != onboardingLanguages.first)
+                              const Divider(height: 1),
+                            CheckboxListTile(
+                              key: ValueKey('settings-lang-$lang'),
+                              value: activeLanguages.contains(lang),
+                              onChanged: _busyLanguage != null
+                                  ? null
+                                  : (checked) => unawaited(
+                                      _toggleLanguage(
+                                        context,
+                                        state,
+                                        lang,
+                                        checked ?? false,
+                                      ),
+                                    ),
+                              title: Text(
+                                lang == 'ru'
+                                    ? l10n.languageRussian
+                                    : l10n.languageEnglish,
+                              ),
+                              subtitle: _busyLanguage == lang
+                                  ? Text(
+                                      l10n.downloadingLanguagePack(
+                                        lang == 'ru'
+                                            ? l10n.languageRussian
+                                            : l10n.languageEnglish,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 28),
+                  ],
+                  Text(
+                    l10n.speechModel,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (state.isWeb)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        l10n.webModelSwitchNote,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  if (state.error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Card(
+                        color: scheme.errorContainer,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(
+                            '${l10n.speechModelDownloadFailed}: ${state.error}',
+                            style: TextStyle(color: scheme.onErrorContainer),
+                          ),
+                        ),
+                      ),
+                    ),
+                  for (final lang in activeLanguages) ...[
+                    if (activeLanguages.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6, bottom: 8),
+                        child: Text(
+                          l10n.speechModelsForLanguage(
+                            lang == 'ru'
+                                ? l10n.languageRussian
+                                : l10n.languageEnglish,
+                          ),
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ),
+                    for (final option in state.optionsFor(lang))
+                      _ModelOptionTile(
+                        option: option,
+                        selectedModelId: state.selectedIdFor(lang),
+                        isWeb: state.isWeb,
+                        downloadingModelId: state.downloadingModelId,
+                        isDownloadingForThisLanguage:
+                            state.downloadingLanguage == null ||
+                            state.downloadingLanguage == lang,
+                        receivedBytes: state.receivedBytes,
+                        totalBytes: state.totalBytes,
+                        onSelect: () => unawaited(
+                          context.read<SettingsCubit>().selectModel(
+                            option.resource.id,
+                            language: lang,
+                          ),
+                        ),
+                        onCancel: () =>
+                            context.read<SettingsCubit>().cancelDownload(),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _ModelOptionTile extends StatelessWidget {
   const _ModelOptionTile({
     required this.option,
     required this.selectedModelId,
     required this.isWeb,
     required this.downloadingModelId,
+    required this.isDownloadingForThisLanguage,
     required this.receivedBytes,
     required this.totalBytes,
     required this.onSelect,
@@ -191,6 +444,7 @@ class _ModelOptionTile extends StatelessWidget {
   final String selectedModelId;
   final bool isWeb;
   final String? downloadingModelId;
+  final bool isDownloadingForThisLanguage;
   final int receivedBytes;
   final int totalBytes;
   final VoidCallback onSelect;
@@ -199,9 +453,12 @@ class _ModelOptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final id = option.resource.id;
     final isSelected = id == selectedModelId;
-    final isThisDownloading = id == downloadingModelId;
+    final isThisDownloading =
+        isDownloadingForThisLanguage && id == downloadingModelId;
     final isAnyDownloading = downloadingModelId != null;
     final title = SettingsView._modelTitle(l10n, id, isWeb: isWeb);
     final desc = SettingsView._modelDescription(l10n, id, isWeb: isWeb);
@@ -213,82 +470,82 @@ class _ModelOptionTile extends StatelessWidget {
                     ? l10n.speechModelInstalled
                     : l10n.speechModelNotInstalled));
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: InkWell(
-        key: ValueKey('speech-model-$id'),
-        onTap: isAnyDownloading ? null : onSelect,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Card(
+        clipBehavior: Clip.antiAlias,
+        child: Semantics(
+          inMutuallyExclusiveGroup: true,
+          selected: isSelected,
+          child: InkWell(
+            key: ValueKey('speech-model-$id'),
+            onTap: isAnyDownloading ? null : onSelect,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    isSelected
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                    color: isSelected
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  Row(
+                    children: [
+                      Icon(
+                        isSelected
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        color: isSelected
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(title, style: theme.textTheme.titleSmall),
+                            if (desc.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(desc, style: theme.textTheme.bodySmall),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Chip(
+                        label: Text(statusLabel),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  if (isThisDownloading) ...[
+                    const SizedBox(height: 12),
+                    LinearProgressIndicator(
+                      value: totalBytes > 0
+                          ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+                          : null,
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          title,
-                          style: Theme.of(context).textTheme.titleSmall,
+                          totalBytes > 0
+                              ? SettingsView._formatProgress(
+                                  l10n,
+                                  receivedBytes,
+                                  totalBytes,
+                                )
+                              : l10n.speechModelDownloading,
+                          style: theme.textTheme.bodySmall,
                         ),
-                        if (desc.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            desc,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
+                        TextButton(
+                          onPressed: onCancel,
+                          child: Text(l10n.cancel),
+                        ),
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Chip(
-                    label: Text(statusLabel),
-                    visualDensity: VisualDensity.compact,
-                  ),
+                  ],
                 ],
               ),
-              if (isThisDownloading) ...[
-                const SizedBox(height: 12),
-                LinearProgressIndicator(
-                  value: totalBytes > 0
-                      ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
-                      : null,
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      totalBytes > 0
-                          ? SettingsView._formatProgress(
-                              l10n,
-                              receivedBytes,
-                              totalBytes,
-                            )
-                          : l10n.speechModelDownloading,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    TextButton(
-                      onPressed: onCancel,
-                      child: Text(l10n.cancel),
-                    ),
-                  ],
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),

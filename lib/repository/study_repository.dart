@@ -322,15 +322,27 @@ class StudyRepository {
     return _db.transaction(() async {
       final existing = await chunksForPoem(poemKey);
       if (existing.isEmpty) return false;
-      return _reconcileChunks(poemKey, chunks, at.millisecondsSinceEpoch);
+      final validSpans = <(int, int)>{
+        for (final chunk in chunks) (chunk.startToken, chunk.endToken),
+      };
+      final hasObsolete = existing.any(
+        (row) => !validSpans.contains((row.startToken, row.endToken)),
+      );
+      return _reconcileChunks(
+        poemKey,
+        chunks,
+        at.millisecondsSinceEpoch,
+        insertMissing: hasObsolete,
+      );
     });
   }
 
   Future<bool> _reconcileChunks(
     String poemKey,
     List<PoemChunk> chunks,
-    int atMillis,
-  ) async {
+    int atMillis, {
+    bool insertMissing = true,
+  }) async {
     final existing = await chunksForPoem(poemKey);
     final existingBySpan = <(int, int), StudyChunk>{
       for (final row in existing) (row.startToken, row.endToken): row,
@@ -352,6 +364,7 @@ class StudyRepository {
     for (final chunk in chunks) {
       final match = existingBySpan[(chunk.startToken, chunk.endToken)];
       if (match == null) {
+        if (!insertMissing) continue;
         await _db
             .into(_db.studyChunks)
             .insert(
@@ -750,6 +763,145 @@ class StudyRepository {
         _db.studyChunks,
       )..where((row) => row.id.equals(chunkId))).getSingle();
     });
+  }
+
+  /// Inserts or updates a recently opened poem in local history.
+  Future<void> recordRecentPoem({
+    required String poemKey,
+    required int poemId,
+    required String title,
+    required String authorNames,
+    required String language,
+    DateTime? openedAt,
+  }) async {
+    final atMillis = (openedAt ?? DateTime.now().toUtc())
+        .toUtc()
+        .millisecondsSinceEpoch;
+    await _db
+        .into(_db.recentPoems)
+        .insertOnConflictUpdate(
+          RecentPoemsCompanion.insert(
+            poemKey: poemKey,
+            poemId: poemId,
+            title: title,
+            authorNames: authorNames,
+            language: language,
+            lastOpenedMillis: atMillis,
+          ),
+        );
+  }
+
+  /// Returns recently opened poems ordered most recent first.
+  ///
+  /// When [activeLanguages] is provided and non-empty, only poems belonging to
+  /// those languages are returned.
+  Future<List<RecentPoem>> recentPoems({
+    List<String>? activeLanguages,
+    int limit = 50,
+  }) {
+    final query = _db.select(_db.recentPoems);
+    if (activeLanguages != null && activeLanguages.isNotEmpty) {
+      query.where((row) => row.language.isIn(activeLanguages));
+    }
+    query
+      ..orderBy([(row) => OrderingTerm.desc(row.lastOpenedMillis)])
+      ..limit(limit);
+    return query.get();
+  }
+
+  Future<void> _deletePoemCard(String poemKey) async {
+    final card = await (_db.select(
+      _db.studyCards,
+    )..where((row) => row.poemKey.equals(poemKey))).getSingleOrNull();
+    if (card != null) {
+      await (_db.delete(
+        _db.studyReviewLogs,
+      )..where((log) => log.cardId.equals(card.id))).go();
+      await (_db.delete(
+        _db.studyCards,
+      )..where((row) => row.id.equals(card.id))).go();
+    }
+  }
+
+  /// Removes a poem card, its review logs, and all of its study chunks.
+  Future<void> removePoemFromStudy(String poemKey) {
+    return _db.transaction(() async {
+      await _deletePoemCard(poemKey);
+      await (_db.delete(
+        _db.studyChunks,
+      )..where((chunk) => chunk.poemKey.equals(poemKey))).go();
+    });
+  }
+
+  /// Removes a single study chunk by [chunkId].
+  ///
+  /// When it was the last remaining chunk for its poem, also removes the
+  /// parent poem card and review logs so it does not resurface as a whole-poem
+  /// due review. Returns `true` if a chunk row was deleted.
+  Future<bool> removeChunkFromStudy(int chunkId) {
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).getSingleOrNull();
+      if (existing == null) return false;
+      await (_db.delete(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(chunkId))).go();
+      final remaining = await chunksForPoem(existing.poemKey);
+      if (remaining.isEmpty) {
+        await _deletePoemCard(existing.poemKey);
+      }
+      return true;
+    });
+  }
+
+  /// Total number of due review items (due chunks plus due whole poems without
+  /// chunks) at [asOf].
+  Future<int> dueCount({DateTime? asOf, Set<String>? activePoemKeys}) async {
+    final at = (asOf ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    final chunks =
+        await (_db.select(_db.studyChunks)..where(
+              (row) => row.dueMillis.isSmallerOrEqualValue(atMillis),
+            ))
+            .get();
+    final filteredChunks = activePoemKeys == null
+        ? chunks
+        : chunks.where((c) => activePoemKeys.contains(c.poemKey)).toList();
+    final allChunkKeys = (await _db.select(_db.studyChunks).get())
+        .map((c) => c.poemKey)
+        .toSet();
+    final cards =
+        await (_db.select(_db.studyCards)..where(
+              (row) => row.dueMillis.isSmallerOrEqualValue(atMillis),
+            ))
+            .get();
+    final wholePoemDue = cards.where((card) {
+      if (allChunkKeys.contains(card.poemKey)) return false;
+      if (activePoemKeys != null && !activePoemKeys.contains(card.poemKey)) {
+        return false;
+      }
+      return true;
+    }).length;
+    return filteredChunks.length + wholePoemDue;
+  }
+
+  /// Whether at least one chunk or whole-poem card is due at [asOf].
+  Future<bool> hasDueItems({
+    DateTime? asOf,
+    Set<String>? activePoemKeys,
+  }) async {
+    return (await dueCount(asOf: asOf, activePoemKeys: activePoemKeys)) > 0;
+  }
+
+  /// Returns all unique poem keys currently enrolled in study.
+  Future<Set<String>> studiedPoemKeys() async {
+    final cards = await _db.select(_db.studyCards).get();
+    final chunks = await _db.select(_db.studyChunks).get();
+    return {
+      for (final card in cards) card.poemKey,
+      for (final chunk in chunks) chunk.poemKey,
+    };
   }
 }
 

@@ -103,3 +103,27 @@ class StudyChunks extends Table {
     'UNIQUE (poem_key, start_token, end_token)',
   ];
 }
+
+/// Locally persisted reading history ordered by most recently opened poem.
+class RecentPoems extends Table {
+  /// Stable poem identity matching `StudyCards.poemKey`.
+  TextColumn get poemKey => text().withLength(min: 1, max: 256)();
+
+  /// Database row id of the poem inside its language pack.
+  IntColumn get poemId => integer()();
+
+  /// Display title of the poem.
+  TextColumn get title => text()();
+
+  /// Comma-separated author names.
+  TextColumn get authorNames => text()();
+
+  /// Corpus language code (`ru`, `en`).
+  TextColumn get language => text().withLength(min: 1, max: 16)();
+
+  /// UTC epoch milliseconds when the poem was last opened.
+  IntColumn get lastOpenedMillis => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {poemKey};
+}

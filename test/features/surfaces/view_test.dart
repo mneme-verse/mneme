@@ -195,10 +195,14 @@ void main() {
         find.byKey(const ValueKey('reader-in-study-chip')),
         findsOneWidget,
       );
-      final button = tester.widget<IconButton>(
-        find.byKey(const ValueKey('reader-study-button')),
+      expect(
+        find.byKey(const ValueKey('reader-practice-button')),
+        findsOneWidget,
       );
-      expect(button.onPressed, isNull);
+      expect(
+        find.byKey(const ValueKey('reader-study-button')),
+        findsNothing,
+      );
     });
   });
 
@@ -329,7 +333,13 @@ void main() {
         cubit,
         const Stream<StudyState>.empty(),
         initialState: const StudyLoaded([
-          (poemId: 1, title: 'The Raven', authorNames: 'Edgar Allan Poe'),
+          (
+            poemId: 1,
+            title: 'The Raven',
+            authorNames: 'Edgar Allan Poe',
+            poemKey: 'poetree:en:raven',
+            language: 'en',
+          ),
         ]),
       );
       await pumpLocalized(
@@ -386,7 +396,13 @@ void main() {
         cubit,
         const Stream<StudyState>.empty(),
         initialState: const StudyLoaded([
-          (poemId: 1, title: 'The Raven', authorNames: 'Edgar Allan Poe'),
+          (
+            poemId: 1,
+            title: 'The Raven',
+            authorNames: 'Edgar Allan Poe',
+            poemKey: 'poetree:en:raven',
+            language: 'en',
+          ),
         ]),
       );
       when(cubit.load).thenAnswer(countLoad);

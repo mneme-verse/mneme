@@ -27,6 +27,13 @@ void main() {
         Stream.value(const OnboardingState.languageSelection()),
         initialState: const OnboardingState.languageSelection(),
       );
+      when(() => onboardingCubit.toggleLanguage(any())).thenReturn(null);
+      when(
+        () => onboardingCubit.toggleCompactModel(value: any(named: 'value')),
+      ).thenReturn(null);
+      when(
+        () => onboardingCubit.installLanguages(any()),
+      ).thenAnswer((_) async {});
       when(
         () => onboardingCubit.selectLanguage(any()),
       ).thenAnswer((_) async {});
@@ -59,12 +66,18 @@ void main() {
       );
     });
 
-    testWidgets('calls selectLanguage when a language is tapped', (
+    testWidgets('toggles language and installs on Continue', (
       tester,
     ) async {
       await tester.pumpWidget(buildSubject());
       await tester.tap(find.text('English'));
-      verify(() => onboardingCubit.selectLanguage('en')).called(1);
+      verify(() => onboardingCubit.toggleLanguage('en')).called(1);
+      final continueBtn = find.byKey(
+        const ValueKey('onboarding-continue-button'),
+      );
+      await tester.ensureVisible(continueBtn);
+      await tester.tap(continueBtn);
+      verify(() => onboardingCubit.installLanguages(['ru'])).called(1);
     });
 
     testWidgets('shows progress and cancel while installing', (tester) async {
@@ -115,7 +128,7 @@ void main() {
       expect(find.text('Installation failed'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
       await tester.tap(find.text('Retry'));
-      verify(() => onboardingCubit.selectLanguage('ru')).called(1);
+      verify(() => onboardingCubit.installLanguages(['ru'])).called(1);
       await tester.tap(find.text('Choose a different language'));
       verify(() => onboardingCubit.resetToLanguageSelection()).called(1);
     });

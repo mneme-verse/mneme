@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
@@ -9,15 +10,18 @@ import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Approximate corpus pack download size in MB used for upfront estimates.
+const int estimatedCorpusPackMb = 45;
+
 /// Phases of first-run resource installation.
 enum OnboardingPhase {
-  /// The user is choosing a corpus language.
+  /// The user is choosing one or more corpus languages.
   languageSelection,
 
   /// Resources are being downloaded and verified.
   installing,
 
-  /// All resources are installed and the language is persisted.
+  /// All resources are installed and the selection is persisted.
   completed,
 
   /// The last install attempt failed or was canceled.
@@ -33,22 +37,31 @@ class OnboardingState {
   const OnboardingState({
     required this.phase,
     this.language,
+    this.selectedLanguages = const <String>['ru'],
+    this.installedLanguages = const <String>[],
+    this.useCompactModel = false,
     this.resource,
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.error,
   });
 
-  const OnboardingState.languageSelection()
-    : phase = OnboardingPhase.languageSelection,
-      language = null,
-      resource = null,
-      receivedBytes = 0,
-      totalBytes = 0,
-      error = null;
+  const OnboardingState.languageSelection({
+    this.selectedLanguages = const <String>['ru'],
+    this.useCompactModel = false,
+  }) : phase = OnboardingPhase.languageSelection,
+       language = null,
+       installedLanguages = const <String>[],
+       resource = null,
+       receivedBytes = 0,
+       totalBytes = 0,
+       error = null;
 
   final OnboardingPhase phase;
   final String? language;
+  final List<String> selectedLanguages;
+  final List<String> installedLanguages;
+  final bool useCompactModel;
   final OnboardingResource? resource;
   final int receivedBytes;
   final int totalBytes;
@@ -57,6 +70,9 @@ class OnboardingState {
   OnboardingState copyWith({
     OnboardingPhase? phase,
     String? language,
+    List<String>? selectedLanguages,
+    List<String>? installedLanguages,
+    bool? useCompactModel,
     OnboardingResource? resource,
     int? receivedBytes,
     int? totalBytes,
@@ -65,6 +81,9 @@ class OnboardingState {
     return OnboardingState(
       phase: phase ?? this.phase,
       language: language ?? this.language,
+      selectedLanguages: selectedLanguages ?? this.selectedLanguages,
+      installedLanguages: installedLanguages ?? this.installedLanguages,
+      useCompactModel: useCompactModel ?? this.useCompactModel,
       resource: resource,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
@@ -76,7 +95,36 @@ class OnboardingState {
 /// Languages offered during onboarding, Russian first.
 const onboardingLanguages = ['ru', 'en'];
 
-/// Installs the corpus pack and speech model for the chosen language,
+/// Computes an honest upfront download estimate in megabytes using real
+/// locked model byte sizes from `resource_locks.dart`.
+int estimateOnboardingDownloadMb({
+  required List<String> languages,
+  required bool useCompactModel,
+  bool isWeb = kIsWeb,
+}) {
+  if (languages.isEmpty) return 0;
+  final corpusMb = languages.length * estimatedCorpusPackMb;
+  if (isWeb) return corpusMb;
+
+  final modelBytes = <String, int>{};
+  if (useCompactModel) {
+    modelBytes[tinyAsrEnRuUkModel.id] = tinyAsrEnRuUkModel.sizeBytes;
+    modelBytes[tinyAsrVadModel.id] = tinyAsrVadModel.sizeBytes;
+  } else {
+    for (final lang in languages) {
+      final model = speechModelForLanguage(lang);
+      modelBytes[model.id] = model.sizeBytes;
+      final vad = requiredVadModelFor(model.id);
+      if (vad != null) {
+        modelBytes[vad.id] = vad.sizeBytes;
+      }
+    }
+  }
+  final totalModelBytes = modelBytes.values.fold<int>(0, (a, b) => a + b);
+  return corpusMb + (totalModelBytes / (1024 * 1024)).round();
+}
+
+/// Installs corpus packs and speech models for one or more chosen languages,
 /// then persists the selection.
 class OnboardingCubit extends Cubit<OnboardingState> {
   OnboardingCubit({
@@ -87,6 +135,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     this._prefs,
     DeviceWakeLock? wakeLock,
     BackgroundDownloadService? backgroundDownloadService,
+    this.isWeb = kIsWeb,
   }) : _speechModelOverride = speechModel,
        _vadModel = vadModel ?? sileroVadModel,
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
@@ -94,6 +143,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
            backgroundDownloadService ??
            const PlatformBackgroundDownloadService(),
        super(const OnboardingState.languageSelection());
+
   final ResourceRepository _resources;
   final CorpusManifestClient _manifestClient;
   final LockedResource? _speechModelOverride;
@@ -101,40 +151,78 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   final SharedPreferences? _prefs;
   final DeviceWakeLock _wakeLock;
   final BackgroundDownloadService _backgroundDownloadService;
+  final bool isWeb;
   _OnboardingRun? _run;
 
   static const _notificationTitle = 'Mneme';
   static const _notificationThrottle = Duration(milliseconds: 500);
 
-  LockedResource _modelFor(String language) =>
-      _speechModelOverride ?? speechModelForLanguage(language);
-  // Run whose enable currently holds the process-wide wake toggle ON.
-  // The OS lock is not reference-counted: a superseded run must only undo
-  // its own enable when nobody holds the toggle, never a replacement's.
+  LockedResource _modelFor(String language, {required bool useCompact}) {
+    if (_speechModelOverride != null) return _speechModelOverride;
+    if (useCompact && !isWeb && tinyAsrEnRuUkLanguages.contains(language)) {
+      return tinyAsrEnRuUkModel;
+    }
+    return speechModelForLanguage(language);
+  }
+
   _OnboardingRun? _wakeOwner;
-  // Run that currently owns the Android foreground download service.
   _OnboardingRun? _serviceOwner;
 
   Future<SharedPreferences> _resolvePrefs() async =>
       _prefs ?? SharedPreferences.getInstance();
 
-  /// Starts installing resources for [language].
-  ///
-  /// Failures surface as [OnboardingPhase.failed] with [OnboardingState.error];
-  /// the error is also rethrown for awaiting callers. A completed install
-  /// emits [OnboardingPhase.completed] and persists the language. A newer
-  /// run, [cancel], or [close] supersedes this one: only the latest run
-  /// may emit or clean up.
-  Future<void> selectLanguage(String language) async {
-    // A new run supersedes any previous one, including a manifest fetch
-    // that has no resource token yet. The old installer keeps running in
-    // the background, but its emissions and cleanup no longer apply.
-    // Cancel first, synchronously: a predecessor parked in acquire sees
-    // the dead token the moment it resumes, even while this run awaits
-    // the balance below. Token liveness therefore implies currency.
+  /// Toggles [language] in the multi-select list during language selection.
+  void toggleLanguage(String language) {
+    if (state.phase != OnboardingPhase.languageSelection) return;
+    final current = List<String>.from(state.selectedLanguages);
+    if (current.contains(language)) {
+      current.remove(language);
+    } else {
+      current.add(language);
+    }
+    emit(state.copyWith(selectedLanguages: List<String>.unmodifiable(current)));
+  }
+
+  /// Toggles whether to install the shared compact speech model on native
+  /// platforms instead of full per-language models.
+  void toggleCompactModel({required bool value}) {
+    if (state.phase != OnboardingPhase.languageSelection) return;
+    emit(state.copyWith(useCompactModel: value));
+  }
+
+  /// Starts installing resources for a single [language] (kept for backward
+  /// compatibility with existing callers and tests).
+  Future<void> selectLanguage(String language) =>
+      installLanguages(<String>[language]);
+
+  /// Starts installing corpus packs and speech models for [languages].
+  Future<void> installLanguages(List<String> languages) async {
+    final normalized = <String>[
+      for (final lang in languages)
+        if (onboardingLanguages.contains(lang)) lang,
+    ];
+    if (normalized.isEmpty) return;
+
+    final useCompact = state.useCompactModel;
+    final primaryLanguage = normalized.first;
+    final modelsToInstall = <String, LockedResource>{};
+    final perLangModelIds = <String, String>{};
+
+    for (final lang in normalized) {
+      final model = _modelFor(lang, useCompact: useCompact);
+      perLangModelIds[lang] = isWeb ? speechModelIdForLanguage(lang) : model.id;
+      modelsToInstall[model.id] = model;
+      if (_speechModelOverride == null) {
+        final vad = requiredVadModelFor(model.id);
+        if (vad != null) {
+          modelsToInstall[vad.id] = vad;
+        }
+      } else if (model.id == russianSpeechModelId) {
+        modelsToInstall[_vadModel.id] = _vadModel;
+      }
+    }
+
     _run?.token.cancel();
-    // Balance a previous run's lock and foreground service: releases are
-    // idempotent, and the superseded run's finally skips its own cleanup.
     if (_run != null) {
       await _releaseLock();
       _wakeOwner = null;
@@ -142,14 +230,19 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       _serviceOwner = null;
     }
     await _run?.subscription?.cancel();
-    final model = _modelFor(language);
+
+    final primaryModel = _modelFor(primaryLanguage, useCompact: useCompact);
     final run = _run = _OnboardingRun(InstallCancelToken());
     DateTime? lastNotificationUpdate;
     OnboardingResource? lastNotifiedResource;
     run.subscription = _resources.states.listen((update) {
       if (!identical(_run, run)) return;
       if (state.phase != OnboardingPhase.installing) return;
-      final resource = update.id == model.id || update.id == sileroVadModel.id
+      final isModel =
+          modelsToInstall.containsKey(update.id) ||
+          update.id == sileroVadModel.id ||
+          update.id == tinyAsrVadModel.id;
+      final resource = isModel
           ? OnboardingResource.speechModel
           : OnboardingResource.corpus;
       emit(
@@ -178,16 +271,17 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         );
       }
     });
+
     emit(
-      const OnboardingState.languageSelection().copyWith(
+      OnboardingState(
         phase: OnboardingPhase.installing,
-        language: language,
+        language: primaryLanguage,
+        selectedLanguages: List<String>.unmodifiable(normalized),
+        useCompactModel: useCompact,
         resource: OnboardingResource.corpus,
       ),
     );
 
-    // Start the Android foreground service while the app is in the foreground
-    // so switching apps never freezes the process or closes download sockets.
     try {
       await _backgroundDownloadService.start(
         title: _notificationTitle,
@@ -200,70 +294,78 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       }
     } on Object catch (_) {}
 
-    // Hold the device awake for the whole install: multi-hundred-megabyte
-    // downloads stall when the screen locks. Best-effort: onboarding must
-    // never fail because the lock is unavailable (desktop shells, broken
-    // plugins, or browser wake lock rejections).
     try {
       await _wakeLock.acquire();
       if (!run.token.isCanceled && identical(_run, run)) {
         _wakeOwner = run;
       } else if (_wakeOwner == null) {
-        // Stale enable on a toggle nobody holds: undo it. A held toggle
-        // means a newer run subsumed this enable; releasing here would
-        // drop the replacement run's lock.
         await _releaseLock();
       }
-      // A lock that cannot be held is not an install failure; the
-      // transfer still resumes where it stalled.
     } on Object catch (_) {}
+
     try {
-      final pack = await _manifestClient.packFor(language);
-      if (run.token.isCanceled) throw InstallCanceledException(pack.file);
-      emit(
-        state.copyWith(
-          resource: OnboardingResource.corpus,
-          totalBytes: pack.sizeBytes,
-        ),
-      );
-      await _resources.installCorpusPack(
-        pack.file,
-        _manifestClient.packUrl(pack).toString(),
-        pack.sha256,
-        sizeBytes: pack.sizeBytes,
-      );
+      String? lastCorpusVersion;
+      for (final lang in normalized) {
+        final pack = await _manifestClient.packFor(lang);
+        if (run.token.isCanceled) throw InstallCanceledException(pack.file);
+        lastCorpusVersion = pack.version;
+        emit(
+          state.copyWith(
+            language: lang,
+            resource: OnboardingResource.corpus,
+            receivedBytes: 0,
+            totalBytes: pack.sizeBytes,
+          ),
+        );
+        await _resources.installCorpusPack(
+          pack.file,
+          _manifestClient.packUrl(pack).toString(),
+          pack.sha256,
+          sizeBytes: pack.sizeBytes,
+        );
+        if (run.token.isCanceled) throw InstallCanceledException(pack.file);
+      }
 
-      if (run.token.isCanceled) throw InstallCanceledException(model.id);
-      emit(
-        state.copyWith(
-          resource: OnboardingResource.speechModel,
-          receivedBytes: 0,
-          totalBytes: model.sizeBytes,
-        ),
-      );
-      await _resources.installSpeechModel(model);
-      // A cancel that lands after the last byte must still win: never
-      // persist completion for a superseded run.
-      if (run.token.isCanceled) throw InstallCanceledException(model.id);
-
-      if (model.id == russianSpeechModelId) {
-        await _resources.installSpeechModel(_vadModel);
-        if (run.token.isCanceled) {
-          throw InstallCanceledException(_vadModel.id);
-        }
+      for (final entry in modelsToInstall.values) {
+        if (run.token.isCanceled) throw InstallCanceledException(entry.id);
+        emit(
+          state.copyWith(
+            resource: OnboardingResource.speechModel,
+            receivedBytes: 0,
+            totalBytes: entry.sizeBytes,
+          ),
+        );
+        await _resources.installSpeechModel(entry);
+        if (run.token.isCanceled) throw InstallCanceledException(entry.id);
       }
 
       final prefs = await _resolvePrefs();
-      await prefs.setString('selected_language', language);
-      // Installed versions, checked on relaunch without network: a corpus
-      // bump or model change sends the user back through onboarding.
-      await prefs.setString('installed_corpus_version', pack.version);
-      await prefs.setString('installed_model_id', model.id);
-      await prefs.setString('installed_model_sha256', model.sha256);
-      await prefs.setString(selectedSpeechModelPrefKey, model.id);
+      await prefs.setStringList(selectedLanguagesPrefKey, normalized);
+      await prefs.setString('selected_language', primaryLanguage);
+      if (lastCorpusVersion != null) {
+        await prefs.setString('installed_corpus_version', lastCorpusVersion);
+      }
+      await prefs.setString('installed_model_id', primaryModel.id);
+      await prefs.setString('installed_model_sha256', primaryModel.sha256);
+      await prefs.setString(
+        selectedSpeechModelPrefKey,
+        perLangModelIds[primaryLanguage] ?? primaryModel.id,
+      );
+      for (final entry in perLangModelIds.entries) {
+        await prefs.setString(
+          selectedSpeechModelPrefKeyForLanguage(entry.key),
+          entry.value,
+        );
+      }
       await prefs.setBool('onboarding_completed', true);
 
-      emit(state.copyWith(phase: OnboardingPhase.completed));
+      emit(
+        state.copyWith(
+          phase: OnboardingPhase.completed,
+          language: primaryLanguage,
+          installedLanguages: List<String>.unmodifiable(normalized),
+        ),
+      );
     } on InstallCanceledException {
       if (identical(_run, run)) {
         emit(state.copyWith(phase: OnboardingPhase.failed));
@@ -290,52 +392,49 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     }
   }
 
-  /// Cancels the in-flight install of the current language.
+  /// Cancels the in-flight install.
   void cancel() {
     _run?.token.cancel();
-    final language = state.language;
-    if (language == null) return;
-
-    // Cancel both possible in-flight resources for this onboarding run.
-    // Pack filenames are language-keyed by the manifest contract, and the
-    // model is either the injected override or the language's locked model.
+    final langs = state.selectedLanguages.isNotEmpty
+        ? state.selectedLanguages
+        : [?state.language];
+    for (final lang in langs) {
+      _resources
+        ..cancel('$lang.db.gz')
+        ..cancel(_modelFor(lang, useCompact: state.useCompactModel).id);
+    }
     _resources
-      ..cancel('$language.db.gz')
-      ..cancel(_modelFor(language).id)
-      ..cancel(sileroVadModel.id);
+      ..cancel(sileroVadModel.id)
+      ..cancel(tinyAsrVadModel.id)
+      ..cancel(tinyAsrEnRuUkModel.id);
   }
 
-  /// Returns to language selection after a failure.
+  /// Returns to language selection after a failure, preserving current toggles.
   void resetToLanguageSelection() {
-    emit(const OnboardingState.languageSelection());
+    emit(
+      OnboardingState.languageSelection(
+        selectedLanguages: state.selectedLanguages,
+        useCompactModel: state.useCompactModel,
+      ),
+    );
   }
 
   @override
   Future<void> close() async {
-    // Clear synchronously before awaiting teardown: a run still parked in
-    // acquire must resume as stale (dead token, no ownership) instead of
-    // treating itself as current and resurrecting the lock past disposal.
     final run = _run;
     _run = null;
     _wakeOwner = null;
     _serviceOwner = null;
     run?.token.cancel();
     await run?.subscription?.cancel();
-    // A run stuck where the token never lands (manifest fetch) would
-    // otherwise hold the OS lock and foreground service past disposal.
     await _releaseLock();
     await _stopBackgroundService();
     return super.close();
   }
 
-  /// Releases the OS wake lock without ever failing. Releases are
-  /// idempotent: balancing, owner settle, and teardown may each release,
-  /// and stray releases are safe no-ops. A superseded enable subsumed by
-  /// a newer owner's is deliberately left unpaired.
   Future<void> _releaseLock() async {
     try {
       await _wakeLock.release();
-      // A lock that cannot be released is not an install failure.
     } on Object catch (_) {}
   }
 
@@ -367,8 +466,6 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   }
 }
 
-/// One onboarding attempt: emissions and cleanup apply only while this
-/// run is still the cubit's latest.
 class _OnboardingRun {
   _OnboardingRun(this.token);
 

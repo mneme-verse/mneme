@@ -1,6 +1,6 @@
 {
     "@@locale": "en",
-    "appTitle": "Mneme MVP",
+    "appTitle": "Mneme",
     "@appTitle": {
         "description": "Text shown in the AppBar of the App"
     },
@@ -16,7 +16,7 @@
     "@noAuthorsFound": {
         "description": "Text shown when the author list is empty"
     },
-    "poemsCount": "{count} poems",
+    "poemsCount": "{count, plural, =1{1 poem} other{{count} poems}}",
     "@poemsCount": {
         "description": "Subtitle showing number of poems",
         "placeholders": {
@@ -353,5 +353,311 @@
     "recordingPosition": "Recording position",
     "@recordingPosition": {
         "description": "Accessibility label for the recording playback seek slider"
+    },
+    "navStudy": "Study",
+    "@navStudy": {
+        "description": "Navigation label for the Study destination"
+    },
+    "navLibrary": "Library",
+    "@navLibrary": {
+        "description": "Navigation label for the Library destination"
+    },
+    "recentPoems": "Recent poems",
+    "@recentPoems": {
+        "description": "Section header for recently opened poems in the navigation drawer"
+    },
+    "showAllCount": "Show all ({count})",
+    "@showAllCount": {
+        "description": "Button expanding the recent poems list",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "showLess": "Show less",
+    "@showLess": {
+        "description": "Button collapsing the recent poems list"
+    },
+    "openMenu": "Open menu",
+    "@openMenu": {
+        "description": "Tooltip for opening the navigation drawer"
+    },
+    "allLanguages": "All",
+    "@allLanguages": {
+        "description": "Filter chip showing all active corpus languages"
+    },
+    "languageRussian": "Русский",
+    "@languageRussian": {
+        "description": "Russian language display name"
+    },
+    "languageEnglish": "English",
+    "@languageEnglish": {
+        "description": "English language display name"
+    },
+    "onboardingSubtitle": "Choose your poetry libraries. Offline packs and speech models are downloaded once.",
+    "@onboardingSubtitle": {
+        "description": "Subtitle on the onboarding screen explaining offline downloads"
+    },
+    "compactVoiceModelTitle": "Compact voice model (~35 MB)",
+    "@compactVoiceModelTitle": {
+        "description": "Title for the compact shared voice model toggle during onboarding"
+    },
+    "compactVoiceModelDesc": "Shared across languages. Lighter download with slightly lower accuracy.",
+    "@compactVoiceModelDesc": {
+        "description": "Description for the compact voice model toggle"
+    },
+    "continueWithCount": "Continue ({count})",
+    "@continueWithCount": {
+        "description": "Primary onboarding CTA showing how many languages are selected",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "estimatedDownloadSize": "Estimated download: ~{mb} MB",
+    "@estimatedDownloadSize": {
+        "description": "Dynamic total download size label on onboarding",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "wifiRecommended": "Wi-Fi recommended",
+    "@wifiRecommended": {
+        "description": "Subtle note shown when total download is 200 MB or larger"
+    },
+    "webSpeechDownloadNote": "Voice recognition models download automatically in your browser on first recitation.",
+    "@webSpeechDownloadNote": {
+        "description": "Note shown on web onboarding explaining lazy model loading"
+    },
+    "selectAtLeastOneLanguage": "Select at least one language to continue.",
+    "@selectAtLeastOneLanguage": {
+        "description": "Validation hint when no onboarding language is selected"
+    },
+    "searchInStudyHint": "Search in study…",
+    "@searchInStudyHint": {
+        "description": "Contextual search hint when scoped to study items"
+    },
+    "searchAllLibraryHint": "Search poems & authors",
+    "@searchAllLibraryHint": {
+        "description": "Contextual search hint when scoped to the entire library"
+    },
+    "searchScopeStudy": "In study",
+    "@searchScopeStudy": {
+        "description": "Scope chip filtering search results to study items"
+    },
+    "searchScopeLibrary": "All library",
+    "@searchScopeLibrary": {
+        "description": "Scope chip searching across all active library languages"
+    },
+    "searchInLibraryInstead": "Search in All library instead",
+    "@searchInLibraryInstead": {
+        "description": "Action shown when In study search has no results"
+    },
+    "noSearchResults": "No matches found",
+    "@noSearchResults": {
+        "description": "Empty state title for search results"
+    },
+    "searchChunksHeader": "Chunks in study",
+    "@searchChunksHeader": {
+        "description": "Section header for matching study chunks in search"
+    },
+    "searchPoemsHeader": "Poems",
+    "@searchPoemsHeader": {
+        "description": "Section header for matching poems in search"
+    },
+    "searchEmptyPrompt": "Type a title, author, or line to search.",
+    "@searchEmptyPrompt": {
+        "description": "Prompt shown before the user enters a search query"
+    },
+    "practice": "Practice",
+    "@practice": {
+        "description": "Button in reader to practice chunks of an enrolled poem"
+    },
+    "removeFromStudy": "Remove from study",
+    "@removeFromStudy": {
+        "description": "Overflow action removing a poem from spaced repetition"
+    },
+    "removeFromStudyTitle": "Remove from study?",
+    "@removeFromStudyTitle": {
+        "description": "Confirmation dialog title when removing a poem from study"
+    },
+    "removeFromStudyBody": "This deletes all chunks and spaced repetition history for this poem.",
+    "@removeFromStudyBody": {
+        "description": "Confirmation dialog body when removing a poem from study"
+    },
+    "remove": "Remove",
+    "@remove": {
+        "description": "Destructive confirm button label"
+    },
+    "removedFromStudy": "Removed from study",
+    "@removedFromStudy": {
+        "description": "Snackbar confirming poem removal from study"
+    },
+    "pausedLanguagesNote": "{count} items in disabled languages are paused.",
+    "@pausedLanguagesNote": {
+        "description": "Note shown in Study when items exist in inactive languages",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "openSettings": "Settings",
+    "@openSettings": {
+        "description": "Short action to open Settings"
+    },
+    "wholePoemDue": "Whole poem · Due",
+    "@wholePoemDue": {
+        "description": "Badge subtitle for whole-poem FSRS review items"
+    },
+    "selectItemToReview": "Select a chunk or poem to review",
+    "@selectItemToReview": {
+        "description": "Placeholder in desktop Study detail pane"
+    },
+    "studyLegend": "Dashed = skipped · Wavy = heard different word",
+    "@studyLegend": {
+        "description": "Single-line legend explaining word mistake styling"
+    },
+    "recitationEmptyTitle": "Ready to recite",
+    "@recitationEmptyTitle": {
+        "description": "Title on the untargeted Recitation welcome state"
+    },
+    "recitationEmptySubtitle": "Pick a poem from the Library or tap a line below to start practicing aloud.",
+    "@recitationEmptySubtitle": {
+        "description": "Subtitle on the untargeted Recitation welcome state"
+    },
+    "browseLibrary": "Browse library",
+    "@browseLibrary": {
+        "description": "Button to return to Library from empty Recitation state"
+    },
+    "recitingPoem": "Reciting",
+    "@recitingPoem": {
+        "description": "Label above the targeted poem title on the Recitation screen"
+    },
+    "verdictCorrect": "{count} correct",
+    "@verdictCorrect": {
+        "description": "Verdict chip showing correct word count",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "verdictSkipped": "{count} skipped",
+    "@verdictSkipped": {
+        "description": "Verdict chip showing skipped word count",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "verdictSubstituted": "{count} substituted",
+    "@verdictSubstituted": {
+        "description": "Verdict chip showing substituted word count",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "recitationLegend": "Dashed = skipped · Wavy + pill = substituted",
+    "@recitationLegend": {
+        "description": "Single-line legend explaining recitation alignment underlines"
+    },
+    "appearance": "Appearance",
+    "@appearance": {
+        "description": "Settings section for theme mode"
+    },
+    "themeSystem": "System",
+    "@themeSystem": {
+        "description": "System theme mode option"
+    },
+    "themeLight": "Light",
+    "@themeLight": {
+        "description": "Light theme mode option"
+    },
+    "themeDark": "Dark",
+    "@themeDark": {
+        "description": "Dark theme mode option"
+    },
+    "readingFontSize": "Reading font size",
+    "@readingFontSize": {
+        "description": "Settings section for poem reading font size"
+    },
+    "readingFontPreview": "I wandered lonely as a cloud that floats on high o'er vales and hills.",
+    "@readingFontPreview": {
+        "description": "Live serif preview sentence in Settings"
+    },
+    "corpusLanguages": "Corpus languages",
+    "@corpusLanguages": {
+        "description": "Settings section for active poem libraries"
+    },
+    "corpusLanguagesHint": "Filter Library, Study, and Search to these languages.",
+    "@corpusLanguagesHint": {
+        "description": "Helper description for corpus languages settings"
+    },
+    "atLeastOneLanguageRequired": "Keep at least one language enabled.",
+    "@atLeastOneLanguageRequired": {
+        "description": "Message shown when trying to disable the last active language"
+    },
+    "speechModelsForLanguage": "{language} speech model",
+    "@speechModelsForLanguage": {
+        "description": "Header for per-language speech model selection in Settings",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "downloadingLanguagePack": "Downloading {language} pack…",
+    "@downloadingLanguagePack": {
+        "description": "Status message while installing an additional language pack from Settings",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "moreOptions": "More options",
+    "@moreOptions": {
+        "description": "Tooltip for overflow menu button"
+    },
+    "removeChunkFromStudy": "Remove chunk from study",
+    "@removeChunkFromStudy": {
+        "description": "Overflow action removing a single poem chunk from spaced repetition"
+    },
+    "removePoemFromStudy": "Remove poem from study",
+    "@removePoemFromStudy": {
+        "description": "Overflow action removing an entire poem from spaced repetition"
+    },
+    "removeChunkFromStudyTitle": "Remove chunk from study?",
+    "@removeChunkFromStudyTitle": {
+        "description": "Confirmation dialog title when removing a single chunk from study"
+    },
+    "removeChunkFromStudyBody": "This removes this passage from spaced repetition. Other chunks of the poem stay in study.",
+    "@removeChunkFromStudyBody": {
+        "description": "Confirmation dialog body when removing a single chunk from study"
+    },
+    "removedChunkFromStudy": "Chunk removed from study",
+    "@removedChunkFromStudy": {
+        "description": "Snackbar confirming single chunk removal from study"
+    },
+    "searchInAuthorHint": "Search in {author}…",
+    "@searchInAuthorHint": {
+        "description": "Hint text for searching poems within the currently open author",
+        "placeholders": {
+            "author": {
+                "type": "String"
+            }
+        }
+    },
+    "clearSearch": "Clear search",
+    "@clearSearch": {
+        "description": "Tooltip and button label to clear the search query"
     }
 }

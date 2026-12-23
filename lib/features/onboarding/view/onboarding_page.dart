@@ -1,10 +1,13 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 
 class OnboardingPage extends StatelessWidget {
   const OnboardingPage({
@@ -12,27 +15,24 @@ class OnboardingPage extends StatelessWidget {
     required this.manifestClient,
     this.speechModel,
     this.onCompleted,
+    this.onLanguagesCompleted,
+    this.isWeb = kIsWeb,
     super.key,
   });
 
-  /// Installed resources shared with the rest of the app.
   final ResourceRepository resources;
-
-  /// Client for the published corpus manifest.
   final CorpusManifestClient manifestClient;
-
-  /// Speech model installed alongside the corpus; defaults to
-  /// [speechModelForLanguage] inside the cubit.
   final LockedResource? speechModel;
-
-  /// Invoked with the installed language when onboarding completes.
   final void Function(String language)? onCompleted;
+  final void Function(List<String> languages)? onLanguagesCompleted;
+  final bool isWeb;
 
   static Route<void> route({
     required ResourceRepository resources,
     required CorpusManifestClient manifestClient,
     LockedResource? speechModel,
     void Function(String language)? onCompleted,
+    void Function(List<String> languages)? onLanguagesCompleted,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => OnboardingPage(
@@ -40,55 +40,89 @@ class OnboardingPage extends StatelessWidget {
         manifestClient: manifestClient,
         speechModel: speechModel,
         onCompleted: onCompleted,
+        onLanguagesCompleted: onLanguagesCompleted,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final effectiveIsWeb =
+        isWeb || speechModel?.id == webSpeechModelResource.id;
     return BlocProvider(
       create: (_) => OnboardingCubit(
         resources: resources,
         manifestClient: manifestClient,
         speechModel: speechModel,
+        isWeb: effectiveIsWeb,
       ),
-      child: OnboardingView(onCompleted: onCompleted),
+      child: OnboardingView(
+        onCompleted: onCompleted,
+        onLanguagesCompleted: onLanguagesCompleted,
+        isWeb: effectiveIsWeb,
+      ),
     );
   }
 }
 
 class OnboardingView extends StatelessWidget {
-  const OnboardingView({this.onCompleted, super.key});
+  const OnboardingView({
+    this.onCompleted,
+    this.onLanguagesCompleted,
+    this.isWeb = kIsWeb,
+    super.key,
+  });
 
-  /// See [OnboardingPage.onCompleted].
   final void Function(String language)? onCompleted;
+  final void Function(List<String> languages)? onLanguagesCompleted;
+  final bool isWeb;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
 
     return BlocConsumer<OnboardingCubit, OnboardingState>(
       listener: (context, state) {
-        if (state.phase == OnboardingPhase.completed &&
-            state.language != null) {
-          onCompleted?.call(state.language!);
+        if (state.phase == OnboardingPhase.completed) {
+          if (onLanguagesCompleted != null &&
+              state.installedLanguages.isNotEmpty) {
+            onLanguagesCompleted!(state.installedLanguages);
+          } else if (state.language != null) {
+            onCompleted?.call(state.language!);
+          }
         }
       },
       builder: (context, state) {
         return Scaffold(
-          appBar: AppBar(title: Text(l10n.appTitle)),
-          body: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: switch (state.phase) {
-                OnboardingPhase.languageSelection => _LanguageSelector(
-                  languages: onboardingLanguages,
-                  onSelect: context.read<OnboardingCubit>().selectLanguage,
+          backgroundColor: scheme.surface,
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: Card(
+                    semanticContainer: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: switch (state.phase) {
+                        OnboardingPhase.languageSelection => _LanguageSelector(
+                          state: state,
+                          isWeb: isWeb,
+                        ),
+                        OnboardingPhase.installing => _InstallProgress(
+                          state: state,
+                        ),
+                        OnboardingPhase.failed => _InstallFailure(state: state),
+                        OnboardingPhase.completed => const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 48),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                      },
+                    ),
+                  ),
                 ),
-                OnboardingPhase.installing => _InstallProgress(state: state),
-                OnboardingPhase.failed => _InstallFailure(state: state),
-                OnboardingPhase.completed => const CircularProgressIndicator(),
-              },
+              ),
             ),
           ),
         );
@@ -98,36 +132,230 @@ class OnboardingView extends StatelessWidget {
 }
 
 class _LanguageSelector extends StatelessWidget {
-  const _LanguageSelector({required this.languages, required this.onSelect});
+  const _LanguageSelector({required this.state, required this.isWeb});
 
-  final List<String> languages;
-  final Future<void> Function(String language) onSelect;
+  final OnboardingState state;
+  final bool isWeb;
 
-  static const _names = {'ru': 'Русский', 'en': 'English'};
+  String _languageSubtitle(String language) {
+    if (isWeb) {
+      return 'Corpus ~$estimatedCorpusPackMb MB';
+    }
+    if (state.useCompactModel) {
+      return 'Corpus ~$estimatedCorpusPackMb MB · shared compact model';
+    }
+    final model = speechModelForLanguage(language);
+    final vad = requiredVadModelFor(model.id);
+    final modelMb = ((model.sizeBytes + (vad?.sizeBytes ?? 0)) / (1024 * 1024))
+        .round();
+    final total = estimatedCorpusPackMb + modelMb;
+    return 'Corpus ~$estimatedCorpusPackMb MB + '
+        'model ~$modelMb MB (~$total MB)';
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final cubit = context.read<OnboardingCubit>();
+    final selected = state.selectedLanguages;
+    final totalMb = estimateOnboardingDownloadMb(
+      languages: selected,
+      useCompactModel: state.useCompactModel,
+      isWeb: isWeb,
+    );
+
     return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const MnemeLogo(size: 38),
+              const SizedBox(width: 10),
+              Text(
+                l10n.appTitle,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         Text(
           l10n.selectLanguage,
-          style: Theme.of(context).textTheme.headlineSmall,
+          style: theme.textTheme.titleLarge,
+          textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 32),
-        for (final language in languages)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: SizedBox(
-              width: 200,
-              child: FilledButton(
-                onPressed: () => onSelect(language).ignore(),
-                child: Text(_names[language] ?? language),
+        const SizedBox(height: 6),
+        Text(
+          l10n.onboardingSubtitle,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 14),
+        for (final language in onboardingLanguages) ...[
+          _LanguageCheckCard(
+            key: ValueKey('onboarding-lang-$language'),
+            label: language == 'ru'
+                ? l10n.languageRussian
+                : l10n.languageEnglish,
+            subtitle: _languageSubtitle(language),
+            selected: selected.contains(language),
+            onChanged: (_) => cubit.toggleLanguage(language),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (!isWeb) ...[
+          SwitchListTile(
+            key: const ValueKey('onboarding-compact-model-switch'),
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            value: state.useCompactModel,
+            onChanged: (value) => cubit.toggleCompactModel(value: value),
+            title: Text(
+              l10n.compactVoiceModelTitle,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: Text(
+              l10n.compactVoiceModelDesc,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ),
+        ] else ...[
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.webSpeechDownloadNote,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
+        FilledButton(
+          key: const ValueKey('onboarding-continue-button'),
+          onPressed: selected.isEmpty
+              ? null
+              : () => cubit.installLanguages(selected).ignore(),
+          child: Text(
+            selected.isEmpty
+                ? l10n.selectLanguage
+                : l10n.continueWithCount(selected.length),
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (selected.isEmpty)
+          Text(
+            l10n.selectAtLeastOneLanguage,
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+            textAlign: TextAlign.center,
+          )
+        else
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Text(
+                l10n.estimatedDownloadSize(totalMb),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              if (!isWeb && totalMb >= 200)
+                Text(
+                  '· ${l10n.wifiRecommended}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
       ],
+    );
+  }
+}
+
+class _LanguageCheckCard extends StatelessWidget {
+  const _LanguageCheckCard({
+    required this.label,
+    required this.subtitle,
+    required this.selected,
+    required this.onChanged,
+    super.key,
+  });
+
+  final String label;
+  final String subtitle;
+  final bool selected;
+  final ValueChanged<bool?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: selected
+          ? scheme.secondaryContainer.withValues(alpha: 0.45)
+          : scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+          width: selected ? 1.5 : 1,
+        ),
+      ),
+      child: CheckboxListTile(
+        value: selected,
+        onChanged: onChanged,
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        controlAffinity: ListTileControlAffinity.trailing,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        title: Text(
+          label,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        subtitle: Text(
+          subtitle,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -140,6 +368,7 @@ class _InstallProgress extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final theme = Theme.of(context);
     final label = state.resource == OnboardingResource.speechModel
         ? l10n.installingModel
         : l10n.installingCorpus;
@@ -147,27 +376,28 @@ class _InstallProgress extends StatelessWidget {
     final progress = state.receivedBytes / totalBytes;
 
     return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
       children: [
+        const MnemeLogo(size: 40),
+        const SizedBox(height: 16),
         Text(
           l10n.installingResources,
-          style: Theme.of(context).textTheme.headlineSmall,
+          style: theme.textTheme.headlineSmall,
+          textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 32),
-        Text(label),
+        const SizedBox(height: 24),
+        Text(label, style: theme.textTheme.bodyLarge),
         const SizedBox(height: 16),
-        SizedBox(
-          width: 240,
-          child: LinearProgressIndicator(value: progress.clamp(0, 1)),
-        ),
-        const SizedBox(height: 16),
+        LinearProgressIndicator(value: progress.clamp(0, 1)),
+        const SizedBox(height: 12),
         Text(
           l10n.downloadProgress(
             (state.receivedBytes / (1024 * 1024)).round(),
             (state.totalBytes / (1024 * 1024)).round(),
           ),
+          style: theme.textTheme.bodySmall,
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         TextButton(
           onPressed: context.read<OnboardingCubit>().cancel,
           child: Text(l10n.cancel),
@@ -185,34 +415,35 @@ class _InstallFailure extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final theme = Theme.of(context);
     final cubit = context.read<OnboardingCubit>();
 
     return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Icon(Icons.error_outline, size: 40, color: theme.colorScheme.error),
+        const SizedBox(height: 12),
         Text(
           l10n.installationFailed,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 16),
-        Text('${state.error ?? ''}'),
-        const SizedBox(height: 24),
-        SizedBox(
-          width: 240,
-          child: FilledButton(
-            onPressed: () {
-              final language = state.language;
-              if (language != null) {
-                // The cubit also throws for awaiting callers, but the UI
-                // reads the failed state instead; the error is discarded
-                // here so it never becomes an unhandled async exception.
-                cubit.selectLanguage(language).ignore();
-              }
-            },
-            child: Text(l10n.retry),
-          ),
+          style: theme.textTheme.headlineSmall,
+          textAlign: TextAlign.center,
         ),
         const SizedBox(height: 12),
+        Text('${state.error ?? ''}', textAlign: TextAlign.center),
+        const SizedBox(height: 24),
+        FilledButton(
+          onPressed: () {
+            final langs = state.selectedLanguages.isNotEmpty
+                ? state.selectedLanguages
+                : [?state.language];
+            if (langs.isNotEmpty) {
+              cubit.installLanguages(langs).ignore();
+            }
+          },
+          child: Text(l10n.retry),
+        ),
+        const SizedBox(height: 8),
         TextButton(
           onPressed: cubit.resetToLanguageSelection,
           child: Text(l10n.chooseDifferentLanguage),
