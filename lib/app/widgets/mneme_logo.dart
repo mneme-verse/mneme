@@ -24,9 +24,7 @@ class MnemeLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      image: true,
-      label: 'Mneme logo',
+    return ExcludeSemantics(
       child: SizedBox.square(
         dimension: size,
         child: CustomPaint(

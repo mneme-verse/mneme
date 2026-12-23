@@ -129,7 +129,7 @@ class ReaderView extends StatelessWidget {
                             color: Theme.of(context).colorScheme.error,
                           ),
                           const SizedBox(width: 12),
-                          Text(context.l10n.removeFromStudy),
+                          Flexible(child: Text(context.l10n.removeFromStudy)),
                         ],
                       ),
                     ),
@@ -356,9 +356,11 @@ class _ReaderBody extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 28),
-                SelectableText(
-                  poem.body,
-                  style: MnemeTypography.poemStyle(context),
+                SelectionArea(
+                  child: Text(
+                    poem.body,
+                    style: MnemeTypography.poemStyle(context),
+                  ),
                 ),
                 const SizedBox(height: 40),
               ],

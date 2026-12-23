@@ -102,6 +102,7 @@ class OnboardingView extends StatelessWidget {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 440),
                   child: Card(
+                    semanticContainer: false,
                     child: Padding(
                       padding: const EdgeInsets.all(20),
                       child: switch (state.phase) {

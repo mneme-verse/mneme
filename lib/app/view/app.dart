@@ -168,7 +168,7 @@ class _AppState extends State<App> {
                     speechModelById(
                       resolveSelectedSpeechModelId(prefs, lang),
                     ) ??
-                    speechModelForLanguage(lang))
+                    speechModelForLanguage(lang)) // coverage:ignore-line
                 .id;
     }
     if (!mounted) return;

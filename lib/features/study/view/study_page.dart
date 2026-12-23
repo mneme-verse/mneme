@@ -141,14 +141,15 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
         : const <DueReview>[];
 
     // Clamp stale selection when reloading or changing tabs.
+    final hasSelectedPoem =
+        _selectedPoem != null &&
+        activePoems.any((p) => p.poemKey == _selectedPoem!.poemKey);
     final selectedChunkIdx =
         (_selectedChunkIndex != null &&
             _selectedChunkIndex! < activeChunks.length)
         ? _selectedChunkIndex
-        : (activeChunks.isNotEmpty ? 0 : null);
-    final selectedPoem =
-        (_selectedPoem != null &&
-            activePoems.any((p) => p.poemKey == _selectedPoem!.poemKey))
+        : (!hasSelectedPoem && activeChunks.isNotEmpty ? 0 : null);
+    final selectedPoem = hasSelectedPoem
         ? _selectedPoem
         : (selectedChunkIdx == null && activePoems.isNotEmpty
               ? activePoems.first
