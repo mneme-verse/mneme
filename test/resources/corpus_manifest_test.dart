@@ -213,4 +213,120 @@ void main() {
       expect(attempts, 1);
     },
   );
+
+  group('schema_version 3 modular manifest', () {
+    test('parses catalog, shards, fts, vectors, and embedding_model', () async {
+      final hash = 'b' * 64;
+      final client = clientFor({
+        'embedding_model': {
+          'id': defaultEmbeddingModelId,
+          'file': defaultEmbeddingModelId,
+          'sha256': hash,
+          'size': 2048,
+          'dims': 256,
+          'version': '1.0',
+          'license': 'MIT',
+        },
+        'ru': {
+          'file': 'ru.catalog.db.gz',
+          'sha256': hash,
+          'size': 4096,
+          'version': '1.0+5',
+          'schema_version': 3,
+          'modules': {
+            'catalog': {
+              'file': 'ru.catalog.db.gz',
+              'sha256': hash,
+              'size': 4096,
+            },
+            'shards': {
+              'a1': {
+                'file': 'ru.shard.a1.db.gz',
+                'sha256': hash,
+                'size': 1024,
+                'poem_count': 42,
+                'author_ids': [1],
+              },
+            },
+            'fts': {
+              'file': 'ru.fts.db.gz',
+              'sha256': hash,
+              'size': 8192,
+            },
+            'vectors': {
+              'file': 'ru.vec.bin.gz',
+              'sha256': hash,
+              'size': 16384,
+              'model_id': defaultEmbeddingModelId,
+              'dims': 256,
+              'count': 500,
+              'has_int8_rescore': true,
+            },
+          },
+        },
+      });
+
+      final manifest = await client.fetchManifest();
+      expect(manifest.embeddingModel, isNotNull);
+      expect(manifest.embeddingModel!.dims, 256);
+
+      final ru = manifest.packs['ru']!;
+      expect(ru.schemaVersion, 3);
+      expect(ru.isModular, isTrue);
+      expect(ru.modules!.catalog!.file, 'ru.catalog.db.gz');
+      expect(ru.modules!.shards['a1']!.poemCount, 42);
+      expect(ru.modules!.shards['a1']!.authorIds, [1]);
+      expect(ru.modules!.fts!.file, 'ru.fts.db.gz');
+      expect(ru.modules!.vectors!.count, 500);
+      expect(
+        client.resourceUrl('ru.shard.a1.db.gz').toString(),
+        endsWith('/ru.shard.a1.db.gz'),
+      );
+    });
+
+    test('rejects invalid shard IDs and path traversal in modules', () async {
+      final hash = 'c' * 64;
+      final badShard = clientFor({
+        'ru': {
+          'file': 'ru.db.gz',
+          'sha256': hash,
+          'size': 1024,
+          'schema_version': 3,
+          'modules': {
+            'shards': {
+              '../evil': {
+                'file': 'ru.shard.../evil.db.gz',
+                'sha256': hash,
+                'size': 512,
+              },
+            },
+          },
+        },
+      });
+      await expectLater(
+        badShard.packFor('ru'),
+        throwsA(isA<CorpusManifestException>()),
+      );
+
+      final badFtsName = clientFor({
+        'ru': {
+          'file': 'ru.db.gz',
+          'sha256': hash,
+          'size': 1024,
+          'schema_version': 3,
+          'modules': {
+            'fts': {
+              'file': '../outside.fts.db.gz',
+              'sha256': hash,
+              'size': 512,
+            },
+          },
+        },
+      });
+      await expectLater(
+        badFtsName.packFor('ru'),
+        throwsA(isA<CorpusManifestException>()),
+      );
+    });
+  });
 }

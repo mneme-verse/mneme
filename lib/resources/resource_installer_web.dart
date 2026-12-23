@@ -53,11 +53,15 @@ external JSPromise<JSAny?> _jsRemove(JSString namespace, JSString id);
 @JS('MnemeWebStorage.abort')
 external void _jsAbort(JSString namespace, JSString id);
 
-/// Reads and decompresses a cached gzipped corpus pack from browser storage.
-Future<Uint8List?> readCachedCorpusBytes(String id) async {
-  final result = await _jsReadGunzipped('corpora'.toJS, id.toJS).toDart;
+/// Reads and decompresses a cached gzipped resource from browser storage.
+Future<Uint8List?> readCachedResourceBytes(String namespace, String id) async {
+  final result = await _jsReadGunzipped(namespace.toJS, id.toJS).toDart;
   return result?.toDart;
 }
+
+/// Reads and decompresses a cached gzipped corpus pack from browser storage.
+Future<Uint8List?> readCachedCorpusBytes(String id) =>
+    readCachedResourceBytes('corpora', id);
 
 /// Browser-backed [ResourceInstaller] storing verified packs in Cache Storage.
 class ResourceInstaller {

@@ -302,6 +302,30 @@ class _ReaderBody extends StatelessWidget {
       ReaderInitial() || ReaderLoading() => const Center(
         child: CircularProgressIndicator(),
       ),
+      ReaderDownloading(:final poem) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 16),
+              Text(
+                poem.title,
+                style: theme.textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.downloadingPoemText,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
       ReaderMissing() => Center(child: Text(l10n.poemNotFound)),
       ReaderError(:final message) => Center(child: Text(message)),
       ReaderLoaded(:final poem, :final isInStudy) => SingleChildScrollView(

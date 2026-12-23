@@ -1,5 +1,9 @@
 import 'package:drift/drift.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/resources/corpus_shard_types.dart';
+import 'package:mneme/resources/fts_database.dart';
+import 'package:mneme/search/hybrid_ranker.dart';
+import 'package:mneme/search/semantic_search_service.dart';
 
 /// Author entry decorated with its source corpus language.
 class AuthorListItem {
@@ -13,21 +17,50 @@ class AuthorListItem {
 /// corpus databases.
 class PoetryRepository {
   /// Creates a single-database repository for [db].
-  PoetryRepository(AppDatabase db, {String language = 'ru'})
-    : _databases = <String, AppDatabase>{language: db},
-      _defaultLanguage = language;
+  PoetryRepository(
+    AppDatabase db, {
+    String language = 'ru',
+    Map<String, FtsDatabase>? ftsDatabases,
+    this.semanticSearch,
+    this.shardLoader,
+  }) : _databases = <String, AppDatabase>{language: db},
+       _ftsDatabases = ftsDatabases == null
+           ? const <String, FtsDatabase>{}
+           : Map<String, FtsDatabase>.unmodifiable(ftsDatabases),
+       _defaultLanguage = language;
 
   /// Creates a multi-language repository backed by [databases] keyed by
   /// language code (e.g., `{'ru': ruDb, 'en': enDb}`).
-  PoetryRepository.multi(Map<String, AppDatabase> databases)
-    : _databases = Map<String, AppDatabase>.unmodifiable(databases),
-      _defaultLanguage = databases.keys.firstOrNull ?? 'ru';
+  PoetryRepository.multi(
+    Map<String, AppDatabase> databases, {
+    Map<String, FtsDatabase>? ftsDatabases,
+    this.semanticSearch,
+    this.shardLoader,
+  }) : _databases = Map<String, AppDatabase>.unmodifiable(databases),
+       _ftsDatabases = ftsDatabases == null
+           ? const <String, FtsDatabase>{}
+           : Map<String, FtsDatabase>.unmodifiable(ftsDatabases),
+       _defaultLanguage = databases.keys.firstOrNull ?? 'ru';
 
   final Map<String, AppDatabase> _databases;
+  final Map<String, FtsDatabase> _ftsDatabases;
   final String _defaultLanguage;
+  final SemanticSearchService? semanticSearch;
+  final CorpusShardLoader? shardLoader;
 
   /// Active language codes backed by open databases.
   List<String> get activeLanguages => _databases.keys.toList(growable: false);
+
+  /// True when offline semantic search can run for at least one of [languages].
+  bool isSemanticSearchReady(List<String> languages) {
+    final service = semanticSearch;
+    if (service == null) return false;
+    final entries = _entriesFor(
+      languages,
+      restrictToExisting: _databases.length > 1,
+    );
+    return service.isReadyForAny([for (final e in entries) e.key]);
+  }
 
   Iterable<MapEntry<String, AppDatabase>> _entriesFor(
     List<String>? languages, {
@@ -45,7 +78,8 @@ class PoetryRepository {
     return _databases.entries;
   }
 
-  /// Search poems using FTS5 with as-you-type prefix matching.
+  /// Search poems using FTS5 (BM25-ranked) and optional hybrid RRF fusion
+  /// with offline semantic vector search.
   ///
   /// [query] is the search string; the last term becomes a prefix query
   /// (`Pus` matches `Pushkin`), so results narrow while typing.
@@ -63,8 +97,66 @@ class PoetryRepository {
     if (entries.isEmpty) return const <Poem>[];
 
     final trimmed = query.trim();
+    final targetLanguages = [for (final e in entries) e.key];
+    final useHybrid =
+        trimmed.isNotEmpty &&
+        (semanticSearch?.isReadyForAny(targetLanguages) ?? false);
+
+    if (useHybrid) {
+      final candidateDepth = (limit + offset) < 60 ? 60 : (limit + offset);
+      final perDb = await Future.wait([
+        for (final entry in entries)
+          _searchInDb(
+            entry.key,
+            entry.value,
+            trimmed,
+            limit: candidateDepth,
+            offset: 0,
+          ),
+      ]);
+      final ftsMerged = _interleavePoems(perDb);
+      final ftsKeys = [for (final p in ftsMerged) p.poemKey];
+
+      final semanticHits = await semanticSearch!.search(
+        trimmed,
+        targetLanguages,
+        limit: candidateDepth,
+      );
+      final semanticKeys = [for (final h in semanticHits) h.poemKey];
+
+      final fused = fuseRrf(
+        lexicalKeys: ftsKeys,
+        semanticKeys: semanticKeys,
+        limit: limit + offset,
+      );
+
+      final cachedByKey = <String, Poem>{
+        for (final p in ftsMerged) p.poemKey: p,
+      };
+      final missingKeys = [
+        for (final item in fused)
+          if (!cachedByKey.containsKey(item.poemKey)) item.poemKey,
+      ];
+      if (missingKeys.isNotEmpty) {
+        final hydrated = await _loadPoemsByKeys(entries, missingKeys);
+        cachedByKey.addAll(hydrated);
+      }
+
+      final ordered = <Poem>[
+        for (final item in fused)
+          if (cachedByKey[item.poemKey] != null) cachedByKey[item.poemKey]!,
+      ];
+      if (offset >= ordered.length) return const <Poem>[];
+      final end = offset + limit;
+      return ordered.sublist(
+        offset,
+        end > ordered.length ? ordered.length : end,
+      );
+    }
+
     if (entries.length == 1) {
       return _searchInDb(
+        entries.first.key,
         entries.first.value,
         trimmed,
         limit: limit,
@@ -75,8 +167,21 @@ class PoetryRepository {
     final fetchCount = limit + offset;
     final perDb = await Future.wait([
       for (final entry in entries)
-        _searchInDb(entry.value, trimmed, limit: fetchCount, offset: 0),
+        _searchInDb(
+          entry.key,
+          entry.value,
+          trimmed,
+          limit: fetchCount,
+          offset: 0,
+        ),
     ]);
+    final merged = _interleavePoems(perDb);
+    if (offset >= merged.length) return const <Poem>[];
+    final end = offset + limit;
+    return merged.sublist(offset, end > merged.length ? merged.length : end);
+  }
+
+  List<Poem> _interleavePoems(List<List<Poem>> perDb) {
     final merged = <Poem>[];
     final maxLen = perDb.fold<int>(
       0,
@@ -87,12 +192,29 @@ class PoetryRepository {
         if (i < list.length) merged.add(list[i]);
       }
     }
-    if (offset >= merged.length) return const <Poem>[];
-    final end = offset + limit;
-    return merged.sublist(offset, end > merged.length ? merged.length : end);
+    return merged;
+  }
+
+  Future<Map<String, Poem>> _loadPoemsByKeys(
+    List<MapEntry<String, AppDatabase>> entries,
+    List<String> keys,
+  ) async {
+    final result = <String, Poem>{};
+    if (keys.isEmpty) return result;
+    for (final entry in entries) {
+      final db = entry.value;
+      final rows = await (db.select(
+        db.poems,
+      )..where((t) => t.poemKey.isIn(keys))).get();
+      for (final poem in rows) {
+        result.putIfAbsent(poem.poemKey, () => poem);
+      }
+    }
+    return result;
   }
 
   Future<List<Poem>> _searchInDb(
+    String language,
     AppDatabase db,
     String trimmedQuery, {
     required int limit,
@@ -102,11 +224,38 @@ class PoetryRepository {
       return (db.select(db.poems)..limit(limit, offset: offset)).get();
     }
     final searchTerm = _prefixTerm(trimmedQuery);
+    if (searchTerm.isEmpty) return const <Poem>[];
+
+    final ftsDb = _ftsDatabases[language];
+    if (ftsDb != null) {
+      final ftsRows = await ftsDb.select(
+        'SELECT pi.poem_key FROM poems_fts '
+        'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
+        'WHERE poems_fts MATCH ? '
+        'ORDER BY bm25(poems_fts, 10.0, 5.0, 1.0, 5.0), pi.poem_id '
+        'LIMIT ? OFFSET ?',
+        [searchTerm, limit, offset],
+      );
+      if (ftsRows.isEmpty) return const <Poem>[];
+      final orderedKeys = [
+        for (final row in ftsRows) row['poem_key']! as String,
+      ];
+      final byKey = await _loadPoemsByKeys(
+        [MapEntry(language, db)],
+        orderedKeys,
+      );
+      return [
+        for (final key in orderedKeys)
+          if (byKey[key] != null) byKey[key]!,
+      ];
+    }
+
     const sql = '''
-      SELECT poems.* 
-      FROM poems 
-      JOIN poems_fts ON poems.id = poems_fts.rowid 
-      WHERE poems_fts MATCH ? 
+      SELECT poems.*
+      FROM poems
+      JOIN poems_fts ON poems.id = poems_fts.rowid
+      WHERE poems_fts MATCH ?
+      ORDER BY bm25(poems_fts, 10.0, 5.0, 1.0, 5.0), poems.id
       LIMIT ? OFFSET ?
     ''';
 
@@ -232,16 +381,22 @@ class PoetryRepository {
     ).toList();
     if (entries.isEmpty) return [];
     if (entries.length == 1) {
-      return _findPassagesInDb(entries.first.value, keys, limit: limit);
+      return _findPassagesInDb(
+        entries.first.key,
+        entries.first.value,
+        keys,
+        limit: limit,
+      );
     }
     final perDb = await Future.wait([
       for (final entry in entries)
-        _findPassagesInDb(entry.value, keys, limit: limit),
+        _findPassagesInDb(entry.key, entry.value, keys, limit: limit),
     ]);
     return [for (final list in perDb) ...list].take(limit).toList();
   }
 
   Future<List<RecitationCandidate>> _findPassagesInDb(
+    String language,
     AppDatabase db,
     List<String> keys, {
     required int limit,
@@ -271,23 +426,70 @@ class PoetryRepository {
           for (var j = i + 1; j < top.length; j++)
             '(${_quoteFtsTerm(top[i])} AND ${_quoteFtsTerm(top[j])})',
       ];
-      final staged = await _queryPassages(db, pairs.join(' OR '), limit);
+      final staged = await _queryPassages(
+        language,
+        db,
+        pairs.join(' OR '),
+        limit,
+      );
       if (staged.isNotEmpty) return staged;
     }
 
     final fallback = [...selected]
       ..sort((a, b) => b.length.compareTo(a.length));
     final terms = fallback.take(6).map(_quoteFtsTerm).join(' OR ');
-    return _queryPassages(db, terms, limit);
+    return _queryPassages(language, db, terms, limit);
   }
 
   String _quoteFtsTerm(String term) => '"${term.replaceAll('"', '""')}"';
 
   Future<List<RecitationCandidate>> _queryPassages(
+    String language,
     AppDatabase db,
     String matchExpression,
     int limit,
   ) async {
+    final ftsDb = _ftsDatabases[language];
+    if (ftsDb != null) {
+      final rows = await ftsDb.select(
+        '''
+        WITH hits AS (
+          SELECT rowid, rank FROM passages_fts
+          WHERE passages_fts MATCH ? ORDER BY rank LIMIT ?
+        )
+        SELECT p.id AS passage_id, p.poem_id, p.poem_key,
+          p.start_token, p.end_token
+        FROM hits JOIN poem_passages p ON p.id = hits.rowid
+        ORDER BY hits.rank, p.id
+        ''',
+        [matchExpression, limit],
+      );
+      if (rows.isEmpty) return const <RecitationCandidate>[];
+      final poemKeys = [
+        for (final row in rows) row['poem_key']! as String,
+      ];
+      final byKey = await _loadPoemsByKeys([MapEntry(language, db)], poemKeys);
+      final candidates = <RecitationCandidate>[];
+      for (final row in rows) {
+        final key = row['poem_key']! as String;
+        final poem = byKey[key];
+        if (poem == null) continue;
+        candidates.add(
+          RecitationCandidate(
+            passageId: row['passage_id']! as int,
+            poemId: poem.id,
+            poemKey: poem.poemKey,
+            poemTitle: poem.title,
+            poemAuthorNames: poem.authorNames,
+            poemBody: poem.body,
+            startToken: row['start_token']! as int,
+            endToken: row['end_token']! as int,
+          ),
+        );
+      }
+      return candidates;
+    }
+
     const sql = '''
       WITH hits AS (
         SELECT rowid, rank
@@ -326,6 +528,106 @@ class PoetryRepository {
           endToken: row.read<int>('end_token'),
         ),
     ];
+  }
+
+  /// Ensures [poem]'s body and recitation passages are downloaded and merged
+  /// when running on an L0 catalog database.
+  Future<Poem?> ensurePoemBodyLoaded(Poem poem, {String? language}) async {
+    if (poem.bodyDownloaded) return poem;
+    final loader = shardLoader;
+    final shardId = poem.shardId;
+    if (loader == null || shardId == null || shardId.isEmpty) return poem;
+
+    final lang = language ?? await languageOfPoem(poem);
+    final db = _databases[lang];
+    if (db == null) return poem;
+
+    final payload = await loader.loadShard(language: lang, shardId: shardId);
+    if (payload == null || payload.isEmpty) return poem;
+
+    await db.mergeShardData(
+      poemBodies: payload.poemBodies,
+      passages: payload.passages,
+    );
+    return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+  }
+
+  /// Downloads and merges all missing shards for [authorName].
+  ///
+  /// Returns the number of shards merged.
+  Future<int> downloadAuthorPoems(
+    String authorName, {
+    String? language,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    final loader = shardLoader;
+    if (loader == null) return 0;
+
+    final poems = await getPoemsByAuthor(authorName, language: language);
+    final lang =
+        language ??
+        (poems.isEmpty ? _defaultLanguage : await languageOfPoem(poems.first));
+    final db = _databases[lang];
+    if (db == null) return 0;
+
+    final neededShards = <String>{
+      for (final poem in poems)
+        if (!poem.bodyDownloaded &&
+            poem.shardId != null &&
+            poem.shardId!.isNotEmpty)
+          poem.shardId!,
+    }.toList()..sort();
+
+    var completed = 0;
+    for (final shardId in neededShards) {
+      final payload = await loader.loadShard(language: lang, shardId: shardId);
+      if (payload != null && !payload.isEmpty) {
+        await db.mergeShardData(
+          poemBodies: payload.poemBodies,
+          passages: payload.passages,
+        );
+      }
+      completed++;
+      onProgress?.call(completed, neededShards.length);
+    }
+    return completed;
+  }
+
+  /// Returns downloaded/total poem counts across active databases (or scoped
+  /// to [language]).
+  Future<({int downloaded, int total})> downloadStats({
+    String? language,
+  }) async {
+    final entries = _entriesFor(
+      language == null ? null : <String>[language],
+      restrictToExisting: false,
+    );
+    var downloaded = 0;
+    var total = 0;
+    for (final entry in entries) {
+      final row = await entry.value
+          .customSelect(
+            'SELECT '
+            'COALESCE(SUM(CASE WHEN body_downloaded = 1 THEN 1 ELSE 0 END), 0)'
+            ' AS downloaded, '
+            'COUNT(*) AS total FROM poems',
+            readsFrom: {entry.value.poems},
+          )
+          .getSingle();
+      downloaded += row.read<int>('downloaded');
+      total += row.read<int>('total');
+    }
+    return (downloaded: downloaded, total: total);
+  }
+
+  /// Returns downloaded/total poem counts for [authorName].
+  Future<({int downloaded, int total})> authorDownloadStats(
+    String authorName, {
+    String? language,
+  }) async {
+    final poems = await getPoemsByAuthor(authorName, language: language);
+    final downloaded = poems.where((p) => p.bodyDownloaded).length;
+    return (downloaded: downloaded, total: poems.length);
   }
 
   /// One poem by database id, null when absent.
@@ -404,20 +706,29 @@ class PoetryRepository {
   }
 }
 
-/// Turns a raw query into an FTS5 prefix query on its last term, so
-/// as-you-type input narrows results (`Pus` matches `Pushkin`). Terms that
-/// cannot take the prefix operator pass through unchanged.
+/// Sanitizes a raw user query into a safe FTS5 MATCH expression with prefix
+/// matching on the last term (`Pus` matches `Pushkin`).
 String _prefixTerm(String query) {
   final trimmed = query.trim();
-  if (trimmed.isEmpty) return trimmed;
-  final lastSpace = trimmed.lastIndexOf(RegExp(r'\s'));
-  final head = lastSpace < 0 ? '' : '${trimmed.substring(0, lastSpace)} ';
-  final tail = lastSpace < 0 ? trimmed : trimmed.substring(lastSpace + 1);
-  if (tail.endsWith('*') || tail.endsWith('"')) return trimmed;
-  if (!RegExp(r'[\p{L}\p{N}]$', unicode: true).hasMatch(tail)) {
-    return trimmed;
+  if (trimmed.isEmpty) return '';
+
+  // Keep letters, numbers, and apostrophes/hyphens within tokens; quote every
+  // token so punctuation and FTS5 keywords (AND/OR/NOT/NEAR) never cause
+  // syntax errors.
+  final tokenMatches = RegExp(
+    r'[\p{L}\p{N}]+',
+    unicode: true,
+  ).allMatches(trimmed);
+  final tokens = [for (final m in tokenMatches) m.group(0)!];
+  if (tokens.isEmpty) return '';
+
+  final parts = <String>[];
+  for (var i = 0; i < tokens.length; i++) {
+    final token = tokens[i];
+    final isLast = i == tokens.length - 1;
+    parts.add(isLast ? '"$token"*' : '"$token"');
   }
-  return '$head$tail*';
+  return parts.join(' ');
 }
 
 /// One FTS passage hit: the poem it belongs to plus the token window the

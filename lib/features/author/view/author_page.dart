@@ -102,6 +102,7 @@ class _AuthorPoemsBodyState extends State<AuthorPoemsBody> {
   }
 
   static String _subtitleForPoem(Poem poem, String normalizedQuery) {
+    if (poem.body.isEmpty) return '';
     final lines = poem.body
         .split('\n')
         .map((line) => line.trim())
@@ -132,7 +133,8 @@ class _AuthorPoemsBodyState extends State<AuthorPoemsBody> {
             child: CircularProgressIndicator(),
           ),
           AuthorError(:final message) => Center(child: Text(message)),
-          AuthorLoaded(:final poems) => () {
+          final AuthorLoaded loaded => () {
+            final poems = loaded.poems;
             final filtered = normalizedQuery.isEmpty
                 ? poems
                 : poems
@@ -147,6 +149,63 @@ class _AuthorPoemsBodyState extends State<AuthorPoemsBody> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (widget.header != null) widget.header!,
+                      if (loaded.hasUndownloadedPoems ||
+                          loaded.isDownloading) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  l10n.offlineAvailableCount(
+                                    loaded.downloadedCount,
+                                    poems.length,
+                                  ),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                key: const ValueKey('author-download-offline'),
+                                onPressed: loaded.isDownloading
+                                    ? null
+                                    : () => context
+                                          .read<AuthorCubit>()
+                                          .downloadAllPoems(widget.authorName)
+                                          .ignore(),
+                                icon: loaded.isDownloading
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.cloud_download_outlined,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  loaded.isDownloading
+                                      ? l10n.downloadingOffline
+                                      : l10n.downloadOffline,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (loaded.downloadError != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            loaded.downloadError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.error,
+                            ),
+                          ),
+                        ),
                       SearchBar(
                         key: const ValueKey('author-search-input'),
                         controller: _searchController,
@@ -225,9 +284,25 @@ class _AuthorPoemsBodyState extends State<AuthorPoemsBody> {
                                           color: scheme.onSurfaceVariant,
                                         ),
                                       ),
-                                trailing: Icon(
-                                  Icons.chevron_right,
-                                  color: scheme.onSurfaceVariant,
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (!poem.bodyDownloaded)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 4,
+                                        ),
+                                        child: Icon(
+                                          Icons.cloud_download_outlined,
+                                          size: 18,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    Icon(
+                                      Icons.chevron_right,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ],
                                 ),
                                 onTap: () {
                                   if (widget.onPoemSelected != null) {

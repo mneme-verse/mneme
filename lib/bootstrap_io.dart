@@ -53,6 +53,8 @@ Future<void> bootstrap() async {
   runApp(
     App(
       databaseOpener: databaseOpener,
+      ftsDatabaseOpener: (language) =>
+          openFtsConnection(name: language, supportDir: supportDir),
       resources: resources,
       manifestClient: manifestClient,
     ),

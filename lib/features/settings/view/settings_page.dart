@@ -9,12 +9,16 @@ import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Settings screen with Appearance switcher, live serif font-size slider,
-/// multi-select corpus languages, and per-language speech recognition models.
+/// multi-select corpus languages, offline search modules, and per-language
+/// speech recognition models.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     required this.language,
@@ -25,6 +29,7 @@ class SettingsPage extends StatelessWidget {
     this.onModelChanged,
     this.onLanguageModelChanged,
     this.onToggleLanguage,
+    this.onFtsModuleChanged,
     this.isWeb = kIsWeb,
     super.key,
   });
@@ -38,6 +43,7 @@ class SettingsPage extends StatelessWidget {
   final void Function(String language, String modelId)? onLanguageModelChanged;
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final Future<void> Function(String language)? onFtsModuleChanged;
   final bool isWeb;
 
   static Route<void> route({
@@ -50,6 +56,7 @@ class SettingsPage extends StatelessWidget {
     void Function(String language, String modelId)? onLanguageModelChanged,
     Future<void> Function(String language, {required bool enabled})?
     onToggleLanguage,
+    Future<void> Function(String language)? onFtsModuleChanged,
     bool isWeb = kIsWeb,
   }) {
     return MaterialPageRoute<void>(
@@ -62,9 +69,18 @@ class SettingsPage extends StatelessWidget {
         onModelChanged: onModelChanged,
         onLanguageModelChanged: onLanguageModelChanged,
         onToggleLanguage: onToggleLanguage,
+        onFtsModuleChanged: onFtsModuleChanged,
         isWeb: isWeb,
       ),
     );
+  }
+
+  T? _maybeRead<T>(BuildContext context) {
+    try {
+      return context.read<T>();
+    } on ProviderNotFoundException {
+      return null;
+    }
   }
 
   @override
@@ -80,6 +96,10 @@ class SettingsPage extends StatelessWidget {
           prefs: prefs,
           onModelChanged: onModelChanged,
           onLanguageModelChanged: onLanguageModelChanged,
+          manifestClient: _maybeRead<CorpusManifestClient>(context),
+          poetry: _maybeRead<PoetryRepository>(context),
+          semanticSearch: _maybeRead<SemanticSearchService>(context),
+          onFtsModuleChanged: onFtsModuleChanged,
           isWeb: isWeb,
         );
         unawaited(cubit.load());
@@ -350,6 +370,10 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                     const SizedBox(height: 28),
                   ],
+                  _OfflineModulesSection(
+                    state: state,
+                    activeLanguages: activeLanguages,
+                  ),
                   Text(
                     l10n.speechModel,
                     style: theme.textTheme.titleMedium?.copyWith(
@@ -548,6 +572,232 @@ class _ModelOptionTile extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _OfflineModulesSection extends StatelessWidget {
+  const _OfflineModulesSection({
+    required this.state,
+    required this.activeLanguages,
+  });
+
+  final SettingsState state;
+  final List<String> activeLanguages;
+
+  String _langLabel(AppLocalizations l10n, String lang) =>
+      lang == 'ru' ? l10n.languageRussian : l10n.languageEnglish;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final cubit = context.read<SettingsCubit>();
+    final manifest = state.manifest;
+
+    final partialLanguages = [
+      for (final lang in activeLanguages)
+        if ((state.poemDownloadStats[lang]?.total ?? 0) > 0 &&
+            (state.poemDownloadStats[lang]?.downloaded ?? 0) <
+                (state.poemDownloadStats[lang]?.total ?? 0))
+          lang,
+    ];
+    final hasAnyInstalled =
+        state.embeddingModelInstalled ||
+        state.ftsInstalledByLanguage.values.any((v) => v) ||
+        state.vectorsInstalledByLanguage.values.any((v) => v);
+    if (manifest == null && partialLanguages.isEmpty && !hasAnyInstalled) {
+      return const SizedBox.shrink();
+    }
+
+    final rows = <Widget>[];
+    for (final lang in partialLanguages) {
+      final stats = state.poemDownloadStats[lang]!;
+      rows.add(
+        ListTile(
+          key: ValueKey('settings-offline-poems-$lang'),
+          leading: const Icon(Icons.menu_book_outlined),
+          title: Text(l10n.poemTextsOfflineStatus(_langLabel(l10n, lang))),
+          subtitle: Text(
+            l10n.offlineAvailableCount(stats.downloaded, stats.total),
+          ),
+        ),
+      );
+    }
+
+    final embInfo = manifest?.embeddingModel;
+    if (embInfo != null || state.embeddingModelInstalled) {
+      final id = embInfo?.file ?? 'emb-bekko-multi-256d-int8.bin.gz';
+      rows.add(
+        _ModuleRow(
+          key: const ValueKey('settings-module-embedding'),
+          title: l10n.embeddingModelTitle,
+          sizeBytes: embInfo?.sizeBytes,
+          isInstalled: state.embeddingModelInstalled,
+          isDownloading: state.activeModuleId == id,
+          isBusy: state.activeModuleId != null,
+          receivedBytes: state.moduleReceivedBytes,
+          totalBytes: state.moduleTotalBytes,
+          onInstall: embInfo == null
+              ? null
+              : () => unawaited(cubit.installEmbeddingModel()),
+          onRemove: () => unawaited(cubit.removeEmbeddingModel()),
+        ),
+      );
+    }
+
+    for (final lang in activeLanguages) {
+      final label = _langLabel(l10n, lang);
+      final modules = manifest?.packs[lang]?.modules;
+      final ftsInfo = modules?.fts;
+      final ftsInstalled = state.ftsInstalledByLanguage[lang] ?? false;
+      if (ftsInfo != null || ftsInstalled) {
+        final id = ftsInfo?.file ?? '$lang.fts.db.gz';
+        rows.add(
+          _ModuleRow(
+            key: ValueKey('settings-module-fts-$lang'),
+            title: l10n.ftsIndexTitle(label),
+            sizeBytes: ftsInfo?.sizeBytes,
+            isInstalled: ftsInstalled,
+            isDownloading: state.activeModuleId == id,
+            isBusy: state.activeModuleId != null,
+            receivedBytes: state.moduleReceivedBytes,
+            totalBytes: state.moduleTotalBytes,
+            onInstall: ftsInfo == null
+                ? null
+                : () => unawaited(cubit.installFtsModule(lang)),
+            onRemove: () => unawaited(cubit.removeFtsModule(lang)),
+          ),
+        );
+      }
+
+      final vecInfo = modules?.vectors;
+      final vecInstalled = state.vectorsInstalledByLanguage[lang] ?? false;
+      if (vecInfo != null || vecInstalled) {
+        final id = vecInfo?.file ?? '$lang.vec.bin.gz';
+        rows.add(
+          _ModuleRow(
+            key: ValueKey('settings-module-vec-$lang'),
+            title: l10n.vectorIndexTitle(label),
+            sizeBytes: vecInfo?.sizeBytes,
+            isInstalled: vecInstalled,
+            isDownloading: state.activeModuleId == id,
+            isBusy: state.activeModuleId != null,
+            receivedBytes: state.moduleReceivedBytes,
+            totalBytes: state.moduleTotalBytes,
+            onInstall: vecInfo == null
+                ? null
+                : () => unawaited(cubit.installVectorModule(lang)),
+            onRemove: () => unawaited(cubit.removeVectorModule(lang)),
+          ),
+        );
+      }
+    }
+
+    if (rows.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          l10n.offlineSearchAndModules,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (var i = 0; i < rows.length; i++) ...[
+                if (i > 0) const Divider(height: 1),
+                rows[i],
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 28),
+      ],
+    );
+  }
+}
+
+class _ModuleRow extends StatelessWidget {
+  const _ModuleRow({
+    required this.title,
+    required this.sizeBytes,
+    required this.isInstalled,
+    required this.isDownloading,
+    required this.isBusy,
+    required this.receivedBytes,
+    required this.totalBytes,
+    required this.onInstall,
+    required this.onRemove,
+    super.key,
+  });
+
+  final String title;
+  final int? sizeBytes;
+  final bool isInstalled;
+  final bool isDownloading;
+  final bool isBusy;
+  final int receivedBytes;
+  final int totalBytes;
+  final VoidCallback? onInstall;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final mbLabel = sizeBytes == null
+        ? null
+        : '${(sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 2),
+                    Text(
+                      mbLabel ?? l10n.moduleInstalled,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isInstalled)
+                TextButton(
+                  onPressed: isBusy ? null : onRemove,
+                  child: Text(l10n.removeModule),
+                )
+              else
+                FilledButton.tonal(
+                  onPressed: isBusy ? null : onInstall,
+                  child: Text(l10n.installModule),
+                ),
+            ],
+          ),
+          if (isDownloading) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: totalBytes > 0
+                  ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+                  : null,
+            ),
+          ],
+        ],
       ),
     );
   }

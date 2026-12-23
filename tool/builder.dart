@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:args/args.dart';
@@ -78,14 +79,60 @@ void main(List<String> args) async {
 
     final tempDir = Directory('.poetree');
 
-    // Smart download: automatically detects and skips existing files
-    await builder.downloadCorpora(tempDir, selectedLanguages);
+    final manifestOnly = results['manifest-only'] as bool;
+    final modularOnly = results['modular-only'] as bool;
+    final majorAuthorThreshold = int.parse(
+      results['major-author-threshold'] as String,
+    );
+    final bucketTargetPoems = int.parse(
+      results['bucket-target-poems'] as String,
+    );
 
-    print('\n🗄️  Building databases...');
-    await builder.buildDatabase(tempDir, selectedLanguages, cleanBefore);
+    if (manifestOnly) {
+      print('\n📜 Generating manifest...');
+      await builder.generateManifest();
+      print('\n✅ Complete! Manifest updated in ${builder.dbOutputDir}/');
+      return;
+    }
 
-    print('\n🗜️  Compressing databases...');
-    await builder.compressDatabases(selectedLanguages);
+    if (modularOnly) {
+      print('\n📦 Preparing existing databases for modular build...');
+      final dbDir = Directory(builder.dbOutputDir);
+      for (final lang in selectedLanguages) {
+        final rawDb = File(path.join(dbDir.path, '$lang.db'));
+        final gzDb = File(path.join(dbDir.path, '$lang.db.gz'));
+        if (!rawDb.existsSync() && gzDb.existsSync()) {
+          print('  ↳ Decompressing ${path.basename(gzDb.path)}...');
+          final compressed = await gzDb.readAsBytes();
+          final decoded = GZipCodec().decode(compressed);
+          await rawDb.writeAsBytes(decoded);
+        }
+      }
+      print('\n🧩 Building modular catalog, shard, and FTS packs...');
+      await builder.buildModularArtifacts(
+        selectedLanguages,
+        majorAuthorThreshold: majorAuthorThreshold,
+        bucketTargetPoems: bucketTargetPoems,
+      );
+    } else {
+      // Smart download: automatically detects and skips existing files
+      await builder.downloadCorpora(tempDir, selectedLanguages);
+
+      print('\n🗄️  Building databases...');
+      await builder.buildDatabase(tempDir, selectedLanguages, cleanBefore);
+
+      print('\n🗜️  Compressing databases...');
+      await builder.compressDatabases(selectedLanguages);
+
+      if (results['modular'] as bool) {
+        print('\n🧩 Building modular catalog, shard, and FTS packs...');
+        await builder.buildModularArtifacts(
+          selectedLanguages,
+          majorAuthorThreshold: majorAuthorThreshold,
+          bucketTargetPoems: bucketTargetPoems,
+        );
+      }
+    }
 
     print('\n📜 Generating manifest...');
     await builder.generateManifest();
@@ -115,6 +162,35 @@ ArgParser _buildArgParser() {
       abbr: 'h',
       negatable: false,
       help: 'Show this help message',
+    )
+    ..addFlag(
+      'manifest-only',
+      negatable: false,
+      help: 'Only regenerate manifest.json from existing artifacts.',
+    )
+    ..addFlag(
+      'modular',
+      negatable: false,
+      help:
+          'Generate L0 catalog, L1 author/bucket shards, and L2 FTS index '
+          'packs alongside full databases.',
+    )
+    ..addFlag(
+      'modular-only',
+      negatable: false,
+      help:
+          'Skip PoeTree download/build; gunzip existing <lang>.db.gz if '
+          'needed, build modular artifacts, and regenerate manifest.json.',
+    )
+    ..addOption(
+      'major-author-threshold',
+      defaultsTo: '200',
+      help: 'Minimum poem count for a dedicated author shard.',
+    )
+    ..addOption(
+      'bucket-target-poems',
+      defaultsTo: '500',
+      help: 'Target poem count for grouped bucket shards.',
     )
     ..addMultiOption(
       'clean-before',
@@ -723,6 +799,11 @@ class PoeTreeBuilder {
 
       // Extract language code from filename (e.g., "en.db" -> "en")
       final filename = path.basename(f.path);
+      if (filename.contains('.catalog.') ||
+          filename.contains('.shard.') ||
+          filename.contains('.fts.')) {
+        return false;
+      }
       final lang = filename.substring(0, filename.length - 3);
 
       if (!selectedLanguages.contains(lang)) return false;
@@ -751,18 +832,391 @@ class PoeTreeBuilder {
     await Future.wait(dbFiles.map((file) => compressor(file.path)));
   }
 
-  /// Generate manifest.json for all .db.gz files
+  /// Generates modular progressive-download artifacts for each language in
+  /// [selectedLanguages] whose full `<lang>.db` exists in [dbOutputDir]:
+  /// - `<lang>.catalog.db(.gz)` (L0 metadata, authors, poem headers, no body)
+  /// - `<lang>.shard.<shardId>.db(.gz)` (L1 poem bodies & recitation passages)
+  /// - `<lang>.fts.db(.gz)` (L2 standalone full-text & passage index)
+  Future<void> buildModularArtifacts(
+    List<String> selectedLanguages, {
+    int majorAuthorThreshold = 200,
+    int bucketTargetPoems = 500,
+  }) async {
+    final dbDir = Directory(dbOutputDir);
+    if (!dbDir.existsSync()) return;
+
+    for (final lang in selectedLanguages) {
+      final sourceFile = File(path.join(dbDir.path, '$lang.db'));
+      if (!sourceFile.existsSync()) continue;
+
+      final source = sqlite3.open(sourceFile.path, mode: OpenMode.readOnly);
+      try {
+        // Determine primary author per poem (highest poem_count first).
+        final authorCounts = <int, int>{};
+        for (final row in source.select(
+          'SELECT id, poem_count FROM authors '
+          'ORDER BY poem_count DESC, id ASC',
+        )) {
+          authorCounts[row['id'] as int] = row['poem_count'] as int;
+        }
+
+        final primaryAuthorByPoem = <int, int>{};
+        for (final row in source.select(
+          'SELECT poem_id, author_id FROM poem_authors '
+          'ORDER BY poem_id, author_id',
+        )) {
+          final poemId = row['poem_id'] as int;
+          final authorId = row['author_id'] as int;
+          final existing = primaryAuthorByPoem[poemId];
+          if (existing == null ||
+              (authorCounts[authorId] ?? 0) > (authorCounts[existing] ?? 0)) {
+            primaryAuthorByPoem[poemId] = authorId;
+          }
+        }
+
+        // Assign shard IDs: prolific authors get dedicated shards `a<id>`;
+        // smaller authors are grouped into deterministic buckets `b001`, ...
+        final authorToShard = <int, String>{};
+        var bucketIndex = 1;
+        var bucketCount = 0;
+        for (final entry in authorCounts.entries) {
+          final authorId = entry.key;
+          final count = entry.value;
+          if (count >= majorAuthorThreshold) {
+            authorToShard[authorId] = 'a$authorId';
+          } else {
+            if (bucketCount > 0 && bucketCount + count > bucketTargetPoems) {
+              bucketIndex++;
+              bucketCount = 0;
+            }
+            authorToShard[authorId] =
+                'b${bucketIndex.toString().padLeft(3, '0')}';
+            bucketCount += count;
+          }
+        }
+
+        const defaultShardId = 'b001';
+        final shardByPoemId = <int, String>{};
+        final shardAuthors = <String, Set<int>>{};
+
+        final poemRows = source.select(
+          'SELECT id, title, author_names, body, year, alt_titles, '
+          'poem_key, language, content_hash FROM poems ORDER BY id ASC',
+        );
+
+        for (final row in poemRows) {
+          final id = row['id'] as int;
+          final primaryAuthor = primaryAuthorByPoem[id];
+          final shardId = primaryAuthor == null
+              ? defaultShardId
+              : (authorToShard[primaryAuthor] ?? defaultShardId);
+          shardByPoemId[id] = shardId;
+          shardAuthors.putIfAbsent(shardId, () => <int>{});
+          if (primaryAuthor != null) {
+            shardAuthors[shardId]!.add(primaryAuthor);
+          }
+        }
+
+        // Remove stale shard files for this language before writing new ones.
+        final shardPrefix = '$lang.shard.';
+        for (final existing in dbDir.listSync().whereType<File>()) {
+          final name = path.basename(existing.path);
+          if (name.startsWith(shardPrefix) &&
+              (name.endsWith('.db') || name.endsWith('.db.gz'))) {
+            existing.deleteSync();
+          }
+        }
+
+        // 1. Build L0 catalog database (schema v3 via AppDatabase).
+        final catalogFile = File(path.join(dbDir.path, '$lang.catalog.db'));
+        if (catalogFile.existsSync()) catalogFile.deleteSync();
+        final catalogDb = AppDatabase(NativeDatabase(catalogFile));
+        try {
+          await catalogDb.customStatement('SELECT 1'); // Ensure schema created.
+          await _dropFtsTriggers(catalogDb);
+
+          final authors = source.select(
+            'SELECT id, name, poem_count FROM authors ORDER BY id ASC',
+          );
+          await catalogDb.batchInsertAuthors([
+            for (final r in authors)
+              {
+                'id': r['id'],
+                'name': r['name'],
+                'poem_count': r['poem_count'],
+              },
+          ]);
+
+          final poemAuthors = source.select(
+            'SELECT poem_id, author_id FROM poem_authors',
+          );
+          await catalogDb.batchInsertPoemAuthors([
+            for (final r in poemAuthors)
+              {'poem_id': r['poem_id'], 'author_id': r['author_id']},
+          ]);
+
+          final metadata = source.select('SELECT key, value FROM metadata');
+          for (final r in metadata) {
+            await catalogDb.customStatement(
+              'INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)',
+              [r['key'], r['value']],
+            );
+          }
+
+          final catalogPoems = [
+            for (final r in poemRows)
+              {
+                'id': r['id'],
+                'title': r['title'],
+                'author_names': r['author_names'],
+                'body': '',
+                'year': r['year'],
+                'alt_titles': r['alt_titles'],
+                'poemKey': r['poem_key'],
+                'language': r['language'],
+                'contentHash': r['content_hash'],
+                'shard_id': shardByPoemId[r['id'] as int],
+                'body_downloaded': 0,
+              },
+          ];
+          for (var i = 0; i < catalogPoems.length; i += _dbInsertBatchSize) {
+            final end = math.min(i + _dbInsertBatchSize, catalogPoems.length);
+            await catalogDb.batchInsertPoems(catalogPoems.sublist(i, end));
+          }
+
+          await catalogDb.customStatement(
+            "INSERT INTO poems_fts(poems_fts) VALUES('rebuild')",
+          );
+          await catalogDb.createFtsTriggers();
+          await catalogDb.customStatement('VACUUM');
+        } finally {
+          await catalogDb.close();
+        }
+        await compressor(catalogFile.path);
+
+        // 2. Build L1 shards.
+        final poemsByShard = <String, List<Row>>{};
+        final poemKeyById = <int, String>{};
+        for (final r in poemRows) {
+          final id = r['id'] as int;
+          poemKeyById[id] = r['poem_key'] as String;
+          final shardId = shardByPoemId[id]!;
+          poemsByShard.putIfAbsent(shardId, () => <Row>[]).add(r);
+        }
+
+        final passagesByShard = <String, List<Row>>{};
+        for (final r in source.select(
+          'SELECT poem_id, start_token, end_token, search_text '
+          'FROM poem_passages ORDER BY poem_id, start_token',
+        )) {
+          final shardId = shardByPoemId[r['poem_id'] as int];
+          if (shardId == null) continue;
+          passagesByShard.putIfAbsent(shardId, () => <Row>[]).add(r);
+        }
+
+        final shardDbPaths = <String>[];
+        for (final entry in poemsByShard.entries) {
+          final shardId = entry.key;
+          final shardFile = File(
+            path.join(dbDir.path, '$lang.shard.$shardId.db'),
+          );
+          if (shardFile.existsSync()) shardFile.deleteSync();
+          final shardDb = sqlite3.open(shardFile.path);
+          try {
+            shardDb
+              ..execute('''
+                CREATE TABLE shard_poems (
+                  poem_key TEXT PRIMARY KEY,
+                  body TEXT NOT NULL
+                )
+              ''')
+              ..execute('''
+                CREATE TABLE shard_passages (
+                  poem_key TEXT NOT NULL,
+                  start_token INTEGER NOT NULL,
+                  end_token INTEGER NOT NULL,
+                  search_text TEXT NOT NULL
+                )
+              ''')
+              ..execute(
+                'CREATE INDEX shard_passages_poem_key_idx '
+                'ON shard_passages (poem_key)',
+              )
+              ..execute('BEGIN');
+
+            final insertPoem = shardDb.prepare(
+              'INSERT INTO shard_poems (poem_key, body) VALUES (?, ?)',
+            );
+            for (final r in entry.value) {
+              insertPoem.execute([r['poem_key'], r['body']]);
+            }
+            insertPoem.close();
+
+            final shardPassages = passagesByShard[shardId] ?? const <Row>[];
+            final insertPassage = shardDb.prepare(
+              'INSERT INTO shard_passages '
+              '(poem_key, start_token, end_token, search_text) '
+              'VALUES (?, ?, ?, ?)',
+            );
+            for (final r in shardPassages) {
+              final poemKey = poemKeyById[r['poem_id'] as int];
+              if (poemKey == null) continue;
+              insertPassage.execute([
+                poemKey,
+                r['start_token'],
+                r['end_token'],
+                r['search_text'],
+              ]);
+            }
+            insertPassage.close();
+
+            shardDb
+              ..execute('COMMIT')
+              ..execute('VACUUM');
+          } finally {
+            shardDb.close();
+          }
+          shardDbPaths.add(shardFile.path);
+        }
+        await Future.wait(shardDbPaths.map(compressor));
+
+        // 3. Build L2 standalone FTS database.
+        final ftsFile = File(path.join(dbDir.path, '$lang.fts.db'));
+        if (ftsFile.existsSync()) ftsFile.deleteSync();
+        final ftsDb = sqlite3.open(ftsFile.path);
+        try {
+          ftsDb
+            ..execute('''
+              CREATE TABLE poems_index (
+                poem_id INTEGER PRIMARY KEY,
+                poem_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                author_names TEXT NOT NULL,
+                year INTEGER,
+                alt_titles TEXT,
+                shard_id TEXT,
+                content_hash TEXT NOT NULL
+              )
+            ''')
+            ..execute('''
+              CREATE VIRTUAL TABLE poems_fts USING fts5(
+                title, author_names, body, alt_titles,
+                prefix='2 3', tokenize='unicode61 remove_diacritics 2'
+              )
+            ''')
+            ..execute('''
+              CREATE TABLE poem_passages (
+                id INTEGER PRIMARY KEY,
+                poem_id INTEGER NOT NULL,
+                poem_key TEXT NOT NULL,
+                start_token INTEGER NOT NULL,
+                end_token INTEGER NOT NULL,
+                search_text TEXT NOT NULL
+              )
+            ''')
+            ..execute('''
+              CREATE VIRTUAL TABLE passages_fts USING fts5(
+                search_text, content='poem_passages', content_rowid='id'
+              )
+            ''')
+            ..execute('BEGIN');
+
+          final insertIdx = ftsDb.prepare(
+            'INSERT INTO poems_index '
+            '(poem_id, poem_key, title, author_names, year, alt_titles, '
+            'shard_id, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          );
+          final insertFts = ftsDb.prepare(
+            'INSERT INTO poems_fts '
+            '(rowid, title, author_names, body, alt_titles) '
+            'VALUES (?, ?, ?, ?, ?)',
+          );
+          for (final r in poemRows) {
+            final id = r['id'] as int;
+            insertIdx.execute([
+              id,
+              r['poem_key'],
+              r['title'],
+              r['author_names'],
+              r['year'],
+              r['alt_titles'],
+              shardByPoemId[id],
+              r['content_hash'],
+            ]);
+            insertFts.execute([
+              id,
+              r['title'],
+              r['author_names'],
+              r['body'],
+              r['alt_titles'],
+            ]);
+          }
+          insertIdx.close();
+          insertFts.close();
+
+          final insertPass = ftsDb.prepare(
+            'INSERT INTO poem_passages '
+            '(id, poem_id, poem_key, start_token, end_token, search_text) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
+          );
+          for (final r in source.select(
+            'SELECT id, poem_id, start_token, end_token, search_text '
+            'FROM poem_passages ORDER BY id ASC',
+          )) {
+            final poemKey = poemKeyById[r['poem_id'] as int];
+            if (poemKey == null) continue;
+            insertPass.execute([
+              r['id'],
+              r['poem_id'],
+              poemKey,
+              r['start_token'],
+              r['end_token'],
+              r['search_text'],
+            ]);
+          }
+          insertPass.close();
+
+          ftsDb
+            ..execute(
+              'INSERT INTO passages_fts (rowid, search_text) '
+              'SELECT id, search_text FROM poem_passages',
+            )
+            ..execute("INSERT INTO poems_fts(poems_fts) VALUES('optimize')")
+            ..execute(
+              "INSERT INTO passages_fts(passages_fts) VALUES('optimize')",
+            )
+            ..execute('COMMIT')
+            ..execute('VACUUM');
+        } finally {
+          ftsDb.close();
+        }
+        await compressor(ftsFile.path);
+
+        print(
+          '     ✓ Modular $lang: catalog + ${poemsByShard.length} shards + fts',
+        );
+      } finally {
+        source.close();
+      }
+    }
+  }
+
+  /// Generate manifest.json for all .db.gz files (and optional modular /
+  /// vector / embedding model artifacts).
   Future<void> generateManifest() async {
     final dbDir = Directory(dbOutputDir);
     if (!dbDir.existsSync()) return;
 
-    final gzFiles = dbDir
-        .listSync()
-        .whereType<File>()
-        .where((f) => f.path.endsWith('.db.gz'))
-        .toList();
+    final allFiles = dbDir.listSync().whereType<File>().toList();
+    final gzFiles = allFiles.where((f) {
+      final name = path.basename(f.path);
+      return name.endsWith('.db.gz') &&
+          !name.contains('.catalog.') &&
+          !name.contains('.shard.') &&
+          !name.contains('.fts.');
+    }).toList();
 
-    final manifest = <String, Map<String, dynamic>>{};
+    final manifest = <String, dynamic>{};
 
     // PoeTree attribution text
     const licenseText =
@@ -779,9 +1233,38 @@ class PoeTreeBuilder {
     // new corpus release.
     const versionObj = corpusDataVersion;
 
+    // Optional top-level shared embedding model (emb-*.bin.gz).
+    File? embeddingModelFile;
+    for (final f in allFiles) {
+      final name = path.basename(f.path);
+      if (name == defaultEmbeddingModelId) {
+        embeddingModelFile = f;
+        break;
+      }
+      if (embeddingModelFile == null &&
+          name.startsWith('emb-') &&
+          name.endsWith('.bin.gz')) {
+        embeddingModelFile = f;
+      }
+    }
+    if (embeddingModelFile != null) {
+      final modelBytes = await embeddingModelFile.readAsBytes();
+      final modelHeader = _readMne1Header(modelBytes);
+      if (modelHeader != null) {
+        manifest['embedding_model'] = {
+          'id': path.basename(embeddingModelFile.path),
+          'file': path.basename(embeddingModelFile.path),
+          'size': modelBytes.length,
+          'sha256': sha256.convert(modelBytes).toString(),
+          'dims': modelHeader.dims,
+          'version': '1.0',
+          'license': 'MIT',
+        };
+      }
+    }
+
     for (final file in gzFiles) {
       final filename = path.basename(file.path);
-      // Lang code is filename minus ".db.gz"
       final lang = filename.replaceAll('.db.gz', '');
 
       final bytes = await file.readAsBytes();
@@ -792,16 +1275,29 @@ class PoeTreeBuilder {
       final rawDb = File(path.withoutExtension(file.path));
       final uncompressedSize = rawDb.existsSync() ? rawDb.lengthSync() : size;
 
-      manifest[lang] = {
+      final modules = await _buildModulesManifestEntry(
+        dbDir,
+        allFiles,
+        lang,
+        modelId: embeddingModelFile == null
+            ? defaultEmbeddingModelId
+            : path.basename(embeddingModelFile.path),
+      );
+
+      final entry = <String, dynamic>{
         'file': filename,
         'name': _languageNames[lang] ?? lang,
         'size': size,
         'sha256': sha256Hash,
         'uncompressed_size': uncompressedSize,
         'version': versionObj,
-        'schema_version': 2,
+        'schema_version': modules == null ? 2 : 3,
         'license': licenseObj,
       };
+      if (modules != null) {
+        entry['modules'] = modules;
+      }
+      manifest[lang] = entry;
     }
 
     final manifestFile = File(path.join(dbDir.path, 'manifest.json'));
@@ -809,6 +1305,146 @@ class PoeTreeBuilder {
     await manifestFile.writeAsString(encoder.convert(manifest));
 
     print('     ✓ Manifest generated with ${manifest.length} entries');
+  }
+
+  Future<Map<String, dynamic>?> _buildModulesManifestEntry(
+    Directory dbDir,
+    List<File> allFiles,
+    String lang, {
+    required String modelId,
+  }) async {
+    final catalogGz = File(path.join(dbDir.path, '$lang.catalog.db.gz'));
+    final ftsGz = File(path.join(dbDir.path, '$lang.fts.db.gz'));
+    final vecGz = File(path.join(dbDir.path, '$lang.vec.bin.gz'));
+    final shardPrefix = '$lang.shard.';
+    final shardFiles = allFiles.where((f) {
+      final name = path.basename(f.path);
+      return name.startsWith(shardPrefix) && name.endsWith('.db.gz');
+    }).toList()..sort((a, b) => a.path.compareTo(b.path));
+
+    if (!catalogGz.existsSync() &&
+        !ftsGz.existsSync() &&
+        !vecGz.existsSync() &&
+        shardFiles.isEmpty) {
+      return null;
+    }
+
+    final modules = <String, dynamic>{};
+
+    if (catalogGz.existsSync()) {
+      final bytes = await catalogGz.readAsBytes();
+      modules['catalog'] = {
+        'file': path.basename(catalogGz.path),
+        'size': bytes.length,
+        'sha256': sha256.convert(bytes).toString(),
+      };
+    }
+
+    if (shardFiles.isNotEmpty) {
+      final shards = <String, dynamic>{};
+      final catalogRaw = File(path.join(dbDir.path, '$lang.catalog.db'));
+      final authorIdsByShard = <String, List<int>>{};
+      final poemCountsByShard = <String, int>{};
+      if (catalogRaw.existsSync()) {
+        final probe = sqlite3.open(catalogRaw.path, mode: OpenMode.readOnly);
+        try {
+          for (final r in probe.select(
+            'SELECT shard_id, COUNT(*) AS cnt FROM poems '
+            'WHERE shard_id IS NOT NULL GROUP BY shard_id',
+          )) {
+            poemCountsByShard[r['shard_id'] as String] = r['cnt'] as int;
+          }
+          for (final r in probe.select(
+            'SELECT DISTINCT p.shard_id, pa.author_id '
+            'FROM poems p JOIN poem_authors pa ON pa.poem_id = p.id '
+            'WHERE p.shard_id IS NOT NULL ORDER BY pa.author_id',
+          )) {
+            final shardId = r['shard_id'] as String;
+            authorIdsByShard
+                .putIfAbsent(shardId, () => <int>[])
+                .add(r['author_id'] as int);
+          }
+        } finally {
+          probe.close();
+        }
+      }
+
+      for (final sf in shardFiles) {
+        final name = path.basename(sf.path);
+        final shardId = name
+            .substring(shardPrefix.length)
+            .replaceAll('.db.gz', '');
+        final bytes = await sf.readAsBytes();
+        shards[shardId] = {
+          'file': name,
+          'size': bytes.length,
+          'sha256': sha256.convert(bytes).toString(),
+          if (poemCountsByShard[shardId] != null)
+            'poem_count': poemCountsByShard[shardId],
+          if (authorIdsByShard[shardId] != null)
+            'author_ids': authorIdsByShard[shardId],
+        };
+      }
+      modules['shards'] = shards;
+    }
+
+    if (ftsGz.existsSync()) {
+      final bytes = await ftsGz.readAsBytes();
+      modules['fts'] = {
+        'file': path.basename(ftsGz.path),
+        'size': bytes.length,
+        'sha256': sha256.convert(bytes).toString(),
+      };
+    }
+
+    if (vecGz.existsSync()) {
+      final bytes = await vecGz.readAsBytes();
+      final header = _readMnv1Header(bytes);
+      if (header != null) {
+        modules['vectors'] = {
+          'file': path.basename(vecGz.path),
+          'size': bytes.length,
+          'sha256': sha256.convert(bytes).toString(),
+          'model_id': modelId,
+          'dims': header.dims,
+          'count': header.count,
+          'has_int8_rescore': header.hasInt8Rescore,
+        };
+      }
+    }
+
+    return modules.isEmpty ? null : modules;
+  }
+
+  ({int dims})? _readMne1Header(Uint8List gzBytes) {
+    try {
+      final raw = GZipCodec().decode(gzBytes);
+      if (raw.length < 24) return null;
+      final header = Uint8List.fromList(raw.sublist(0, 24));
+      if (ascii.decode(header.sublist(0, 4)) != 'MNE1') return null;
+      final view = ByteData.sublistView(header);
+      return (dims: view.getUint32(12, Endian.little));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  ({int count, int dims, bool hasInt8Rescore})? _readMnv1Header(
+    Uint8List gzBytes,
+  ) {
+    try {
+      final raw = GZipCodec().decode(gzBytes);
+      if (raw.length < 32) return null;
+      final header = Uint8List.fromList(raw.sublist(0, 32));
+      if (ascii.decode(header.sublist(0, 4)) != 'MNV1') return null;
+      final view = ByteData.sublistView(header);
+      final count = view.getUint32(8, Endian.little);
+      final dims = view.getUint32(12, Endian.little);
+      final flags = view.getUint32(16, Endian.little);
+      return (count: count, dims: dims, hasInt8Rescore: (flags & 1) != 0);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Drop FTS triggers to speed up insertion

@@ -144,22 +144,36 @@ class _LanguageSelector extends StatelessWidget {
   final bool isWeb;
 
   String _languageSubtitle(String language) {
-    final corpusMb = estimatedCorpusPackMbFor(
-      language,
-      corpusPackBytes: state.corpusPackBytes,
-    );
+    final corpusMb = state.fastStart
+        ? ((state.catalogPackBytes[language] ??
+                      fallbackCatalogPackBytes[language] ??
+                      defaultFallbackCorpusPackBytes) /
+                  (1024 * 1024))
+              .round()
+        : estimatedCorpusPackMbFor(
+            language,
+            corpusPackBytes: state.corpusPackBytes,
+          );
     if (isWeb) {
-      return 'Corpus ~$corpusMb MB';
+      return state.fastStart ? 'Catalog ~$corpusMb MB' : 'Corpus ~$corpusMb MB';
+    }
+    if (state.deferSpeechModel) {
+      return state.fastStart
+          ? 'Catalog ~$corpusMb MB · voice model later'
+          : 'Corpus ~$corpusMb MB · voice model later';
     }
     if (state.useCompactModel) {
-      return 'Corpus ~$corpusMb MB · shared compact model';
+      return state.fastStart
+          ? 'Catalog ~$corpusMb MB · shared compact model'
+          : 'Corpus ~$corpusMb MB · shared compact model';
     }
     final model = speechModelForLanguage(language);
     final vad = requiredVadModelFor(model.id);
     final modelMb = ((model.sizeBytes + (vad?.sizeBytes ?? 0)) / (1024 * 1024))
         .round();
     final total = corpusMb + modelMb;
-    return 'Corpus ~$corpusMb MB + '
+    final label = state.fastStart ? 'Catalog' : 'Corpus';
+    return '$label ~$corpusMb MB + '
         'model ~$modelMb MB (~$total MB)';
   }
 
@@ -173,7 +187,10 @@ class _LanguageSelector extends StatelessWidget {
     final totalMb = estimateOnboardingDownloadMb(
       languages: selected,
       useCompactModel: state.useCompactModel,
+      fastStart: state.fastStart,
+      deferSpeechModel: state.deferSpeechModel,
       corpusPackBytes: state.corpusPackBytes,
+      catalogPackBytes: state.catalogPackBytes,
       isWeb: isWeb,
     );
 
@@ -223,26 +240,66 @@ class _LanguageSelector extends StatelessWidget {
           ),
           const SizedBox(height: 8),
         ],
-        if (!isWeb) ...[
+        if (state.catalogPackBytes.isNotEmpty)
           SwitchListTile(
-            key: const ValueKey('onboarding-compact-model-switch'),
+            key: const ValueKey('onboarding-fast-start-switch'),
             dense: true,
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            value: state.useCompactModel,
-            onChanged: (value) => cubit.toggleCompactModel(value: value),
+            value: state.fastStart,
+            onChanged: (value) => cubit.toggleFastStart(value: value),
             title: Text(
-              l10n.compactVoiceModelTitle,
+              l10n.fastStartTitle,
               style: theme.textTheme.bodyMedium?.copyWith(
                 fontWeight: FontWeight.w600,
               ),
             ),
             subtitle: Text(
-              l10n.compactVoiceModelDesc,
+              l10n.fastStartDesc,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
             ),
           ),
+        if (!isWeb) ...[
+          SwitchListTile(
+            key: const ValueKey('onboarding-defer-speech-switch'),
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            value: state.deferSpeechModel,
+            onChanged: (value) => cubit.toggleDeferSpeechModel(value: value),
+            title: Text(
+              l10n.deferSpeechModelTitle,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: Text(
+              l10n.deferSpeechModelDesc,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (!state.deferSpeechModel)
+            SwitchListTile(
+              key: const ValueKey('onboarding-compact-model-switch'),
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              value: state.useCompactModel,
+              onChanged: (value) => cubit.toggleCompactModel(value: value),
+              title: Text(
+                l10n.compactVoiceModelTitle,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                l10n.compactVoiceModelDesc,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
         ] else ...[
           const SizedBox(height: 4),
           Container(

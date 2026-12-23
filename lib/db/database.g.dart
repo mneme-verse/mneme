@@ -118,6 +118,32 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _shardIdMeta = const VerificationMeta(
+    'shardId',
+  );
+  @override
+  late final GeneratedColumn<String> shardId = GeneratedColumn<String>(
+    'shard_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _bodyDownloadedMeta = const VerificationMeta(
+    'bodyDownloaded',
+  );
+  @override
+  late final GeneratedColumn<bool> bodyDownloaded = GeneratedColumn<bool>(
+    'body_downloaded',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("body_downloaded" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -129,6 +155,8 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     poemKey,
     language,
     contentHash,
+    shardId,
+    bodyDownloaded,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -211,6 +239,21 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     } else if (isInserting) {
       context.missing(_contentHashMeta);
     }
+    if (data.containsKey('shard_id')) {
+      context.handle(
+        _shardIdMeta,
+        shardId.isAcceptableOrUnknown(data['shard_id']!, _shardIdMeta),
+      );
+    }
+    if (data.containsKey('body_downloaded')) {
+      context.handle(
+        _bodyDownloadedMeta,
+        bodyDownloaded.isAcceptableOrUnknown(
+          data['body_downloaded']!,
+          _bodyDownloadedMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -260,6 +303,14 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
         DriftSqlType.string,
         data['${effectivePrefix}content_hash'],
       )!,
+      shardId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}shard_id'],
+      ),
+      bodyDownloaded: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}body_downloaded'],
+      )!,
     );
   }
 
@@ -279,6 +330,8 @@ class Poem extends DataClass implements Insertable<Poem> {
   final String poemKey;
   final String language;
   final String contentHash;
+  final String? shardId;
+  final bool bodyDownloaded;
   const Poem({
     required this.id,
     required this.title,
@@ -289,6 +342,8 @@ class Poem extends DataClass implements Insertable<Poem> {
     required this.poemKey,
     required this.language,
     required this.contentHash,
+    this.shardId,
+    required this.bodyDownloaded,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -306,6 +361,10 @@ class Poem extends DataClass implements Insertable<Poem> {
     map['poem_key'] = Variable<String>(poemKey);
     map['language'] = Variable<String>(language);
     map['content_hash'] = Variable<String>(contentHash);
+    if (!nullToAbsent || shardId != null) {
+      map['shard_id'] = Variable<String>(shardId);
+    }
+    map['body_downloaded'] = Variable<bool>(bodyDownloaded);
     return map;
   }
 
@@ -322,6 +381,10 @@ class Poem extends DataClass implements Insertable<Poem> {
       poemKey: Value(poemKey),
       language: Value(language),
       contentHash: Value(contentHash),
+      shardId: shardId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(shardId),
+      bodyDownloaded: Value(bodyDownloaded),
     );
   }
 
@@ -340,6 +403,8 @@ class Poem extends DataClass implements Insertable<Poem> {
       poemKey: serializer.fromJson<String>(json['poemKey']),
       language: serializer.fromJson<String>(json['language']),
       contentHash: serializer.fromJson<String>(json['contentHash']),
+      shardId: serializer.fromJson<String?>(json['shardId']),
+      bodyDownloaded: serializer.fromJson<bool>(json['bodyDownloaded']),
     );
   }
   @override
@@ -355,6 +420,8 @@ class Poem extends DataClass implements Insertable<Poem> {
       'poemKey': serializer.toJson<String>(poemKey),
       'language': serializer.toJson<String>(language),
       'contentHash': serializer.toJson<String>(contentHash),
+      'shardId': serializer.toJson<String?>(shardId),
+      'bodyDownloaded': serializer.toJson<bool>(bodyDownloaded),
     };
   }
 
@@ -368,6 +435,8 @@ class Poem extends DataClass implements Insertable<Poem> {
     String? poemKey,
     String? language,
     String? contentHash,
+    Value<String?> shardId = const Value.absent(),
+    bool? bodyDownloaded,
   }) => Poem(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -378,6 +447,8 @@ class Poem extends DataClass implements Insertable<Poem> {
     poemKey: poemKey ?? this.poemKey,
     language: language ?? this.language,
     contentHash: contentHash ?? this.contentHash,
+    shardId: shardId.present ? shardId.value : this.shardId,
+    bodyDownloaded: bodyDownloaded ?? this.bodyDownloaded,
   );
   Poem copyWithCompanion(PoemsCompanion data) {
     return Poem(
@@ -394,6 +465,10 @@ class Poem extends DataClass implements Insertable<Poem> {
       contentHash: data.contentHash.present
           ? data.contentHash.value
           : this.contentHash,
+      shardId: data.shardId.present ? data.shardId.value : this.shardId,
+      bodyDownloaded: data.bodyDownloaded.present
+          ? data.bodyDownloaded.value
+          : this.bodyDownloaded,
     );
   }
 
@@ -408,7 +483,9 @@ class Poem extends DataClass implements Insertable<Poem> {
           ..write('altTitles: $altTitles, ')
           ..write('poemKey: $poemKey, ')
           ..write('language: $language, ')
-          ..write('contentHash: $contentHash')
+          ..write('contentHash: $contentHash, ')
+          ..write('shardId: $shardId, ')
+          ..write('bodyDownloaded: $bodyDownloaded')
           ..write(')'))
         .toString();
   }
@@ -424,6 +501,8 @@ class Poem extends DataClass implements Insertable<Poem> {
     poemKey,
     language,
     contentHash,
+    shardId,
+    bodyDownloaded,
   );
   @override
   bool operator ==(Object other) =>
@@ -437,7 +516,9 @@ class Poem extends DataClass implements Insertable<Poem> {
           other.altTitles == this.altTitles &&
           other.poemKey == this.poemKey &&
           other.language == this.language &&
-          other.contentHash == this.contentHash);
+          other.contentHash == this.contentHash &&
+          other.shardId == this.shardId &&
+          other.bodyDownloaded == this.bodyDownloaded);
 }
 
 class PoemsCompanion extends UpdateCompanion<Poem> {
@@ -450,6 +531,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
   final Value<String> poemKey;
   final Value<String> language;
   final Value<String> contentHash;
+  final Value<String?> shardId;
+  final Value<bool> bodyDownloaded;
   const PoemsCompanion({
     this.id = const Value.absent(),
     this.title = const Value.absent(),
@@ -460,6 +543,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     this.poemKey = const Value.absent(),
     this.language = const Value.absent(),
     this.contentHash = const Value.absent(),
+    this.shardId = const Value.absent(),
+    this.bodyDownloaded = const Value.absent(),
   });
   PoemsCompanion.insert({
     this.id = const Value.absent(),
@@ -471,6 +556,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     required String poemKey,
     required String language,
     required String contentHash,
+    this.shardId = const Value.absent(),
+    this.bodyDownloaded = const Value.absent(),
   }) : title = Value(title),
        authorNames = Value(authorNames),
        body = Value(body),
@@ -487,6 +574,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     Expression<String>? poemKey,
     Expression<String>? language,
     Expression<String>? contentHash,
+    Expression<String>? shardId,
+    Expression<bool>? bodyDownloaded,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -498,6 +587,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
       if (poemKey != null) 'poem_key': poemKey,
       if (language != null) 'language': language,
       if (contentHash != null) 'content_hash': contentHash,
+      if (shardId != null) 'shard_id': shardId,
+      if (bodyDownloaded != null) 'body_downloaded': bodyDownloaded,
     });
   }
 
@@ -511,6 +602,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     Value<String>? poemKey,
     Value<String>? language,
     Value<String>? contentHash,
+    Value<String?>? shardId,
+    Value<bool>? bodyDownloaded,
   }) {
     return PoemsCompanion(
       id: id ?? this.id,
@@ -522,6 +615,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
       poemKey: poemKey ?? this.poemKey,
       language: language ?? this.language,
       contentHash: contentHash ?? this.contentHash,
+      shardId: shardId ?? this.shardId,
+      bodyDownloaded: bodyDownloaded ?? this.bodyDownloaded,
     );
   }
 
@@ -555,6 +650,12 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     if (contentHash.present) {
       map['content_hash'] = Variable<String>(contentHash.value);
     }
+    if (shardId.present) {
+      map['shard_id'] = Variable<String>(shardId.value);
+    }
+    if (bodyDownloaded.present) {
+      map['body_downloaded'] = Variable<bool>(bodyDownloaded.value);
+    }
     return map;
   }
 
@@ -569,7 +670,9 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
           ..write('altTitles: $altTitles, ')
           ..write('poemKey: $poemKey, ')
           ..write('language: $language, ')
-          ..write('contentHash: $contentHash')
+          ..write('contentHash: $contentHash, ')
+          ..write('shardId: $shardId, ')
+          ..write('bodyDownloaded: $bodyDownloaded')
           ..write(')'))
         .toString();
   }
@@ -1635,6 +1738,8 @@ typedef $$PoemsTableCreateCompanionBuilder = PoemsCompanion Function({
   required String poemKey,
   required String language,
   required String contentHash,
+  Value<String?> shardId,
+  Value<bool> bodyDownloaded,
 });
 typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
   Value<int> id,
@@ -1646,6 +1751,8 @@ typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
   Value<String> poemKey,
   Value<String> language,
   Value<String> contentHash,
+  Value<String?> shardId,
+  Value<bool> bodyDownloaded,
 });
 
 final class $$PoemsTableReferences
@@ -1739,6 +1846,16 @@ class $$PoemsTableFilterComposer extends Composer<_$AppDatabase, $PoemsTable> {
 
   ColumnFilters<String> get contentHash => $composableBuilder(
     column: $table.contentHash,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get shardId => $composableBuilder(
+    column: $table.shardId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get bodyDownloaded => $composableBuilder(
+    column: $table.bodyDownloaded,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1846,6 +1963,16 @@ class $$PoemsTableOrderingComposer
     column: $table.contentHash,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get shardId => $composableBuilder(
+    column: $table.shardId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get bodyDownloaded => $composableBuilder(
+    column: $table.bodyDownloaded,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$PoemsTableAnnotationComposer
@@ -1885,6 +2012,14 @@ class $$PoemsTableAnnotationComposer
 
   GeneratedColumn<String> get contentHash => $composableBuilder(
     column: $table.contentHash,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get shardId =>
+      $composableBuilder(column: $table.shardId, builder: (column) => column);
+
+  GeneratedColumn<bool> get bodyDownloaded => $composableBuilder(
+    column: $table.bodyDownloaded,
     builder: (column) => column,
   );
 
@@ -1976,6 +2111,8 @@ class $$PoemsTableTableManager
                 Value<String> poemKey = const Value.absent(),
                 Value<String> language = const Value.absent(),
                 Value<String> contentHash = const Value.absent(),
+                Value<String?> shardId = const Value.absent(),
+                Value<bool> bodyDownloaded = const Value.absent(),
               }) => PoemsCompanion(
                 id: id,
                 title: title,
@@ -1986,6 +2123,8 @@ class $$PoemsTableTableManager
                 poemKey: poemKey,
                 language: language,
                 contentHash: contentHash,
+                shardId: shardId,
+                bodyDownloaded: bodyDownloaded,
               ),
           createCompanionCallback:
               ({
@@ -1998,6 +2137,8 @@ class $$PoemsTableTableManager
                 required String poemKey,
                 required String language,
                 required String contentHash,
+                Value<String?> shardId = const Value.absent(),
+                Value<bool> bodyDownloaded = const Value.absent(),
               }) => PoemsCompanion.insert(
                 id: id,
                 title: title,
@@ -2008,6 +2149,8 @@ class $$PoemsTableTableManager
                 poemKey: poemKey,
                 language: language,
                 contentHash: contentHash,
+                shardId: shardId,
+                bodyDownloaded: bodyDownloaded,
               ),
           withReferenceMapper: (p0) => p0
               .map(

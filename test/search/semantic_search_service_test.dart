@@ -1,0 +1,73 @@
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mneme/search/semantic_search_service.dart';
+import 'package:mneme/search/static_embedder.dart';
+import 'package:mneme/search/vector_index.dart';
+
+void main() {
+  group('SemanticSearchService', () {
+    Uint8List buildModelBytes() {
+      final weights = Int8List(2 * 32);
+      weights[0] = 100; // "love" -> dim 0
+      weights[32 + 1] = 100; // "любовь" -> dim 1
+      return StaticEmbedder.encodeBytes(
+        vocab: ['love', 'любовь'],
+        dims: 32,
+        scales: Float32List.fromList([0.01, 0.01]),
+        weights: weights,
+      );
+    }
+
+    Uint8List buildIndexBytes(String key, int activeDim) {
+      final vec = Float32List(32);
+      vec[activeDim] = 1.0;
+      return VectorIndex.encode(
+        entries: [(poemKey: key, vector: vec)],
+        dims: 32,
+      );
+    }
+
+    test(
+      'loads lazily, merges across languages, and invalidates cache',
+      () async {
+        final files = <String, Uint8List>{
+          defaultEmbeddingModelId: buildModelBytes(),
+          vectorIndexFileFor('en'): buildIndexBytes('en-love', 0),
+          vectorIndexFileFor('ru'): buildIndexBytes('ru-love', 0),
+        };
+        var reads = 0;
+
+        final service = SemanticSearchService(
+          isModulePresent: files.containsKey,
+          readModuleBytes: (id) async {
+            reads++;
+            return files[id];
+          },
+        );
+
+        expect(service.isReadyForAny(['en', 'ru']), isTrue);
+        expect(service.isReadyForAny(['de']), isFalse);
+
+        final hits1 = await service.search('love', ['en', 'ru'], limit: 2);
+        expect(hits1.map((h) => h.poemKey).toSet(), {'en-love', 'ru-love'});
+        expect(reads, 3);
+
+        // Cached on second search.
+        await service.search('love', ['en', 'ru'], limit: 2);
+        expect(reads, 3);
+
+        // Invalidate single language reloads only that index.
+        service.invalidate(language: 'en');
+        await service.search('love', ['en', 'ru'], limit: 2);
+        expect(reads, 4);
+
+        // Uninstall model -> gracefully returns empty.
+        files.remove(defaultEmbeddingModelId);
+        service.invalidate();
+        expect(service.isReadyForAny(['en', 'ru']), isFalse);
+        expect(await service.search('love', ['en', 'ru']), isEmpty);
+      },
+    );
+  });
+}

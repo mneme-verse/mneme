@@ -1,0 +1,148 @@
+import 'dart:typed_data';
+
+import 'package:mneme/search/static_embedder.dart';
+import 'package:mneme/search/vector_index.dart';
+
+/// Filename of the shared multilingual `bekko-static-embedding-v1` (256d int8)
+/// model stored in the resource repository.
+const String defaultEmbeddingModelId = 'emb-bekko-multi-256d-int8.bin.gz';
+
+/// Returns the vector index module filename for [language].
+String vectorIndexFileFor(String language) => '$language.vec.bin.gz';
+
+/// Lazily loads the shared [StaticEmbedder] and per-language [VectorIndex]
+/// modules to execute offline (including cross-lingual) semantic search.
+class SemanticSearchService {
+  SemanticSearchService({
+    required this._isModulePresent,
+    required this._readModuleBytes,
+    this.embeddingModelId = defaultEmbeddingModelId,
+  });
+
+  final bool Function(String id) _isModulePresent;
+  final Future<Uint8List?> Function(String id) _readModuleBytes;
+  final String embeddingModelId;
+
+  StaticEmbedder? _embedder;
+  Future<StaticEmbedder?>? _embedderLoad;
+  final Map<String, VectorIndex> _indexes = <String, VectorIndex>{};
+  final Map<String, Future<VectorIndex?>> _indexLoads =
+      <String, Future<VectorIndex?>>{};
+
+  /// True when the shared embedding model file is installed locally.
+  bool isModelReady() => _isModulePresent(embeddingModelId);
+
+  /// True when the vector index module for [language] is installed locally.
+  bool isVectorIndexReady(String language) =>
+      _isModulePresent(vectorIndexFileFor(language));
+
+  /// True when the embedding model and at least one language vector index in
+  /// [languages] are installed locally.
+  bool isReadyForAny(List<String> languages) {
+    if (!isModelReady()) return false;
+    return languages.any(isVectorIndexReady);
+  }
+
+  /// Searches all ready language vector indexes in [languages] using the shared
+  /// multilingual embedding model.
+  Future<List<VectorSearchHit>> search(
+    String query,
+    List<String> languages, {
+    int limit = 30,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || limit <= 0) return const <VectorSearchHit>[];
+
+    final readyLanguages = [
+      for (final lang in languages)
+        if (isVectorIndexReady(lang)) lang,
+    ];
+    if (readyLanguages.isEmpty || !isModelReady()) {
+      return const <VectorSearchHit>[];
+    }
+
+    final embedder = await _getEmbedder();
+    if (embedder == null) return const <VectorSearchHit>[];
+
+    final queryVec = embedder.embed(trimmed);
+    if (queryVec == null) return const <VectorSearchHit>[];
+
+    final loadedIndexes = await Future.wait([
+      for (final lang in readyLanguages) _getIndex(lang),
+    ]);
+
+    final bestByKey = <String, double>{};
+    for (final index in loadedIndexes) {
+      if (index == null) continue;
+      final hits = index.search(queryVec, limit: limit);
+      for (final hit in hits) {
+        final prev = bestByKey[hit.poemKey];
+        if (prev == null || hit.score > prev) {
+          bestByKey[hit.poemKey] = hit.score;
+        }
+      }
+    }
+
+    final merged = [
+      for (final entry in bestByKey.entries)
+        VectorSearchHit(poemKey: entry.key, score: entry.value),
+    ]..sort((a, b) => b.score.compareTo(a.score));
+
+    return merged.length > limit ? merged.sublist(0, limit) : merged;
+  }
+
+  /// Drops cached model and/or vector index instances after an install or
+  /// uninstall so subsequent searches pick up the updated files.
+  void invalidate({String? language}) {
+    if (language == null) {
+      _embedder = null;
+      _embedderLoad = null;
+      _indexes.clear();
+      _indexLoads.clear();
+      return;
+    }
+    _indexes.remove(language);
+    _indexLoads.remove(language)?.ignore();
+  }
+
+  Future<StaticEmbedder?> _getEmbedder() {
+    final cached = _embedder;
+    if (cached != null) return Future<StaticEmbedder?>.value(cached);
+    return _embedderLoad ??= _loadEmbedder();
+  }
+
+  Future<StaticEmbedder?> _loadEmbedder() async {
+    try {
+      final bytes = await _readModuleBytes(embeddingModelId);
+      if (bytes == null) return null;
+      final embedder = StaticEmbedder.fromBytes(bytes);
+      _embedder = embedder;
+      return embedder;
+    } on Object {
+      _embedderLoad = null;
+      return null;
+    }
+  }
+
+  Future<VectorIndex?> _getIndex(String language) {
+    final cached = _indexes[language];
+    if (cached != null) return Future<VectorIndex?>.value(cached);
+    return _indexLoads.putIfAbsent(language, () => _loadIndex(language));
+  }
+
+  Future<VectorIndex?> _loadIndex(String language) async {
+    try {
+      final bytes = await _readModuleBytes(vectorIndexFileFor(language));
+      if (bytes == null) {
+        _indexLoads.remove(language)?.ignore();
+        return null;
+      }
+      final index = VectorIndex.fromBytes(bytes);
+      _indexes[language] = index;
+      return index;
+    } on Object {
+      _indexLoads.remove(language)?.ignore();
+      return null;
+    }
+  }
+}

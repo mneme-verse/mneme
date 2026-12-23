@@ -36,6 +36,9 @@ void main() {
     statesController = StreamController<ResourceState>.broadcast(sync: true);
     when(() => resources.states).thenAnswer((_) => statesController.stream);
     when(() => resources.isModelPresent(any())).thenReturn(false);
+    when(
+      () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+    ).thenReturn(false);
     when(() => resources.cancel(any())).thenReturn(null);
   });
 

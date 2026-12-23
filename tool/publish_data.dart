@@ -9,12 +9,11 @@ import 'package:path/path.dart' as path;
 const dbOutputDir = 'assets/database';
 
 /// Process runner typedef for dependency injection
-typedef ProcessRunner =
-    Future<ProcessResult> Function(
-      String executable,
-      List<String> arguments, {
-      bool runInShell,
-    });
+typedef ProcessRunner = Future<ProcessResult> Function(
+  String executable,
+  List<String> arguments, {
+  bool runInShell,
+});
 
 void main(List<String> args) async {
   final parser = _buildArgParser();
@@ -61,15 +60,22 @@ class DataPublisher {
       throw Exception('Database directory $dbOutputDir not found.');
     }
 
-    final gzFiles = dbDir
+    final dbGzFiles = dbDir
         .listSync()
         .whereType<File>()
         .where((f) => f.path.endsWith('.db.gz'))
         .toList();
 
-    if (gzFiles.isEmpty) {
+    if (dbGzFiles.isEmpty) {
       throw Exception('No .db.gz files found in $dbOutputDir.');
     }
+
+    final binGzFiles = dbDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.bin.gz'))
+        .toList();
+    final gzFiles = [...dbGzFiles, ...binGzFiles];
 
     final manifestFile = fs.file(path.join(dbDir.path, 'manifest.json'));
     if (!manifestFile.existsSync()) {
@@ -90,7 +96,7 @@ class DataPublisher {
     // 3. Prepare Release Info
     String? version;
     for (final key in manifest.keys) {
-      if (key == 'license') continue;
+      if (key == 'license' || key == 'embedding_model') continue;
       final entry = manifest[key];
       if (entry is! Map<String, dynamic>) {
         throw Exception('Manifest entry "$key" is not a JSON object.');
@@ -157,16 +163,42 @@ class DataPublisher {
         manifestPath,
       ];
 
-      final uploadResult = await _processRunner('gh', [
-        'release',
-        'upload',
-        tagName,
-        ...assetPaths,
-        '--clobber',
-      ]);
+      if (assetPaths.length <= 30) {
+        final uploadResult = await _processRunner('gh', [
+          'release',
+          'upload',
+          tagName,
+          ...assetPaths,
+          '--clobber',
+        ]);
 
-      if (uploadResult.exitCode != 0) {
-        throw Exception('Error uploading assets: ${uploadResult.stderr}');
+        if (uploadResult.exitCode != 0) {
+          throw Exception('Error uploading assets: ${uploadResult.stderr}');
+        }
+      } else {
+        const batchSize = 30;
+        for (var i = 0; i < assetPaths.length; i += batchSize) {
+          final end = (i + batchSize < assetPaths.length)
+              ? i + batchSize
+              : assetPaths.length;
+          final batch = assetPaths.sublist(i, end);
+          print(
+            '  ↳ Uploading batch ${(i ~/ batchSize) + 1}/'
+            '${(assetPaths.length + batchSize - 1) ~/ batchSize} '
+            '(${batch.length} files)...',
+          );
+          final uploadResult = await _processRunner('gh', [
+            'release',
+            'upload',
+            tagName,
+            ...batch,
+            '--clobber',
+          ]);
+
+          if (uploadResult.exitCode != 0) {
+            throw Exception('Error uploading assets: ${uploadResult.stderr}');
+          }
+        }
       }
 
       print(

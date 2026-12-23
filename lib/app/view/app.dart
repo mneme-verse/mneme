@@ -14,14 +14,21 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/corpus_shard_loader.dart';
+import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
+import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Opens the corpus database for [language]. The app owns the returned
 /// database and closes it when the language is disabled or disposed.
 typedef AppDatabaseOpener = AppDatabase Function(String language);
+
+/// Opens the optional L2 full-text index database for [language], returning
+/// `null` when the module is not installed locally.
+typedef FtsDatabaseOpener = Future<FtsDatabase?> Function(String language);
 
 /// Root widget. Owns the open corpus databases for active languages and the
 /// repositories derived from them.
@@ -30,12 +37,14 @@ class App extends StatefulWidget {
     required this.databaseOpener,
     required this.resources,
     required this.manifestClient,
+    this.ftsDatabaseOpener,
     this.prefs,
     this.speechModel,
     super.key,
   });
 
   final AppDatabaseOpener databaseOpener;
+  final FtsDatabaseOpener? ftsDatabaseOpener;
   final ResourceRepository resources;
   final CorpusManifestClient manifestClient;
 
@@ -55,8 +64,11 @@ class _AppState extends State<App> {
   static const _onboarding = 'onboarding';
 
   late final AppPreferencesCubit _preferencesCubit;
+  late final SemanticSearchService _semanticSearch;
+  late final ManifestCorpusShardLoader _shardLoader;
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   final Map<String, AppDatabase> _databases = <String, AppDatabase>{};
+  final Map<String, FtsDatabase> _ftsDatabases = <String, FtsDatabase>{};
   String _mode = _loading;
   StudyDatabase? _studyDatabase;
   List<String> _languages = const <String>[];
@@ -67,6 +79,20 @@ class _AppState extends State<App> {
   void initState() {
     super.initState();
     _preferencesCubit = AppPreferencesCubit(prefs: widget.prefs);
+    _semanticSearch = SemanticSearchService(
+      isModulePresent: (id) => widget.resources.isModulePresent(
+        id,
+        isModel: id == defaultEmbeddingModelId,
+      ),
+      readModuleBytes: (id) => widget.resources.readGunzippedModuleBytes(
+        id,
+        isModel: id == defaultEmbeddingModelId,
+      ),
+    );
+    _shardLoader = ManifestCorpusShardLoader(
+      manifestClient: widget.manifestClient,
+      resources: widget.resources,
+    );
     unawaited(_preferencesCubit.load());
     unawaited(_restoreState());
   }
@@ -81,6 +107,8 @@ class _AppState extends State<App> {
     if (!mounted) return;
 
     final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
+    final speechDeferred =
+        !isWebSpeechGate && (prefs.getBool('speech_model_deferred') ?? false);
     final validLanguages = <String>[];
     final modelsByLanguage = <String, String>{};
     var intact = completed && storedLanguages.isNotEmpty;
@@ -90,24 +118,27 @@ class _AppState extends State<App> {
         final model =
             widget.speechModel ??
             speechModelById(resolveSelectedSpeechModelId(prefs, lang));
+        final modelReady =
+            speechDeferred ||
+            (model != null &&
+                widget.resources.isModelPresent(model.id) &&
+                (!isTinyAsrModelId(model.id) ||
+                    widget.resources.isModelPresent(tinyAsrVadModelId)));
         final langIntact =
-            model != null &&
-            widget.resources.isModelPresent(model.id) &&
-            (!isTinyAsrModelId(model.id) ||
-                widget.resources.isModelPresent(tinyAsrVadModelId)) &&
-            widget.resources.isCorpusPackPresent('$lang.db.gz') &&
+            modelReady &&
+            widget.resources.isLanguageInstalled(lang) &&
             prefs.getString('installed_corpus_version') == corpusDataVersion;
         if (langIntact) {
           validLanguages.add(lang);
-          modelsByLanguage[lang] = isWebSpeechGate
+          modelsByLanguage[lang] = isWebSpeechGate || speechDeferred
               ? resolveSelectedSpeechModelId(prefs, lang)
-              : model.id;
+              : model!.id;
         }
       }
       intact = validLanguages.isNotEmpty;
     }
 
-    if (intact && storedLanguages.length == 1) {
+    if (intact && storedLanguages.length == 1 && !speechDeferred) {
       final singleLang = validLanguages.first;
       final model =
           widget.speechModel ??
@@ -127,6 +158,33 @@ class _AppState extends State<App> {
     }
 
     _openLanguages(validLanguages, modelsByLanguage: modelsByLanguage);
+  }
+
+  Future<void> _syncFtsDatabases(List<String> languages) async {
+    final opener = widget.ftsDatabaseOpener;
+    if (opener == null) return;
+    final toClose = _ftsDatabases.keys
+        .where((k) => !languages.contains(k))
+        .toList();
+    for (final key in toClose) {
+      unawaited(_ftsDatabases.remove(key)?.close() ?? Future<void>.value());
+    }
+    var changed = toClose.isNotEmpty;
+    for (final lang in languages) {
+      if (_ftsDatabases.containsKey(lang)) continue;
+      final opened = await opener(lang);
+      if (!mounted) {
+        await opened?.close();
+        return;
+      }
+      if (opened != null) {
+        _ftsDatabases[lang] = opened;
+        changed = true;
+      }
+    }
+    if (changed && mounted) {
+      setState(() {});
+    }
   }
 
   void _openLanguages(
@@ -155,6 +213,7 @@ class _AppState extends State<App> {
       _selectedSpeechModel.value = primaryModelId;
       _mode = 'home';
     });
+    unawaited(_syncFtsDatabases(languages));
   }
 
   Future<void> _onOnboardingCompleted(List<String> languages) async {
@@ -190,12 +249,15 @@ class _AppState extends State<App> {
     String language, {
     required bool enabled,
   }) async {
+    final prefs = await _resolvePrefs();
     final next = List<String>.from(_languages);
     if (enabled) {
       if (next.contains(language)) return;
       final isWebSpeechGate =
           widget.speechModel?.id == webSpeechModelResource.id;
-      if (!widget.resources.isCorpusPackPresent('$language.db.gz')) {
+      final speechDeferred =
+          !isWebSpeechGate && (prefs.getBool('speech_model_deferred') ?? false);
+      if (!widget.resources.isLanguageInstalled(language)) {
         final pack = await widget.manifestClient.packFor(language);
         await widget.resources.installCorpusPack(
           pack.file,
@@ -204,7 +266,7 @@ class _AppState extends State<App> {
           sizeBytes: pack.sizeBytes,
         );
       }
-      if (!isWebSpeechGate && widget.speechModel == null) {
+      if (!isWebSpeechGate && !speechDeferred && widget.speechModel == null) {
         final defaultModel = speechModelForLanguage(language);
         final tinyInstalled =
             widget.resources.isModelPresent(tinyAsrEnRuUkModelId) &&
@@ -224,7 +286,6 @@ class _AppState extends State<App> {
       next.remove(language);
     }
 
-    final prefs = await _resolvePrefs();
     await prefs.setStringList(selectedLanguagesPrefKey, next);
     await prefs.setString('selected_language', next.first);
     final modelsByLanguage = <String, String>{
@@ -243,6 +304,10 @@ class _AppState extends State<App> {
       unawaited(db.close());
     }
     _databases.clear();
+    for (final fts in _ftsDatabases.values) {
+      unawaited(fts.close());
+    }
+    _ftsDatabases.clear();
     unawaited(_studyDatabase?.close() ?? Future<void>.value());
     unawaited(_preferencesCubit.close());
     super.dispose();
@@ -296,8 +361,16 @@ class _AppState extends State<App> {
         ? PoetryRepository(
             _databases.values.first,
             language: _databases.keys.first,
+            ftsDatabases: _ftsDatabases,
+            semanticSearch: _semanticSearch,
+            shardLoader: _shardLoader,
           )
-        : PoetryRepository.multi(_databases);
+        : PoetryRepository.multi(
+            _databases,
+            ftsDatabases: _ftsDatabases,
+            semanticSearch: _semanticSearch,
+            shardLoader: _shardLoader,
+          );
 
     return MultiRepositoryProvider(
       providers: [
@@ -306,6 +379,7 @@ class _AppState extends State<App> {
         RepositoryProvider.value(value: widget.resources),
         RepositoryProvider.value(value: _selectedSpeechModel),
         RepositoryProvider.value(value: widget.manifestClient),
+        RepositoryProvider.value(value: _semanticSearch),
       ],
       child: withPreferences,
     );

@@ -195,7 +195,12 @@ class _SearchViewState extends State<SearchView> {
                       SearchError(:final message) => Center(
                         child: Text(message),
                       ),
-                      SearchLoaded(:final poems, :final chunks, :final scope) =>
+                      SearchLoaded(
+                        :final poems,
+                        :final chunks,
+                        :final scope,
+                        :final semanticActive,
+                      ) =>
                         poems.isEmpty && chunks.isEmpty
                             ? _EmptySearchResults(
                                 showFallbackToLibrary:
@@ -203,10 +208,39 @@ class _SearchViewState extends State<SearchView> {
                                 onSearchLibrary: () =>
                                     _switchScope(SearchScope.library),
                               )
-                            : _SearchResultsList(
-                                poems: poems,
-                                chunks: chunks,
-                                activeLanguages: widget.activeLanguages,
+                            : Column(
+                                children: [
+                                  if (semanticActive)
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        0,
+                                        16,
+                                        4,
+                                      ),
+                                      child: Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Chip(
+                                          key: const ValueKey(
+                                            'search-hybrid-chip',
+                                          ),
+                                          avatar: const Icon(
+                                            Icons.auto_awesome_outlined,
+                                            size: 16,
+                                          ),
+                                          label: Text(l10n.hybridSearchBadge),
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                      ),
+                                    ),
+                                  Expanded(
+                                    child: _SearchResultsList(
+                                      poems: poems,
+                                      chunks: chunks,
+                                      activeLanguages: widget.activeLanguages,
+                                    ),
+                                  ),
+                                ],
                               ),
                     };
                   },

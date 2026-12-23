@@ -242,5 +242,5 @@ jobs:
             echo "Skipping Cloudflare R2 mirror: secrets not configured."
             exit 0
           fi
-          tag=$(python3 -c 'import json; d = json.load(open("assets/database/manifest.json")); print("data-v" + next(v["version"] for k, v in d.items() if k != "license" and "version" in v))')
+          tag=$(python3 -c 'import json; d = json.load(open("assets/database/manifest.json")); print("data-v" + next(v["version"] for k, v in d.items() if k not in ("license", "embedding_model") and "version" in v))')
           bash tool/sync_r2_assets.sh --corpora "$tag"

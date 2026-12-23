@@ -16,12 +16,17 @@ set -euo pipefail
 : "${CLOUDFLARE_R2_BUCKET:?CLOUDFLARE_R2_BUCKET must be set}"
 
 SYNC_CORPORA=""
+FROM_DIR=""
 SYNC_MODELS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --corpora)
       SYNC_CORPORA="${2:?missing data release tag}"
+      shift 2
+      ;;
+    --from-dir)
+      FROM_DIR="${2:?missing local directory path}"
       shift 2
       ;;
     --sherpa-models)
@@ -52,25 +57,63 @@ r2_put() {
 }
 
 if [ -n "$SYNC_CORPORA" ]; then
-  echo "Downloading corpus packs from release ${SYNC_CORPORA}..."
-  mkdir -p "$WORK_DIR/corpora"
-  gh release download "$SYNC_CORPORA" \
-    --pattern 'manifest.json' \
-    --pattern '*.db.gz' \
-    --dir "$WORK_DIR/corpora" \
-    --clobber
+  if [ -n "$FROM_DIR" ]; then
+    echo "Using local corpus packs from ${FROM_DIR} for ${SYNC_CORPORA}..."
+    CORPORA_DIR="$FROM_DIR"
+  else
+    echo "Downloading corpus packs from release ${SYNC_CORPORA}..."
+    CORPORA_DIR="$WORK_DIR/corpora"
+    mkdir -p "$CORPORA_DIR"
+    gh release download "$SYNC_CORPORA" \
+      --pattern 'manifest.json' \
+      --pattern '*.db.gz' \
+      --pattern '*.bin.gz' \
+      --dir "$CORPORA_DIR" \
+      --clobber
+  fi
 
-  for pack in "$WORK_DIR/corpora/"*.db.gz; do
+  CONCURRENCY="${R2_SYNC_CONCURRENCY:-6}"
+  pids=()
+  names=()
+  failed=0
+
+  wait_for_slot() {
+    while [ "${#pids[@]}" -ge "$CONCURRENCY" ]; do
+      if ! wait "${pids[0]}"; then
+        echo "error: failed to upload ${names[0]}" >&2
+        failed=1
+      fi
+      pids=("${pids[@]:1}")
+      names=("${names[@]:1}")
+    done
+  }
+
+  for pack in "$CORPORA_DIR/"*.db.gz "$CORPORA_DIR/"*.bin.gz; do
     [ -f "$pack" ] || continue
     name="$(basename "$pack")"
+    wait_for_slot
     echo "Uploading ${SYNC_CORPORA}/${name} to R2..."
-    r2_put "${SYNC_CORPORA}/${name}" "$pack" "application/gzip"
+    r2_put "${SYNC_CORPORA}/${name}" "$pack" "application/gzip" &
+    pids+=("$!")
+    names+=("$name")
   done
 
-  if [ -f "$WORK_DIR/corpora/manifest.json" ]; then
+  for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      echo "error: failed to upload ${names[$i]}" >&2
+      failed=1
+    fi
+  done
+
+  if [ "$failed" -ne 0 ]; then
+    echo "error: one or more R2 uploads failed; aborting manifest upload." >&2
+    exit 1
+  fi
+
+  if [ -f "$CORPORA_DIR/manifest.json" ]; then
     echo "Uploading ${SYNC_CORPORA}/manifest.json to R2..."
     r2_put "${SYNC_CORPORA}/manifest.json" \
-      "$WORK_DIR/corpora/manifest.json" \
+      "$CORPORA_DIR/manifest.json" \
       "application/json" \
       "public, max-age=300"
   fi

@@ -38,6 +38,7 @@ class SearchLoaded extends SearchState {
     this.chunks = const <StudyChunkItem>[],
     this.scope = SearchScope.library,
     this.queryText = '',
+    this.semanticActive = false,
   });
 
   /// Matching poems, at most the requested limit.
@@ -51,6 +52,9 @@ class SearchLoaded extends SearchState {
 
   /// Query text that produced these results.
   final String queryText;
+
+  /// True when results include offline semantic vector ranking.
+  final bool semanticActive;
 
   bool get isEmpty => poems.isEmpty && chunks.isEmpty;
 }
@@ -172,8 +176,15 @@ class SearchCubit extends Cubit<SearchState> {
         }
 
         final poems = await _poetry.searchPoems(query, activeLanguages);
+        final semanticActive = _poetry.isSemanticSearchReady(activeLanguages);
         if (ticket == _request) {
-          emit(SearchLoaded(poems, queryText: trimmed));
+          emit(
+            SearchLoaded(
+              poems,
+              queryText: trimmed,
+              semanticActive: semanticActive,
+            ),
+          );
         }
       } on Object catch (e) {
         if (ticket == _request) emit(SearchError(e.toString()));

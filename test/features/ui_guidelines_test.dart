@@ -411,6 +411,9 @@ void main() {
       addTearDown(prefsCubit.close);
       final resources = _MockResourceRepository();
       when(() => resources.isModelPresent(any())).thenReturn(true);
+      when(
+        () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+      ).thenReturn(false);
 
       final semantics = tester.ensureSemantics();
 

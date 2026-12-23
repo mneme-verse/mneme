@@ -211,6 +211,10 @@ class _AppTestHarness {
     resources = _MockResourceRepository();
     when(() => resources.isModelPresent(any())).thenReturn(true);
     when(() => resources.isCorpusPackPresent(any())).thenReturn(false);
+    when(() => resources.isLanguageInstalled(any())).thenReturn(false);
+    when(
+      () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+    ).thenReturn(false);
     when(
       () => resources.installCorpusPack(
         any(),
@@ -222,6 +226,8 @@ class _AppTestHarness {
       final file = inv.positionalArguments[0] as String;
       installedPacks.add(file);
       when(() => resources.isCorpusPackPresent(file)).thenReturn(true);
+      final lang = file.split('.').first;
+      when(() => resources.isLanguageInstalled(lang)).thenReturn(true);
       return File('${dir.path}/$file');
     });
     when(() => resources.installSpeechModel(any())).thenAnswer((inv) async {
@@ -511,6 +517,9 @@ void main() {
       final studyRepo = StudyRepository(studyDb);
       final resources = _MockResourceRepository();
       when(() => resources.isModelPresent(any())).thenReturn(true);
+      when(
+        () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+      ).thenReturn(false);
       when(() => resources.modelFile(any())).thenReturn(File('/tmp/fake'));
 
       final ruPoems = await multi.searchPoems('', ['ru'], limit: 1);
@@ -768,6 +777,10 @@ void main() {
 
         final resources = _MockResourceRepository();
         when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
         when(() => resources.states).thenAnswer((_) => const Stream.empty());
         final cubit = SettingsCubit(
           language: 'ru',
@@ -801,6 +814,9 @@ void main() {
       addTearDown(prefsCubit.close);
       final resources = _MockResourceRepository();
       when(() => resources.isModelPresent(any())).thenReturn(true);
+      when(
+        () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+      ).thenReturn(false);
       when(() => resources.states).thenAnswer((_) => const Stream.empty());
 
       var shouldThrow = false;
@@ -1687,6 +1703,16 @@ void main() {
         final harness = _AppTestHarness();
         when(() => harness.resources.isCorpusPackPresent('en.db.gz'))
             .thenReturn(true);
+        when(() => harness.resources.isLanguageInstalled('en'))
+            .thenReturn(true);
+        when(() => harness.resources.isLanguageInstalled('ru'))
+            .thenReturn(false);
+        when(
+          () => harness.resources.isModulePresent(
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenReturn(false);
         when(() => harness.resources.isModelPresent(russianSpeechModelId))
             .thenReturn(false);
         when(() => harness.resources.isModelPresent(tinyAsrEnRuUkModelId))

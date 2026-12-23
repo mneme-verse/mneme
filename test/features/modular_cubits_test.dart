@@ -1,0 +1,327 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mneme/db/database.dart';
+import 'package:mneme/features/author/cubit/author_cubit.dart';
+import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
+import 'package:mneme/features/reader/cubit/reader_cubit.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/corpus_shard_types.dart';
+import 'package:mneme/resources/resource_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _MapShardLoader implements CorpusShardLoader {
+  _MapShardLoader(this.data);
+  final Map<String, ShardPayload> data;
+
+  @override
+  Future<ShardPayload?> loadShard({
+    required String language,
+    required String shardId,
+  }) async => data['$language/$shardId'];
+}
+
+void main() {
+  late Directory tempDir;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    tempDir = Directory.systemTemp.createTempSync('mneme-modular-cubits-');
+  });
+
+  tearDown(() {
+    tempDir.deleteSync(recursive: true);
+  });
+
+  test('ReaderCubit emits ReaderDownloading then hydrates poem body', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.batchInsertPoems([
+      {
+        'id': 1,
+        'title': 'Poem One',
+        'author_names': 'Author',
+        'body': '',
+        'year': null,
+        'alt_titles': null,
+        'poemKey': 'ru:1',
+        'language': 'ru',
+        'contentHash': 'a' * 64,
+        'shard_id': 'b001',
+        'body_downloaded': 0,
+      },
+    ]);
+
+    final repo = PoetryRepository(
+      db,
+      shardLoader: _MapShardLoader({
+        'ru/b001': const ShardPayload(
+          poemBodies: [(poemKey: 'ru:1', body: 'Loaded verse')],
+          passages: [],
+        ),
+      }),
+    );
+
+    final cubit = ReaderCubit(repo);
+    addTearDown(cubit.close);
+    final states = <ReaderState>[];
+    final sub = cubit.stream.listen(states.add);
+    addTearDown(sub.cancel);
+
+    await cubit.load(1, language: 'ru', poemKey: 'ru:1');
+    await Future<void>.delayed(Duration.zero);
+    expect(states[0], isA<ReaderLoading>());
+    expect(states[1], isA<ReaderDownloading>());
+    expect(states[2], isA<ReaderLoaded>());
+    expect((states[2] as ReaderLoaded).poem.body, 'Loaded verse');
+    expect((states[2] as ReaderLoaded).poem.bodyDownloaded, isTrue);
+  });
+
+  test(
+    'AuthorCubit.downloadAllPoems merges author shards and refreshes',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.batchInsertAuthors([
+        {'id': 1, 'name': 'Poet', 'poem_count': 1},
+      ]);
+      await db.batchInsertPoems([
+        {
+          'id': 1,
+          'title': 'Verse',
+          'author_names': 'Poet',
+          'body': '',
+          'year': null,
+          'alt_titles': null,
+          'poemKey': 'en:1',
+          'language': 'en',
+          'contentHash': 'b' * 64,
+          'shard_id': 'a1',
+          'body_downloaded': 0,
+        },
+      ]);
+      await db.batchInsertPoemAuthors([
+        {'poem_id': 1, 'author_id': 1},
+      ]);
+
+      final repo = PoetryRepository(
+        db,
+        language: 'en',
+        shardLoader: _MapShardLoader({
+          'en/a1': const ShardPayload(
+            poemBodies: [(poemKey: 'en:1', body: 'Full poem text')],
+            passages: [],
+          ),
+        }),
+      );
+
+      final cubit = AuthorCubit(repo);
+      addTearDown(cubit.close);
+      await cubit.load('Poet');
+      expect((cubit.state as AuthorLoaded).hasUndownloadedPoems, isTrue);
+
+      await cubit.downloadAllPoems();
+      final after = cubit.state as AuthorLoaded;
+      expect(after.hasUndownloadedPoems, isFalse);
+      expect(after.downloadedCount, 1);
+      expect(after.poems.single.body, 'Full poem text');
+    },
+  );
+
+  test(
+    'OnboardingCubit fastStart and deferSpeechModel install catalog only',
+    () async {
+      final catalogBytes = utf8.encode('catalog-data');
+      final catalogSha = sha256.convert(catalogBytes).toString();
+      final fullBytes = utf8.encode('full-data');
+      final fullSha = sha256.convert(fullBytes).toString();
+
+      final requestedFiles = <String>[];
+      final httpClient = MockClient((request) async {
+        final name = request.url.pathSegments.last;
+        requestedFiles.add(name);
+        if (name == 'manifest.json') {
+          final body = jsonEncode({
+            'ru': {
+              'file': 'ru.db.gz',
+              'size': fullBytes.length,
+              'sha256': fullSha,
+              'version': corpusDataVersion,
+              'schema_version': 3,
+              'modules': {
+                'catalog': {
+                  'file': 'ru.catalog.db.gz',
+                  'size': catalogBytes.length,
+                  'sha256': catalogSha,
+                },
+              },
+            },
+          });
+          return http.Response(body, 200);
+        }
+        if (name == 'ru.catalog.db.gz') {
+          return http.Response.bytes(catalogBytes, 200);
+        }
+        return http.Response('unexpected: $name', 404);
+      });
+
+      final resources = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/models'),
+        corpusDir: Directory('${tempDir.path}/corpora'),
+        client: httpClient,
+      );
+      addTearDown(resources.dispose);
+      final manifestClient = CorpusManifestClient(
+        client: httpClient,
+        manifestUrl: Uri.parse('https://example.com/data/manifest.json'),
+      );
+      final prefs = await SharedPreferences.getInstance();
+
+      final cubit = OnboardingCubit(
+        resources: resources,
+        manifestClient: manifestClient,
+        prefs: prefs,
+        isWeb: false,
+      );
+      addTearDown(cubit.close);
+
+      await cubit.loadCorpusSizes();
+      expect(cubit.state.catalogPackBytes['ru'], catalogBytes.length);
+
+      cubit
+        ..toggleFastStart(value: true)
+        ..toggleDeferSpeechModel(value: true);
+
+      expect(
+        estimateOnboardingDownloadMb(
+          languages: const ['ru'],
+          useCompactModel: false,
+          fastStart: true,
+          deferSpeechModel: true,
+          catalogPackBytes: const {'ru': 4 * 1024 * 1024},
+          isWeb: false,
+        ),
+        4,
+      );
+
+      await cubit.installLanguages(const ['ru']);
+      expect(cubit.state.phase, OnboardingPhase.completed);
+      expect(resources.isCorpusPackPresent('ru.catalog.db.gz'), isTrue);
+      expect(resources.isCorpusPackPresent('ru.db.gz'), isFalse);
+      expect(prefs.getBool('speech_model_deferred'), isTrue);
+      expect(requestedFiles, contains('ru.catalog.db.gz'));
+    },
+  );
+
+  test(
+    'SettingsCubit installs and removes FTS, vector, and embedding modules',
+    () async {
+      final embBytes = utf8.encode('emb');
+      final ftsBytes = utf8.encode('fts');
+      final vecBytes = utf8.encode('vec');
+      final dbBytes = utf8.encode('db');
+
+      final httpClient = MockClient((request) async {
+        final name = request.url.pathSegments.last;
+        if (name == 'manifest.json') {
+          return http.Response(
+            jsonEncode({
+              'embedding_model': {
+                'id': defaultEmbeddingModelId,
+                'file': defaultEmbeddingModelId,
+                'size': embBytes.length,
+                'sha256': sha256.convert(embBytes).toString(),
+                'dims': 32,
+              },
+              'ru': {
+                'file': 'ru.db.gz',
+                'size': dbBytes.length,
+                'sha256': sha256.convert(dbBytes).toString(),
+                'version': corpusDataVersion,
+                'schema_version': 3,
+                'modules': {
+                  'fts': {
+                    'file': 'ru.fts.db.gz',
+                    'size': ftsBytes.length,
+                    'sha256': sha256.convert(ftsBytes).toString(),
+                  },
+                  'vectors': {
+                    'file': 'ru.vec.bin.gz',
+                    'size': vecBytes.length,
+                    'sha256': sha256.convert(vecBytes).toString(),
+                    'model_id': defaultEmbeddingModelId,
+                    'dims': 32,
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        if (name == defaultEmbeddingModelId) {
+          return http.Response.bytes(embBytes, 200);
+        }
+        if (name == 'ru.fts.db.gz') {
+          return http.Response.bytes(ftsBytes, 200);
+        }
+        if (name == 'ru.vec.bin.gz') {
+          return http.Response.bytes(vecBytes, 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final resources = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/models'),
+        corpusDir: Directory('${tempDir.path}/corpora'),
+        client: httpClient,
+      );
+      addTearDown(resources.dispose);
+      final manifestClient = CorpusManifestClient(
+        client: httpClient,
+        manifestUrl: Uri.parse('https://example.com/data/manifest.json'),
+      );
+      final ftsReloaded = <String>[];
+
+      final cubit = SettingsCubit(
+        language: 'ru',
+        languages: const ['ru'],
+        resources: resources,
+        manifestClient: manifestClient,
+        onFtsModuleChanged: (lang) async => ftsReloaded.add(lang),
+        isWeb: false,
+      );
+      addTearDown(cubit.close);
+
+      await cubit.load();
+      expect(cubit.state.manifest?.embeddingModel?.dims, 32);
+      expect(cubit.state.embeddingModelInstalled, isFalse);
+
+      await cubit.installEmbeddingModel();
+      expect(cubit.state.embeddingModelInstalled, isTrue);
+
+      await cubit.installFtsModule('ru');
+      expect(cubit.state.ftsInstalledByLanguage['ru'], isTrue);
+      expect(ftsReloaded, ['ru']);
+
+      await cubit.installVectorModule('ru');
+      expect(cubit.state.vectorsInstalledByLanguage['ru'], isTrue);
+
+      await cubit.removeVectorModule('ru');
+      expect(cubit.state.vectorsInstalledByLanguage['ru'], isFalse);
+
+      await cubit.removeFtsModule('ru');
+      expect(cubit.state.ftsInstalledByLanguage['ru'], isFalse);
+      expect(ftsReloaded, ['ru', 'ru']);
+
+      await cubit.removeEmbeddingModel();
+      expect(cubit.state.embeddingModelInstalled, isFalse);
+    },
+  );
+}

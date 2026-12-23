@@ -1,5 +1,6 @@
 // coverage:ignore-file
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:mneme/resources/resource_installer_web.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -47,6 +48,57 @@ class ResourceRepository {
   ResourceHandle modelFile(String id) => _models.pathFor(id);
 
   bool isCorpusPackPresent(String id) => _corpora.exists(id);
+
+  bool isLanguageInstalled(String language) =>
+      isCorpusPackPresent('$language.db.gz') ||
+      isCorpusPackPresent('$language.catalog.db.gz');
+
+  Future<void> uninstallCorpusPack(String id) => _corpora.uninstall(id);
+
+  Future<ResourceHandle> installModule(
+    String id,
+    String url,
+    String sha256, {
+    int? sizeBytes,
+    bool isModel = false,
+  }) async {
+    final installer = isModel ? _models : _corpora;
+    if (demoMode) {
+      installer.markReady(id, sha256);
+      _emit(
+        ResourceState(
+          id: id,
+          phase: ResourcePhase.installed,
+          receivedBytes: sizeBytes ?? 1,
+          totalBytes: sizeBytes ?? 1,
+        ),
+      );
+      return installer.pathFor(id);
+    }
+    return _runInstall(
+      LockedResource(
+        id: id,
+        url: url,
+        sha256: sha256,
+        sizeBytes: sizeBytes ?? 0,
+      ),
+      installer,
+    );
+  }
+
+  bool isModulePresent(String id, {bool isModel = false}) =>
+      (isModel ? _models : _corpora).exists(id);
+
+  Future<void> uninstallModule(String id, {bool isModel = false}) =>
+      (isModel ? _models : _corpora).uninstall(id);
+
+  Future<Uint8List?> readGunzippedModuleBytes(
+    String id, {
+    bool isModel = false,
+  }) {
+    if (demoMode) return Future.value();
+    return readCachedResourceBytes(isModel ? 'models' : 'corpora', id);
+  }
 
   Future<ResourceHandle> installSpeechModel(LockedResource model) async {
     // Web uses sherpa-onnx WASM streaming models loaded lazily inside the
