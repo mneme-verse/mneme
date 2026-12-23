@@ -560,6 +560,31 @@ def read_correct_tally(page: Page) -> int | None:
     return None
 
 
+def type_in_search(page: Page, text: str) -> None:
+    """Focuses the fixed inline SearchBar and replaces its text."""
+    hit = page.evaluate(
+        """() => {
+            const el = document.querySelector(
+                'input, textarea, flt-semantics[role="textbox"]'
+            );
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return null;
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }"""
+    )
+    if hit:
+        page.mouse.click(hit["x"], hit["y"])
+    else:
+        # 1280x800 desktop left column SearchBar below header.
+        page.mouse.click(198, 86)
+    page.wait_for_timeout(150)
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+    page.keyboard.type(text)
+    page.wait_for_timeout(450)
+
+
 def complete_english_onboarding(page: Page) -> None:
     """Selects only English on multi-select onboarding and starts install."""
     wait_for_text(page, "Select Language", timeout_s=20)
@@ -568,7 +593,7 @@ def complete_english_onboarding(page: Page) -> None:
     click_semantic(page, "English")
     wait_for_text(page, "Continue (1)", timeout_s=10)
     click_semantic(page, "Continue (1)", role="button")
-    wait_for_text(page, "Library", timeout_s=30)
+    wait_for_text(page, "Due", timeout_s=30)
 
 
 def run_e2e(
@@ -680,7 +705,7 @@ def run_e2e(
             enable_semantics(page)
             complete_english_onboarding(page)
             wait_for_text(page, "Due", timeout_s=20)
-            page.get_by_role("textbox").first.fill("Autumn")
+            type_in_search(page, "Autumn")
             wait_for_text(page, LONG_POEM_AUTHOR, timeout_s=15)
             click_semantic(page, "Clear search", role="button")
             wait_for_text(page, "Due", timeout_s=10)
@@ -781,7 +806,7 @@ def run_e2e(
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
             print("Step 4: Poem-targeted RecitationPage with cached tinyasr.wasm")
-            page.get_by_role("textbox").first.fill("The Raven")
+            type_in_search(page, "The Raven")
             wait_for_text(page, "The Raven", timeout_s=10)
             click_semantic(page, "The Raven")
             wait_for_text(page, "Once upon a midnight", timeout_s=10)
