@@ -10,8 +10,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
-import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
@@ -605,9 +603,9 @@ void main() {
     );
   });
 
-  group('AuthorPoemsBody in-author search', () {
+  group('HomePage inline in-author search', () {
     testWidgets(
-      'filters by title, altTitles, body line, and е/ё equivalence in AuthorPage',
+      'filters by title, altTitles, body line, and е/ё equivalence',
       (tester) async {
         final seeded = await _seedAuthorDb();
         addTearDown(seeded.db.close);
@@ -615,70 +613,79 @@ void main() {
 
         await tester.pumpWidget(
           _wrapApp(
-            const AuthorPage(authorName: 'Александр Пушкин'),
+            const HomePage(language: 'ru', languages: ['ru']),
             providers: [
               RepositoryProvider<PoetryRepository>.value(value: poetry),
             ],
           ),
         );
         await tester.pumpAndSettle();
+
+        // Type partial author name -> tap author chip to activate filter.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'пуш',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        // Note: SQLite FTS5 matches Cyrillic case-insensitively on full/prefix
+        // tokens; searchAuthors uses Dart-side lowercasing + ё->е folding.
+        await tester.tap(
+          find.byKey(const ValueKey('search-author-result-Александр Пушкин')),
+        );
+        await tester.pumpAndSettle();
+
         expect(find.text('Search in Александр Пушкин…'), findsOneWidget);
         expect(find.text('Зимнее утро'), findsOneWidget);
         expect(find.text('Берёза'), findsOneWidget);
 
         // Search by е matching ё in title ("Берёза").
         await tester.enterText(
-          find.byKey(const ValueKey('author-search-input')),
+          find.byKey(const ValueKey('home-search-input')),
           'Береза',
         );
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(find.text('Берёза'), findsOneWidget);
         expect(find.text('Зимнее утро'), findsNothing);
 
         // Search by body line ("теплая" matching "Вторая тёплая строка").
         await tester.enterText(
-          find.byKey(const ValueKey('author-search-input')),
+          find.byKey(const ValueKey('home-search-input')),
           'теплая',
         );
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(find.text('Берёза'), findsOneWidget);
         expect(find.text('Вторая тёплая строка'), findsOneWidget);
 
         // Search by altTitles.
         await tester.enterText(
-          find.byKey(const ValueKey('author-search-input')),
+          find.byKey(const ValueKey('home-search-input')),
           'Мороз и солнце',
         );
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(find.text('Зимнее утро'), findsOneWidget);
         expect(find.text('Берёза'), findsNothing);
 
         // Empty state + clear button.
         await tester.enterText(
-          find.byKey(const ValueKey('author-search-input')),
+          find.byKey(const ValueKey('home-search-input')),
           'нет такого',
         );
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(find.text('No matches found'), findsOneWidget);
         await tester.tap(find.text('Clear search'));
         await tester.pumpAndSettle();
-        expect(find.text('Зимнее утро'), findsOneWidget);
-        expect(find.text('Берёза'), findsOneWidget);
-
-        // Clear icon inside SearchBar.
-        await tester.enterText(
-          find.byKey(const ValueKey('author-search-input')),
-          'утро',
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('author-search-clear')));
-        await tester.pumpAndSettle();
-        expect(find.text('Берёза'), findsOneWidget);
+        expect(find.byKey(const ValueKey('search-author-chip')), findsNothing);
       },
     );
 
     testWidgets(
-      'works in Desktop HomePage two-pane author detail with author hint',
+      'works in Desktop HomePage two-pane layout with author preview',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1;
@@ -698,14 +705,26 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Пушкин',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('search-author-result-Александр Пушкин')),
+        );
+        await tester.pumpAndSettle();
         expect(find.text('Search in Александр Пушкин…'), findsOneWidget);
 
         await tester.enterText(
-          find.byKey(const ValueKey('author-search-input')),
+          find.byKey(const ValueKey('home-search-input')),
           'чудесный',
         );
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-        expect(find.text('Зимнее утро'), findsOneWidget);
+        expect(find.text('Зимнее утро'), findsAtLeastNWidgets(1));
         expect(find.text('Берёза'), findsNothing);
       },
     );
@@ -736,33 +755,25 @@ void main() {
       final poetry = PoetryRepository(db, language: 'en');
       await tester.pumpWidget(
         _wrapApp(
-          const AuthorPage(authorName: 'Anon', language: 'en'),
+          const HomePage(language: 'en', languages: ['en']),
           providers: [
             RepositoryProvider<PoetryRepository>.value(value: poetry),
           ],
         ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('home-search-input')),
+        'Anon',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('search-author-result-Anon')),
       );
       await tester.pumpAndSettle();
       expect(find.text('Empty Poem'), findsOneWidget);
-
-      final cubit = AuthorCubit(poetry);
-      addTearDown(cubit.close);
-      await cubit.load('Anon');
-      await tester.pumpWidget(
-        _wrapApp(
-          Scaffold(
-            body: BlocProvider.value(
-              value: cubit,
-              child: const AuthorPoemsBody(),
-            ),
-          ),
-          providers: [
-            RepositoryProvider<PoetryRepository>.value(value: poetry),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Search poems & authors'), findsOneWidget);
     });
   });
 }

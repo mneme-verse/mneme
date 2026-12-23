@@ -18,7 +18,6 @@ import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
-import 'package:mneme/features/home/bloc/home_cubit.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
@@ -28,7 +27,6 @@ import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
-import 'package:mneme/features/search/view/search_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
@@ -248,6 +246,7 @@ class _AppTestHarness {
         openedLanguages.add(lang);
         return AppDatabase(NativeDatabase.memory());
       },
+      studyDatabaseOpener: () => StudyDatabase(NativeDatabase.memory()),
       resources: resources,
       manifestClient: manifestClient,
       speechModel: speechModel,
@@ -462,291 +461,6 @@ void main() {
         await repo.hasDueItems(asOf: future, activePoemKeys: {'other:x'}),
         isFalse,
       );
-    });
-  });
-
-  group('HomeCubit & HomeView coverage', () {
-    test('HomeCubit multiLanguage & languageFilter', () async {
-      final ruDb = await _seededDb('ru');
-      final enDb = await _seededDb('en');
-      addTearDown(ruDb.close);
-      addTearDown(enDb.close);
-      final multi = PoetryRepository.multi({'ru': ruDb, 'en': enDb});
-
-      final cubit = HomeCubit(multi, multiLanguage: true);
-      expect(cubit.languageFilter, isNull);
-      await cubit.fetchAuthors();
-      expect(cubit.state, isA<HomeLoaded>());
-      expect((cubit.state as HomeLoaded).authorItems, isNotEmpty);
-
-      await cubit.setLanguageFilter('en');
-      expect(cubit.languageFilter, 'en');
-      expect(
-        (cubit.state as HomeLoaded).authorItems.every(
-          (i) => i.language == 'en',
-        ),
-        isTrue,
-      );
-
-      await cubit.setLanguageFilter(null);
-      expect(cubit.languageFilter, isNull);
-      await cubit.close();
-    });
-
-    testWidgets('HomeView mobile drawer, multi-lang chips, smart start', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final ruDb = await _seededDb('ru');
-      final enDb = await _seededDb('en');
-      addTearDown(ruDb.close);
-      addTearDown(enDb.close);
-      final multi = PoetryRepository.multi({'ru': ruDb, 'en': enDb});
-      final studyDb = StudyDatabase(NativeDatabase.memory());
-      addTearDown(studyDb.close);
-      final studyRepo = StudyRepository(studyDb);
-      final resources = _MockResourceRepository();
-      when(() => resources.isModelPresent(any())).thenReturn(true);
-      when(() => resources.modelFile(any())).thenReturn(File('/tmp/fake'));
-
-      final ruPoems = await multi.searchPoems('', ['ru'], limit: 1);
-      final ruPoem = ruPoems.first;
-      // Add a due chunk so smart-start switches to Study tab with due badge.
-      await studyRepo.addPoemToStudy(
-        poemKey: ruPoem.poemKey,
-        poemBody: ruPoem.body,
-      );
-      await studyDb
-          .update(studyDb.studyChunks)
-          .write(
-            const StudyChunksCompanion(
-              dueMillis: Value(0),
-            ),
-          );
-      await studyRepo.recordRecentPoem(
-        poemKey: ruPoem.poemKey,
-        poemId: ruPoem.id,
-        title: ruPoem.title,
-        authorNames: ruPoem.authorNames,
-        language: ruPoem.language,
-      );
-
-      await tester.pumpWidget(
-        _wrapApp(
-          const HomePage(language: 'ru', languages: ['ru', 'en']),
-          providers: [
-            RepositoryProvider<PoetryRepository>.value(value: multi),
-            RepositoryProvider<StudyRepository>.value(value: studyRepo),
-            RepositoryProvider<ResourceRepository>.value(value: resources),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Open drawer, toggle recent poems (not shown if <=4, tap recent & nav).
-      await tester.tap(find.byTooltip('Open menu'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('nav-library')));
-      await tester.pumpAndSettle();
-
-      // Tap language filter ChoiceChips on mobile.
-      await tester.tap(find.widgetWithText(ChoiceChip, 'English'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
-      await tester.pumpAndSettle();
-
-      // Open drawer -> Recent poem -> back.
-      await tester.tap(find.byTooltip('Open menu'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(ruPoem.title).first);
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-
-      // Open drawer -> Recite -> back.
-      await tester.tap(find.byTooltip('Open menu'));
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.descendant(
-          of: find.byType(Drawer),
-          matching: find.text('Recite'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-
-      // Open drawer -> Settings -> back.
-      await tester.tap(find.byTooltip('Open menu'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('home-settings-button')));
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-
-      // Tap mobile author tile -> AuthorPage -> back.
-      await tester.tap(find.byType(ListTile).first);
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-
-      // Trigger didUpdateWidget by passing new languages list.
-      await tester.pumpWidget(
-        _wrapApp(
-          const HomePage(language: 'en', languages: ['en']),
-          providers: [
-            RepositoryProvider<PoetryRepository>.value(value: multi),
-            RepositoryProvider<StudyRepository>.value(value: studyRepo),
-            RepositoryProvider<ResourceRepository>.value(value: resources),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Open Search from Study tab (hint uses searchInStudyHint).
-      await tester.tap(find.byKey(const ValueKey('home-search-trigger')));
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets(
-      'HomeView desktop two-pane, empty authors, single monogram',
-      (
-        tester,
-      ) async {
-        tester.view.physicalSize = const Size(1280, 800);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-        final authorId = await db
-            .into(db.authors)
-            .insert(
-              AuthorsCompanion.insert(name: 'Homer', poemCount: 1),
-            );
-        final poemId = await db
-            .into(db.poems)
-            .insert(
-              PoemsCompanion.insert(
-                poemKey: 'en:homer-1',
-                title: 'Iliad Excerpt',
-                body: 'Sing goddess the wrath\nOf Achilles son of Peleus',
-                authorNames: 'Homer',
-                contentHash: 'a' * 64,
-                language: 'en',
-              ),
-            );
-        await db
-            .into(db.poemAuthors)
-            .insert(
-              PoemAuthorsCompanion.insert(poemId: poemId, authorId: authorId),
-            );
-        final repo = PoetryRepository(db, language: 'en');
-        final studyDb = StudyDatabase(NativeDatabase.memory());
-        addTearDown(studyDb.close);
-        final studyRepo = StudyRepository(studyDb);
-
-        await tester.pumpWidget(
-          _wrapApp(
-            const HomePage(language: 'en', languages: ['en']),
-            providers: [
-              RepositoryProvider<PoetryRepository>.value(value: repo),
-              RepositoryProvider<StudyRepository>.value(value: studyRepo),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        // Single-word monogram 'HO'.
-        expect(find.text('HO'), findsOneWidget);
-        // Select author in desktop master pane.
-        await tester.tap(find.text('Homer').first);
-        await tester.pumpAndSettle();
-        // Open poem from AuthorPoemsBody.onPoemSelected.
-        await tester.tap(find.text('Iliad Excerpt').first);
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Sing goddess the wrath\nOf Achilles son of Peleus'),
-          findsOneWidget,
-        );
-        await tester.pageBack();
-        await tester.pumpAndSettle();
-
-        // Switch to Study tab on desktop to exercise search hint.
-        await tester.tap(find.byKey(const ValueKey('nav-study')));
-        await tester.pumpAndSettle();
-        expect(find.text('Search in study…'), findsOneWidget);
-
-        // Empty authors desktop detail pane.
-        final emptyDb = AppDatabase(NativeDatabase.memory());
-        addTearDown(emptyDb.close);
-        final emptyRepo = PoetryRepository(emptyDb, language: 'en');
-        await tester.pumpWidget(
-          _wrapApp(
-            const HomePage(
-              key: ValueKey('empty-home'),
-              language: 'en',
-              languages: ['en'],
-            ),
-            providers: [
-              RepositoryProvider<PoetryRepository>.value(value: emptyRepo),
-              RepositoryProvider<StudyRepository>.value(value: studyRepo),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('No authors found'), findsNWidgets(2));
-      },
-    );
-
-    testWidgets('HomeView mobile drawer toggle show all recent', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final enDb = await _seededDb('en');
-      addTearDown(enDb.close);
-      final repo = PoetryRepository(enDb, language: 'en');
-      final studyDb = StudyDatabase(NativeDatabase.memory());
-      addTearDown(studyDb.close);
-      final studyRepo = StudyRepository(studyDb);
-      for (var i = 1; i <= 5; i++) {
-        await studyRepo.recordRecentPoem(
-          poemKey: 'en:r$i',
-          poemId: 1,
-          title: 'R $i',
-          authorNames: 'Poet',
-          language: 'en',
-          openedAt: DateTime.utc(2026, 12, i),
-        );
-      }
-
-      await tester.pumpWidget(
-        _wrapApp(
-          const HomePage(language: 'en', languages: ['en']),
-          providers: [
-            RepositoryProvider<PoetryRepository>.value(value: repo),
-            RepositoryProvider<StudyRepository>.value(value: studyRepo),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Open menu'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('recent-poems-toggle')));
-      await tester.pumpAndSettle();
-      expect(find.text('Show less'), findsOneWidget);
     });
   });
 
@@ -1102,9 +816,9 @@ void main() {
     );
   });
 
-  group('SearchCubit & SearchView coverage', () {
+  group('SearchCubit coverage', () {
     test(
-      'SearchCubit SearchScope.study matches chunks and poems & filters lang',
+      'SearchCubit studyOnly matches chunks and poems & filters lang/author',
       () async {
         final ruDb = await _seededDb('ru');
         final enDb = await _seededDb('en');
@@ -1132,113 +846,56 @@ void main() {
           debounce: Duration.zero,
         );
         addTearDown(cubit.close);
-        cubit.query(enPoem.title, const ['en'], scope: SearchScope.study);
+        cubit.query(
+          enPoem.title,
+          const ['ru', 'en'],
+          studyOnly: true,
+          languageFilter: 'en',
+        );
         await Future<void>.delayed(const Duration(milliseconds: 50));
         final loaded = cubit.state as SearchLoaded;
         expect(loaded.isEmpty, isFalse);
-        expect(loaded.poems.map((p) => p.poemKey), [enPoem.poemKey]);
+        expect(loaded.studyPoems.map((p) => p.poemKey), [enPoem.poemKey]);
+        expect(loaded.poems, isEmpty);
         expect(loaded.chunks, isNotEmpty);
+
+        // Author filter with non-matching author filters out study items.
+        cubit.query(
+          '',
+          const ['en'],
+          authorFilter: 'No Such Author',
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final emptyAuthor = cubit.state as SearchLoaded;
+        expect(emptyAuthor.isEmpty, isTrue);
       },
     );
 
-    testWidgets(
-      'SearchView scope chips, clear, fallback, chunk tap, lang badge',
-      (tester) async {
-        final ruDb = await _seededDb('ru');
-        final enDb = await _seededDb('en');
-        addTearDown(ruDb.close);
-        addTearDown(enDb.close);
-        final multi = PoetryRepository.multi({'ru': ruDb, 'en': enDb});
-        final studyDb = StudyDatabase(NativeDatabase.memory());
-        addTearDown(studyDb.close);
-        final study = StudyRepository(studyDb);
-        final enPoem = (await multi.searchPoems('', ['en'], limit: 1)).first;
-        await study.addPoemToStudy(
-          poemKey: enPoem.poemKey,
-          poemBody: enPoem.body,
-        );
+    testWidgets('HomePage shows search error cleanly', (tester) async {
+      final enDb = await _seededDb('en');
+      addTearDown(enDb.close);
 
-        await tester.pumpWidget(
-          _wrapApp(
-            const SearchPage(
-              activeLanguages: ['ru', 'en'],
-              initialScope: SearchScope.study,
+      await tester.pumpWidget(
+        _wrapApp(
+          const HomePage(language: 'en', languages: ['en']),
+          providers: [
+            RepositoryProvider<PoetryRepository>.value(
+              value: _FailingSearchPoetryRepository(enDb),
             ),
-            providers: [
-              RepositoryProvider<PoetryRepository>.value(value: multi),
-              RepositoryProvider<StudyRepository>.value(value: study),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
 
-        // Search unmatched query in study -> empty fallback to library.
-        await tester.enterText(
-          find.byKey(const ValueKey('search-bar-input')),
-          'zzzznonexistent',
-        );
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('search-fallback-library')),
-          findsOneWidget,
-        );
-        await tester.tap(find.byKey(const ValueKey('search-fallback-library')));
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-
-        // Switch back to Study scope, search enrolled poem, tap chunk.
-        await tester.tap(find.byKey(const ValueKey('search-scope-study')));
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const ValueKey('search-bar-input')),
-          enPoem.title,
-        );
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-        expect(find.text('EN'), findsOneWidget);
-        await tester.tap(find.byIcon(Icons.school_outlined).first);
-        await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
-
-        // Switch directly to Library scope chip (covers line 170).
-        await tester.tap(find.byKey(const ValueKey('search-scope-library')));
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-
-        // Clear button resets query.
-        await tester.tap(find.byIcon(Icons.close));
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Type a title, author, or line to search.'),
-          findsOneWidget,
-        );
-
-        // SearchPage without StudyRepository hides chips and shows error.
-        await tester.pumpWidget(
-          _wrapApp(
-            const SearchPage(activeLanguages: ['en']),
-            providers: [
-              RepositoryProvider<PoetryRepository>.value(
-                value: _FailingSearchPoetryRepository(enDb),
-              ),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('search-scope-study')), findsNothing);
-        await tester.enterText(
-          find.byKey(const ValueKey('search-bar-input')),
-          'boom',
-        );
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.pumpAndSettle();
-        expect(find.textContaining('search boom'), findsOneWidget);
-      },
-    );
+      await tester.enterText(
+        find.byKey(const ValueKey('home-search-input')),
+        'boom',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('search boom'), findsOneWidget);
+    });
   });
 
   group('StudyCubit, StudyView & ChunkReviewPage coverage', () {
@@ -1603,7 +1260,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Browse library'));
+        await tester.tap(find.text('Back to search'));
         await tester.pumpAndSettle();
 
         // Targeted desktop shows target banner with language chip.

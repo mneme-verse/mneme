@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc_test/bloc_test.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -5,9 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mocktail/mocktail.dart';
@@ -166,35 +169,6 @@ void main() {
     );
   });
 
-  group('AuthorCubit', () {
-    blocTest<AuthorCubit, AuthorState>(
-      'repository failure emits error',
-      build: () {
-        final failing = MockPoetryRepository();
-        when(
-          () => failing.getPoemsByAuthor(any()),
-        ).thenThrow(Exception('db gone'));
-        return AuthorCubit(failing);
-      },
-      act: (cubit) => cubit.load('Poe'),
-      expect: () => [const AuthorLoading(), isA<AuthorError>()],
-    );
-
-    blocTest<AuthorCubit, AuthorState>(
-      'loads the author poems',
-      build: () => AuthorCubit(repo),
-      act: (cubit) => cubit.load('Edgar Allan Poe'),
-      expect: () => [
-        const AuthorLoading(),
-        isA<AuthorLoaded>().having(
-          (state) => state.poems.length,
-          'count',
-          2,
-        ),
-      ],
-    );
-  });
-
   group('SearchCubit', () {
     late MockPoetryRepository failing;
 
@@ -205,21 +179,30 @@ void main() {
       build: () => SearchCubit(failing),
       act: (cubit) => cubit.query('   ', ['en']),
       expect: () => [const SearchInitial()],
-      verify: (_) => verifyNever(() => failing.searchPoems(any(), any())),
+      verify: (_) {
+        verifyNever(() => failing.searchPoems(any(), any()));
+        verifyNever(() => failing.searchAuthors(any(), any()));
+      },
     );
 
     blocTest<SearchCubit, SearchState>(
-      'debounced query settles into one result',
+      'debounced query settles into poem and author results',
       build: () => SearchCubit(repo, debounce: Duration.zero),
-      act: (cubit) => cubit.query('Rav', ['en']),
+      act: (cubit) => cubit.query('Poe', ['en']),
       wait: const Duration(milliseconds: 20),
       expect: () => [
         const SearchLoading(),
-        isA<SearchLoaded>().having(
-          (state) => state.poems.map((poem) => poem.title),
-          'titles',
-          contains('The Raven'),
-        ),
+        isA<SearchLoaded>()
+            .having(
+              (state) => state.poems.map((poem) => poem.title),
+              'titles',
+              contains('The Raven'),
+            )
+            .having(
+              (state) => state.authors.map((a) => a.author.name),
+              'authors',
+              contains('Edgar Allan Poe'),
+            ),
       ],
     );
 
@@ -228,7 +211,7 @@ void main() {
       build: () {
         final failing = MockPoetryRepository();
         when(
-          () => failing.searchPoems(any(), any()),
+          () => failing.searchAuthors(any(), any()),
         ).thenThrow(Exception('db gone'));
         return SearchCubit(failing, debounce: Duration.zero);
       },
@@ -256,5 +239,79 @@ void main() {
         ),
       ],
     );
+
+    blocTest<SearchCubit, SearchState>(
+      'author filter loads poems for author with empty query',
+      build: () => SearchCubit(repo, debounce: Duration.zero),
+      act: (cubit) => cubit.query(
+        '',
+        ['en'],
+        authorFilter: 'Edgar Allan Poe',
+        immediate: true,
+      ),
+      wait: const Duration(milliseconds: 20),
+      expect: () => [
+        const SearchLoading(),
+        isA<SearchLoaded>()
+            .having((state) => state.authors, 'authors', isEmpty)
+            .having(
+              (state) => state.poems.map((p) => p.title),
+              'titles',
+              containsAll(['The Raven', 'Annabel Lee']),
+            ),
+      ],
+    );
+  });
+
+  group('emit-after-close safety', () {
+    test('ReaderCubit ignores late load completion after close', () async {
+      final completer = Completer<Poem?>();
+      final mockRepo = MockPoetryRepository();
+      when(
+        () => mockRepo.getPoemById(any(), language: any(named: 'language')),
+      ).thenAnswer((_) => completer.future);
+
+      final cubit = ReaderCubit(mockRepo);
+      final future = cubit.load(1);
+      await cubit.close();
+      completer.complete(null);
+      await future;
+    });
+
+    test('SearchCubit ignores late query completion after close', () async {
+      final completer = Completer<List<AuthorListItem>>();
+      final mockRepo = MockPoetryRepository();
+      when(
+        () => mockRepo.searchAuthors(any(), any()),
+      ).thenAnswer((_) => completer.future);
+      when(
+        () => mockRepo.searchPoems(any(), any()),
+      ).thenAnswer((_) async => const []);
+
+      final cubit = SearchCubit(mockRepo, debounce: Duration.zero)
+        ..query('Poe', const ['en'], immediate: true);
+      await cubit.close();
+      completer.complete(const []);
+      await Future<void>.delayed(Duration.zero);
+    });
+
+    test('StudyCubit ignores late load completion after close', () async {
+      final completer = Completer<List<StudyChunk>>();
+      final mockStudy = MockStudyRepository();
+      final mockPoetry = MockPoetryRepository();
+      when(
+        () => mockStudy.studyChunks(
+          status: any(named: 'status'),
+          dueOnly: any(named: 'dueOnly'),
+        ),
+      ).thenAnswer((_) => completer.future);
+      when(mockStudy.duePoemKeys).thenAnswer((_) async => const []);
+
+      final cubit = StudyCubit(mockStudy, mockPoetry);
+      final future = cubit.load();
+      await cubit.close();
+      completer.complete(const []);
+      await future;
+    });
   });
 }

@@ -23,6 +23,8 @@ class ReaderPage extends StatelessWidget {
     this.poemKey,
     this.language,
     this.reviewMode = false,
+    this.onAuthorTap,
+    this.onStudyChanged,
     super.key,
   });
 
@@ -30,12 +32,16 @@ class ReaderPage extends StatelessWidget {
   final String? poemKey;
   final String? language;
   final bool reviewMode;
+  final ValueChanged<String>? onAuthorTap;
+  final VoidCallback? onStudyChanged;
 
   static Route<bool> route({
     required int poemId,
     String? poemKey,
     String? language,
     bool reviewMode = false,
+    ValueChanged<String>? onAuthorTap,
+    VoidCallback? onStudyChanged,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => ReaderPage(
@@ -43,6 +49,8 @@ class ReaderPage extends StatelessWidget {
         poemKey: poemKey,
         language: language,
         reviewMode: reviewMode,
+        onAuthorTap: onAuthorTap,
+        onStudyChanged: onStudyChanged,
       ),
     );
   }
@@ -63,7 +71,11 @@ class ReaderPage extends StatelessWidget {
         reviewMode ? context.read<StudyRepository>() : _maybeReadStudy(context),
         // ignore: discarded_futures -- fire and forget
       )..load(poemId, language: language, poemKey: poemKey),
-      child: ReaderView(reviewMode: reviewMode),
+      child: ReaderView(
+        reviewMode: reviewMode,
+        onAuthorTap: onAuthorTap,
+        onStudyChanged: onStudyChanged,
+      ),
     );
   }
 }
@@ -74,12 +86,16 @@ class ReaderView extends StatelessWidget {
     required this.reviewMode,
     this.embedded = false,
     this.onReviewCompleted,
+    this.onAuthorTap,
+    this.onStudyChanged,
     super.key,
   });
 
   final bool reviewMode;
   final bool embedded;
   final VoidCallback? onReviewCompleted;
+  final ValueChanged<String>? onAuthorTap;
+  final VoidCallback? onStudyChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -92,6 +108,7 @@ class ReaderView extends StatelessWidget {
           onAddToStudy: () => _addToStudy(context),
           onPractice: loaded == null ? null : () => _practice(context, loaded),
           onRecite: loaded == null ? null : () => _recite(context, loaded),
+          onAuthorTap: onAuthorTap,
         );
 
         final bottomBar = (loaded != null && reviewMode)
@@ -217,6 +234,7 @@ class ReaderView extends StatelessWidget {
   Future<void> _addToStudy(BuildContext context) async {
     final added = await context.read<ReaderCubit>().addToStudy();
     if (added && context.mounted) {
+      onStudyChanged?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(context.l10n.addedToStudy)),
       );
@@ -249,6 +267,7 @@ class ReaderView extends StatelessWidget {
     if (confirmed != true || !context.mounted) return;
     final removed = await context.read<ReaderCubit>().removeFromStudy();
     if (removed && context.mounted) {
+      onStudyChanged?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.removedFromStudy)),
       );
@@ -284,6 +303,7 @@ class _ReaderBody extends StatelessWidget {
     required this.onAddToStudy,
     required this.onPractice,
     required this.onRecite,
+    this.onAuthorTap,
   });
 
   final ReaderState state;
@@ -291,6 +311,7 @@ class _ReaderBody extends StatelessWidget {
   final VoidCallback onAddToStudy;
   final VoidCallback? onPractice;
   final VoidCallback? onRecite;
+  final ValueChanged<String>? onAuthorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -324,12 +345,20 @@ class _ReaderBody extends StatelessWidget {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      poem.authorNames,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                    if (onAuthorTap != null &&
+                        poem.authorNames.trim().isNotEmpty)
+                      ..._buildAuthorLinks(
+                        context,
+                        poem.authorNames,
+                        onAuthorTap!,
+                      )
+                    else
+                      Text(
+                        poem.authorNames,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
                     if (isInStudy && !reviewMode)
                       Chip(
                         key: const ValueKey('reader-in-study-chip'),
@@ -386,5 +415,44 @@ class _ReaderBody extends StatelessWidget {
         ),
       ),
     };
+  }
+
+  List<Widget> _buildAuthorLinks(
+    BuildContext context,
+    String authorNames,
+    ValueChanged<String> onTap,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final authors = authorNames
+        .split(',')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return [
+      for (var i = 0; i < authors.length; i++)
+        Semantics(
+          button: true,
+          label: authors[i],
+          child: InkWell(
+            key: ValueKey(
+              i == 0 ? 'reader-author-link' : 'reader-author-link-$i',
+            ),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => onTap(authors[i]),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+              child: Text(
+                authors[i],
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.primary,
+                  decoration: TextDecoration.underline,
+                  decorationColor: scheme.primary.withValues(alpha: 0.4),
+                ),
+              ),
+            ),
+          ),
+        ),
+    ];
   }
 }

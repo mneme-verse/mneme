@@ -3,28 +3,28 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
-import 'package:mneme/db/study_database.dart';
-import 'package:mneme/features/author/cubit/author_cubit.dart';
-import 'package:mneme/features/author/view/author_page.dart';
-import 'package:mneme/features/home/bloc/home_cubit.dart';
+import 'package:mneme/db/database.dart';
+import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
-import 'package:mneme/features/search/view/search_page.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
+import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
-/// Top-level adaptive shell following Material 3 guidelines (no 2-item
-/// `NavigationBar`):
-/// - Mobile (`< 840dp`): `SearchBar` + `ModalNavigationDrawer`, `TabBar`
-///   (`Study` with due badge | `Library`), bottom-right Extended FAB `Recite`.
-/// - Desktop/Web (`>= 840dp`): permanent `296dp` `NavigationDrawer` with
-///   `MnemeLogo`, Extended FAB `Recite`, `Study`/`Library`, expandable
-///   **Recent poems**, and `Settings`.
+/// Unified top-level screen combining a single fixed inline [SearchBar] with
+/// the Study queue and live grouped search results:
+/// - Mobile (`< 840dp`): fixed `SearchBar` (clear + settings actions),
+///   in-place switch between Study queue and Search results, extended FAB
+///   `Recite`.
+/// - Desktop/Web (`>= 840dp`): full-width 2-pane split with a `396dp` left
+///   column (compact header `[Logo + Mneme | Recite | Settings]`, fixed
+///   `SearchBar`, filter chips when active, Study queue or Search results) and
+///   a full-height right detail/preview pane.
 class HomePage extends StatelessWidget {
   const HomePage({
     required this.language,
@@ -61,17 +61,24 @@ class HomePage extends StatelessWidget {
     );
   }
 
+  StudyRepository? _maybeReadStudy(BuildContext context) {
+    try {
+      return context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeLangs = (languages != null && languages!.isNotEmpty)
         ? languages!
         : <String>[language];
     return BlocProvider(
-      create: (context) => HomeCubit(
+      create: (context) => SearchCubit(
         context.read<PoetryRepository>(),
-        multiLanguage: activeLangs.length > 1,
-        // ignore: discarded_futures -- fire and forget
-      )..fetchAuthors(),
+        study: _maybeReadStudy(context),
+      ),
       child: HomeView(
         language: language,
         languages: activeLangs,
@@ -83,6 +90,7 @@ class HomePage extends StatelessWidget {
   }
 }
 
+/// Home view body; separated for testability with injected cubits.
 class HomeView extends StatefulWidget {
   const HomeView({
     required this.language,
@@ -91,7 +99,6 @@ class HomeView extends StatefulWidget {
     this.onSpeechModelChanged,
     this.onToggleLanguage,
     super.key,
-    this.scrollController,
   });
 
   final String language;
@@ -100,28 +107,23 @@ class HomeView extends StatefulWidget {
   final void Function(String modelId)? onSpeechModelChanged;
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
-  final ScrollController? scrollController;
 
   @override
   State<HomeView> createState() => _HomeViewState();
 }
 
-class _HomeViewState extends State<HomeView>
-    with SingleTickerProviderStateMixin {
-  static const int _initialRecentCount = 4;
-
-  final _scaffoldKey = GlobalKey<ScaffoldState>();
-  late final ScrollController _scrollController;
-  late final TabController _tabController;
+class _HomeViewState extends State<HomeView> {
+  final _searchController = TextEditingController();
   StudyCubit? _studyCubit;
+  String _query = '';
+  bool _studyOnly = false;
+  String? _authorFilter;
+  String? _languageFilter;
+  StudySelection? _studySelection;
+  Poem? _selectedSearchPoem;
+  StudyChunkItem? _selectedSearchChunk;
 
-  // Smart start defaults to Library (index 1) until due items are confirmed.
-  int _destination = 1;
-  int _dueCount = 0;
-  List<RecentPoem> _recentPoems = const <RecentPoem>[];
-  bool _showAllRecent = false;
-  AuthorListItem? _selectedAuthor;
-  bool _smartStartResolved = false;
+  bool get _isSearchActive => _query.trim().isNotEmpty || _authorFilter != null;
 
   List<String> get _activeLanguages =>
       (widget.languages != null && widget.languages!.isNotEmpty)
@@ -139,15 +141,6 @@ class _HomeViewState extends State<HomeView>
   @override
   void initState() {
     super.initState();
-    _scrollController = widget.scrollController ?? ScrollController();
-    _scrollController.addListener(_onScroll);
-    _tabController = TabController(length: 2, vsync: this, initialIndex: 1);
-    _tabController.addListener(() {
-      if (!_tabController.indexIsChanging &&
-          _destination != _tabController.index) {
-        setState(() => _destination = _tabController.index);
-      }
-    });
     final study = _maybeReadStudy();
     if (study != null) {
       _studyCubit = StudyCubit(
@@ -155,7 +148,7 @@ class _HomeViewState extends State<HomeView>
         context.read<PoetryRepository>(),
         activeLanguages: _activeLanguages,
       );
-      unawaited(_refreshStudyAndRecent());
+      unawaited(_refreshStudy());
     }
   }
 
@@ -164,83 +157,79 @@ class _HomeViewState extends State<HomeView>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.languages != widget.languages ||
         oldWidget.language != widget.language) {
-      unawaited(context.read<HomeCubit>().fetchAuthors());
-      unawaited(_refreshStudyAndRecent());
+      if (_languageFilter != null &&
+          !_activeLanguages.contains(_languageFilter)) {
+        _languageFilter = null;
+      }
+      unawaited(_refreshStudy());
+      if (_isSearchActive) {
+        _runSearch(immediate: true);
+      }
     }
   }
 
   @override
   void dispose() {
-    if (widget.scrollController == null) {
-      _scrollController.dispose();
-    }
-    _tabController.dispose();
+    _searchController.dispose();
     unawaited(_studyCubit?.close() ?? Future<void>.value());
     super.dispose();
   }
 
-  Future<void> _refreshStudyAndRecent() async {
-    final study = _maybeReadStudy();
-    if (study == null) return;
-    final langs = _activeLanguages;
-    final recents = await study.recentPoems(activeLanguages: langs);
+  Future<void> _refreshStudy() async {
     final cubit = _studyCubit;
-    if (cubit != null) {
-      await cubit.load(languages: langs);
-    }
-    if (!mounted) return;
-    final due = switch (cubit?.state) {
-      StudyLoaded(:final totalDueCount) => totalDueCount,
-      _ => 0,
-    };
-    setState(() {
-      _recentPoems = recents;
-      _dueCount = due;
-      if (!_smartStartResolved) {
-        _smartStartResolved = true;
-        if (due > 0) {
-          _destination = 0;
-          _tabController.index = 0;
-        }
-      }
-    });
+    if (cubit == null) return;
+    await cubit.load(languages: _activeLanguages);
   }
 
-  void _setDestination(int index) {
-    setState(() => _destination = index);
-    if (_tabController.index != index) {
-      _tabController.animateTo(index);
+  void _refreshAfterStudyChange() {
+    unawaited(_refreshStudy());
+    if (_isSearchActive) {
+      _runSearch(immediate: true);
     }
   }
 
-  void _onScroll() {
-    if (!_scrollController.hasClients) return;
-    final maxScroll = _scrollController.position.maxScrollExtent;
-    final currentScroll = _scrollController.offset;
-    if (currentScroll >= maxScroll) {
-      final cubit = context.read<HomeCubit>();
-      final state = cubit.state;
-      if (state is HomeLoaded && !state.hasReachedMax) {
-        // ignore: discarded_futures -- fire and forget
-        cubit.fetchAuthors(offset: state.authors.length);
-      }
-    }
-  }
-
-  void _openSearch() {
-    final scope = _destination == 0 ? SearchScope.study : SearchScope.library;
-    unawaited(
-      Navigator.of(context)
-          .push(
-            SearchPage.route(
-              activeLanguages: _activeLanguages,
-              initialScope: scope,
-            ),
-          )
-          .then((_) {
-            if (mounted) unawaited(_refreshStudyAndRecent());
-          }),
+  void _runSearch({bool immediate = false}) {
+    context.read<SearchCubit>().query(
+      _query,
+      _activeLanguages,
+      studyOnly: _studyOnly,
+      authorFilter: _authorFilter,
+      languageFilter: _languageFilter,
+      immediate: immediate,
     );
+  }
+
+  void _selectAuthorFilter(String authorName) {
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _authorFilter = authorName;
+      _selectedSearchPoem = null;
+      _selectedSearchChunk = null;
+    });
+    _runSearch(immediate: true);
+  }
+
+  void _clearAuthorFilter() {
+    setState(() {
+      _authorFilter = null;
+      _selectedSearchPoem = null;
+      _selectedSearchChunk = null;
+    });
+    _runSearch(immediate: true);
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _authorFilter = null;
+      _studyOnly = false;
+      _languageFilter = null;
+      _selectedSearchPoem = null;
+      _selectedSearchChunk = null;
+    });
+    _runSearch(immediate: true);
   }
 
   void _openRecite() {
@@ -254,7 +243,7 @@ class _HomeViewState extends State<HomeView>
             ),
           )
           .then((_) {
-            if (mounted) unawaited(_refreshStudyAndRecent());
+            if (mounted) _refreshAfterStudyChange();
           }),
     );
   }
@@ -272,24 +261,38 @@ class _HomeViewState extends State<HomeView>
             ),
           )
           .then((_) {
-            if (mounted) unawaited(_refreshStudyAndRecent());
+            if (mounted) _refreshAfterStudyChange();
           }),
     );
   }
 
-  void _openRecentPoem(RecentPoem poem) {
+  void _openReaderMobile(Poem poem) {
     unawaited(
       Navigator.of(context)
           .push(
             ReaderPage.route(
-              poemId: poem.poemId,
+              poemId: poem.id,
               poemKey: poem.poemKey,
               language: poem.language,
+              onAuthorTap: (author) {
+                Navigator.of(context).pop();
+                _selectAuthorFilter(author);
+              },
             ),
           )
           .then((_) {
-            if (mounted) unawaited(_refreshStudyAndRecent());
+            if (mounted) _refreshAfterStudyChange();
           }),
+    );
+  }
+
+  void _openChunkMobile(StudyChunkItem chunk) {
+    unawaited(
+      Navigator.of(context).push(ChunkReviewPage.route(chunks: [chunk])).then((
+        _,
+      ) {
+        if (mounted) _refreshAfterStudyChange();
+      }),
     );
   }
 
@@ -302,10 +305,9 @@ class _HomeViewState extends State<HomeView>
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 840;
-        final studyBody = _buildStudyPane();
-        final libraryBody = _buildLibraryPane(isDesktop: isDesktop);
-
-        final body = _destination == 0 ? studyBody : libraryBody;
+        final listContent = _isSearchActive
+            ? _buildSearchResults(isDesktop: isDesktop)
+            : _buildStudyPane(isDesktop: isDesktop);
 
         if (isDesktop) {
           return Scaffold(
@@ -313,125 +315,78 @@ class _HomeViewState extends State<HomeView>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
-                  width: 296,
-                  child: _DrawerPanel(
-                    destination: _destination,
-                    dueCount: _dueCount,
-                    recentPoems: _recentPoems,
-                    showAllRecent: _showAllRecent,
-                    onSelectDestination: _setDestination,
-                    onRecite: _openRecite,
-                    onOpenRecent: _openRecentPoem,
-                    onToggleShowAllRecent: () =>
-                        setState(() => _showAllRecent = !_showAllRecent),
-                    onOpenSettings: _openSettings,
+                  width: 396,
+                  child: Material(
+                    color: scheme.surfaceContainerLow,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                          child: Row(
+                            children: [
+                              const MnemeLogo(size: 28),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  l10n.appTitle,
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              FilledButton.tonalIcon(
+                                key: const ValueKey('home-recite-button'),
+                                onPressed: _openRecite,
+                                icon: const Icon(Icons.mic, size: 18),
+                                label: Text(l10n.recite),
+                              ),
+                              const SizedBox(width: 4),
+                              IconButton(
+                                key: const ValueKey('home-settings-button'),
+                                tooltip: l10n.settings,
+                                icon: const Icon(Icons.settings_outlined),
+                                onPressed: _openSettings,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                          child: _buildSearchBar(showSettingsAction: false),
+                        ),
+                        if (_isSearchActive) _buildFilterChips(),
+                        Expanded(child: listContent),
+                      ],
+                    ),
                   ),
                 ),
                 VerticalDivider(width: 1, color: scheme.outlineVariant),
-                Expanded(
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _SearchBarTrigger(
-                                hint: _destination == 0
-                                    ? l10n.searchInStudyHint
-                                    : l10n.searchAllLibraryHint,
-                                onTap: _openSearch,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(child: body),
-                    ],
-                  ),
-                ),
+                Expanded(child: _buildDesktopDetailPane()),
               ],
             ),
           );
         }
 
         return Scaffold(
-          key: _scaffoldKey,
-          drawer: Drawer(
-            width: 296,
-            child: SafeArea(
-              child: _DrawerPanel(
-                destination: _destination,
-                dueCount: _dueCount,
-                recentPoems: _recentPoems,
-                showAllRecent: _showAllRecent,
-                onSelectDestination: (index) {
-                  Navigator.of(context).pop();
-                  _setDestination(index);
-                },
-                onRecite: () {
-                  Navigator.of(context).pop();
-                  _openRecite();
-                },
-                onOpenRecent: (poem) {
-                  Navigator.of(context).pop();
-                  _openRecentPoem(poem);
-                },
-                onToggleShowAllRecent: () =>
-                    setState(() => _showAllRecent = !_showAllRecent),
-                onOpenSettings: () {
-                  Navigator.of(context).pop();
-                  _openSettings();
-                },
-              ),
-            ),
-          ),
           body: SafeArea(
             bottom: false,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-                  child: _SearchBarTrigger(
-                    leading: IconButton(
-                      tooltip: l10n.openMenu,
-                      icon: const Icon(Icons.menu),
-                      onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-                    ),
-                    hint: _destination == 0
-                        ? l10n.searchInStudyHint
-                        : l10n.searchAllLibraryHint,
-                    onTap: _openSearch,
-                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  child: _buildSearchBar(showSettingsAction: true),
                 ),
-                TabBar(
-                  controller: _tabController,
-                  tabs: [
-                    Tab(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(l10n.navStudy),
-                          if (_dueCount > 0) ...[
-                            const SizedBox(width: 6),
-                            Badge(label: Text('$_dueCount')),
-                          ],
-                        ],
-                      ),
-                    ),
-                    Tab(text: l10n.navLibrary),
-                  ],
-                ),
-                Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [studyBody, libraryBody],
-                  ),
-                ),
+                if (_isSearchActive) _buildFilterChips(),
+                Expanded(child: listContent),
               ],
             ),
           ),
           floatingActionButton: FloatingActionButton.extended(
+            key: const ValueKey('home-recite-fab'),
             onPressed: _openRecite,
             icon: const Icon(Icons.mic),
             label: Text(l10n.recite),
@@ -441,570 +396,590 @@ class _HomeViewState extends State<HomeView>
     );
   }
 
-  Widget _buildStudyPane() {
+  Widget _buildSearchBar({required bool showSettingsAction}) {
+    final l10n = context.l10n;
+    return SearchBar(
+      key: const ValueKey('home-search-input'),
+      controller: _searchController,
+      elevation: const WidgetStatePropertyAll<double>(0),
+      leading: const Icon(Icons.search),
+      trailing: [
+        if (_isSearchActive)
+          IconButton(
+            key: const ValueKey('home-search-clear'),
+            tooltip: l10n.clearSearch,
+            icon: const Icon(Icons.close),
+            onPressed: _clearSearch,
+          ),
+        if (showSettingsAction)
+          IconButton(
+            key: const ValueKey('home-settings-button'),
+            tooltip: l10n.settings,
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _openSettings,
+          ),
+      ],
+      hintText: _authorFilter != null
+          ? l10n.searchInAuthorHint(_authorFilter!)
+          : l10n.searchAllLibraryHint,
+      onChanged: (value) {
+        setState(() {
+          _query = value;
+          _selectedSearchPoem = null;
+          _selectedSearchChunk = null;
+        });
+        _runSearch();
+      },
+    );
+  }
+
+  Widget _buildFilterChips() {
+    final l10n = context.l10n;
+    final langs = _activeLanguages;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            if (_authorFilter != null) ...[
+              InputChip(
+                key: const ValueKey('search-author-chip'),
+                avatar: const Icon(Icons.person_outline, size: 18),
+                label: Text(_authorFilter!),
+                onDeleted: _clearAuthorFilter,
+              ),
+              const SizedBox(width: 8),
+            ],
+            if (_studyCubit != null) ...[
+              FilterChip(
+                key: const ValueKey('search-filter-study'),
+                label: Text(l10n.searchScopeStudy),
+                selected: _studyOnly,
+                onSelected: (selected) {
+                  setState(() {
+                    _studyOnly = selected;
+                    _selectedSearchPoem = null;
+                    _selectedSearchChunk = null;
+                  });
+                  _runSearch(immediate: true);
+                },
+              ),
+              if (langs.length > 1) const SizedBox(width: 8),
+            ],
+            if (langs.length > 1) ...[
+              ChoiceChip(
+                key: const ValueKey('search-lang-all'),
+                label: Text(l10n.allLanguages),
+                selected: _languageFilter == null,
+                onSelected: (_) {
+                  setState(() {
+                    _languageFilter = null;
+                    _selectedSearchPoem = null;
+                    _selectedSearchChunk = null;
+                  });
+                  _runSearch(immediate: true);
+                },
+              ),
+              for (final lang in langs) ...[
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  key: ValueKey('search-lang-$lang'),
+                  label: Text(
+                    lang == 'ru' ? l10n.languageRussian : l10n.languageEnglish,
+                  ),
+                  selected: _languageFilter == lang,
+                  onSelected: (_) {
+                    setState(() {
+                      _languageFilter = lang;
+                      _selectedSearchPoem = null;
+                      _selectedSearchChunk = null;
+                    });
+                    _runSearch(immediate: true);
+                  },
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStudyPane({required bool isDesktop}) {
     final cubit = _studyCubit;
     if (cubit == null) {
-      return Center(child: Text(context.l10n.nothingDue));
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            context.l10n.nothingDueHint,
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
     }
     return BlocProvider.value(
       value: cubit,
       child: StudyView(
         embedded: true,
+        desktopMasterOnly: isDesktop,
+        externalSelection: _studySelection,
+        onSelectionChanged: (selection) {
+          setState(() => _studySelection = selection);
+        },
         speechModelId: widget.speechModelId,
         onOpenSettings: _openSettings,
-        onDueCountChanged: (count) {
-          if (mounted && _dueCount != count) {
-            setState(() => _dueCount = count);
-          }
-        },
+        onAuthorTap: _selectAuthorFilter,
       ),
     );
   }
 
-  Widget _buildLibraryPane({required bool isDesktop}) {
+  Widget _buildSearchResults({required bool isDesktop}) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final langs = _activeLanguages;
+    final showLangBadge =
+        _activeLanguages.length > 1 && _languageFilter == null;
 
-    return BlocBuilder<HomeCubit, HomeState>(
+    return BlocBuilder<SearchCubit, SearchState>(
       builder: (context, state) {
-        if (state is HomeLoading) {
-          return const Center(child: CircularProgressIndicator());
-        } else if (state is HomeError) {
-          return Center(child: Text('Error: ${state.message}'));
-        } else if (state is HomeLoaded) {
-          final items = state.authorItems;
-          final effectiveSelected =
-              (_selectedAuthor != null &&
-                  items.any(
-                    (i) =>
-                        i.author.name == _selectedAuthor!.author.name &&
-                        i.language == _selectedAuthor!.language,
-                  ))
-              ? _selectedAuthor
-              : (items.isNotEmpty ? items.first : null);
-
-          final authorColumn = Column(
-            children: [
-              if (langs.length > 1)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        ChoiceChip(
-                          label: Text(l10n.allLanguages),
-                          selected: state.languageFilter == null,
-                          onSelected: (_) => unawaited(
-                            context.read<HomeCubit>().setLanguageFilter(null),
-                          ),
-                        ),
-                        for (final lang in langs) ...[
-                          const SizedBox(width: 8),
-                          ChoiceChip(
-                            label: Text(
-                              lang == 'ru'
-                                  ? l10n.languageRussian
-                                  : l10n.languageEnglish,
-                            ),
-                            selected: state.languageFilter == lang,
-                            onSelected: (_) => unawaited(
-                              context.read<HomeCubit>().setLanguageFilter(lang),
-                            ),
-                          ),
-                        ],
-                      ],
+        return switch (state) {
+          SearchInitial() => const SizedBox.shrink(),
+          SearchLoading() => const Center(child: CircularProgressIndicator()),
+          SearchError(:final message) => Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(message, textAlign: TextAlign.center),
+            ),
+          ),
+          SearchLoaded(
+            :final poems,
+            :final studyPoems,
+            :final chunks,
+            :final authors,
+          ) =>
+            state.isEmpty
+                ? _EmptySearchResults(
+                    showFallbackToLibrary: _studyOnly,
+                    onSearchLibrary: () {
+                      setState(() => _studyOnly = false);
+                      _runSearch(immediate: true);
+                    },
+                    onClear: _clearSearch,
+                  )
+                : ListView(
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      4,
+                      12,
+                      isDesktop ? 24 : 92,
                     ),
-                  ),
-                ),
-              Expanded(
-                child: items.isEmpty
-                    ? Center(child: Text(l10n.noAuthorsFound))
-                    : ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 92),
-                        itemCount: state.hasReachedMax
-                            ? items.length
-                            : items.length + 1,
-                        itemBuilder: (context, index) {
-                          if (index >= items.length) {
-                            return const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(8),
-                                child: CircularProgressIndicator(),
-                              ),
-                            );
-                          }
-                          final item = items[index];
-                          final author = item.author;
-                          final isSelected =
-                              isDesktop &&
-                              effectiveSelected?.author.name == author.name &&
-                              effectiveSelected?.language == item.language;
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: ListTile(
-                              selected: isSelected,
-                              selectedTileColor: scheme.secondaryContainer
-                                  .withValues(alpha: 0.55),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              leading: CircleAvatar(
-                                backgroundColor: scheme.primaryContainer,
-                                foregroundColor: scheme.onPrimaryContainer,
-                                child: Text(_monogram(author.name)),
-                              ),
-                              title: Text(
-                                author.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(
-                                l10n.poemsCount(author.poemCount),
-                              ),
-                              trailing:
-                                  langs.length > 1 && item.language.isNotEmpty
-                                  ? Text(
-                                      item.language.toUpperCase(),
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                          ),
+                    children: [
+                      if (chunks.isNotEmpty || studyPoems.isNotEmpty) ...[
+                        _SectionHeader(label: l10n.inStudy),
+                        for (final chunk in chunks)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Card(
+                              clipBehavior: Clip.antiAlias,
+                              color:
+                                  isDesktop &&
+                                      _resolveSearchSelection(
+                                            state,
+                                          ).$1?.chunkId ==
+                                          chunk.chunkId
+                                  ? scheme.secondaryContainer.withValues(
+                                      alpha: 0.45,
                                     )
                                   : null,
-                              onTap: () {
-                                if (isDesktop) {
-                                  setState(() => _selectedAuthor = item);
-                                } else {
-                                  unawaited(
-                                    Navigator.of(context)
-                                        .push(
-                                          AuthorPage.route(
-                                            authorName: author.name,
-                                            language: item.language,
-                                          ),
-                                        )
-                                        .then((_) {
-                                          if (mounted) {
-                                            unawaited(_refreshStudyAndRecent());
-                                          }
-                                        }),
-                                  );
-                                }
-                              },
+                              child: ListTile(
+                                leading: const Icon(Icons.school_outlined),
+                                title: Text(
+                                  chunk.excerpt,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  '${chunk.poemTitle} · '
+                                  '${l10n.linesRange(
+                                    chunk.startLine + 1,
+                                    chunk.endLine + 1,
+                                  )}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () {
+                                  if (isDesktop) {
+                                    setState(() {
+                                      _selectedSearchChunk = chunk;
+                                      _selectedSearchPoem = null;
+                                    });
+                                  } else {
+                                    _openChunkMobile(chunk);
+                                  }
+                                },
+                              ),
                             ),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          );
-
-          if (!isDesktop) return authorColumn;
-
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(width: 340, child: authorColumn),
-              VerticalDivider(width: 1, color: scheme.outlineVariant),
-              Expanded(
-                child: effectiveSelected == null
-                    ? Center(
-                        child: Text(
-                          l10n.noAuthorsFound,
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                          ),
+                        for (final poem in studyPoems)
+                          _PoemResultCard(
+                            poem: poem,
+                            subtitle: _poemSubtitle(poem),
+                            selected:
+                                isDesktop &&
+                                _resolveSearchSelection(state).$2?.poemKey ==
+                                    poem.poemKey,
+                            showLangBadge: showLangBadge,
+                            leadingIcon: Icons.school_outlined,
+                            onTap: () {
+                              if (isDesktop) {
+                                setState(() {
+                                  _selectedSearchPoem = poem;
+                                  _selectedSearchChunk = null;
+                                });
+                              } else {
+                                _openReaderMobile(poem);
+                              }
+                            },
+                          ),
+                      ],
+                      if (!_studyOnly &&
+                          _authorFilter == null &&
+                          authors.isNotEmpty) ...[
+                        _SectionHeader(label: l10n.authors),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final item in authors)
+                                ActionChip(
+                                  key: ValueKey(
+                                    'search-author-result-${item.author.name}',
+                                  ),
+                                  avatar: const Icon(
+                                    Icons.person_outline,
+                                    size: 18,
+                                  ),
+                                  label: Text(item.author.name),
+                                  onPressed: () =>
+                                      _selectAuthorFilter(item.author.name),
+                                ),
+                            ],
                           ),
                         ),
-                      )
-                    : _DesktopAuthorDetail(
-                        key: ValueKey(
-                          'desktop-author-${effectiveSelected.language}-'
-                          '${effectiveSelected.author.name}',
-                        ),
-                        authorName: effectiveSelected.author.name,
-                        poemCount: effectiveSelected.author.poemCount,
-                        onPoemOpened: () => unawaited(_refreshStudyAndRecent()),
-                      ),
-              ),
-            ],
-          );
-        }
-        return const SizedBox.shrink();
+                      ],
+                      if (!_studyOnly && poems.isNotEmpty) ...[
+                        _SectionHeader(label: l10n.searchPoemsHeader),
+                        for (final poem in poems)
+                          _PoemResultCard(
+                            poem: poem,
+                            subtitle: _poemSubtitle(poem),
+                            selected:
+                                isDesktop &&
+                                _resolveSearchSelection(state).$2?.poemKey ==
+                                    poem.poemKey,
+                            showLangBadge: showLangBadge,
+                            onTap: () {
+                              if (isDesktop) {
+                                setState(() {
+                                  _selectedSearchPoem = poem;
+                                  _selectedSearchChunk = null;
+                                });
+                              } else {
+                                _openReaderMobile(poem);
+                              }
+                            },
+                          ),
+                      ],
+                    ],
+                  ),
+        };
       },
     );
   }
 
-  static String _monogram(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return '?';
-    final parts = trimmed.split(RegExp(r'\s+'));
-    if (parts.length == 1) {
-      return parts.first.characters.take(2).toString().toUpperCase();
+  String _poemSubtitle(Poem poem) {
+    if (_authorFilter == null) return poem.authorNames;
+    final normalizedQuery = normalizeForSearch(_query.trim());
+    final lines = poem.body
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return '';
+    if (normalizedQuery.isNotEmpty) {
+      for (final line in lines) {
+        if (normalizeForSearch(line).contains(normalizedQuery)) {
+          return line;
+        }
+      }
     }
-    return '${parts.first.characters.first}${parts.last.characters.first}'
-        .toUpperCase();
+    return lines.first;
   }
-}
 
-class _DesktopAuthorDetail extends StatelessWidget {
-  const _DesktopAuthorDetail({
-    required this.authorName,
-    required this.poemCount,
-    required this.onPoemOpened,
-    super.key,
-  });
+  (StudyChunkItem?, Poem?) _resolveSearchSelection(SearchLoaded state) {
+    if (_selectedSearchChunk != null &&
+        state.chunks.any((c) => c.chunkId == _selectedSearchChunk!.chunkId)) {
+      return (_selectedSearchChunk, null);
+    }
+    if (_selectedSearchPoem != null) {
+      final key = _selectedSearchPoem!.poemKey;
+      final inStudy = state.studyPoems
+          .where((p) => p.poemKey == key)
+          .firstOrNull;
+      if (inStudy != null) return (null, inStudy);
+      final inCorpus = state.poems.where((p) => p.poemKey == key).firstOrNull;
+      if (inCorpus != null) return (null, inCorpus);
+    }
+    if (state.studyPoems.isNotEmpty) return (null, state.studyPoems.first);
+    if (state.poems.isNotEmpty) return (null, state.poems.first);
+    if (state.chunks.isNotEmpty) return (state.chunks.first, null);
+    return (null, null);
+  }
 
-  final String authorName;
-  final int poemCount;
-  final VoidCallback onPoemOpened;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _buildDesktopDetailPane() {
     final l10n = context.l10n;
-    return BlocProvider(
-      create: (context) => AuthorCubit(context.read<PoetryRepository>())
-        // ignore: discarded_futures -- fire and forget
-        ..load(authorName),
-      child: AuthorPoemsBody(
-        authorName: authorName,
-        header: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                authorName,
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    if (_isSearchActive) {
+      return BlocBuilder<SearchCubit, SearchState>(
+        builder: (context, state) {
+          if (state is SearchLoaded) {
+            final (chunk, poem) = _resolveSearchSelection(state);
+            if (chunk != null) {
+              return ChunkReviewPage(
+                key: ValueKey('desktop-search-chunk-${chunk.chunkId}'),
+                chunks: [chunk],
+                speechModelId: widget.speechModelId,
+                embedded: true,
+                onCompleted: _refreshAfterStudyChange,
+              );
+            }
+            if (poem != null) {
+              return _EmbeddedPoemPreview(
+                key: ValueKey('desktop-search-poem-${poem.poemKey}'),
+                poem: poem,
+                onAuthorTap: _selectAuthorFilter,
+                onStudyChanged: _refreshAfterStudyChange,
+              );
+            }
+          }
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                l10n.searchEmptyPrompt,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
+                textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 2),
-              Text(
-                l10n.poemsCount(poemCount),
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        onPoemSelected: (poemId, poemKey, language) {
-          unawaited(
-            Navigator.of(context)
-                .push(
-                  ReaderPage.route(
-                    poemId: poemId,
-                    poemKey: poemKey,
-                    language: language,
-                  ),
-                )
-                .then((_) => onPoemOpened()),
+            ),
           );
         },
-      ),
+      );
+    }
+
+    final studyCubit = _studyCubit;
+    if (studyCubit == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            l10n.searchEmptyPrompt,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    return BlocBuilder<StudyCubit, StudyState>(
+      bloc: studyCubit,
+      builder: (context, state) {
+        final effective = state is StudyLoaded
+            ? resolveStudySelection(state, _studySelection)
+            : null;
+        return StudyDetailPane(
+          selection: effective,
+          speechModelId: widget.speechModelId,
+          onAuthorTap: _selectAuthorFilter,
+          onCompleted: () => unawaited(_refreshStudy()),
+        );
+      },
     );
   }
 }
 
-class _SearchBarTrigger extends StatelessWidget {
-  const _SearchBarTrigger({
-    required this.hint,
-    required this.onTap,
-    this.leading,
-  });
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.label});
 
-  final String hint;
-  final VoidCallback onTap;
-  final Widget? leading;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Semantics(
-      button: true,
-      label: hint,
-      child: Material(
-        color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(28),
-        child: InkWell(
-          key: const ValueKey('home-search-trigger'),
-          borderRadius: BorderRadius.circular(28),
-          onTap: onTap,
-          child: SizedBox(
-            height: 52,
-            child: Row(
-              children: [
-                if (leading != null)
-                  leading!
-                else
-                  Padding(
-                    padding: const EdgeInsets.only(left: 16, right: 12),
-                    child: Icon(Icons.search, color: scheme.onSurfaceVariant),
-                  ),
-                Expanded(
-                  child: Text(
-                    hint,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 16),
-              ],
-            ),
-          ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
+      child: Text(
+        label,
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
     );
   }
 }
 
-class _DrawerPanel extends StatelessWidget {
-  const _DrawerPanel({
-    required this.destination,
-    required this.dueCount,
-    required this.recentPoems,
-    required this.showAllRecent,
-    required this.onSelectDestination,
-    required this.onRecite,
-    required this.onOpenRecent,
-    required this.onToggleShowAllRecent,
-    required this.onOpenSettings,
-  });
-
-  final int destination;
-  final int dueCount;
-  final List<RecentPoem> recentPoems;
-  final bool showAllRecent;
-  final ValueChanged<int> onSelectDestination;
-  final VoidCallback onRecite;
-  final ValueChanged<RecentPoem> onOpenRecent;
-  final VoidCallback onToggleShowAllRecent;
-  final VoidCallback onOpenSettings;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final visibleRecents = showAllRecent
-        ? recentPoems
-        : recentPoems.take(_HomeViewState._initialRecentCount).toList();
-
-    return Material(
-      color: scheme.surfaceContainerLow,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
-            child: Row(
-              children: [
-                const MnemeLogo(size: 36),
-                const SizedBox(width: 12),
-                Text(
-                  l10n.appTitle,
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: FloatingActionButton.extended(
-                heroTag: 'drawer-recite-fab',
-                elevation: 0,
-                onPressed: onRecite,
-                icon: const Icon(Icons.mic),
-                label: Text(l10n.recite),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Column(
-              children: [
-                _NavItem(
-                  key: const ValueKey('nav-study'),
-                  icon: Icons.school_outlined,
-                  selectedIcon: Icons.school,
-                  label: l10n.navStudy,
-                  selected: destination == 0,
-                  trailing: dueCount > 0
-                      ? Badge(label: Text('$dueCount'))
-                      : null,
-                  onTap: () => onSelectDestination(0),
-                ),
-                const SizedBox(height: 4),
-                _NavItem(
-                  key: const ValueKey('nav-library'),
-                  icon: Icons.menu_book_outlined,
-                  selectedIcon: Icons.menu_book,
-                  label: l10n.navLibrary,
-                  selected: destination == 1,
-                  onTap: () => onSelectDestination(1),
-                ),
-              ],
-            ),
-          ),
-          if (recentPoems.isNotEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-              child: Divider(height: 1),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-              child: Text(
-                l10n.recentPoems,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                children: [
-                  for (final poem in visibleRecents)
-                    ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      leading: Icon(
-                        Icons.history,
-                        size: 18,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                      title: Text(
-                        poem.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        poem.authorNames,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: () => onOpenRecent(poem),
-                    ),
-                  if (recentPoems.length > _HomeViewState._initialRecentCount)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        key: const ValueKey('recent-poems-toggle'),
-                        onPressed: onToggleShowAllRecent,
-                        child: Text(
-                          showAllRecent
-                              ? l10n.showLess
-                              : l10n.showAllCount(recentPoems.length),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ] else
-            const Spacer(),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 20),
-            child: Divider(height: 1),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-            child: _NavItem(
-              key: const ValueKey('home-settings-button'),
-              icon: Icons.settings_outlined,
-              selectedIcon: Icons.settings,
-              label: l10n.settings,
-              selected: false,
-              onTap: onOpenSettings,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NavItem extends StatelessWidget {
-  const _NavItem({
-    required this.icon,
-    required this.selectedIcon,
-    required this.label,
+class _PoemResultCard extends StatelessWidget {
+  const _PoemResultCard({
+    required this.poem,
+    required this.subtitle,
     required this.selected,
+    required this.showLangBadge,
     required this.onTap,
-    this.trailing,
-    super.key,
+    this.leadingIcon,
   });
 
-  final IconData icon;
-  final IconData selectedIcon;
-  final String label;
+  final Poem poem;
+  final String subtitle;
   final bool selected;
+  final bool showLangBadge;
   final VoidCallback onTap;
-  final Widget? trailing;
+  final IconData? leadingIcon;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: Material(
-        color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(24),
-          onTap: onTap,
-          child: SizedBox(
-            height: 48,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  Icon(
-                    selected ? selectedIcon : icon,
-                    color: selected
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      label,
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: selected
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurface,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  ?trailing,
-                ],
-              ),
-            ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        clipBehavior: Clip.antiAlias,
+        color: selected
+            ? scheme.secondaryContainer.withValues(alpha: 0.45)
+            : null,
+        child: ListTile(
+          leading: leadingIcon != null ? Icon(leadingIcon) : null,
+          title: Text(
+            poem.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
+          subtitle: subtitle.isEmpty
+              ? null
+              : Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+          trailing: showLangBadge
+              ? Chip(
+                  label: Text(poem.language.toUpperCase()),
+                  visualDensity: VisualDensity.compact,
+                )
+              : Icon(
+                  Icons.chevron_right,
+                  color: scheme.onSurfaceVariant,
+                ),
+          onTap: onTap,
         ),
+      ),
+    );
+  }
+}
+
+class _EmptySearchResults extends StatelessWidget {
+  const _EmptySearchResults({
+    required this.showFallbackToLibrary,
+    required this.onSearchLibrary,
+    required this.onClear,
+  });
+
+  final bool showFallbackToLibrary;
+  final VoidCallback onSearchLibrary;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.search_off,
+              size: 40,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+            Text(l10n.noSearchResults, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 12),
+            if (showFallbackToLibrary)
+              FilledButton.tonalIcon(
+                key: const ValueKey('search-fallback-library'),
+                onPressed: onSearchLibrary,
+                icon: const Icon(Icons.menu_book_outlined),
+                label: Text(l10n.searchInLibraryInstead),
+              )
+            else
+              TextButton(
+                onPressed: onClear,
+                child: Text(l10n.clearSearch),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmbeddedPoemPreview extends StatelessWidget {
+  const _EmbeddedPoemPreview({
+    required this.poem,
+    required this.onAuthorTap,
+    required this.onStudyChanged,
+    super.key,
+  });
+
+  final Poem poem;
+  final ValueChanged<String> onAuthorTap;
+  final VoidCallback onStudyChanged;
+
+  StudyRepository? _maybeReadStudy(BuildContext context) {
+    try {
+      return context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (context) =>
+          ReaderCubit(
+            context.read<PoetryRepository>(),
+            _maybeReadStudy(context),
+            // ignore: discarded_futures -- fire and forget
+          )..load(
+            poem.id,
+            poemKey: poem.poemKey,
+            language: poem.language,
+          ),
+      child: ReaderView(
+        reviewMode: false,
+        embedded: true,
+        onAuthorTap: onAuthorTap,
+        onStudyChanged: onStudyChanged,
       ),
     );
   }
