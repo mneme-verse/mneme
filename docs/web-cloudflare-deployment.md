@@ -13,7 +13,7 @@ Every production deployment publishes a single Cloudflare Pages site containing:
 - `/versions.json`, `/switcher.js`, `/switcher.css` — floating version selector injected into every build
 - `/_headers` — sets `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` required for `sqlite3.wasm` OPFS and `sherpa-onnx` WASM workers
 
-Every pull request to `main` also deploys an isolated **staging preview** to Cloudflare Pages branch `pr-<number>` and posts/updates a PR comment with the preview URL.
+Every pull request to `main` is assembled together with other open same-repo PR previews onto the shared Cloudflare Pages **`staging`** branch (`https://staging.<project>.pages.dev/pr-<number>/`, with `/versions.json` and a PR switcher). Because all PR previews share one origin, browsers reuse `Cache Storage`, `OPFS`/`IndexedDB`, and `localStorage` (downloaded corpora and ASR models) across PRs while staying isolated from production (`https://<project>.pages.dev`). The workflow posts/updates a PR comment with the preview URL.
 
 ## One-Time Cloudflare Setup
 
