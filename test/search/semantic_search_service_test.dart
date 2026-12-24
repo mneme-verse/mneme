@@ -106,5 +106,20 @@ void main() {
         expect(hits.map((h) => h.poemKey).toList(), ['en-2']);
       },
     );
+
+    test('skips vector indexes whose dims differ from embedder', () async {
+      final files = <String, Uint8List>{
+        defaultEmbeddingModelId: buildModelBytes(), // 32d
+        vectorIndexFileFor('en'): VectorIndex.encode(
+          entries: [(poemKey: 'en-64', vector: Float32List(64)..[0] = 1.0)],
+          dims: 64,
+        ),
+      };
+      final service = SemanticSearchService(
+        isModulePresent: files.containsKey,
+        readModuleBytes: (id) async => files[id],
+      );
+      expect(await service.search('love', ['en']), isEmpty);
+    });
   });
 }

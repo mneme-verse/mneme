@@ -12,6 +12,7 @@ class WordPieceTokenizer {
     this.lowercase = true,
     this.stripAccents = false,
     this.maxInputCharsPerWord = 100,
+    this.unkTokenId,
   }) : _vocab = vocab;
 
   /// Builds a tokenizer from an ordered vocabulary list where token ID equals
@@ -21,6 +22,7 @@ class WordPieceTokenizer {
     bool lowercase = true,
     bool stripAccents = false,
     int maxInputCharsPerWord = 100,
+    int? unkTokenId,
   }) {
     final vocab = <String, int>{};
     for (var i = 0; i < tokens.length; i++) {
@@ -31,6 +33,7 @@ class WordPieceTokenizer {
       lowercase: lowercase,
       stripAccents: stripAccents,
       maxInputCharsPerWord: maxInputCharsPerWord,
+      unkTokenId: unkTokenId,
     );
   }
 
@@ -38,6 +41,10 @@ class WordPieceTokenizer {
   final bool lowercase;
   final bool stripAccents;
   final int maxInputCharsPerWord;
+
+  /// Optional token ID emitted for unknown or oversized words (used by BERT).
+  /// When `null`, unsegmentable words are skipped (used by static embeddings).
+  final int? unkTokenId;
 
   /// Number of entries in the tokenizer vocabulary.
   int get vocabSize => _vocab.length;
@@ -95,7 +102,11 @@ class WordPieceTokenizer {
   }
 
   void _encodeWord(String word, List<int> out) {
-    if (word.isEmpty || word.length > maxInputCharsPerWord) return;
+    if (word.isEmpty) return;
+    if (word.length > maxInputCharsPerWord) {
+      if (unkTokenId != null) out.add(unkTokenId!);
+      return;
+    }
     final direct = _vocab[word];
     if (direct != null) {
       out.add(direct);
@@ -119,7 +130,7 @@ class WordPieceTokenizer {
         end--;
       }
       if (found == null) {
-        // Unsegmentable word: skip instead of emitting [UNK].
+        if (unkTokenId != null) out.add(unkTokenId!);
         return;
       }
       subIds.add(found);

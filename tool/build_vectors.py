@@ -50,8 +50,17 @@ MNV1_MAGIC = b"MNV1"
 MNV1_VERSION = 1
 MNV1_FLAG_HAS_INT8 = 1
 
+MNB1_MAGIC = b"MNB1"
+MNB1_VERSION = 1
+MNB1_FLAG_LOWERCASE = 1
+MNB1_FLAG_STRIP_ACCENTS = 2
+MNB1_FLAG_CLS_POOLING = 4
+
 DEFAULT_MODEL_ID = "hotchpotch/bekko-static-embedding-v1"
 DEFAULT_MODEL_FILENAME = "emb-bekko-multi-256d-int8.bin.gz"
+
+DEFAULT_BERT_MODEL_ID = "sergeyzh/rubert-mini-frida"
+DEFAULT_BERT_MODEL_FILENAME = "emb-rubert-mini-frida-312d-int8.bin.gz"
 
 
 def _align4(value: int) -> int:
@@ -742,22 +751,447 @@ def _update_manifest(
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
+def _quantize_matrix_int8(arr: "_np.ndarray") -> tuple["_np.ndarray", "_np.ndarray"]:
+    """Per-row symmetric int8 quantization returning (scales_f32, weights_i8)."""
+    arr_f32 = _np.asarray(arr, dtype=_np.float32)
+    max_abs = _np.max(_np.abs(arr_f32), axis=1)
+    scales = _np.where(max_abs > 0.0, max_abs / 127.0, 0.0).astype("<f4")
+    inv = _np.where(scales > 0.0, 1.0 / _np.maximum(scales, 1e-30), 0.0)
+    q = _np.clip(_np.rint(arr_f32 * inv[:, None]), -127, 127).astype(_np.int8)
+    return scales, q
+
+
+def encode_mnb1(
+    vocab: Sequence[str],
+    hidden_size: int,
+    output_dims: int,
+    intermediate_size: int,
+    num_heads: int,
+    max_positions: int,
+    cls_token_id: int,
+    sep_token_id: int,
+    unk_token_id: int,
+    word_scales: Sequence[float] | "_np.ndarray",
+    word_weights_i8: bytes | bytearray | "_np.ndarray",
+    pos_embeddings: Sequence[float] | "_np.ndarray",
+    emb_ln_weight: Sequence[float] | "_np.ndarray",
+    emb_ln_bias: Sequence[float] | "_np.ndarray",
+    layers: Sequence[dict[str, object]],
+    *,
+    query_prefix: str = "",
+    lowercase: bool = False,
+    strip_accents: bool = False,
+    cls_pooling: bool = False,
+) -> bytes:
+    """Encodes quantized BERT weights into MNB1 matching lib/search/bert_embedder.dart."""
+    vocab_size = len(vocab)
+    if (
+        vocab_size == 0
+        or hidden_size <= 0
+        or hidden_size % 4 != 0
+        or output_dims < hidden_size
+        or intermediate_size <= 0
+        or intermediate_size % 4 != 0
+        or len(layers) == 0
+        or num_heads <= 0
+        or hidden_size % num_heads != 0
+        or max_positions < 4
+    ):
+        raise ValueError("Invalid MNB1 model configuration")
+
+    encoded_tokens = [tok.encode("utf-8") for tok in vocab]
+    vocab_section_bytes = sum(2 + len(b) for b in encoded_tokens)
+    prefix_bytes = query_prefix.encode("utf-8")
+    weights_start = _align4(64 + vocab_section_bytes + len(prefix_bytes))
+    flags = (
+        (MNB1_FLAG_LOWERCASE if lowercase else 0)
+        | (MNB1_FLAG_STRIP_ACCENTS if strip_accents else 0)
+        | (MNB1_FLAG_CLS_POOLING if cls_pooling else 0)
+    )
+
+    out = bytearray()
+    out.extend(MNB1_MAGIC)
+    out.extend(
+        struct.pack(
+            "<15I",
+            MNB1_VERSION,
+            vocab_size,
+            hidden_size,
+            output_dims,
+            intermediate_size,
+            len(layers),
+            num_heads,
+            max_positions,
+            flags,
+            cls_token_id,
+            sep_token_id,
+            unk_token_id,
+            vocab_section_bytes,
+            len(prefix_bytes),
+            0,
+        )
+    )
+    for tok_b in encoded_tokens:
+        out.extend(struct.pack("<H", len(tok_b)))
+        out.extend(tok_b)
+    out.extend(prefix_bytes)
+    if len(out) < weights_start:
+        out.extend(b"\x00" * (weights_start - len(out)))
+
+    def _put_f32(vals: object) -> None:
+        if _np is not None:
+            out.extend(_np.asarray(vals, dtype="<f4").tobytes())
+        else:
+            seq = list(vals)  # type: ignore[arg-type]
+            out.extend(struct.pack(f"<{len(seq)}f", *seq))
+
+    def _put_i8(vals: object) -> None:
+        if isinstance(vals, (bytes, bytearray)):
+            out.extend(vals)
+        elif _np is not None:
+            out.extend(_np.asarray(vals, dtype=_np.int8).tobytes())
+        else:
+            seq = list(vals)  # type: ignore[arg-type]
+            out.extend(bytes(v & 0xFF for v in seq))
+
+    def _put_linear(lin: dict[str, object]) -> None:
+        _put_f32(lin["scales"])
+        _put_i8(lin["weights"])
+        _put_f32(lin["bias"])
+
+    _put_f32(word_scales)
+    _put_i8(word_weights_i8)
+    _put_f32(pos_embeddings)
+    _put_f32(emb_ln_weight)
+    _put_f32(emb_ln_bias)
+    for layer in layers:
+        for key in ("q", "k", "v", "o"):
+            _put_linear(layer[key])  # type: ignore[arg-type]
+        _put_f32(layer["attn_ln_w"])
+        _put_f32(layer["attn_ln_b"])
+        _put_linear(layer["ffn_up"])  # type: ignore[arg-type]
+        _put_linear(layer["ffn_down"])  # type: ignore[arg-type]
+        _put_f32(layer["ffn_ln_w"])
+        _put_f32(layer["ffn_ln_b"])
+
+    return bytes(out)
+
+
+def export_bert_model_from_hf(
+    model_id: str,
+    model_out: Path,
+    *,
+    output_dims: int = 320,
+    max_positions: int = 128,
+    query_prefix: str = "search_query: ",
+) -> dict[str, object]:
+    """Exports a HuggingFace BertModel into quantized MNB1 (.bin.gz)."""
+    import numpy as np  # type: ignore[import-not-found]
+    import torch  # type: ignore[import-not-found]
+    from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
+    from transformers import AutoConfig, AutoModel, AutoTokenizer  # type: ignore[import-not-found]
+
+    global _np
+    _np = np
+
+    cfg = AutoConfig.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    model = AutoModel.from_pretrained(model_id, config=cfg).eval()
+
+    vocab_map = tokenizer.get_vocab()
+    vocab_size = int(cfg.vocab_size)
+    ordered_vocab = [""] * vocab_size
+    for tok, idx in vocab_map.items():
+        if 0 <= idx < vocab_size:
+            ordered_vocab[idx] = tok
+
+    cls_id = int(tokenizer.cls_token_id)
+    sep_id = int(tokenizer.sep_token_id)
+    unk_id = int(tokenizer.unk_token_id)
+    lowercase = bool(getattr(tokenizer, "do_lower_case", False))
+    strip_accents = bool(getattr(tokenizer, "strip_accents", False) or False)
+
+    cls_pooling = False
+    try:
+        pool_path = hf_hub_download(model_id, "1_Pooling/config.json")
+        pool_cfg = json.loads(Path(pool_path).read_text(encoding="utf-8"))
+        cls_pooling = bool(pool_cfg.get("pooling_mode_cls_token", False)) and not bool(
+            pool_cfg.get("pooling_mode_mean_tokens", True)
+        )
+    except Exception:
+        pass
+
+    hidden_size = int(cfg.hidden_size)
+    intermediate_size = int(cfg.intermediate_size)
+    num_heads = int(cfg.num_attention_heads)
+    if hidden_size % 4 != 0 or intermediate_size % 4 != 0:
+        raise ValueError("hidden_size and intermediate_size must be multiples of 4")
+    if output_dims < hidden_size or output_dims % 32 != 0:
+        raise ValueError("output_dims must be >= hidden_size and a multiple of 32")
+
+    with torch.no_grad():
+        emb = model.embeddings
+        word_emb = emb.word_embeddings.weight.detach().cpu().float().numpy()
+        word_scales, word_q = _quantize_matrix_int8(word_emb)
+
+        pos_emb = emb.position_embeddings.weight.detach().cpu().float().numpy()[:max_positions].copy()
+        if hasattr(emb, "token_type_embeddings") and emb.token_type_embeddings is not None:
+            tt0 = emb.token_type_embeddings.weight[0].detach().cpu().float().numpy()
+            pos_emb = pos_emb + tt0[None, :]
+        emb_ln_w = emb.LayerNorm.weight.detach().cpu().float().numpy()
+        emb_ln_b = emb.LayerNorm.bias.detach().cpu().float().numpy()
+
+        def _lin(module: object) -> dict[str, object]:
+            w = module.weight.detach().cpu().float().numpy()  # type: ignore[attr-defined]
+            b = module.bias.detach().cpu().float().numpy()  # type: ignore[attr-defined]
+            s, q = _quantize_matrix_int8(w)
+            return {"scales": s, "weights": q, "bias": b}
+
+        layers: list[dict[str, object]] = []
+        for layer in model.encoder.layer:
+            layers.append(
+                {
+                    "q": _lin(layer.attention.self.query),
+                    "k": _lin(layer.attention.self.key),
+                    "v": _lin(layer.attention.self.value),
+                    "o": _lin(layer.attention.output.dense),
+                    "attn_ln_w": layer.attention.output.LayerNorm.weight.detach().cpu().float().numpy(),
+                    "attn_ln_b": layer.attention.output.LayerNorm.bias.detach().cpu().float().numpy(),
+                    "ffn_up": _lin(layer.intermediate.dense),
+                    "ffn_down": _lin(layer.output.dense),
+                    "ffn_ln_w": layer.output.LayerNorm.weight.detach().cpu().float().numpy(),
+                    "ffn_ln_b": layer.output.LayerNorm.bias.detach().cpu().float().numpy(),
+                }
+            )
+
+    payload = encode_mnb1(
+        ordered_vocab,
+        hidden_size=hidden_size,
+        output_dims=output_dims,
+        intermediate_size=intermediate_size,
+        num_heads=num_heads,
+        max_positions=max_positions,
+        cls_token_id=cls_id,
+        sep_token_id=sep_id,
+        unk_token_id=unk_id,
+        word_scales=word_scales,
+        word_weights_i8=word_q,
+        pos_embeddings=pos_emb,
+        emb_ln_weight=emb_ln_w,
+        emb_ln_bias=emb_ln_b,
+        layers=layers,
+        query_prefix=query_prefix,
+        lowercase=lowercase,
+        strip_accents=strip_accents,
+        cls_pooling=cls_pooling,
+    )
+    model_out.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(model_out, "wb", compresslevel=6) as f:
+        f.write(payload)
+
+    return {
+        "id": model_out.name,
+        "file": model_out.name,
+        "size": model_out.stat().st_size,
+        "sha256": _sha256_file(model_out),
+        "dims": output_dims,
+        "hidden_size": hidden_size,
+        "vocab_size": vocab_size,
+        "version": "2.0",
+        "license": "MIT",
+        "source_model": model_id,
+    }
+
+
+def encode_mnv1_numpy(
+    poem_keys: Sequence[str],
+    vectors: "_np.ndarray",
+    *,
+    include_int8_rescore: bool = True,
+) -> bytes:
+    """Fast vectorized MNV1 encoder matching lib/search/vector_index.dart."""
+    import numpy as np  # type: ignore[import-not-found]
+
+    vecs = np.asarray(vectors, dtype=np.float32)
+    count, dims = vecs.shape
+    if count != len(poem_keys):
+        raise ValueError(f"poem_keys len {len(poem_keys)} != vectors rows {count}")
+    if dims <= 0 or dims % 32 != 0:
+        raise ValueError(f"dims must be a positive multiple of 32: {dims}")
+
+    key_to_idx: dict[str, int] = {}
+    unique_keys_bytes: list[bytes] = []
+    key_indices = np.empty(count, dtype="<u4")
+    for i, key in enumerate(poem_keys):
+        idx = key_to_idx.get(key)
+        if idx is None:
+            kb = key.encode("utf-8")
+            idx = len(unique_keys_bytes)
+            key_to_idx[key] = idx
+            unique_keys_bytes.append(kb)
+        key_indices[i] = idx
+
+    keys_section_bytes = sum(2 + len(b) for b in unique_keys_bytes)
+    keys_end = 32 + keys_section_bytes
+    pad = _align4(keys_end) - keys_end
+
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    inv_norms = np.where(norms > 0.0, 1.0 / np.maximum(norms, 1e-30), 0.0)
+    normed = vecs * inv_norms
+
+    # Pack sign bits (vec >= 0.0) LSB-first per 32-bit little-endian word.
+    bits = (normed >= 0.0).astype(np.uint8)
+    packed = np.packbits(bits.reshape(count, dims // 8, 8), axis=2, bitorder="little")
+    codes = packed.reshape(count, dims // 32, 4).view("<u4").reshape(count, dims // 32)
+
+    flags = MNV1_FLAG_HAS_INT8 if include_int8_rescore else 0
+    out = bytearray()
+    out.extend(MNV1_MAGIC)
+    out.extend(
+        struct.pack(
+            "<7I",
+            MNV1_VERSION,
+            count,
+            dims,
+            flags,
+            len(unique_keys_bytes),
+            keys_section_bytes,
+            0,
+        )
+    )
+    for kb in unique_keys_bytes:
+        out.extend(struct.pack("<H", len(kb)))
+        out.extend(kb)
+    if pad:
+        out.extend(b"\x00" * pad)
+    out.extend(key_indices.tobytes())
+    out.extend(codes.tobytes())
+
+    if include_int8_rescore:
+        scales, q = _quantize_matrix_int8(normed)
+        out.extend(scales.tobytes())
+        out.extend(q.tobytes())
+    return bytes(out)
+
+
+def build_bert_vector_index(
+    model_id: str,
+    db_path: Path,
+    vec_out: Path,
+    *,
+    model_id_name: str = DEFAULT_BERT_MODEL_FILENAME,
+    output_dims: int = 320,
+    doc_prefix: str = "search_document: ",
+    max_seq_length: int = 192,
+    max_chunks_per_poem: int = 2,
+    batch_size: int = 64,
+    quantize_cpu: bool = False,
+    include_int8_rescore: bool = True,
+) -> dict[str, object]:
+    """Encodes all poems in db_path with a SentenceTransformer BERT model into MNV1."""
+    import numpy as np  # type: ignore[import-not-found]
+    import torch  # type: ignore[import-not-found]
+    from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
+
+    torch.set_num_threads(max(1, os.cpu_count() or 4))
+
+    conn, tmp_path = _open_db(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT poem_key, title, body FROM poems ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink()
+
+    poem_keys: list[str] = []
+    texts: list[str] = []
+    for poem_key, title, body in rows:
+        t = (title or "").strip()
+        b = (body or "").strip()
+        if b:
+            poem_keys.append(poem_key)
+            texts.append(f"{doc_prefix}{t}\n{b[:1000]}")
+            if max_chunks_per_poem >= 2 and len(b) > 1400:
+                poem_keys.append(poem_key)
+                texts.append(f"{doc_prefix}{t}\n{b[1000:2200]}")
+        else:
+            poem_keys.append(poem_key)
+            texts.append(f"{doc_prefix}{t}")
+
+    model = SentenceTransformer(model_id, device="cpu")
+    model.max_seq_length = max_seq_length
+    if quantize_cpu:
+        model[0].auto_model = torch.ao.quantization.quantize_dynamic(
+            model[0].auto_model,
+            {torch.nn.Linear},
+            dtype=torch.qint8,
+        )
+
+    # Sort by text length to minimize padding overhead on CPU.
+    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+    sorted_texts = [texts[i] for i in order]
+    embs_sorted = model.encode(
+        sorted_texts,
+        batch_size=batch_size,
+        show_progress_bar=True,
+        convert_to_numpy=True,
+        normalize_embeddings=True,
+    ).astype(np.float32)
+
+    hidden_size = embs_sorted.shape[1]
+    if output_dims < hidden_size or output_dims % 32 != 0:
+        raise ValueError(
+            f"output_dims ({output_dims}) must be >= {hidden_size} and multiple of 32"
+        )
+
+    padded = np.zeros((len(texts), output_dims), dtype=np.float32)
+    for sorted_pos, orig_idx in enumerate(order):
+        padded[orig_idx, :hidden_size] = embs_sorted[sorted_pos]
+
+    payload = encode_mnv1_numpy(
+        poem_keys,
+        padded,
+        include_int8_rescore=include_int8_rescore,
+    )
+    vec_out.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(vec_out, "wb", compresslevel=6) as f:
+        f.write(payload)
+
+    return {
+        "file": vec_out.name,
+        "size": vec_out.stat().st_size,
+        "sha256": _sha256_file(vec_out),
+        "model_id": model_id_name,
+        "dims": output_dims,
+        "count": len(poem_keys),
+        "has_int8_rescore": include_int8_rescore,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Export MNE1 static embedding models and build MNV1 vector indexes."
+        description="Export MNE1/MNB1 embedding models and build MNV1 vector indexes."
     )
     parser.add_argument("--export-model", action="store_true")
-    parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
+    parser.add_argument("--model-type", choices=("bert", "static"), default="bert")
+    parser.add_argument("--model-id", default=None)
     parser.add_argument("--dims", type=int, default=256)
+    parser.add_argument("--output-dims", type=int, default=320)
+    parser.add_argument("--max-positions", type=int, default=128)
+    parser.add_argument("--query-prefix", default="search_query: ")
+    parser.add_argument("--doc-prefix", default="search_document: ")
+    parser.add_argument("--max-seq-length", type=int, default=192)
+    parser.add_argument("--max-chunks-per-poem", type=int, default=2)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--quantize-cpu", action="store_true")
     parser.add_argument("--vocab-limit", type=int, default=135_000)
-    parser.add_argument(
-        "--model-out",
-        default=os.path.join("assets", "database", DEFAULT_MODEL_FILENAME),
-    )
+    parser.add_argument("--model-out", default=None)
     parser.add_argument(
         "--model-file",
         default=None,
-        help="Path to an existing MNE1 (.bin or .bin.gz) model file.",
+        help="Path to an existing MNE1/MNB1 (.bin or .bin.gz) model file.",
     )
     parser.add_argument("--db", default=None, help="Single SQLite DB (.db or .db.gz).")
     parser.add_argument("--vec-out", default=None, help="Output MNV1 path for --db.")
@@ -771,40 +1205,78 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--update-manifest", default=None)
     args = parser.parse_args(argv)
 
+    is_bert = args.model_type == "bert"
+    model_id = args.model_id or (
+        DEFAULT_BERT_MODEL_ID if is_bert else DEFAULT_MODEL_ID
+    )
+    default_out = os.path.join(
+        "assets",
+        "database",
+        DEFAULT_BERT_MODEL_FILENAME if is_bert else DEFAULT_MODEL_FILENAME,
+    )
+    model_path = Path(args.model_file or args.model_out or default_out)
     model_info: dict[str, object] | None = None
-    model_path = Path(args.model_file or args.model_out)
 
     if args.export_model:
-        print(
-            f"Exporting {args.model_id} -> {model_path} "
-            f"({args.dims}d, vocab<={args.vocab_limit})..."
-        )
-        model_info = export_model_from_hf(
-            args.model_id,
-            model_path,
-            dims=args.dims,
-            vocab_limit=args.vocab_limit,
-        )
+        if is_bert:
+            print(
+                f"Exporting BERT {model_id} -> {model_path} "
+                f"(output_dims={args.output_dims}, max_pos={args.max_positions})..."
+            )
+            model_info = export_bert_model_from_hf(
+                model_id,
+                model_path,
+                output_dims=args.output_dims,
+                max_positions=args.max_positions,
+                query_prefix=args.query_prefix,
+            )
+        else:
+            print(
+                f"Exporting static {model_id} -> {model_path} "
+                f"({args.dims}d, vocab<={args.vocab_limit})..."
+            )
+            model_info = export_model_from_hf(
+                model_id,
+                model_path,
+                dims=args.dims,
+                vocab_limit=args.vocab_limit,
+            )
         print(f"  ✓ Exported {model_info['size']} bytes (sha256={model_info['sha256']})")
 
-    vector_infos: dict[str, dict[str, object]] = {}
-    if args.db and args.vec_out:
+    def _index_one(db_path: Path, vec_out: Path) -> dict[str, object]:
+        if is_bert:
+            return build_bert_vector_index(
+                model_id,
+                db_path,
+                vec_out,
+                model_id_name=model_path.name,
+                output_dims=args.output_dims,
+                doc_prefix=args.doc_prefix,
+                max_seq_length=args.max_seq_length,
+                max_chunks_per_poem=args.max_chunks_per_poem,
+                batch_size=args.batch_size,
+                quantize_cpu=args.quantize_cpu,
+                include_int8_rescore=not args.no_int8_rescore,
+            )
         model = StaticModel.from_file(model_path)
-        db_path = Path(args.db)
-        vec_out = Path(args.vec_out)
-        print(f"Indexing {db_path} -> {vec_out}...")
-        info = build_vector_index(
+        return build_vector_index(
             model,
             db_path,
             vec_out,
             model_id=model_path.name,
             include_int8_rescore=not args.no_int8_rescore,
         )
+
+    vector_infos: dict[str, dict[str, object]] = {}
+    if args.db and args.vec_out:
+        db_path = Path(args.db)
+        vec_out = Path(args.vec_out)
+        print(f"Indexing {db_path} -> {vec_out}...")
+        info = _index_one(db_path, vec_out)
         lang = db_path.name.replace(".db.gz", "").replace(".db", "")
         vector_infos[lang] = info
         print(f"  ✓ Indexed {info['count']} vectors ({info['size']} bytes)")
     elif args.languages:
-        model = StaticModel.from_file(model_path)
         db_dir = Path(args.db_dir)
         for lang in [item.strip() for item in args.languages.split(",") if item.strip()]:
             db_path = db_dir / f"{lang}.db"
@@ -819,13 +1291,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 db_path = gz_path
             vec_out = db_dir / f"{lang}.vec.bin.gz"
             print(f"Indexing {lang} ({db_path}) -> {vec_out}...")
-            info = build_vector_index(
-                model,
-                db_path,
-                vec_out,
-                model_id=model_path.name,
-                include_int8_rescore=not args.no_int8_rescore,
-            )
+            info = _index_one(db_path, vec_out)
             vector_infos[lang] = info
             print(f"  ✓ Indexed {info['count']} vectors ({info['size']} bytes)")
 

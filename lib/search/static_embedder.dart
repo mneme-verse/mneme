@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:mneme/search/text_embedder.dart';
 import 'package:mneme/search/wordpiece_tokenizer.dart';
 
 /// Pure Dart static embedding model backed by the compact binary `MNE1` format.
@@ -19,7 +20,7 @@ import 'package:mneme/search/wordpiece_tokenizer.dart';
 /// - Zero padding to 4-byte boundary
 /// - Scales section: `vocabSize * 4` bytes (`Float32List`, one scale per token)
 /// - Weights section: `vocabSize * dims` bytes (`Int8List`, row-major)
-class StaticEmbedder {
+class StaticEmbedder implements TextEmbedder {
   StaticEmbedder._({
     required this.tokenizer,
     required this.vocabSize,
@@ -131,6 +132,7 @@ class StaticEmbedder {
 
   final WordPieceTokenizer tokenizer;
   final int vocabSize;
+  @override
   final int dims;
   final bool lowercase;
   final bool stripAccents;
@@ -218,6 +220,7 @@ class StaticEmbedder {
 
   /// Computes an L2-normalized embedding for [text], or `null` when no tokens
   /// match the vocabulary or the resulting vector has zero norm.
+  @override
   Float32List? embed(String text) {
     final ids = tokenizer.tokenize(text);
     if (ids.isEmpty) return null;

@@ -642,11 +642,19 @@ class SettingsCubit extends Cubit<SettingsState> {
     final embInfo = state.manifest?.embeddingModel;
     final vecInfo = state.manifest?.packs[language]?.modules?.vectors;
     final needModel = !_isEmbeddingModelInstalled();
-    final needVectors = !_resources.isModulePresent(
-      vectorIndexFileFor(language),
-    );
+    final vectorId = vectorIndexFileFor(language);
+    final needVectors = needModel || !_resources.isModulePresent(vectorId);
     if ((needModel && embInfo == null) || (needVectors && vecInfo == null)) {
       return;
+    }
+    if (needModel) {
+      final knownLanguages = <String>{...onboardingLanguages, ..._languages};
+      for (final lang in knownLanguages) {
+        final staleId = vectorIndexFileFor(lang);
+        if (_resources.isModulePresent(staleId)) {
+          await _resources.uninstallModule(staleId);
+        }
+      }
     }
     final items = <({String id, String sha256, int sizeBytes, bool isModel})>[
       if (needModel && embInfo != null)

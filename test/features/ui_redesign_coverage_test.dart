@@ -748,7 +748,7 @@ void main() {
                 file: 'en.db.gz',
                 sha256: 'a' * 64,
                 sizeBytes: 100 * 1024 * 1024,
-                version: '1.0+6',
+                version: '1.0+7',
                 schemaVersion: 3,
                 modules: CorpusModulesInfo(
                   catalog: ResourceFileInfo(

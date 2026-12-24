@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:drift/native.dart';
@@ -148,7 +149,7 @@ void main() {
               file: 'ru.catalog.db.gz',
               sha256: validSha,
               sizeBytes: 1024,
-              version: '1.0+6',
+              version: '1.0+7',
               schemaVersion: 3,
               modules: CorpusModulesInfo(
                 fts: ResourceFileInfo(
@@ -366,7 +367,7 @@ void main() {
               file: 'en.db.gz',
               sha256: validSha,
               sizeBytes: 10,
-              version: '1.0+6',
+              version: '1.0+7',
               schemaVersion: 3,
               modules: CorpusModulesInfo(
                 vectors: CorpusVectorInfo(
@@ -425,6 +426,108 @@ void main() {
         expect(cubit.state.moduleError, isA<StateError>());
         expect(cubit.state.error, isNull);
         expect(cubit.state.activeModuleId, isNull);
+      },
+    );
+
+    test(
+      'SettingsCubit uninstalls stale vectors when installing a new model',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        final manifest = CorpusManifest(
+          packs: {
+            'en': CorpusPackInfo(
+              language: 'en',
+              file: 'en.db.gz',
+              sha256: validSha,
+              sizeBytes: 10,
+              version: '1.0+7',
+              schemaVersion: 3,
+              modules: CorpusModulesInfo(
+                vectors: CorpusVectorInfo(
+                  file: 'en.vec.bin.gz',
+                  sha256: validSha,
+                  sizeBytes: 10,
+                  modelId: defaultEmbeddingModelId,
+                  dims: 320,
+                ),
+              ),
+            ),
+          },
+          embeddingModel: EmbeddingModelInfo(
+            id: defaultEmbeddingModelId,
+            file: defaultEmbeddingModelId,
+            sha256: validSha,
+            sizeBytes: 10,
+            dims: 320,
+          ),
+        );
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.isLanguageInstalled(any())).thenReturn(true);
+        when(
+          () => resources.isModulePresent(
+            defaultEmbeddingModelId,
+            isModel: true,
+          ),
+        ).thenReturn(false);
+        when(
+          () => resources.isModulePresent(any()),
+        ).thenAnswer((inv) => inv.positionalArguments.first == 'en.vec.bin.gz');
+        when(
+          () =>
+              resources.uninstallModule(any(), isModel: any(named: 'isModel')),
+        ).thenAnswer((_) async {});
+        when(
+          () => manifestClient.fetchManifest(retry: any(named: 'retry')),
+        ).thenAnswer((_) async => manifest);
+        when(
+          () => manifestClient.resourceUrl(any()),
+        ).thenReturn(Uri.parse('https://example.com/file'));
+        when(
+          () => manifestClient.fallbackResourceUrl(any()),
+        ).thenReturn(null);
+        when(
+          () => resources.installModule(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async => File('dummy'));
+
+        final cubit = SettingsCubit(
+          language: 'en',
+          resources: resources,
+          manifestClient: manifestClient,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+        await cubit.installSemanticSearch('en');
+
+        verify(() => resources.uninstallModule('en.vec.bin.gz')).called(1);
+        verify(
+          () => resources.installModule(
+            defaultEmbeddingModelId,
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: true,
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).called(1);
+        verify(
+          () => resources.installModule(
+            'en.vec.bin.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).called(1);
       },
     );
   });

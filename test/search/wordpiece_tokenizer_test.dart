@@ -19,6 +19,15 @@ void main() {
       expect(tokenizer.tokenize('cat unknown superlongword dog'), [0, 1]);
     });
 
+    test('emits unkTokenId for unknown and oversized words when set', () {
+      final tokenizer = WordPieceTokenizer.fromVocabList(
+        ['[UNK]', 'cat', 'dog'],
+        maxInputCharsPerWord: 5,
+        unkTokenId: 0,
+      );
+      expect(tokenizer.tokenize('cat unknown superlongword dog'), [1, 0, 0, 2]);
+    });
+
     test('strips accents when enabled', () {
       final tokenizer = WordPieceTokenizer.fromVocabList(
         ['cafe', 'resume', 'и', 'еще'],

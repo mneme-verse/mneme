@@ -1,16 +1,16 @@
 import 'dart:typed_data';
 
-import 'package:mneme/search/static_embedder.dart';
+import 'package:mneme/search/text_embedder.dart';
 import 'package:mneme/search/vector_index.dart';
 
-/// Filename of the shared multilingual `bekko-static-embedding-v1` (256d int8)
-/// model stored in the resource repository.
-const String defaultEmbeddingModelId = 'emb-bekko-multi-256d-int8.bin.gz';
+/// Filename of the shared bilingual `rubert-mini-frida` (312d BERT padded to
+/// 320d, int8 quantized) model stored in the resource repository.
+const String defaultEmbeddingModelId = 'emb-rubert-mini-frida-312d-int8.bin.gz';
 
 /// Returns the vector index module filename for [language].
 String vectorIndexFileFor(String language) => '$language.vec.bin.gz';
 
-/// Lazily loads the shared [StaticEmbedder] and per-language [VectorIndex]
+/// Lazily loads the shared [TextEmbedder] and per-language [VectorIndex]
 /// modules to execute offline (including cross-lingual) semantic search.
 class SemanticSearchService {
   SemanticSearchService({
@@ -23,8 +23,8 @@ class SemanticSearchService {
   final Future<Uint8List?> Function(String id) _readModuleBytes;
   final String embeddingModelId;
 
-  StaticEmbedder? _embedder;
-  Future<StaticEmbedder?>? _embedderLoad;
+  TextEmbedder? _embedder;
+  Future<TextEmbedder?>? _embedderLoad;
   final Map<String, VectorIndex> _indexes = <String, VectorIndex>{};
   final Map<String, Future<VectorIndex?>> _indexLoads =
       <String, Future<VectorIndex?>>{};
@@ -84,7 +84,7 @@ class SemanticSearchService {
 
     final bestByKey = <String, double>{};
     for (final index in loadedIndexes) {
-      if (index == null) continue;
+      if (index == null || index.dims != queryVec.length) continue;
       final hits = index.search(
         queryVec,
         limit: limit,
@@ -121,17 +121,17 @@ class SemanticSearchService {
     _indexLoads.remove(language)?.ignore();
   }
 
-  Future<StaticEmbedder?> _getEmbedder() {
+  Future<TextEmbedder?> _getEmbedder() {
     final cached = _embedder;
-    if (cached != null) return Future<StaticEmbedder?>.value(cached);
+    if (cached != null) return Future<TextEmbedder?>.value(cached);
     return _embedderLoad ??= _loadEmbedder();
   }
 
-  Future<StaticEmbedder?> _loadEmbedder() async {
+  Future<TextEmbedder?> _loadEmbedder() async {
     try {
       final bytes = await _readModuleBytes(embeddingModelId);
       if (bytes == null) return null;
-      final embedder = StaticEmbedder.fromBytes(bytes);
+      final embedder = decodeEmbedderBytes(bytes);
       _embedder = embedder;
       return embedder;
     } on Object {
