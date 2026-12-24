@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
-import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/web_config.dart';
 
 void main() {
@@ -90,30 +89,35 @@ void main() {
       );
     });
 
-    test('resolveTinyAsrWasmBaseUrl defaults to tinyasr/', () {
-      expect(
-        resolveTinyAsrWasmBaseUrl(wasmBaseUrl: ''),
-        Uri.parse('tinyasr/'),
-      );
-      expect(
-        resolveTinyAsrWasmBaseUrl(wasmBaseUrl: '/cdn/tinyasr'),
-        Uri.parse('/cdn/tinyasr/'),
-      );
-    });
+    test(
+      'webSherpaModelFor uses bilingual GigaAM v4 for ru, en, and fallback',
+      () {
+        final ru = webSherpaModelFor('ru');
+        expect(ru.language, 'ru');
+        expect(
+          ru.id,
+          'sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28',
+        );
+        expect(ru.mode, 'offline');
+        expect(ru.modelType, 'nemo_transducer');
+        expect(ru.featureDim, 64);
+        expect(ru.files, [ru.encoder, ru.decoder, ru.joiner, ru.tokens]);
 
-    test('webSherpaModelFor returns language spec or falls back to en', () {
-      final ru = webSherpaModelFor('ru');
-      expect(ru.language, 'ru');
-      expect(ru.mode, 'offline');
-      expect(ru.modelType, 'nemo_transducer');
-      expect(ru.featureDim, 64);
-      expect(ru.files, [ru.encoder, ru.decoder, ru.joiner, ru.tokens]);
+        final en = webSherpaModelFor('en');
+        expect(en.language, 'en');
+        expect(en.id, ru.id);
+        expect(en.mode, 'offline');
+        expect(en.modelType, 'nemo_transducer');
+        expect(en.featureDim, 64);
 
-      final fallback = webSherpaModelFor('fr');
-      expect(fallback.language, 'en');
-      expect(fallback.mode, 'online');
-      expect(fallback.featureDim, 80);
-    });
+        final fallback = webSherpaModelFor('fr');
+        expect(fallback.language, 'en');
+        expect(fallback.id, ru.id);
+        expect(fallback.mode, 'offline');
+        expect(fallback.modelType, 'nemo_transducer');
+        expect(fallback.featureDim, 64);
+      },
+    );
 
     test('resolveRecitationModelPath switches between web and native', () {
       expect(
@@ -127,23 +131,6 @@ void main() {
       expect(
         resolveRecitationModelPath(
           isWeb: true,
-          language: 'ru',
-          modelId: tinyAsrEnRuUkModelId,
-          nativeModelPath: () => fail('must not resolve native path on web'),
-        ),
-        'tinyasr:ru',
-      );
-      expect(
-        resolveRecitationModelPath(
-          isWeb: true,
-          modelId: tinyAsrEnRuUkModelId,
-          nativeModelPath: () => fail('must not resolve native path on web'),
-        ),
-        'tinyasr:en',
-      );
-      expect(
-        resolveRecitationModelPath(
-          isWeb: true,
           nativeModelPath: () => fail('must not resolve native path on web'),
         ),
         'sherpa-onnx:en',
@@ -152,7 +139,6 @@ void main() {
         resolveRecitationModelPath(
           isWeb: false,
           language: 'ru',
-          modelId: tinyAsrEnRuUkModelId,
           nativeModelPath: () => '/tmp/model.gguf',
         ),
         '/tmp/model.gguf',

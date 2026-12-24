@@ -50,7 +50,6 @@ class OnboardingState {
     this.language,
     this.selectedLanguages = const <String>['ru'],
     this.installedLanguages = const <String>[],
-    this.useCompactModel = false,
     this.fastStart = false,
     this.deferSpeechModel = false,
     this.corpusPackBytes = const <String, int>{},
@@ -63,7 +62,6 @@ class OnboardingState {
 
   const OnboardingState.languageSelection({
     this.selectedLanguages = const <String>['ru'],
-    this.useCompactModel = false,
     this.fastStart = false,
     this.deferSpeechModel = false,
     this.corpusPackBytes = const <String, int>{},
@@ -80,7 +78,6 @@ class OnboardingState {
   final String? language;
   final List<String> selectedLanguages;
   final List<String> installedLanguages;
-  final bool useCompactModel;
   final bool fastStart;
   final bool deferSpeechModel;
   final Map<String, int> corpusPackBytes;
@@ -95,7 +92,6 @@ class OnboardingState {
     String? language,
     List<String>? selectedLanguages,
     List<String>? installedLanguages,
-    bool? useCompactModel,
     bool? fastStart,
     bool? deferSpeechModel,
     Map<String, int>? corpusPackBytes,
@@ -110,7 +106,6 @@ class OnboardingState {
       language: language ?? this.language,
       selectedLanguages: selectedLanguages ?? this.selectedLanguages,
       installedLanguages: installedLanguages ?? this.installedLanguages,
-      useCompactModel: useCompactModel ?? this.useCompactModel,
       fastStart: fastStart ?? this.fastStart,
       deferSpeechModel: deferSpeechModel ?? this.deferSpeechModel,
       corpusPackBytes: corpusPackBytes ?? this.corpusPackBytes,
@@ -131,7 +126,6 @@ const onboardingLanguages = ['ru', 'en'];
 /// corpus pack sizes.
 int estimateOnboardingDownloadMb({
   required List<String> languages,
-  required bool useCompactModel,
   bool fastStart = false,
   bool deferSpeechModel = false,
   Map<String, int> corpusPackBytes = const <String, int>{},
@@ -153,17 +147,12 @@ int estimateOnboardingDownloadMb({
   if (isWeb || deferSpeechModel) return corpusMb;
 
   final modelBytes = <String, int>{};
-  if (useCompactModel) {
-    modelBytes[tinyAsrEnRuUkModel.id] = tinyAsrEnRuUkModel.sizeBytes;
-    modelBytes[tinyAsrVadModel.id] = tinyAsrVadModel.sizeBytes;
-  } else {
-    for (final lang in languages) {
-      final model = speechModelForLanguage(lang);
-      modelBytes[model.id] = model.sizeBytes;
-      final vad = requiredVadModelFor(model.id);
-      if (vad != null) {
-        modelBytes[vad.id] = vad.sizeBytes;
-      }
+  for (final lang in languages) {
+    final model = speechModelForLanguage(lang);
+    modelBytes[model.id] = model.sizeBytes;
+    final vad = requiredVadModelFor(model.id);
+    if (vad != null) {
+      modelBytes[vad.id] = vad.sizeBytes;
     }
   }
   final totalModelBytes = modelBytes.values.fold<int>(0, (a, b) => a + b);
@@ -204,13 +193,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   static const _notificationTitle = 'Mneme';
   static const _notificationThrottle = Duration(milliseconds: 500);
 
-  LockedResource _modelFor(String language, {required bool useCompact}) {
-    if (_speechModelOverride != null) return _speechModelOverride;
-    if (useCompact && !isWeb && tinyAsrEnRuUkLanguages.contains(language)) {
-      return tinyAsrEnRuUkModel;
-    }
-    return speechModelForLanguage(language);
-  }
+  LockedResource _modelFor(String language) =>
+      _speechModelOverride ?? speechModelForLanguage(language);
 
   _OnboardingRun? _wakeOwner;
   _OnboardingRun? _serviceOwner;
@@ -228,13 +212,6 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       current.add(language);
     }
     emit(state.copyWith(selectedLanguages: List<String>.unmodifiable(current)));
-  }
-
-  /// Toggles whether to install the shared compact speech model on native
-  /// platforms instead of full per-language models.
-  void toggleCompactModel({required bool value}) {
-    if (state.phase != OnboardingPhase.languageSelection) return;
-    emit(state.copyWith(useCompactModel: value));
   }
 
   /// Toggles Fast Start (install only the lightweight L0 catalog first).
@@ -295,7 +272,6 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     ];
     if (normalized.isEmpty) return;
 
-    final useCompact = state.useCompactModel;
     final fastStart = state.fastStart;
     final deferSpeechModel = state.deferSpeechModel && !isWeb;
     final primaryLanguage = normalized.first;
@@ -303,7 +279,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     final perLangModelIds = <String, String>{};
 
     for (final lang in normalized) {
-      final model = _modelFor(lang, useCompact: useCompact);
+      final model = _modelFor(lang);
       perLangModelIds[lang] = isWeb ? speechModelIdForLanguage(lang) : model.id;
       if (!deferSpeechModel) {
         modelsToInstall[model.id] = model;
@@ -327,7 +303,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     }
     await _run?.subscription?.cancel();
 
-    final primaryModel = _modelFor(primaryLanguage, useCompact: useCompact);
+    final primaryModel = _modelFor(primaryLanguage);
     final run = _run = _OnboardingRun(InstallCancelToken());
     DateTime? lastNotificationUpdate;
     OnboardingResource? lastNotifiedResource;
@@ -336,8 +312,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       if (state.phase != OnboardingPhase.installing) return;
       final isModel =
           modelsToInstall.containsKey(update.id) ||
-          update.id == sileroVadModel.id ||
-          update.id == tinyAsrVadModel.id;
+          update.id == sileroVadModel.id;
       final resource = isModel
           ? OnboardingResource.speechModel
           : OnboardingResource.corpus;
@@ -373,7 +348,6 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         phase: OnboardingPhase.installing,
         language: primaryLanguage,
         selectedLanguages: List<String>.unmodifiable(normalized),
-        useCompactModel: useCompact,
         fastStart: fastStart,
         deferSpeechModel: deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
@@ -515,20 +489,17 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       _resources
         ..cancel('$lang.db.gz')
         ..cancel('$lang.catalog.db.gz')
-        ..cancel(_modelFor(lang, useCompact: state.useCompactModel).id);
+        ..cancel(_modelFor(lang).id);
     }
-    _resources
-      ..cancel(sileroVadModel.id)
-      ..cancel(tinyAsrVadModel.id)
-      ..cancel(tinyAsrEnRuUkModel.id);
+    _resources.cancel(sileroVadModel.id);
   }
 
-  /// Returns to language selection after a failure, preserving current toggles.
+  /// Returns to language selection after a failure, preserving current
+  /// selection.
   void resetToLanguageSelection() {
     emit(
       OnboardingState.languageSelection(
         selectedLanguages: state.selectedLanguages,
-        useCompactModel: state.useCompactModel,
         fastStart: state.fastStart,
         deferSpeechModel: state.deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,

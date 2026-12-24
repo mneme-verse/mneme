@@ -631,20 +631,6 @@ void main() {
           );
           verify(() => cubit.toggleDeferSpeechModel(value: false)).called(1);
 
-          const s2 = OnboardingState.languageSelection(
-            selectedLanguages: ['en'],
-            fastStart: true,
-            useCompactModel: true,
-            catalogPackBytes: {'en': 5 * 1024 * 1024},
-          );
-          when(() => cubit.state).thenReturn(s2);
-          controller.add(s2);
-          await tester.pump();
-          expect(
-            find.textContaining('shared compact model'),
-            findsNWidgets(2),
-          );
-
           const s3 = OnboardingState.languageSelection(
             fastStart: true,
             catalogPackBytes: {'en': 5 * 1024 * 1024},
@@ -669,7 +655,6 @@ void main() {
           expect(
             estimateOnboardingDownloadMb(
               languages: const ['ru'],
-              useCompactModel: false,
               fastStart: true,
               deferSpeechModel: true,
             ),

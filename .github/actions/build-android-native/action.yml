@@ -1,5 +1,5 @@
 name: Build Android native libraries
-description: Restores cached arm64 transcribe.cpp and tinyasr shared libraries, lazily initializing submodules and building only on cache miss.
+description: Restores cached arm64 transcribe.cpp shared libraries, lazily initializing the submodule and building only on cache miss.
 
 runs:
   using: composite
@@ -9,22 +9,17 @@ runs:
       shell: bash
       run: echo "sha=$(git rev-parse HEAD:third_party/transcribe.cpp)" >> "$GITHUB_OUTPUT"
 
-    - name: 🔍 Resolve tinyasr revision
-      id: tinyasr_ref
-      shell: bash
-      run: echo "sha=$(git rev-parse HEAD:third_party/tinyasr)" >> "$GITHUB_OUTPUT"
-
     - name: ⚡ Cache native arm64 libraries
       id: transcribe_cache
       uses: actions/cache@v4
       with:
         path: android/app/src/main/jniLibs/arm64-v8a
-        key: native-arm64-${{ runner.os }}-ndk28.2.13676358-${{ steps.transcribe_ref.outputs.sha }}-${{ steps.tinyasr_ref.outputs.sha }}-${{ hashFiles('tool/cmake/**') }}
+        key: native-arm64-${{ runner.os }}-ndk28.2.13676358-${{ steps.transcribe_ref.outputs.sha }}-${{ hashFiles('tool/cmake/**') }}
 
-    - name: 📥 Checkout native submodules
+    - name: 📥 Checkout native submodule
       if: steps.transcribe_cache.outputs.cache-hit != 'true'
       shell: bash
-      run: git submodule update --init --recursive --depth 1 third_party/transcribe.cpp third_party/tinyasr
+      run: git submodule update --init --recursive --depth 1 third_party/transcribe.cpp
 
     - name: 🗣️ Build transcribe.cpp for arm64
       if: steps.transcribe_cache.outputs.cache-hit != 'true'
@@ -80,28 +75,3 @@ runs:
         test "$count" -ge 4 || { echo "::error::expected at least 4 staged libs, got $count:$staged"; exit 1; }
         cp /tmp/transcribe-jni/*.so* android/app/src/main/jniLibs/arm64-v8a/
         ls -la android/app/src/main/jniLibs/arm64-v8a/
-
-    - name: 🦀 Setup Rust for arm64
-      if: steps.transcribe_cache.outputs.cache-hit != 'true'
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: aarch64-linux-android
-
-    - name: 🗣️ Build tinyasr for arm64
-      if: steps.transcribe_cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-        NDK_BIN="$SDK_ROOT/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
-        export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
-        cargo rustc \
-          --manifest-path "${{ github.workspace }}/third_party/tinyasr/Cargo.toml" \
-          --target aarch64-linux-android \
-          --release \
-          --features c-api \
-          --crate-type cdylib \
-          --target-dir /tmp/tinyasr-android
-        cp /tmp/tinyasr-android/aarch64-linux-android/release/libtinyasr.so \
-          android/app/src/main/jniLibs/arm64-v8a/libtinyasr.so
-        ls -lh android/app/src/main/jniLibs/arm64-v8a/libtinyasr.so

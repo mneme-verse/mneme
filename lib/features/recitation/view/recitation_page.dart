@@ -131,14 +131,6 @@ class _RecitationPageState extends State<RecitationPage> {
             nearStartToken: initialNearWindow!.start,
             nearEndToken: initialNearWindow.end,
           );
-    final initialContextTitle = target?.poemTitle;
-    final initialContextText = targetNormalized == null
-        ? null
-        : extractContextTextFromNormalized(
-            targetNormalized,
-            startToken: initialWindow!.start,
-            endToken: initialWindow.end,
-          );
     final driver =
         injectDriver ??
         RecitationDriver(
@@ -154,18 +146,9 @@ class _RecitationPageState extends State<RecitationPage> {
               : context.read<ResourceRepository>().modelFile(vadModel.id).path,
           language: language,
           vocabulary: initialVocabulary,
-          contextTitle: initialContextTitle,
-          contextText: initialContextText,
         );
     if (injectDriver != null && initialVocabulary.isNotEmpty) {
       driver.setVocabulary(initialVocabulary);
-    }
-    if (injectDriver != null &&
-        (initialContextTitle != null || initialContextText != null)) {
-      driver.setContext(
-        title: initialContextTitle,
-        text: initialContextText,
-      );
     }
     var boostedPoemId = target?.poemId;
     var boostedFrontier = target?.startToken ?? 0;
@@ -197,24 +180,15 @@ class _RecitationPageState extends State<RecitationPage> {
           lookbehind: 8,
           lookahead: 44,
         );
-        driver
-          ..setVocabulary(
-            extractVocabularyFromNormalized(
-              located.normalizedText,
-              startToken: window.start,
-              endToken: window.end,
-              nearStartToken: nearWindow.start,
-              nearEndToken: nearWindow.end,
-            ),
-          )
-          ..setContext(
-            title: located.poemTitle,
-            text: extractContextTextFromNormalized(
-              located.normalizedText,
-              startToken: window.start,
-              endToken: window.end,
-            ),
-          );
+        driver.setVocabulary(
+          extractVocabularyFromNormalized(
+            located.normalizedText,
+            startToken: window.start,
+            endToken: window.end,
+            nearStartToken: nearWindow.start,
+            nearEndToken: nearWindow.end,
+          ),
+        );
       }
       ..onError = (error) {
         _cubit.stop();

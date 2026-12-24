@@ -2,19 +2,19 @@
 """Playwright Web E2E test for Mneme.
 
 Exercises the full browser user flow against a compiled Flutter Web build
-with real Web Workers, real tinyasr.wasm, real quantized en-ru-uk model +
+with real Web Workers, real sherpa-onnx WASM, real bilingual GigaAM v4 model +
 Silero VAD, and a synthesized speech WAV fixture fed through Chromium's fake
 microphone:
   1. Onboarding (English) -> Authors home screen.
-  2. Settings model switch to tinyasr + reload persistence.
+  2. Settings model display (GigaAM v4 / WebAssembly) + reload persistence.
   3. Main-screen free recitation (HomePage -> Recite) -> download/loading
-     progress bar -> live microphone level meter -> real tinyasr transcript &
+     progress bar -> live microphone level meter -> real sherpa-onnx transcript &
      FTS5 lookup locating The Raven live -> Stop -> Saved.
   4. Open poem -> In study -> Recite (cached model) -> Listening… &
      feedback -> Stop -> Saved.
   5. Review -> ChunkReviewPage -> Check by voice (cached model) -> Stop.
   6. Long 24-line free recitation (HomePage -> Recite) across multiple
-     32-token passages -> real tinyasr transcript -> >= 80 correct words
+     32-token passages -> real sherpa-onnx transcript -> >= 80 correct words
      matched across stanzas -> Stop -> Saved.
 """
 
@@ -32,6 +32,7 @@ import socketserver
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -41,11 +42,18 @@ from pathlib import Path
 
 from playwright.sync_api import Page, sync_playwright
 
-TINYASR_COMMIT = "27a9038d667b49350b529dfcadb45c210f98be75"
-MODEL_BASE_URL = (
-    f"https://raw.githubusercontent.com/dkaraush/tinyasr/{TINYASR_COMMIT}/models"
+GIGAAM_MODEL_ID = "sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"
+SHERPA_MODELS_BASE_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 )
-MODEL_FILES = ("en-ru-uk.tzf.gz", "silero_vad.onnx.gz")
+MODEL_FILES = (
+    "encoder.int8.onnx",
+    "decoder.onnx",
+    "joiner.onnx",
+    "tokens.txt",
+    "silero_vad.onnx",
+)
+THROTTLE_MODEL_FILE = "encoder.int8.onnx"
 POEM_BODY = (
     "Once upon a midnight dreary, while I pondered, weak and weary\n"
     "Over many a quaint and curious volume of forgotten lore"
@@ -159,15 +167,29 @@ def read_corpus_data_version() -> str:
 
 def ensure_models(models_dir: Path) -> None:
     models_dir.mkdir(parents=True, exist_ok=True)
-    for name in MODEL_FILES:
-        dest = models_dir / name
-        if dest.exists() and dest.stat().st_size > 0:
-            continue
-        url = f"{MODEL_BASE_URL}/{name}"
-        print(f"Downloading {url} -> {dest} ...")
-        tmp = dest.with_suffix(dest.suffix + ".tmp")
-        urllib.request.urlretrieve(url, tmp)
-        tmp.rename(dest)
+    gigaam_files = ("encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")
+    if not all(
+        (models_dir / name).exists() and (models_dir / name).stat().st_size > 0
+        for name in gigaam_files
+    ):
+        archive_url = f"{SHERPA_MODELS_BASE_URL}/{GIGAAM_MODEL_ID}.tar.bz2"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            archive_path = Path(tmp_dir) / f"{GIGAAM_MODEL_ID}.tar.bz2"
+            print(f"Downloading {archive_url} -> {archive_path} ...")
+            urllib.request.urlretrieve(archive_url, archive_path)
+            with tarfile.open(archive_path, "r:bz2") as tf:
+                tf.extractall(tmp_dir)
+            extracted = Path(tmp_dir) / GIGAAM_MODEL_ID
+            for name in gigaam_files:
+                shutil.copy2(extracted / name, models_dir / name)
+
+    vad_dest = models_dir / "silero_vad.onnx"
+    if not (vad_dest.exists() and vad_dest.stat().st_size > 0):
+        vad_url = f"{SHERPA_MODELS_BASE_URL}/silero_vad.onnx"
+        print(f"Downloading {vad_url} -> {vad_dest} ...")
+        tmp = vad_dest.with_suffix(vad_dest.suffix + ".tmp")
+        urllib.request.urlretrieve(vad_url, tmp)
+        tmp.rename(vad_dest)
 
 
 def build_test_corpus_gz() -> tuple[bytes, dict]:
@@ -427,15 +449,21 @@ def start_server(
                 with lock:
                     should_throttle = (
                         throttle_ms > 0
-                        and name == "en-ru-uk.tzf.gz"
+                        and name == THROTTLE_MODEL_FILE
                         and name not in served_models
                     )
                     served_models.add(name)
+                ctype = (
+                    "text/plain; charset=utf-8"
+                    if name.endswith(".txt")
+                    else "application/octet-stream"
+                )
                 self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(size))
                 self.end_headers()
                 chunk_size = 1024 * 1024
+                chunk_idx = 0
                 with file_path.open("rb") as f:
                     while True:
                         chunk = f.read(chunk_size)
@@ -443,8 +471,9 @@ def start_server(
                             break
                         self.wfile.write(chunk)
                         self.wfile.flush()
-                        if should_throttle:
+                        if should_throttle and chunk_idx < 20:
                             time.sleep(throttle_ms / 1000.0)
+                        chunk_idx += 1
                 return
             super().do_GET()
 
@@ -630,21 +659,21 @@ def run_e2e(
             body=data,
         )
 
-    def _fulfill_model(route, filename: str) -> None:
-        model_path = models_dir / filename
-        size = model_path.stat().st_size
-        if throttle_ms > 0 and filename == "en-ru-uk.tzf.gz":
-            time.sleep(min(throttle_ms, 800) / 1000.0)
+    def _redirect_model(route, filename: str) -> None:
+        # Redirect to the local chunked HTTP server instead of route.fulfill(path=...)
+        # so Playwright never base64-encodes the 240 MB encoder.int8.onnx over CDP.
         route.fulfill(
-            status=200,
-            content_type="application/octet-stream",
+            status=302,
             headers={
+                "Location": f"{base_url}/e2e-models/{filename}",
                 "Access-Control-Allow-Origin": "*",
                 "Cross-Origin-Resource-Policy": "cross-origin",
-                "Content-Length": str(size),
             },
-            path=str(model_path),
+            body=b"",
         )
+
+    def _make_model_handler(filename: str):
+        return lambda route: _redirect_model(route, filename)
 
     def _install_routes(ctx) -> None:
         # Redirect remote corpus and model fetches to local data so E2E is
@@ -658,14 +687,11 @@ def run_e2e(
             "**/en.db.gz",
             lambda r: _fulfill_bytes(r, corpus_gz, "application/gzip"),
         )
-        ctx.route(
-            "**/en-ru-uk.tzf.gz",
-            lambda r: _fulfill_model(r, "en-ru-uk.tzf.gz"),
-        )
-        ctx.route(
-            "**/silero_vad.onnx.gz",
-            lambda r: _fulfill_model(r, "silero_vad.onnx.gz"),
-        )
+        for model_file in MODEL_FILES:
+            ctx.route(
+                f"**/{model_file}",
+                _make_model_handler(model_file),
+            )
 
     def _launch_browser(p, wav_path: Path):
         launch_kwargs: dict = {
@@ -719,29 +745,28 @@ def run_e2e(
             wait_for_text(page, "Due", timeout_s=10)
             print("  PASS: Onboarding completed")
 
-            # 2) Settings: switch to tinyasr and verify persistence on reload
-            print("Step 2: Settings -> select tinyasr -> reload persistence")
+            # 2) Settings: verify GigaAM v4 / WebAssembly and reload persistence
+            print("Step 2: Settings -> GigaAM v4 / WebAssembly -> reload persistence")
             click_semantic(page, "Settings", role="button")
-            wait_for_text(page, "Zipformer EN (sherpa-onnx)", timeout_s=10)
-            wait_for_text(page, "tinyasr (Zipformer)", timeout_s=10)
+            wait_for_text(page, "GigaAM v4", timeout_s=10)
             wait_for_text(page, "WebAssembly", timeout_s=10)
-            click_semantic(page, "tinyasr (Zipformer)")
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(300)
 
             page.reload(wait_until="load", timeout=60000)
             enable_semantics(page)
             wait_for_text(page, "Due", timeout_s=30)
             assert not any("Select Language" == s for s in all_labels(page)), (
-                "Reloading after switching to tinyasr returned to onboarding!"
+                "Reloading returned to onboarding!"
             )
             click_semantic(page, "Settings", role="button")
-            wait_for_text(page, "tinyasr (Zipformer)", timeout_s=10)
+            wait_for_text(page, "GigaAM v4", timeout_s=10)
+            wait_for_text(page, "WebAssembly", timeout_s=10)
             click_semantic(page, "Back", role="button")
             wait_for_text(page, "Due", timeout_s=10)
-            print("  PASS: Model switch persisted across reload")
+            print("  PASS: Settings persisted across reload")
 
             # 3) Main-screen free recitation (HomePage -> Recite header button)
-            print("Step 3: Main-screen free recitation with real tinyasr.wasm & FTS5 lookup")
+            print("Step 3: Main-screen free recitation with real sherpa-onnx WASM & FTS5 lookup")
             click_semantic(page, "Recite", role="button")
             wait_for_text(page, "Ready to recite", timeout_s=10)
             assert not any("The Raven" in s for s in all_labels(page)), (
@@ -755,7 +780,7 @@ def run_e2e(
             saw_prepare_bar = False
             saw_listening = False
             saw_audio_level = False
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 snap = semantics_snapshot(page)
                 labels = [n["label"] or n["text"] for n in snap]
@@ -787,7 +812,7 @@ def run_e2e(
             # Verify live FTS5 free recitation locates The Raven during listening.
             saw_free_located = False
             last_labels: list[str] = []
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 last_labels = all_labels(page)
                 joined = " ".join(last_labels)
@@ -813,7 +838,7 @@ def run_e2e(
             wait_for_text(page, "Due", timeout_s=10)
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
-            print("Step 4: Poem-targeted RecitationPage with cached tinyasr.wasm")
+            print("Step 4: Poem-targeted RecitationPage with cached sherpa-onnx model")
             type_in_search(page, "The Raven")
             wait_for_text(page, "The Raven", timeout_s=10)
             click_semantic(page, "The Raven\nEdgar Allan Poe")
@@ -846,11 +871,11 @@ def run_e2e(
             assert saw_audio_level, "Did not observe live audio level progressbar!"
             print("  PASS: Cached model entered Listening… with audio level meter")
 
-            # Wait for real tinyasr.wasm transcription from the_raven_en.wav.
+            # Wait for real sherpa-onnx transcription from the_raven_en.wav.
             expected_words = ("once", "upon", "midnight", "pondered", "weary")
             saw_transcript = False
             last_labels = []
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 last_labels = all_labels(page)
                 joined = " ".join(last_labels).lower()
@@ -860,9 +885,9 @@ def run_e2e(
                 page.wait_for_timeout(500)
 
             assert saw_transcript, (
-                f"tinyasr.wasm did not emit expected transcript words. Labels: {last_labels[:25]}"
+                f"sherpa-onnx WASM did not emit expected transcript words. Labels: {last_labels[:25]}"
             )
-            print("  PASS: Real tinyasr.wasm produced transcript & feedback in browser")
+            print("  PASS: Real sherpa-onnx WASM produced transcript & feedback in browser")
 
             click_semantic(page, "Stop", role="button")
             wait_for_text(page, "Saved", timeout_s=15)
@@ -929,21 +954,15 @@ def run_e2e(
             long_page.goto(base_url, wait_until="load", timeout=60000)
             enable_semantics(long_page)
             complete_english_onboarding(long_page)
-            click_semantic(long_page, "Settings", role="button")
-            wait_for_text(long_page, "tinyasr (Zipformer)", timeout_s=10)
-            click_semantic(long_page, "tinyasr (Zipformer)")
-            long_page.wait_for_timeout(400)
-            click_semantic(long_page, "Back", role="button")
-            wait_for_text(long_page, "Due", timeout_s=10)
 
             click_semantic(long_page, "Recite", role="button")
             wait_for_text(long_page, "Ready to recite", timeout_s=10)
             click_semantic(long_page, "Recite", role="button", last=True)
-            wait_for_text(long_page, "Listening", timeout_s=60)
+            wait_for_text(long_page, "Listening", timeout_s=120)
 
             max_correct = 0
             saw_title = False
-            deadline = time.monotonic() + 110
+            deadline = time.monotonic() + 150
             while time.monotonic() < deadline:
                 labels_now = all_labels(long_page)
                 joined = " ".join(labels_now)

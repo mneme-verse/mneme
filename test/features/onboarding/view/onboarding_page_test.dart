@@ -28,8 +28,6 @@ void main() {
         initialState: const OnboardingState.languageSelection(),
       );
       when(() => onboardingCubit.toggleLanguage(any())).thenReturn(null);
-      when(() => onboardingCubit.toggleCompactModel(value: any(named: 'value')))
-          .thenReturn(null);
       when(() => onboardingCubit.installLanguages(any()))
           .thenAnswer((_) async {});
       when(() => onboardingCubit.selectLanguage(any()))

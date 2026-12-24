@@ -5,25 +5,13 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/engine/recitation_engine_config.dart';
-import 'package:mneme/recitation/engine/tinyasr_bindings.dart';
-import 'package:mneme/recitation/engine/tinyasr_engine.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/recitation/engine/voice_activity_detector.dart';
-import 'package:mneme/resources/resource_locks.dart';
-import 'package:path/path.dart' as p;
 
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 export 'package:mneme/recitation/engine/transcribe_progress.dart';
-
-/// Returns true when [modelPath] refers to a `tinyasr` model file.
-bool isTinyAsrModelPath(String modelPath) {
-  final base = p.basename(modelPath);
-  return isTinyAsrModelId(base) ||
-      base.endsWith('.tzf') ||
-      base.endsWith('.tzf.gz');
-}
 
 /// Runs offline transcription for [session] on a one-shot worker isolate so UI
 /// frames stay responsive during `transcribe_run`.
@@ -221,10 +209,7 @@ class TranscribeEngine {
     String? language,
     int? nThreads,
     List<String> vocabulary = const [],
-    String? contextTitle,
-    String? contextText,
     TranscribeBindings Function()? open,
-    TinyAsrBindings Function()? openTinyAsr,
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
     VoiceActivityDetector? vad,
@@ -235,26 +220,6 @@ class TranscribeEngine {
            ? null
            : language.trim(),
        _vocabulary = List<String>.unmodifiable(vocabulary) {
-    if (open == null &&
-        runOffline == null &&
-        (openTinyAsr != null || isTinyAsrModelPath(modelPath))) {
-      if (vadModelPath == null || vadModelPath.isEmpty) {
-        throw const TranscribeEngineException(
-          'tinyasr requires a Silero VAD model path',
-        );
-      }
-      _tinyAsr = TinyAsrEngine(
-        modelPath,
-        vadModelPath: vadModelPath,
-        language: _language,
-        vocabulary: _vocabulary,
-        contextTitle: contextTitle,
-        contextText: contextText,
-        open: openTinyAsr,
-      );
-      return;
-    }
-    _tinyAsr = null;
     try {
       _bindings = _open();
       // A missing native library reports as ArgumentError; catch it here
@@ -291,7 +256,6 @@ class TranscribeEngine {
   final bool _useIsolateOffline;
   final String? _language;
   List<String> _vocabulary;
-  late final TinyAsrEngine? _tinyAsr;
   late final VoiceActivityDetector _vad;
   late final TranscribeBindings _bindings;
   late final ffi.Pointer<ffi.Void> _session;
@@ -352,21 +316,13 @@ class TranscribeEngine {
   }
 
   /// Library version, for diagnostics.
-  String get version => _tinyAsr?.version ?? _bindings.version();
+  String get version => _bindings.version();
 
   /// Prepares asynchronous runtime assets before streaming begins.
   /// Native FFI sessions are ready at construction time.
   Future<void> prepare({
     void Function(TranscribePrepareProgress progress)? onProgress,
-  }) async {
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      onProgress?.call(
-        const TranscribePrepareProgress(stage: TranscribePrepareStage.loading),
-      );
-      await tinyAsr.prepare();
-    }
-  }
+  }) async {}
 
   /// Begins a transcription run with library defaults.
   ///
@@ -375,11 +331,6 @@ class TranscribeEngine {
   /// segment speech via [_vad] and transcribe utterances incrementally in the
   /// background, flushing any remaining speech on [finalize].
   void begin() {
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      tinyAsr.begin();
-      return;
-    }
     _requireLive();
     final status = _bindings.streamBegin(_session);
     if (status == TranscribeBindings.statusOk) {
@@ -401,11 +352,6 @@ class TranscribeEngine {
 
   /// Feeds 16 kHz mono float32 PCM. Empty input is a no-op.
   void feed(Float32List pcm) {
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      tinyAsr.feed(pcm);
-      return;
-    }
     _requireLive();
     if (!_active || pcm.isEmpty) return;
     if (_buffered) {
@@ -430,10 +376,6 @@ class TranscribeEngine {
   /// For offline-only models, returns all VAD-segmented utterances decoded so
   /// far during the take.
   String text() {
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      return tinyAsr.text();
-    }
     _requireLive();
     if (!_active) return '';
     if (_buffered) return _joinCommittedSegments();
@@ -445,10 +387,6 @@ class TranscribeEngine {
   /// Offline-only models flush any in-progress speech segment and await the
   /// serialized worker queue so stopping a recording does not stall rendering.
   Future<String> finalize() async {
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      return tinyAsr.finalize();
-    }
     _requireLive();
     if (!_active) return '';
     _active = false;
@@ -536,11 +474,6 @@ class TranscribeEngine {
   /// free recitation, re-decodes the capped initial unboosted segments once
   /// in-place and immediately releases their retained PCM buffers.
   void setVocabulary(List<String> vocabulary) {
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      tinyAsr.setVocabulary(vocabulary);
-      return;
-    }
     final wasEmpty = _vocabulary.isEmpty;
     _vocabulary = List<String>.unmodifiable(vocabulary);
     if (wasEmpty &&
@@ -563,12 +496,6 @@ class TranscribeEngine {
         }
       });
     }
-  }
-
-  /// Updates raw expected-text context biasing for `tinyasr` full-context
-  /// re-decodes. No-op for `transcribe.cpp` models.
-  void setContext({String? title, String? text}) {
-    _tinyAsr?.setContext(title: title, text: text);
   }
 
   // Production-only native library path; OfflineTranscribeWorker is covered
@@ -625,11 +552,6 @@ class TranscribeEngine {
   void dispose() {
     onText = null;
     onError = null;
-    final tinyAsr = _tinyAsr;
-    if (tinyAsr != null) {
-      tinyAsr.dispose();
-      return;
-    }
     if (_disposed) return;
     _disposed = true;
     _active = false;

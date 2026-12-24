@@ -127,10 +127,7 @@ class _AppState extends State<App> {
         final modelReady =
             speechDeferred ||
             storedLanguages.length > 1 ||
-            (model != null &&
-                widget.resources.isModelPresent(model.id) &&
-                (!isTinyAsrModelId(model.id) ||
-                    widget.resources.isModelPresent(tinyAsrVadModelId)));
+            (model != null && widget.resources.isModelPresent(model.id));
         final langIntact =
             modelReady &&
             widget.resources.isLanguageInstalled(lang) &&

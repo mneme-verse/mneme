@@ -98,9 +98,6 @@ class _FakeRecitationDriver implements RecitationDriver {
   void setVocabulary(List<String> vocabulary) {}
 
   @override
-  void setContext({String? title, String? text}) {}
-
-  @override
   Future<void> dispose() async {
     disposed = true;
   }
@@ -313,7 +310,7 @@ Future<AppDatabase> _seededDb(String language) async {
 
 void main() {
   setUpAll(() {
-    registerFallbackValue(tinyAsrEnRuUkModel);
+    registerFallbackValue(speechModelForLanguage('ru'));
   });
 
   setUp(() {
@@ -500,9 +497,9 @@ void main() {
       () async {
         final holder = SelectedSpeechModel();
         expect(holder.forLanguage('en'), speechModelIdForLanguage('en'));
-        holder.setForLanguage('en', tinyAsrEnRuUkModelId);
-        expect(holder.forLanguage('en'), tinyAsrEnRuUkModelId);
-        expect(holder.value, tinyAsrEnRuUkModelId);
+        holder.setForLanguage('en', russianSpeechModelId);
+        expect(holder.forLanguage('en'), russianSpeechModelId);
+        expect(holder.value, russianSpeechModelId);
 
         SharedPreferences.setMockInitialValues({
           selectedLanguagesPrefKey: ['ru', 'en'],
@@ -528,8 +525,8 @@ void main() {
         expect(cubit.state.languages, ['ru', 'en']);
 
         // Switch secondary language model when already installed.
-        await cubit.selectModel(tinyAsrEnRuUkModelId, language: 'en');
-        expect(cubit.state.selectedIdFor('en'), tinyAsrEnRuUkModelId);
+        await cubit.selectModel(russianSpeechModelId, language: 'en');
+        expect(cubit.state.selectedIdFor('en'), russianSpeechModelId);
 
         // Switch secondary language model when download is required.
         when(() => resources.isModelPresent(defaultSpeechModelId))
@@ -822,7 +819,7 @@ void main() {
 
   group('Onboarding coverage', () {
     testWidgets(
-      'compact switch and fallback retry/cancel with state.language',
+      'fallback retry/cancel with state.language',
       (tester) async {
         final resources = _MockResourceRepository();
         final manifest = _MockCorpusManifestClient();
@@ -843,13 +840,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-
-        // Toggle compact model switch.
-        await tester.tap(
-          find.byKey(const ValueKey('onboarding-compact-model-switch')),
-        );
-        await tester.pumpAndSettle();
-        expect(cubit.state.useCompactModel, isTrue);
 
         // Cover cancel() fallback when selectedLanguages is empty.
         cubit
@@ -1225,7 +1215,7 @@ void main() {
               RepositoryProvider<SelectedSpeechModel>.value(
                 value: SelectedSpeechModel(
                   null,
-                  {'en': tinyAsrEnRuUkModelId},
+                  {'en': russianSpeechModelId},
                 ),
               ),
             ],
@@ -1350,7 +1340,7 @@ void main() {
               RepositoryProvider<SelectedSpeechModel>.value(
                 value: SelectedSpeechModel(
                   null,
-                  {'en': tinyAsrEnRuUkModelId},
+                  {'en': russianSpeechModelId},
                 ),
               ),
             ],
@@ -1401,7 +1391,7 @@ void main() {
               RepositoryProvider<SelectedSpeechModel>.value(
                 value: SelectedSpeechModel(
                   null,
-                  {'en': tinyAsrEnRuUkModelId},
+                  {'en': russianSpeechModelId},
                 ),
               ),
             ],
@@ -1586,7 +1576,7 @@ void main() {
 
         final home = tester.widget<HomePage>(find.byType(HomePage));
         // Change speech model via callback.
-        home.onSpeechModelChanged?.call(tinyAsrEnRuUkModelId);
+        home.onSpeechModelChanged?.call(defaultSpeechModelId);
         await tester.pumpAndSettle();
 
         // Enable Russian (v2 manifest -> downloads ru.db.gz, no speech model).

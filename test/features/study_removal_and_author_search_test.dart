@@ -73,9 +73,6 @@ class _FakeRecitationDriver implements RecitationDriver {
   void setVocabulary(List<String> vocabulary) {}
 
   @override
-  void setContext({String? title, String? text}) {}
-
-  @override
   Future<void> dispose() async {}
 }
 

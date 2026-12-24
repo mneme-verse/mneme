@@ -255,22 +255,13 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       return;
     }
     final item = _current;
-    driver
-      ..setVocabulary(
-        extractRecitationVocabulary(
-          item.poemBody,
-          startToken: item.startToken,
-          endToken: item.endToken,
-        ),
-      )
-      ..setContext(
-        title: item.poemTitle,
-        text: extractRecitationContextText(
-          item.poemBody,
-          startToken: item.startToken,
-          endToken: item.endToken,
-        ),
-      );
+    driver.setVocabulary(
+      extractRecitationVocabulary(
+        item.poemBody,
+        startToken: item.startToken,
+        endToken: item.endToken,
+      ),
+    );
     _recitationCubit.start();
     try {
       await driver.start();

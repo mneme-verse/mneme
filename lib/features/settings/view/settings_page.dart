@@ -129,9 +129,7 @@ class SettingsView extends StatefulWidget {
   }) {
     return switch (id) {
       russianSpeechModelId => l10n.modelGigaAmName,
-      defaultSpeechModelId =>
-        isWeb ? l10n.modelSherpaZipformerEnName : l10n.modelNemotronName,
-      tinyAsrEnRuUkModelId => l10n.modelTinyAsrName,
+      defaultSpeechModelId => l10n.modelNemotronName,
       _ => id,
     };
   }
@@ -144,9 +142,7 @@ class SettingsView extends StatefulWidget {
     return switch (id) {
       russianSpeechModelId =>
         isWeb ? l10n.modelGigaAmWebDesc : l10n.modelGigaAmDesc,
-      defaultSpeechModelId =>
-        isWeb ? l10n.modelSherpaZipformerEnDesc : l10n.modelNemotronDesc,
-      tinyAsrEnRuUkModelId => l10n.modelTinyAsrDesc,
+      defaultSpeechModelId => l10n.modelNemotronDesc,
       _ => '',
     };
   }

@@ -93,7 +93,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: 🧪 Test web ASR bridges
-        run: node --test test/web/audio_player_test.mjs test/web/sherpa_bridge_test.mjs test/web/tinyasr_bridge_test.mjs
+        run: node --test test/web/audio_player_test.mjs test/web/sherpa_bridge_test.mjs
 
       - name: 🧪 Test web site assembler
         run: python3 -m unittest discover -s test/web -p 'test_*.py' -v
@@ -291,11 +291,11 @@ jobs:
             "$HOME/.cache/mneme-e2e-venv/bin/playwright" install --only-shell chromium
           fi
 
-      - name: ⚡ Cache tinyasr E2E models
+      - name: ⚡ Cache sherpa-onnx E2E models
         uses: actions/cache@v4
         with:
           path: ~/.cache/mneme-e2e-models
-          key: tinyasr-e2e-models-27a9038d667b49350b529dfcadb45c210f98be75
+          key: sherpa-e2e-models-gigaam-v4-2026-11-28
 
       - name: 🎭 Run Playwright web E2E tests
         run: |
@@ -305,7 +305,7 @@ jobs:
 
   # Builds main (/main/), downloads all web-enabled GitHub Release bundles
   # (/vX.Y.Z/), generates /versions.json + switcher, and deploys production
-  # to Cloudflare Pages. Also warms the tinyasr E2E models cache on main so
+  # to Cloudflare Pages. Also warms the sherpa-onnx E2E models cache on main so
   # PRs inherit it instead of re-downloading per branch.
   deploy-production:
     needs: changes
@@ -338,21 +338,28 @@ jobs:
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
             --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
 
-      - name: ⚡ Cache tinyasr E2E models (warm for PRs)
+      - name: ⚡ Cache sherpa-onnx E2E models (warm for PRs)
         id: e2e_models_cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/mneme-e2e-models
-          key: tinyasr-e2e-models-27a9038d667b49350b529dfcadb45c210f98be75
+          key: sherpa-e2e-models-gigaam-v4-2026-11-28
 
-      - name: 📥 Warm tinyasr E2E models cache
+      - name: 📥 Warm sherpa-onnx E2E models cache
         if: steps.e2e_models_cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/.cache/mneme-e2e-models"
-          base="https://raw.githubusercontent.com/dkaraush/tinyasr/27a9038d667b49350b529dfcadb45c210f98be75/models"
-          for file in en-ru-uk.tzf.gz silero_vad.onnx.gz; do
-            curl -fsSL "$base/$file" -o "$HOME/.cache/mneme-e2e-models/$file"
+          model_id="sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"
+          base="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
+          archive="$(mktemp --suffix=.tar.bz2)"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$archive" "$tmp_dir"' EXIT
+          curl -fsSL "$base/${model_id}.tar.bz2" -o "$archive"
+          tar -xjf "$archive" -C "$tmp_dir"
+          for file in encoder.int8.onnx decoder.onnx joiner.onnx tokens.txt; do
+            cp "$tmp_dir/${model_id}/${file}" "$HOME/.cache/mneme-e2e-models/${file}"
           done
+          curl -fsSL "$base/silero_vad.onnx" -o "$HOME/.cache/mneme-e2e-models/silero_vad.onnx"
 
       - name: 📦 Download web-enabled release bundles
         env:

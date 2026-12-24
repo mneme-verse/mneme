@@ -215,7 +215,6 @@ void main() {
       expect(
         estimateOnboardingDownloadMb(
           languages: const ['ru'],
-          useCompactModel: false,
           fastStart: true,
           deferSpeechModel: true,
           catalogPackBytes: const {'ru': 4 * 1024 * 1024},

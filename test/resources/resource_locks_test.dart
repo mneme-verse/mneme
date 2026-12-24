@@ -77,25 +77,21 @@ void main() {
     }
   });
 
-  test('lists tinyasr as an alternative model for supported languages', () {
-    expect(isTinyAsrModelId(tinyAsrEnRuUkModelId), isTrue);
-    expect(isTinyAsrModelId(russianSpeechModelId), isFalse);
-
+  test('lists bilingual GigaAM v4 and Nemotron for supported languages', () {
     expect(requiredVadModelFor(russianSpeechModelId), sileroVadModel);
-    expect(requiredVadModelFor(tinyAsrEnRuUkModelId), tinyAsrVadModel);
     expect(requiredVadModelFor(defaultSpeechModelId), isNull);
 
     expect(
       availableSpeechModelsForLanguage('ru').map((m) => m.id),
-      [russianSpeechModelId, tinyAsrEnRuUkModelId],
+      [russianSpeechModelId, defaultSpeechModelId],
     );
     expect(
       availableSpeechModelsForLanguage('en').map((m) => m.id),
-      [defaultSpeechModelId, tinyAsrEnRuUkModelId],
+      [defaultSpeechModelId, russianSpeechModelId],
     );
     expect(
       availableSpeechModelsForLanguage('uk').map((m) => m.id),
-      [defaultSpeechModelId, tinyAsrEnRuUkModelId],
+      [defaultSpeechModelId],
     );
     expect(
       availableSpeechModelsForLanguage('fr').map((m) => m.id),

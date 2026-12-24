@@ -30,7 +30,6 @@ void main(List<String> args) async {
     if (input.config.code.targetOS != OS.linux) return;
 
     await _buildTranscribeCpp(input, output, logger);
-    await _buildTinyAsr(input, output, logger);
   });
 }
 
@@ -91,74 +90,6 @@ Future<void> _buildTranscribeCpp(
     );
   }
   logger.info('Bundled native libraries: ${staged.keys.toList()}');
-}
-
-Future<void> _buildTinyAsr(
-  BuildInput input,
-  BuildOutputBuilder output,
-  Logger logger,
-) async {
-  final sourceDir = input.packageRoot.resolve('third_party/tinyasr/');
-  final cargoToml = sourceDir.resolve('Cargo.toml');
-  if (!File.fromUri(cargoToml).existsSync()) {
-    logger.warning(
-      'Skipping tinyasr build: submodule not checked out.',
-    );
-    return;
-  }
-  final srcDir = Directory.fromUri(sourceDir.resolve('src/'));
-  final rustFiles = srcDir.existsSync()
-      ? srcDir
-            .listSync(recursive: true)
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.rs'))
-            .map((f) => f.uri)
-      : const <Uri>[];
-  output.dependencies.addAll([
-    cargoToml,
-    sourceDir.resolve('include/tinyasr.h'),
-    ...rustFiles,
-  ]);
-  final targetDir = Directory.fromUri(
-    input.outputDirectory.resolve('tinyasr-target/'),
-  )..createSync(recursive: true);
-  final result = Process.runSync(
-    'cargo',
-    [
-      'rustc',
-      '--manifest-path',
-      File.fromUri(cargoToml).path,
-      '--release',
-      '--features',
-      'c-api',
-      '--crate-type',
-      'cdylib',
-      '--target-dir',
-      targetDir.path,
-    ],
-  );
-  if (result.exitCode != 0) {
-    throw StateError(
-      'tinyasr build failed (${result.exitCode}):\n${result.stderr}',
-    );
-  }
-  final built = File(p.join(targetDir.path, 'release', 'libtinyasr.so'));
-  if (!built.existsSync()) {
-    throw StateError('tinyasr build produced no ${built.path}');
-  }
-  final stageDir = Directory.fromUri(input.outputDirectory.resolve('staged/'))
-    ..createSync(recursive: true);
-  final stagedPath = p.join(stageDir.path, 'libtinyasr.so');
-  built.copySync(stagedPath);
-  output.assets.code.add(
-    CodeAsset(
-      package: input.packageName,
-      name: 'package:mneme/recitation/engine/tinyasr_bindings.dart',
-      linkMode: DynamicLoadingBundled(),
-      file: Uri.file(stagedPath),
-    ),
-  );
-  logger.info('Bundled tinyasr library: $stagedPath');
 }
 
 /// Copies the runtime library closure into `<outDir>/staged/`, keyed by

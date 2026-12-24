@@ -52,28 +52,3 @@ else
   printf '%s\n' "$EXPECTED" > "$MARKER"
   echo "Installed web Drift runtime ($EXPECTED)."
 fi
-
-TINYASR_COMMIT="27a9038d667b49350b529dfcadb45c210f98be75"
-TINYASR_DIR="$WEB_DIR/tinyasr"
-TINYASR_WASM="$TINYASR_DIR/tinyasr.wasm"
-TINYASR_MARKER="$TINYASR_DIR/.tinyasr-wasm.version"
-LOCAL_TINYASR_WASM="$ROOT_DIR/third_party/tinyasr/web/tinyasr.wasm"
-
-if [ -f "$TINYASR_MARKER" ] && [ "$(cat "$TINYASR_MARKER")" = "$TINYASR_COMMIT" ] \
-  && [ -s "$TINYASR_WASM" ]; then
-  echo "tinyasr WASM runtime already up to date ($TINYASR_COMMIT)."
-else
-  mkdir -p "$TINYASR_DIR"
-  if [ -s "$LOCAL_TINYASR_WASM" ]; then
-    echo "Copying tinyasr.wasm from third_party/tinyasr/web/..."
-    cp "$LOCAL_TINYASR_WASM" "$TINYASR_WASM.tmp"
-  else
-    echo "Fetching tinyasr.wasm (${TINYASR_COMMIT})..."
-    curl -fsSL \
-      "https://raw.githubusercontent.com/dkaraush/tinyasr/${TINYASR_COMMIT}/web/tinyasr.wasm" \
-      -o "$TINYASR_WASM.tmp"
-  fi
-  mv "$TINYASR_WASM.tmp" "$TINYASR_WASM"
-  printf '%s\n' "$TINYASR_COMMIT" > "$TINYASR_MARKER"
-  echo "Installed tinyasr WASM runtime ($TINYASR_COMMIT)."
-fi

@@ -598,7 +598,7 @@ void main() {
               RepositoryProvider.value(value: study),
               RepositoryProvider<ResourceRepository>.value(value: resources),
               RepositoryProvider.value(
-                value: SelectedSpeechModel(tinyAsrEnRuUkModelId),
+                value: SelectedSpeechModel(russianSpeechModelId),
               ),
             ],
             child: const MaterialApp(

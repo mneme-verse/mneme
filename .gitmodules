@@ -1,6 +1,3 @@
 [submodule "third_party/transcribe.cpp"]
 	path = third_party/transcribe.cpp
 	url = https://github.com/handy-computer/transcribe.cpp
-[submodule "third_party/tinyasr"]
-	path = third_party/tinyasr
-	url = https://github.com/dkaraush/tinyasr

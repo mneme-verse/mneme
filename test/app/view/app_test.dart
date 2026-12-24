@@ -131,16 +131,15 @@ void main() {
     testWidgets('returns Russian user to onboarding when old model installed', (
       tester,
     ) async {
-      final oldModel = speechModelForLanguage('en');
       SharedPreferences.setMockInitialValues({
         'onboarding_completed': true,
         'selected_language': 'ru',
         'installed_corpus_version': corpusDataVersion,
-        'installed_model_id': oldModel.id,
-        'installed_model_sha256': oldModel.sha256,
+        'installed_model_id': 'legacy-speech-model',
+        'installed_model_sha256': '0' * 64,
       });
       final harness = _AppHarness()
-        ..installGateFiles(language: 'ru', modelId: oldModel.id);
+        ..installGateFiles(language: 'ru', modelId: russianSpeechModelId);
 
       await tester.pumpWidget(harness.build());
       await tester.pumpAndSettle();
@@ -171,77 +170,57 @@ void main() {
       expect(home.speechModelId, overrideModel.id);
     });
 
-    testWidgets('opens selected tinyasr model when model and VAD are present', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({
-        'onboarding_completed': true,
-        'selected_language': 'ru',
-        'installed_corpus_version': corpusDataVersion,
-        'installed_model_id': tinyAsrEnRuUkModel.id,
-        'installed_model_sha256': tinyAsrEnRuUkModel.sha256,
-        'selected_model_id': tinyAsrEnRuUkModel.id,
-      });
-      final harness = _AppHarness()
-        ..installGateFiles(language: 'ru', modelId: tinyAsrEnRuUkModel.id);
-      File(
-        '${harness.modelDir.path}/$tinyAsrVadModelId',
-      ).writeAsStringSync('gate');
+    testWidgets(
+      'opens selected alternative model and switches back in settings',
+      (
+        tester,
+      ) async {
+        final altModel = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': altModel.id,
+          'installed_model_sha256': altModel.sha256,
+          'selected_model_id': altModel.id,
+        });
+        final harness = _AppHarness()
+          ..installGateFiles(language: 'ru', modelId: altModel.id);
 
-      await tester.pumpWidget(harness.build());
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
 
-      expect(harness.openedLanguages, ['ru']);
-      final home = tester.widget<HomePage>(find.byType(HomePage));
-      expect(home.speechModelId, tinyAsrEnRuUkModel.id);
+        expect(harness.openedLanguages, ['ru']);
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        expect(home.speechModelId, altModel.id);
 
-      // Switch back to GigaAM v4 via SettingsPage to cover
-      // _onSpeechModelChanged.
-      File(
-        '${harness.modelDir.path}/$russianSpeechModelId',
-      ).writeAsStringSync('gate');
-      File(
-        '${harness.modelDir.path}/$sileroVadModelId',
-      ).writeAsStringSync('gate');
-      await tester.tap(find.byKey(const ValueKey('home-settings-button')));
-      await tester.pumpAndSettle();
-      final modelTile = find.byKey(
-        const ValueKey('speech-model-$russianSpeechModelId'),
-      );
-      await tester.scrollUntilVisible(
-        modelTile,
-        200,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.tap(modelTile);
-      await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
+        // Switch back to GigaAM v4 via SettingsPage to cover
+        // _onSpeechModelChanged.
+        File(
+          '${harness.modelDir.path}/$russianSpeechModelId',
+        ).writeAsStringSync('gate');
+        File(
+          '${harness.modelDir.path}/$sileroVadModelId',
+        ).writeAsStringSync('gate');
+        await tester.tap(find.byKey(const ValueKey('home-settings-button')));
+        await tester.pumpAndSettle();
+        final modelTile = find.byKey(
+          const ValueKey('speech-model-$russianSpeechModelId'),
+        );
+        await tester.scrollUntilVisible(
+          modelTile,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(modelTile);
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
 
-      final updatedHome = tester.widget<HomePage>(find.byType(HomePage));
-      expect(updatedHome.speechModelId, russianSpeechModelId);
-    });
-
-    testWidgets('returns to onboarding when tinyasr VAD file is missing', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({
-        'onboarding_completed': true,
-        'selected_language': 'ru',
-        'installed_corpus_version': corpusDataVersion,
-        'installed_model_id': tinyAsrEnRuUkModel.id,
-        'installed_model_sha256': tinyAsrEnRuUkModel.sha256,
-        'selected_model_id': tinyAsrEnRuUkModel.id,
-      });
-      final harness = _AppHarness()
-        ..installGateFiles(language: 'ru', modelId: tinyAsrEnRuUkModel.id);
-
-      await tester.pumpWidget(harness.build());
-      await tester.pumpAndSettle();
-
-      expect(find.text('Select Language'), findsOneWidget);
-      expect(harness.openedLanguages, isEmpty);
-    });
+        final updatedHome = tester.widget<HomePage>(find.byType(HomePage));
+        expect(updatedHome.speechModelId, russianSpeechModelId);
+      },
+    );
 
     testWidgets('installs resources and opens the database on completion', (
       tester,
@@ -314,7 +293,7 @@ void main() {
     });
 
     testWidgets(
-      'restores tinyasr on web gate relaunch without re-onboarding',
+      'restores selected speech model on web gate relaunch',
       (tester) async {
         SharedPreferences.setMockInitialValues({
           'onboarding_completed': true,
@@ -322,7 +301,7 @@ void main() {
           'installed_corpus_version': corpusDataVersion,
           'installed_model_id': webSpeechModelResource.id,
           'installed_model_sha256': webSpeechModelResource.sha256,
-          selectedSpeechModelPrefKey: tinyAsrEnRuUkModelId,
+          selectedSpeechModelPrefKey: defaultSpeechModelId,
         });
         final harness = _AppHarness()
           ..installGateFiles(
@@ -338,7 +317,7 @@ void main() {
         expect(harness.openedLanguages, ['ru']);
         expect(find.text('Select Language'), findsNothing);
         final home = tester.widget<HomePage>(find.byType(HomePage));
-        expect(home.speechModelId, tinyAsrEnRuUkModelId);
+        expect(home.speechModelId, defaultSpeechModelId);
       },
     );
 
