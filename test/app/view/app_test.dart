@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -14,6 +15,7 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
+import 'package:mneme/recitation/cross_script_phonetics.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -419,6 +421,35 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 200));
     });
+
+    testWidgets(
+      'prepares, exposes, and disposes Phonemizer from phonemizerOpener',
+      (tester) async {
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final phonemizer = _FakePhonemizer();
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+
+        await tester.pumpWidget(
+          harness.build(phonemizerOpener: () => phonemizer),
+        );
+        await tester.pumpAndSettle();
+
+        expect(phonemizer.prepareCalls, 1);
+        final homeContext = tester.element(find.byType(HomePage));
+        expect(homeContext.read<Phonemizer>(), same(phonemizer));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(phonemizer.disposeCalls, 1);
+      },
+    );
   });
 }
 
@@ -437,6 +468,7 @@ class _AppHarness {
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
     bool useDefaultStudyOpener = false,
+    PhonemizerOpener? phonemizerOpener,
   }) {
     return buildWithResources(
       resources: ResourceRepository(
@@ -448,6 +480,7 @@ class _AppHarness {
       client: client,
       manifestUrl: manifestUrl,
       useDefaultStudyOpener: useDefaultStudyOpener,
+      phonemizerOpener: phonemizerOpener,
     );
   }
 
@@ -457,6 +490,7 @@ class _AppHarness {
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
     bool useDefaultStudyOpener = false,
+    PhonemizerOpener? phonemizerOpener,
   }) {
     return App(
       databaseOpener: (language) {
@@ -475,6 +509,7 @@ class _AppHarness {
       ),
       speechModel: speechModel,
       prefs: SharedPreferences.getInstance(),
+      phonemizerOpener: phonemizerOpener,
     );
   }
 
@@ -499,5 +534,26 @@ class _WebGateResourceRepository extends ResourceRepository {
   Future<File> installSpeechModel(LockedResource model) async {
     final file = modelFile(model.id)..writeAsStringSync('web-gate');
     return file;
+  }
+}
+
+class _FakePhonemizer implements Phonemizer {
+  int prepareCalls = 0;
+  int disposeCalls = 0;
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<void> prepare() async {
+    prepareCalls++;
+  }
+
+  @override
+  String? phonemize(String text, String lang) => null;
+
+  @override
+  void dispose() {
+    disposeCalls++;
   }
 }

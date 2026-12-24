@@ -1,3 +1,6 @@
 [submodule "third_party/transcribe.cpp"]
 	path = third_party/transcribe.cpp
 	url = https://github.com/handy-computer/transcribe.cpp
+[submodule "third_party/uccharan"]
+	path = third_party/uccharan
+	url = https://github.com/cB-Sigma/uccharan

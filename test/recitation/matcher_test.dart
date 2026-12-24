@@ -363,4 +363,324 @@ void main() {
       },
     );
   });
+
+  group('universal cross-script matching', () {
+    test('matches Eugene Onegin single-word insertions in Cyrillic', () {
+      for (final heard in ['денди', 'дэнди']) {
+        final result = alignRecitation(
+          expectedKeys: const ['как', 'dandy', 'лондонский', 'одет'],
+          hypothesisKeys: ['как', heard, 'лондонский', 'одет'],
+        );
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 4);
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+      }
+    });
+
+    test('matches roast-beef as single or split Cyrillic tokens', () {
+      for (final heard in [
+        const ['пред', 'ним', 'ростбиф', 'окровавленный'],
+        const ['пред', 'ним', 'рост', 'биф', 'окровавленный'],
+      ]) {
+        final result = alignRecitation(
+          expectedKeys: const ['пред', 'ним', 'roast', 'beef', 'окровавленный'],
+          hypothesisKeys: heard,
+        );
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 5);
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+      }
+    });
+
+    test('matches multi-word French, English, and Italian phrases', () {
+      final cases = <(List<String>, List<String>)>[
+        (const ['comme', 'il', 'faut'], const ['комильфо']),
+        (const ['tête', 'à', 'tête'], const ['тетатет']),
+        (const ['tête', 'à', 'tête'], const ['тет', 'а', 'тет']),
+        (const ['far', 'niente'], const ['фарньенте']),
+        (const ['far', 'niente'], const ['фар', 'ньенте']),
+        (const ['vis', 'à', 'vis'], const ['визави']),
+        (const ['beau', 'monde'], const ['бомонд']),
+        (const ['bon', 'ton'], const ['бонтон']),
+        (const ['à', 'propos'], const ['апропо']),
+      ];
+
+      for (final (expected, heard) in cases) {
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+        );
+        expect(result.extraWords, 0, reason: '$expected vs $heard');
+        expect(
+          result.matchedWords,
+          expected.length,
+          reason: '$expected vs $heard',
+        );
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+          reason: '$expected vs $heard',
+        );
+      }
+    });
+
+    test("matches mademoiselle and l'abbé variants", () {
+      for (final heard in [
+        const ['мадемуазель'],
+        const ['мадмуазель'],
+        const ['маде', 'муазель'],
+      ]) {
+        final result = alignRecitation(
+          expectedKeys: const ['одна', 'mademoiselle', 'там'],
+          hypothesisKeys: ['одна', ...heard, 'там'],
+        );
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 3);
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+      }
+
+      for (final heard in [
+        const ['лабе'],
+        const ['л', 'аббе'],
+      ]) {
+        final result = alignRecitation(
+          expectedKeys: const ['наш', "l'abbé", 'пришел'],
+          hypothesisKeys: ['наш', ...heard, 'пришел'],
+        );
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 3);
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+      }
+    });
+
+    test(
+      'matches Onegin French and English vocabulary without dictionaries',
+      () {
+        final cases = <(String, String)>[
+          ('bordeaux', 'бордо'),
+          ('clicquot', 'клико'),
+          ('breguet', 'брегет'),
+          ('breguet', 'бреге'),
+          ('entrechat', 'антраша'),
+          ('spleen', 'сплин'),
+          ('talon', 'талон'),
+          ('almanach', 'альманах'),
+          ('grandison', 'грандисон'),
+          ('richardson', 'ричардсон'),
+        ];
+
+        for (final (latin, cyrillic) in cases) {
+          final result = alignRecitation(
+            expectedKeys: ['в', latin, 'был'],
+            hypothesisKeys: ['в', cyrillic, 'был'],
+          );
+          expect(result.extraWords, 0, reason: '$latin vs $cyrillic');
+          expect(result.matchedWords, 3, reason: '$latin vs $cyrillic');
+          expect(
+            result.words.map((w) => w.verdict),
+            everyElement(WordVerdict.correct),
+            reason: '$latin vs $cyrillic',
+          );
+        }
+      },
+    );
+
+    test('matches Greek and Cyrillic insertions across scripts', () {
+      final greekInRu = alignRecitation(
+        expectedKeys: const ['слово', 'ἔρως', 'и', 'φιλοσοφία'],
+        hypothesisKeys: const ['слово', 'эрос', 'и', 'философия'],
+      );
+      expect(greekInRu.extraWords, 0);
+      expect(greekInRu.matchedWords, 4);
+      expect(
+        greekInRu.words.map((w) => w.verdict),
+        everyElement(WordVerdict.correct),
+      );
+
+      final cyrillicInEn = alignRecitation(
+        expectedKeys: const ['read', 'онегин', 'today'],
+        hypothesisKeys: const ['read', 'onegin', 'today'],
+      );
+      expect(cyrillicInEn.extraWords, 0);
+      expect(cyrillicInEn.matchedWords, 3);
+      expect(
+        cyrillicInEn.words.map((w) => w.verdict),
+        everyElement(WordVerdict.correct),
+      );
+    });
+
+    test('rejects false-positive cross-script mismatches', () {
+      final cases = <(String, String)>[
+        ('dandy', 'деньги'),
+        ('spleen', 'блин'),
+        ('talon', 'салон'),
+        ('o', 'и'),
+        ('de', 'ты'),
+      ];
+
+      for (final (expected, heard) in cases) {
+        final result = alignRecitation(
+          expectedKeys: ['как', expected, 'одет'],
+          hypothesisKeys: ['как', heard, 'одет'],
+        );
+        expect(
+          result.words[1].verdict,
+          WordVerdict.wrong,
+          reason: '$expected vs $heard',
+        );
+        expect(result.words[1].heard, heard);
+      }
+    });
+
+    test('disables cross-script matching when allowCrossScript is false', () {
+      final disabled = alignRecitation(
+        expectedKeys: const ['как', 'dandy', 'одет'],
+        hypothesisKeys: const ['как', 'денди', 'одет'],
+        allowCrossScript: false,
+      );
+      expect(disabled.words[1].verdict, WordVerdict.wrong);
+      expect(disabled.words[1].heard, 'денди');
+    });
+
+    test('clamps scoreRecitation to 1.0 for M:1 cross-script matches', () {
+      expect(
+        scoreRecitation(
+          expectedKeys: const ['comme', 'il', 'faut'],
+          hypothesisKeys: const ['комильфо'],
+        ),
+        1.0,
+      );
+    });
+
+    test('keeps unreached trailing words pending after cross-script match', () {
+      final result = alignRecitation(
+        expectedKeys: const ['comme', 'il', 'faut', 'далее'],
+        hypothesisKeys: const ['комильфо'],
+      );
+      expect(
+        result.words.take(3).map((w) => w.verdict),
+        everyElement(WordVerdict.correct),
+      );
+      expect(result.words[3].verdict, WordVerdict.pending);
+    });
+
+    test(
+      'banded DP handles multilingual insertions in a 4000-word chapter',
+      () {
+        final expected = List<String>.generate(4000, (i) => 'слово$i')
+          ..[200] = 'dandy'
+          ..[800] = 'roast'
+          ..[801] = 'beef'
+          ..[1500] = 'comme'
+          ..[1501] = 'il'
+          ..[1502] = 'faut'
+          ..[2500] = "l'abbé"
+          ..[3100] = 'φιλοσοφία'
+          ..[3500] = 'bordeaux';
+        final heard = List<String>.of(expected)
+          ..[3500] = 'бордо'
+          ..[3100] = 'философия'
+          ..[2500] = 'лабе'
+          ..replaceRange(1500, 1503, const ['комильфо'])
+          ..replaceRange(800, 802, const ['ростбиф'])
+          ..[200] = 'денди';
+
+        final sw = Stopwatch()..start();
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+        );
+        sw.stop();
+
+        expect(result.words, hasLength(4000));
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 4000);
+        for (final idx in [200, 800, 801, 1500, 1501, 1502, 2500, 3100, 3500]) {
+          expect(result.words[idx].verdict, WordVerdict.correct);
+        }
+        expect(sw.elapsedMilliseconds, lessThan(2000));
+      },
+    );
+
+    test(
+      'matches Monsieur l’Abbé via Phonemizer in full and banded DP',
+      () {
+        const phonemizer = _FakePhonemizer({
+          ('monsieur', 'fr'): 'məsjˈø',
+          ("l'abbé", 'fr'): 'labˈe',
+          ('comme il faut', 'fr'): 'kɔm il fˈo',
+          ('месье', 'ru'): 'mʲˈesʲjə',
+          ('лабе', 'ru'): 'ɫˈabʲɪ',
+          ('комильфо', 'ru'): 'kɐmʲˈilʲfə',
+        });
+
+        final fullResult = alignRecitation(
+          expectedKeys: const ['monsieur', "l'abbé", 'comme', 'il', 'faut'],
+          hypothesisKeys: const ['месье', 'лабе', 'комильфо'],
+          phonemizer: phonemizer,
+        );
+        expect(fullResult.extraWords, 0);
+        expect(fullResult.matchedWords, 5);
+        expect(fullResult.firstMatchedHypothesisIndex, 0);
+        expect(fullResult.lastMatchedHypothesisIndex, 2);
+        expect(
+          fullResult.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+
+        final expected = List<String>.generate(4000, (i) => 'слово$i')
+          ..[500] = 'monsieur'
+          ..[501] = "l'abbé"
+          ..[1500] = 'comme'
+          ..[1501] = 'il'
+          ..[1502] = 'faut';
+        final heard = List<String>.of(expected)
+          ..replaceRange(1500, 1503, const ['комильфо'])
+          ..[501] = 'лабе'
+          ..[500] = 'месье';
+
+        final bandedResult = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          phonemizer: phonemizer,
+        );
+        expect(bandedResult.extraWords, 0);
+        expect(bandedResult.matchedWords, 4000);
+        for (final idx in [500, 501, 1500, 1501, 1502]) {
+          expect(bandedResult.words[idx].verdict, WordVerdict.correct);
+        }
+      },
+    );
+  });
+}
+
+class _FakePhonemizer implements Phonemizer {
+  const _FakePhonemizer(this._table);
+
+  final Map<(String, String), String> _table;
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<void> prepare() async {}
+
+  @override
+  String? phonemize(String text, String lang) =>
+      _table[(text.toLowerCase(), lang)];
+
+  @override
+  void dispose() {}
 }

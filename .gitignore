@@ -99,6 +99,10 @@ web/drift_worker.js
 web/.drift-web-runtime.version
 web/sherpa/sherpa-onnx-*.js
 web/sherpa/sherpa-onnx-*.wasm
+web/uccharan/uccharan_wasm*.js
+web/uccharan/uccharan_wasm*.wasm
+web/uccharan/data/
+web/uccharan/.uccharan-wasm.version
 
 # Symbolication related
 app.*.symbols

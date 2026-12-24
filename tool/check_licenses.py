@@ -49,6 +49,7 @@ ALLOWED_MODEL_LICENSES = frozenset(
 
 ALLOWED_SUBMODULES: dict[str, str] = {
     "third_party/transcribe.cpp": "MIT",
+    "third_party/uccharan": "Apache-2.0",
 }
 
 LICENSE_FILE_PREFIXES = ("LICENSE", "COPYING", "UNLICENSE")

@@ -12,6 +12,7 @@ environment:
   flutter: ^3.44.0
 
 dependencies:
+  any_ascii: ^1.0.0+1
   bloc: ^9.2.0
   crypto: ^3.0.7
   drift: ^2.36.0

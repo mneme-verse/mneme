@@ -1065,5 +1065,100 @@ void main() {
         expect(cubit.state.located?.poemId, 10);
       });
     });
+
+    blocTest<RecitationCubit, RecitationState>(
+      'accepts Cyrillic ASR output for French and English words in Onegin',
+      build: () => RecitationCubit(
+        poetryRepository: poetryRepository,
+        target: const RecitationTarget(
+          poemId: 42,
+          poemKey: 'onegin-ch1',
+          poemTitle: 'Евгений Онегин',
+          poemBody:
+              'Как dandy лондонский одет\n'
+              'Пред ним roast-beef окровавленный\n'
+              'comme il faut',
+        ),
+      ),
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript(
+          'Как денди лондонский одет '
+          'Пред ним ростбиф окровавленный '
+          'комильфо',
+        );
+      },
+      expect: () => [
+        isA<RecitationState>().having(
+          (s) => s.phase,
+          'phase',
+          RecitationPhase.listening,
+        ),
+        isA<RecitationState>()
+            .having((s) => s.score, 'score', 1.0)
+            .having((s) => s.extraWords, 'extraWords', 0)
+            .having(
+              (s) => s.feedback.map((w) => w.verdict),
+              'all spoken words correct',
+              everyElement(WordVerdict.correct),
+            ),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      "matches Monsieur l'Abbé via injected Phonemizer",
+      build: () => RecitationCubit(
+        poetryRepository: poetryRepository,
+        phonemizer: const _FakePhonemizer({
+          ('fr', 'monsieur'): 'məsjˈø',
+          ('fr', "l'abbé"): 'labˈe',
+          ('ru', 'месье'): 'mʲˈesʲjə',
+          ('ru', 'лабе'): 'ɫˈabʲɪ',
+        }),
+        target: const RecitationTarget(
+          poemId: 43,
+          poemKey: 'onegin-ch1-st3',
+          poemTitle: 'Евгений Онегин',
+          poemBody: "Monsieur l'Abbé, француз убогой",
+        ),
+      ),
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('месье лабе француз убогой');
+      },
+      expect: () => [
+        isA<RecitationState>().having(
+          (s) => s.phase,
+          'phase',
+          RecitationPhase.listening,
+        ),
+        isA<RecitationState>()
+            .having((s) => s.score, 'score', 1.0)
+            .having((s) => s.extraWords, 'extraWords', 0)
+            .having(
+              (s) => s.feedback.map((w) => w.verdict),
+              'all spoken words correct',
+              everyElement(WordVerdict.correct),
+            ),
+      ],
+    );
   });
+}
+
+class _FakePhonemizer implements Phonemizer {
+  const _FakePhonemizer(this._table);
+
+  final Map<(String, String), String> _table;
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<void> prepare() async {}
+
+  @override
+  String? phonemize(String text, String lang) => _table[(lang, text)];
+
+  @override
+  void dispose() {}
 }

@@ -17,6 +17,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "14.8.0"
+  any_ascii:
+    dependency: "direct main"
+    description:
+      name: any_ascii
+      sha256: "1bcefa7364f4ca0d50eb392ff85717182788c6e7f2a964ee00490b46d9363551"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.0+1"
   archive:
     dependency: "direct dev"
     description:
