@@ -96,6 +96,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   RecitationDriver? _driver;
   late int _index;
   late ChunkDisplayMode _mode;
+  int _beforeContextCount = 0;
+  int _afterContextCount = 0;
   bool _submitting = false;
   bool _dirty = false;
   String? _voiceError;
@@ -127,6 +129,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _chunks = List<StudyChunkItem>.of(widget.chunks);
       _index = widget.initialIndex.clamp(0, _chunks.length - 1);
       _mode = _defaultMode(_chunks[_index]);
+      _beforeContextCount = 0;
+      _afterContextCount = 0;
       _voiceError = null;
       _studySummary = null;
       _recitationCubit.setTarget(_targetFor(_chunks[_index]));
@@ -375,6 +379,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         setState(() {
           _index++;
           _mode = _defaultMode(_chunks[_index]);
+          _beforeContextCount = 0;
+          _afterContextCount = 0;
           _voiceError = null;
           _studySummary = null;
           _submitting = false;
@@ -527,6 +533,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _chunks = remaining;
       _index = nextIndex;
       _mode = _defaultMode(_chunks[_index]);
+      _beforeContextCount = 0;
+      _afterContextCount = 0;
       _voiceError = null;
       _studySummary = null;
     });
@@ -547,6 +555,13 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       endToken: item.endToken,
     );
     final normalizedChunk = normalizeRecitationText(chunkText);
+    final contextWindow = extractChunkContext(
+      normalizedPoem,
+      startToken: item.startToken,
+      endToken: item.endToken,
+      beforeCount: _beforeContextCount,
+      afterCount: _afterContextCount,
+    );
     final hasMistakes = item.mistakes.isNotEmpty;
     final isListening = _driver?.isListening ?? false;
     final summary = _studySummary;
@@ -784,22 +799,107 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                           ),
                           const SizedBox(height: 20),
                           Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(20),
-                              child: _ChunkContentBody(
-                                mode: _mode,
-                                isListening: isListening,
-                                chunkText: chunkText,
-                                normalizedChunk: normalizedChunk,
-                                item: item,
-                                hypothesis: recitationState.hypothesis,
-                                liveFeedback: recitationState.located == null
-                                    ? null
-                                    : _localFeedback(
-                                        recitationState.feedback,
-                                        item.startToken,
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (contextWindow.totalBefore > 0) ...[
+                                  _ChunkContextControlBar(
+                                    isBefore: true,
+                                    isExpanded: _beforeContextCount > 0,
+                                    hasMore: contextWindow.hasMoreBefore,
+                                    onExpand: () => setState(
+                                      () => _beforeContextCount++,
+                                    ),
+                                    onHide: () => setState(
+                                      () => _beforeContextCount = 0,
+                                    ),
+                                  ),
+                                  if (contextWindow.beforeStanzas.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        20,
+                                        4,
+                                        20,
+                                        16,
                                       ),
-                              ),
+                                      child: Text(
+                                        contextWindow.beforeStanzas.join(
+                                          '\n\n',
+                                        ),
+                                        key: const ValueKey(
+                                          'chunk-context-before-text',
+                                        ),
+                                        style:
+                                            MnemeTypography.poemStyle(
+                                              context,
+                                            ).copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ),
+                                  Divider(
+                                    height: 1,
+                                    color: scheme.outlineVariant,
+                                  ),
+                                ],
+                                Padding(
+                                  padding: const EdgeInsets.all(20),
+                                  child: _ChunkContentBody(
+                                    mode: _mode,
+                                    isListening: isListening,
+                                    chunkText: chunkText,
+                                    normalizedChunk: normalizedChunk,
+                                    item: item,
+                                    hypothesis: recitationState.hypothesis,
+                                    liveFeedback:
+                                        recitationState.located == null
+                                        ? null
+                                        : _localFeedback(
+                                            recitationState.feedback,
+                                            item.startToken,
+                                          ),
+                                  ),
+                                ),
+                                if (contextWindow.totalAfter > 0) ...[
+                                  Divider(
+                                    height: 1,
+                                    color: scheme.outlineVariant,
+                                  ),
+                                  if (contextWindow.afterStanzas.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        20,
+                                        16,
+                                        20,
+                                        4,
+                                      ),
+                                      child: Text(
+                                        contextWindow.afterStanzas.join('\n\n'),
+                                        key: const ValueKey(
+                                          'chunk-context-after-text',
+                                        ),
+                                        style:
+                                            MnemeTypography.poemStyle(
+                                              context,
+                                            ).copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ),
+                                  _ChunkContextControlBar(
+                                    isBefore: false,
+                                    isExpanded: _afterContextCount > 0,
+                                    hasMore: contextWindow.hasMoreAfter,
+                                    onExpand: () => setState(
+                                      () => _afterContextCount++,
+                                    ),
+                                    onHide: () => setState(
+                                      () => _afterContextCount = 0,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                           if (_mode == ChunkDisplayMode.mistakes ||
@@ -1052,6 +1152,90 @@ class _ChunkSavedBanner extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ChunkContextControlBar extends StatelessWidget {
+  const _ChunkContextControlBar({
+    required this.isBefore,
+    required this.isExpanded,
+    required this.hasMore,
+    required this.onExpand,
+    required this.onHide,
+  });
+
+  final bool isBefore;
+  final bool isExpanded;
+  final bool hasMore;
+  final VoidCallback onExpand;
+  final VoidCallback onHide;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final mutedColor = theme.colorScheme.onSurfaceVariant;
+    final buttonStyle = TextButton.styleFrom(
+      foregroundColor: mutedColor,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    );
+
+    final expandKey = ValueKey(
+      isBefore ? 'chunk-context-before-expand' : 'chunk-context-after-expand',
+    );
+    final hideKey = ValueKey(
+      isBefore ? 'chunk-context-before-hide' : 'chunk-context-after-hide',
+    );
+    final boundaryKey = ValueKey(
+      isBefore ? 'chunk-context-start-label' : 'chunk-context-end-label',
+    );
+
+    final Widget leading;
+    if (!isExpanded || hasMore) {
+      final label = isBefore
+          ? (isExpanded ? l10n.contextShowEarlier : l10n.contextShowPrevious)
+          : (isExpanded ? l10n.contextShowMore : l10n.contextShowNext);
+      leading = TextButton.icon(
+        key: expandKey,
+        style: buttonStyle,
+        onPressed: onExpand,
+        icon: Icon(
+          isBefore ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+          size: 18,
+        ),
+        label: Text(label),
+      );
+    } else {
+      leading = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Text(
+          isBefore ? l10n.contextStartOfPoem : l10n.contextEndOfPoem,
+          key: boundaryKey,
+          style: theme.textTheme.labelMedium?.copyWith(color: mutedColor),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          leading,
+          if (isExpanded)
+            TextButton(
+              key: hideKey,
+              style: buttonStyle,
+              onPressed: onHide,
+              child: Text(l10n.contextHide),
+            ),
+        ],
       ),
     );
   }
