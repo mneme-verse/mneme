@@ -48,6 +48,13 @@ jobs:
               - 'analysis_options.yaml'
               - 'build.yaml'
               - 'l10n.yaml'
+              - 'docs/model-lock.json'
+              - 'docs/licenses/**'
+              - '.gitmodules'
+              - 'third_party/**'
+              - 'tool/sync_r2_assets.sh'
+              - 'tool/check_licenses.py'
+              - 'test/tool/**'
               - '.github/workflows/main.yaml'
               - '.github/actions/setup-flutter/**'
             apk:
@@ -80,6 +87,12 @@ jobs:
 
       - name: 🕵️ Analyze
         run: flutter analyze --no-pub
+
+      - name: ⚖️ Check licenses
+        run: python3 tool/check_licenses.py
+
+      - name: 🧪 Test license checker
+        run: python3 -m unittest discover -s test/tool -p 'test_*.py' -v
 
   test:
     needs: changes
