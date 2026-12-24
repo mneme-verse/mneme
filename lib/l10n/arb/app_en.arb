@@ -751,5 +751,55 @@
                 "type": "String"
             }
         }
+    },
+    "nextPoem": "Next poem",
+    "@nextPoem": {
+        "description": "Button to commit the current poem and continue recording the next poem"
+    },
+    "listeningForNextPoem": "Listening for next poem…",
+    "@listeningForNextPoem": {
+        "description": "Status prompt shown after advancing to the next poem while recording continues"
+    },
+    "completedPoemsHeader": "{count, plural, =1{1 poem recited} other{{count} poems recited}}",
+    "@completedPoemsHeader": {
+        "description": "Header above the collapsible list of previously recited poems in the session",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "savedPoemsToStudy": "{count, plural, =1{Saved to spaced repetition} other{Saved {count} poems to spaced repetition}}",
+    "@savedPoemsToStudy": {
+        "description": "Confirmation banner after saving one or more recited poems",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "savedPoemsWithMistakes": "Saved {poems} poems · {chunks} chunks with mistakes",
+    "@savedPoemsWithMistakes": {
+        "description": "Confirmation banner when multiple recited poems had chunks with mistakes",
+        "placeholders": {
+            "poems": {
+                "type": "int"
+            },
+            "chunks": {
+                "type": "int"
+            }
+        }
+    },
+    "savedPoemsMastered": "Saved {poems} poems · {chunks} chunks mastered",
+    "@savedPoemsMastered": {
+        "description": "Confirmation banner when multiple recited poems mastered chunks cleanly",
+        "placeholders": {
+            "poems": {
+                "type": "int"
+            },
+            "chunks": {
+                "type": "int"
+            }
+        }
     }
 }

@@ -558,5 +558,512 @@ void main() {
       await cubit.onTranscript(tooLong);
       expect(cubit.state.located, isNull);
     });
+
+    group('continuous multi-poem recitation', () {
+      const poem1Body = 'alpha beta gamma delta epsilon zeta';
+      const poem2Body = 'one two three four five six seven eight';
+      const poem3Body = 'north south east west high low far near';
+
+      const poem1 = RecitationCandidate(
+        passageId: 10,
+        poemId: 10,
+        poemKey: 'test:en:1',
+        poemTitle: 'Poem One',
+        poemAuthorNames: 'Author One',
+        poemBody: poem1Body,
+        startToken: 0,
+        endToken: 6,
+      );
+      const poem2 = RecitationCandidate(
+        passageId: 20,
+        poemId: 20,
+        poemKey: 'test:en:2',
+        poemTitle: 'Poem Two',
+        poemAuthorNames: 'Author Two',
+        poemBody: poem2Body,
+        startToken: 0,
+        endToken: 8,
+      );
+      const poem3 = RecitationCandidate(
+        passageId: 30,
+        poemId: 30,
+        poemKey: 'test:en:3',
+        poemTitle: 'Poem Three',
+        poemAuthorNames: 'Author Three',
+        poemBody: poem3Body,
+        startToken: 0,
+        endToken: 8,
+      );
+
+      List<RecitationCandidate> stubSearch(List<String> keys) {
+        final joined = keys.join(' ');
+        final hits = <RecitationCandidate>[];
+        if (keys.any(
+          (k) => const {'alpha', 'beta', 'gamma', 'delta'}.contains(k),
+        )) {
+          hits.add(poem1);
+        }
+        if (keys.any(
+          (k) => const {'one', 'two', 'three', 'four'}.contains(k),
+        )) {
+          hits.add(poem2);
+        }
+        if (keys.any(
+              (k) => const {'north', 'south', 'east', 'west'}.contains(k),
+            ) ||
+            joined.contains('north')) {
+          hits.add(poem3);
+        }
+        return hits;
+      }
+
+      test(
+        'automatically transitions across three consecutive poems',
+        () async {
+          when(
+            () => poetryRepository.findCandidatePassages(any()),
+          ).thenAnswer(
+            (inv) async =>
+                stubSearch(inv.positionalArguments[0] as List<String>),
+          );
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript(poem1Body);
+          expect(cubit.state.located?.poemId, 10);
+          expect(cubit.state.trailingAfterEnd, isFalse);
+
+          // Two words of poem 2 set trailingAfterEnd without probing yet.
+          await cubit.onTranscript('$poem1Body one two');
+          expect(cubit.state.located?.poemId, 10);
+          expect(cubit.state.trailingAfterEnd, isTrue);
+
+          // Third word triggers automatic transition to poem 2.
+          await cubit.onTranscript('$poem1Body one two three');
+          expect(cubit.state.completed, hasLength(1));
+          expect(cubit.state.completed.first.passage.poemId, 10);
+          expect(cubit.state.completed.first.score, 1.0);
+          expect(cubit.state.located?.poemId, 20);
+          expect(cubit.state.trailingAfterEnd, isFalse);
+          expect(cubit.state.hypothesis, 'one two three');
+
+          // Continue through poem 2 into poem 3.
+          await cubit.onTranscript('$poem1Body $poem2Body north south east');
+          expect(cubit.state.completed, hasLength(2));
+          expect(cubit.state.completed[1].passage.poemId, 20);
+          expect(cubit.state.completed[1].score, 1.0);
+          expect(cubit.state.located?.poemId, 30);
+          expect(cubit.state.score, 1.0);
+          expect(cubit.state.hypothesis, 'north south east');
+        },
+      );
+
+      test('keeps 1-2 mispronounced trailing words on poem 1', () async {
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer(
+          (inv) async => stubSearch(inv.positionalArguments[0] as List<String>),
+        );
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+
+        await cubit.onTranscript('alpha beta gamma delta epsilon');
+        await cubit.onTranscript(
+          'alpha beta gamma delta epsilon oops one two three four',
+        );
+
+        expect(cubit.state.completed, hasLength(1));
+        final p1 = cubit.state.completed.first;
+        expect(p1.passage.poemId, 10);
+        expect(p1.feedback.last.verdict, WordVerdict.wrong);
+        expect(p1.feedback.last.heard, 'oops');
+        expect(cubit.state.located?.poemId, 20);
+        expect(cubit.state.extraWords, 0);
+      });
+
+      test('skips short and long filler between poems cleanly', () async {
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer(
+          (inv) async => stubSearch(inv.positionalArguments[0] as List<String>),
+        );
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+
+        await cubit.onTranscript(poem1Body);
+        // Short filler (5 words <= 12).
+        await cubit.onTranscript(
+          '$poem1Body now let me recite another one two three four',
+        );
+        expect(cubit.state.completed, hasLength(1));
+        expect(cubit.state.completed.first.score, 1.0);
+        expect(cubit.state.completed.first.extraWords, 0);
+        expect(cubit.state.located?.poemId, 20);
+        expect(cubit.state.extraWords, 0);
+
+        // Long filler (15 words > _maxProbeTokens = 12) before poem 3.
+        final longFiller = List.generate(15, (i) => 'chatter$i').join(' ');
+        await cubit.onTranscript(
+          '$poem1Body now let me recite another '
+          '$poem2Body $longFiller north south east west',
+        );
+        expect(cubit.state.completed, hasLength(2));
+        expect(cubit.state.completed[1].passage.poemId, 20);
+        expect(cubit.state.completed[1].extraWords, 0);
+        expect(cubit.state.located?.poemId, 30);
+        expect(cubit.state.extraWords, 0);
+      });
+
+      test(
+        'mid-poem switch requires 4 strong matches while 3-word stumble stays',
+        () async {
+          const longPoem1 = RecitationCandidate(
+            passageId: 11,
+            poemId: 11,
+            poemKey: 'test:en:long1',
+            poemTitle: 'Long One',
+            poemAuthorNames: 'Author One',
+            poemBody:
+                'alpha beta gamma delta epsilon zeta eta theta '
+                'iota kappa lambda mu nu xi omicron pi',
+            startToken: 0,
+            endToken: 16,
+          );
+          when(() => poetryRepository.findCandidatePassages(any())).thenAnswer(
+            (inv) async {
+              final keys = inv.positionalArguments[0] as List<String>;
+              if (keys.contains('alpha')) return [longPoem1];
+              if (keys.contains('one')) return [poem2];
+              return [];
+            },
+          );
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript('alpha beta gamma delta epsilon');
+          expect(cubit.state.located?.poemId, 11);
+
+          // 3 words of poem 2 mid-poem should NOT switch (threshold is 4).
+          await cubit.onTranscript(
+            'alpha beta gamma delta epsilon one two three',
+          );
+          expect(cubit.state.located?.poemId, 11);
+          expect(cubit.state.completed, isEmpty);
+
+          // 4th strong word switches mid-poem cleanly.
+          await cubit.onTranscript(
+            'alpha beta gamma delta epsilon one two three four',
+          );
+          expect(cubit.state.completed, hasLength(1));
+          expect(cubit.state.completed.first.passage.poemId, 11);
+          expect(cubit.state.located?.poemId, 20);
+          expect(cubit.state.score, 1.0);
+        },
+      );
+
+      test('stays on poem 1 when trailing words match no other poem', () async {
+        when(() => poetryRepository.findCandidatePassages(any())).thenAnswer(
+          (inv) async {
+            final keys = inv.positionalArguments[0] as List<String>;
+            return keys.contains('alpha') ? [poem1] : [];
+          },
+        );
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+
+        await cubit.onTranscript(poem1Body);
+        await cubit.onTranscript('$poem1Body random filler words here now');
+        expect(cubit.state.completed, isEmpty);
+        expect(cubit.state.located?.poemId, 10);
+        expect(cubit.state.trailingAfterEnd, isTrue);
+      });
+
+      test('repeating the same poem after finishing commits take 1', () async {
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((_) async => [poem1]);
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+
+        await cubit.onTranscript(poem1Body);
+        await cubit.onTranscript('$poem1Body alpha beta gamma delta');
+
+        expect(cubit.state.completed, hasLength(1));
+        expect(cubit.state.completed.first.passage.poemId, 10);
+        expect(cubit.state.located?.poemId, 10);
+        expect(cubit.state.hypothesis, 'alpha beta gamma delta');
+      });
+
+      test(
+        'backward walk recovers opening tokens outside probeKeys window',
+        () async {
+          const longPoem2 = RecitationCandidate(
+            passageId: 21,
+            poemId: 21,
+            poemKey: 'test:en:long2',
+            poemTitle: 'Long Two',
+            poemAuthorNames: 'Author Two',
+            poemBody: 'w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15',
+            startToken: 0,
+            endToken: 10,
+          );
+          when(() => poetryRepository.findCandidatePassages(any())).thenAnswer(
+            (inv) async {
+              final keys = inv.positionalArguments[0] as List<String>;
+              if (keys.contains('alpha')) return [poem1];
+              if (keys.contains('w3') && keys.contains('w14')) {
+                return [longPoem2];
+              }
+              return [];
+            },
+          );
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript(poem1Body);
+          // Leading 12-token window (10 filler + w0..w1) misses; trailing
+          // 12-token window (w3..w14) hits, so backward walk recovers w0..w2
+          // and endToken extends from 10 to cover w10..w14.
+          const filler = 'f0 f1 f2 f3 f4 f5 f6 f7 f8 f9';
+          const poem2Tokens =
+              'w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14';
+          await cubit.onTranscript('$poem1Body $filler $poem2Tokens');
+
+          expect(cubit.state.completed, hasLength(1));
+          expect(cubit.state.located?.poemId, 21);
+          expect(cubit.state.located?.startToken, 0);
+          expect(cubit.state.located?.endToken, 16);
+          expect(cubit.state.hypothesis, poem2Tokens);
+        },
+      );
+
+      test(
+        'splits multiple poems arriving in one large transcript batch',
+        () async {
+          when(
+            () => poetryRepository.findCandidatePassages(any()),
+          ).thenAnswer(
+            (inv) async =>
+                stubSearch(inv.positionalArguments[0] as List<String>),
+          );
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript(poem1Body);
+          // Jump straight to poem 1 + poem 2 + poem 3 in a single transcript.
+          await cubit.onTranscript('$poem1Body $poem2Body $poem3Body');
+
+          expect(cubit.state.completed, hasLength(2));
+          expect(cubit.state.completed[0].passage.poemId, 10);
+          expect(cubit.state.completed[1].passage.poemId, 20);
+          expect(cubit.state.located?.poemId, 30);
+          expect(cubit.state.score, 1.0);
+        },
+      );
+
+      test(
+        'manual nextPoem commits, survives prefix drift, and resets on start',
+        () async {
+          when(
+            () => poetryRepository.findCandidatePassages(any()),
+          ).thenAnswer(
+            (inv) async =>
+                stubSearch(inv.positionalArguments[0] as List<String>),
+          );
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+
+          // Ignored while idle or unlocated.
+          expect(cubit.nextPoem(), isNull);
+          cubit.start();
+          expect(cubit.nextPoem(), isNull);
+
+          await cubit.onTranscript(poem1Body);
+          final committed = cubit.nextPoem();
+          expect(committed?.passage.poemId, 10);
+          expect(cubit.state.located, isNull);
+          expect(cubit.state.hypothesis, isEmpty);
+          expect(cubit.state.completed, hasLength(1));
+
+          // Empty active tail after manual advance clears hypothesis cleanly.
+          await cubit.onTranscript(poem1Body);
+          expect(cubit.state.hypothesis, isEmpty);
+          expect(cubit.state.completed, hasLength(1));
+
+          // Completely replaced transcript misses anchors and clamps cursor.
+          await cubit.onTranscript('completely replaced text');
+          expect(cubit.state.located, isNull);
+          expect(cubit.state.completed, hasLength(1));
+
+          // Reset and verify anchor-drift recovery.
+          cubit.start();
+          await cubit.onTranscript(poem1Body);
+          cubit.nextPoem();
+
+          // Prefix drift (+1 token in poem 1) recovered via prefix anchor.
+          await cubit.onTranscript('uh $poem1Body one two three four');
+          expect(cubit.state.located?.poemId, 20);
+          expect(cubit.state.hypothesis, 'one two three four');
+
+          // Start anchor drift (+1 token earlier) recovered via start anchor.
+          await cubit.onTranscript('uh oh $poem1Body one two three four five');
+          expect(cubit.state.located?.poemId, 20);
+          expect(cubit.state.hypothesis, 'one two three four five');
+
+          // Starting a fresh take clears completed history.
+          cubit.start();
+          expect(cubit.state.completed, isEmpty);
+          expect(cubit.state.located, isNull);
+        },
+      );
+
+      test(
+        'manual nextPoem is ignored in targeted mode and clears on empty text',
+        () async {
+          const target = RecitationTarget(
+            poemId: 10,
+            poemKey: 'test:en:1',
+            poemTitle: 'Poem One',
+            poemBody: poem1Body,
+          );
+          final cubit = RecitationCubit(
+            poetryRepository: poetryRepository,
+            target: target,
+          );
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript('alpha beta');
+          expect(cubit.state.located?.poemId, 10);
+          expect(cubit.nextPoem(), isNull);
+
+          await cubit.onTranscript('   ');
+          expect(cubit.state.located, isNull);
+          expect(cubit.state.hypothesis, '   ');
+        },
+      );
+
+      test(
+        'coalesces transcripts during next-poem probe and handles errors',
+        () async {
+          final probe = Completer<List<RecitationCandidate>>();
+          var calls = 0;
+          when(() => poetryRepository.findCandidatePassages(any())).thenAnswer((
+            inv,
+          ) {
+            calls++;
+            if (calls == 1) return Future.value([poem1]);
+            if (calls == 2) return probe.future;
+            return Future.error(StateError('probe failed'));
+          });
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript(poem1Body);
+          final f1 = cubit.onTranscript('$poem1Body unrelated one two');
+          // Queues _pendingText while probe runs (hits _displayHypothesis).
+          final f2 = cubit.onTranscript('$poem1Body one two three four');
+          // Empty probe keeps poem 1, then loops to _pendingText and fails.
+          probe.complete([]);
+          await Future.wait([f1, f2]);
+          expect(cubit.state.error, isA<StateError>());
+          expect(cubit.state.located?.poemId, 10);
+        },
+      );
+
+      test(
+        'handles queued transcript with short tail inside lookup loop',
+        () async {
+          final first = Completer<List<RecitationCandidate>>();
+          when(
+            () => poetryRepository.findCandidatePassages(any()),
+          ).thenAnswer((_) => first.future);
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          final f1 = cubit.onTranscript('alpha beta gamma');
+          final f2 = cubit.onTranscript('$poem1Body one two');
+          first.complete([poem1]);
+          await Future.wait([f1, f2]);
+          expect(cubit.state.located?.poemId, 10);
+          expect(cubit.state.trailingAfterEnd, isTrue);
+        },
+      );
+
+      test(
+        'handles queued transcript shrinking below 2 active keys after '
+        'transition',
+        () async {
+          final probe = Completer<List<RecitationCandidate>>();
+          var calls = 0;
+          when(() => poetryRepository.findCandidatePassages(any())).thenAnswer((
+            _,
+          ) {
+            calls++;
+            return calls == 1 ? Future.value([poem1]) : probe.future;
+          });
+
+          final cubit = RecitationCubit(poetryRepository: poetryRepository);
+          addTearDown(cubit.close);
+          cubit.start();
+
+          await cubit.onTranscript(poem1Body);
+          final f1 = cubit.onTranscript('$poem1Body one two three');
+          final f2 = cubit.onTranscript('$poem1Body one');
+          probe.complete([poem2]);
+          await Future.wait([f1, f2]);
+
+          expect(cubit.state.completed, hasLength(1));
+          expect(cubit.state.located, isNull);
+          expect(cubit.state.hypothesis, 'one');
+        },
+      );
+
+      test('discards invalidated next-poem probe after stop', () async {
+        final probe = Completer<List<RecitationCandidate>>();
+        var calls = 0;
+        when(() => poetryRepository.findCandidatePassages(any())).thenAnswer((
+          _,
+        ) {
+          calls++;
+          return calls == 1 ? Future.value([poem1]) : probe.future;
+        });
+
+        final cubit = RecitationCubit(poetryRepository: poetryRepository);
+        addTearDown(cubit.close);
+        cubit.start();
+
+        await cubit.onTranscript(poem1Body);
+        final pending = cubit.onTranscript('$poem1Body one two three');
+        cubit.stop();
+        probe.complete([poem2]);
+        await pending;
+
+        expect(cubit.state.phase, RecitationPhase.idle);
+        expect(cubit.state.completed, isEmpty);
+        expect(cubit.state.located?.poemId, 10);
+      });
+    });
   });
 }

@@ -138,6 +138,57 @@ void main() {
       expect(result.words[3].verdict, WordVerdict.wrong);
       expect(result.words[3].heard, 'мгновение');
     });
+
+    test('reports first and last matched hypothesis indices', () {
+      final exact = alignRecitation(
+        expectedKeys: const ['a', 'b', 'c'],
+        hypothesisKeys: const ['a', 'b', 'c'],
+      );
+      expect(exact.firstMatchedHypothesisIndex, 0);
+      expect(exact.lastMatchedHypothesisIndex, 2);
+
+      final extra = alignRecitation(
+        expectedKeys: const ['a', 'b', 'c'],
+        hypothesisKeys: const ['uh', 'a', 'b', 'c', 'next'],
+      );
+      expect(extra.firstMatchedHypothesisIndex, 1);
+      expect(extra.lastMatchedHypothesisIndex, 3);
+
+      final sub = alignRecitation(
+        expectedKeys: const ['a', 'b', 'c'],
+        hypothesisKeys: const ['x', 'b', 'y'],
+      );
+      expect(sub.firstMatchedHypothesisIndex, 1);
+      expect(sub.lastMatchedHypothesisIndex, 1);
+
+      final split = alignRecitation(
+        expectedKeys: const ['вдали', 'берег'],
+        hypothesisKeys: const ['в', 'дали', 'берег'],
+      );
+      expect(split.firstMatchedHypothesisIndex, 0);
+      expect(split.lastMatchedHypothesisIndex, 2);
+
+      final merge = alignRecitation(
+        expectedKeys: const ['не', 'знаю', 'дороги'],
+        hypothesisKeys: const ['незнаю', 'дороги'],
+      );
+      expect(merge.firstMatchedHypothesisIndex, 0);
+      expect(merge.lastMatchedHypothesisIndex, 1);
+
+      final resegment = alignRecitation(
+        expectedKeys: const ['передо', 'мной'],
+        hypothesisKeys: const ['перед', 'омной'],
+      );
+      expect(resegment.firstMatchedHypothesisIndex, 0);
+      expect(resegment.lastMatchedHypothesisIndex, 1);
+
+      final none = alignRecitation(
+        expectedKeys: const ['a', 'b'],
+        hypothesisKeys: const ['x', 'y'],
+      );
+      expect(none.firstMatchedHypothesisIndex, -1);
+      expect(none.lastMatchedHypothesisIndex, -1);
+    });
   });
 
   group('scoreRecitation and isLocated', () {
