@@ -794,8 +794,6 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pumpAndSettle();
       audio.controller.add(Uint8List(8));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.stop));
@@ -826,8 +824,6 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pumpAndSettle();
       audio.controller.add(Uint8List(8));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.stop));
@@ -857,8 +853,6 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.mic));
       await tester.pumpAndSettle();
       audio.controller.add(Uint8List(8));
       await tester.pumpAndSettle();
@@ -898,8 +892,6 @@ void main() {
         ),
         studyOverride: failingStudy,
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.mic));
       await tester.pumpAndSettle();
       audio.controller.add(Uint8List(8));
       await tester.pumpAndSettle();

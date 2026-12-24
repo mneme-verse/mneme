@@ -39,6 +39,7 @@ class RecitationPage extends StatefulWidget {
     this.driver,
     this.target,
     this.player,
+    this.autoStart = true,
     super.key,
   });
 
@@ -48,6 +49,7 @@ class RecitationPage extends StatefulWidget {
   final RecitationDriver? driver;
   final RecitationTarget? target;
   final RecordingPlayer? player;
+  final bool autoStart;
 
   static Route<bool> route({
     String? language,
@@ -56,6 +58,7 @@ class RecitationPage extends StatefulWidget {
     RecitationDriver? driver,
     RecitationTarget? target,
     RecordingPlayer? player,
+    bool autoStart = true,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => RecitationPage(
@@ -65,6 +68,7 @@ class RecitationPage extends StatefulWidget {
         driver: driver,
         target: target,
         player: player,
+        autoStart: autoStart,
       ),
     );
   }
@@ -82,6 +86,7 @@ class _RecitationPageState extends State<RecitationPage> {
   String? _error;
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
+  bool _starting = false;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
   int? _boostedPoemId;
   int _boostedFrontier = 0;
@@ -104,6 +109,14 @@ class _RecitationPageState extends State<RecitationPage> {
       language: _activeLanguage,
       injectDriver: widget.driver,
     );
+    if (widget.autoStart) {
+      _prepareProgress = const TranscribePrepareProgress(
+        stage: TranscribePrepareStage.loading,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_start());
+      });
+    }
   }
 
   RecitationDriver _buildDriver({
@@ -238,20 +251,29 @@ class _RecitationPageState extends State<RecitationPage> {
   }
 
   void _switchLanguage(String language) {
-    if (language == _activeLanguage || _driver.isListening) return;
+    if (language == _activeLanguage) return;
     if (widget.driver != null) {
       setState(() => _activeLanguage = language);
       return;
     }
+    final shouldRestart = _driver.isListening || _starting;
     final oldDriver = _driver
       ..onPrepareProgress = null
       ..onAudioLevel = null;
     unawaited(oldDriver.dispose());
+    _cubit.stop();
+    _audioLevel.value = 0;
+    _starting = false;
     setState(() {
       _activeLanguage = language;
       _error = null;
+      _studySummary = null;
+      _prepareProgress = null;
       _driver = _buildDriver(language: language);
     });
+    if (shouldRestart) {
+      unawaited(_start());
+    }
   }
 
   static int _readingFrontier(
@@ -316,10 +338,12 @@ class _RecitationPageState extends State<RecitationPage> {
   }
 
   Future<void> _start() async {
-    if (_prepareProgress != null || _driver.isListening) return;
+    if (_starting || _driver.isListening) return;
+    _starting = true;
+    final driver = _driver;
     _audioLevel.value = 0;
     await _player.clear();
-    if (!mounted) return;
+    if (!mounted || !identical(driver, _driver)) return;
     _savedCompletedCount = 0;
     _savedPoemsCount = 0;
     if (widget.target == null) _clearDriverBiasing();
@@ -331,31 +355,27 @@ class _RecitationPageState extends State<RecitationPage> {
       );
     });
     _cubit.start();
+    String? startError;
     try {
-      await _driver.start();
+      await driver.start();
     } on RecitationPermissionDenied {
-      _cubit.stop();
-      setState(() {
-        _error = 'Microphone permission denied';
-        _prepareProgress = null;
-      });
-      return;
+      startError = 'Microphone permission denied';
     } on TranscribeEngineException catch (e) {
-      _cubit.stop();
-      setState(() {
-        _error = e.message;
-        _prepareProgress = null;
-      });
-      return;
+      startError = e.message;
     } on Object catch (e) {
+      startError = '$e';
+    }
+    if (!mounted || !identical(driver, _driver)) return;
+    _starting = false;
+    if (startError != null) {
       _cubit.stop();
       setState(() {
-        _error = '$e';
+        _error = startError;
         _prepareProgress = null;
       });
       return;
     }
-    if (mounted) setState(() => _prepareProgress = null);
+    setState(() => _prepareProgress = null);
   }
 
   Future<void> _stop() async {
@@ -559,9 +579,7 @@ class _RecitationView extends StatelessWidget {
                           key: ValueKey('recitation-lang-$lang'),
                           label: Text(lang.toUpperCase()),
                           selected: lang == activeLanguage,
-                          onSelected: isListening
-                              ? null
-                              : (_) => onLanguageChanged(lang),
+                          onSelected: (_) => onLanguageChanged(lang),
                         ),
                     ],
                   ),
@@ -641,9 +659,7 @@ class _RecitationView extends StatelessWidget {
               ] else if (state.completed.isNotEmpty) ...[
                 if (isListening) const _NextPoemListeningPrompt(),
               ] else
-                _RecitationWelcomeState(
-                  onBrowseLibrary: () => Navigator.of(context).maybePop(),
-                ),
+                _RecitationPrompt(isListening: isListening),
               if (state.completed.isNotEmpty) ...[
                 const SizedBox(height: 24),
                 _CompletedRecitationsSection(
@@ -828,10 +844,10 @@ class _CompletedRecitationsSection extends StatelessWidget {
   }
 }
 
-class _RecitationWelcomeState extends StatelessWidget {
-  const _RecitationWelcomeState({required this.onBrowseLibrary});
+class _RecitationPrompt extends StatelessWidget {
+  const _RecitationPrompt({required this.isListening});
 
-  final VoidCallback onBrowseLibrary;
+  final bool isListening;
 
   @override
   Widget build(BuildContext context) {
@@ -850,30 +866,22 @@ class _RecitationWelcomeState extends StatelessWidget {
               color: scheme.primaryContainer,
               shape: BoxShape.circle,
             ),
-            child: Icon(Icons.mic_none, size: 32, color: scheme.primary),
+            child: Icon(
+              isListening ? Icons.graphic_eq : Icons.mic_none,
+              size: 32,
+              color: scheme.primary,
+            ),
           ),
           const SizedBox(height: 16),
-          Text(
-            l10n.recitationEmptyTitle,
-            style: theme.textTheme.headlineSmall,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 360),
             child: Text(
-              l10n.recitationEmptySubtitle,
-              style: theme.textTheme.bodyMedium?.copyWith(
+              l10n.recitationListeningPrompt,
+              style: theme.textTheme.bodyLarge?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
               textAlign: TextAlign.center,
             ),
-          ),
-          const SizedBox(height: 20),
-          OutlinedButton.icon(
-            onPressed: onBrowseLibrary,
-            icon: const Icon(Icons.menu_book_outlined),
-            label: Text(l10n.browseLibrary),
           ),
         ],
       ),

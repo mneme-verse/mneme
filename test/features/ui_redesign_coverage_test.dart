@@ -917,7 +917,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('reader-practice-button')));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
         expect(find.byType(RecitationPage), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
@@ -966,7 +967,8 @@ void main() {
         await cubitNoStudy.load(poem.id);
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('reader-practice-button')));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
         expect(find.byType(RecitationPage), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
@@ -1470,10 +1472,18 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(find.text('Start reciting any poem aloud.'), findsOneWidget);
+        expect(find.byIcon(Icons.graphic_eq), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Back to search'));
-        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(const ValueKey('recitation-lang-en')),
+              )
+              .selected,
+          isTrue,
+        );
 
         // Targeted desktop shows target banner with language chip.
         await tester.pumpWidget(
@@ -1481,7 +1491,7 @@ void main() {
             RecitationPage(
               key: const ValueKey('targeted-recitation'),
               language: 'en',
-              driver: driver,
+              driver: _FakeRecitationDriver(),
               player: _FakeRecordingPlayer(),
               target: const RecitationTarget(
                 poemId: 1,
@@ -1533,9 +1543,11 @@ void main() {
           ],
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump();
       expect(find.byKey(const ValueKey('recitation-lang-en')), findsOneWidget);
     });
   });
