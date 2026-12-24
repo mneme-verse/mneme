@@ -127,7 +127,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       _languageManuallySet = false;
     }
 
-    _updateChunkPreview();
+    _chunkCount = _computeChunkCount(_bodyController.text);
     _bodyController.addListener(_onBodyChanged);
 
     final initialUrl = widget.initialUrl;
@@ -160,17 +160,14 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     }
   }
 
+  int _computeChunkCount(String text) => text.trim().isEmpty
+      ? 0
+      : splitPoemIntoChunks(normalizeRecitationText(text)).length;
+
   void _updateChunkPreview() {
-    final text = _bodyController.text;
-    final count = text.trim().isEmpty
-        ? 0
-        : splitPoemIntoChunks(normalizeRecitationText(text)).length;
-    if (count != _chunkCount) {
-      if (mounted) {
-        setState(() => _chunkCount = count);
-      } else {
-        _chunkCount = count;
-      }
+    final count = _computeChunkCount(_bodyController.text);
+    if (count != _chunkCount && mounted) {
+      setState(() => _chunkCount = count);
     }
   }
 
@@ -521,13 +518,15 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Row(
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 8,
                       children: [
                         Text(
                           l10n.fieldLanguage,
                           style: theme.textTheme.labelLarge,
                         ),
-                        const SizedBox(width: 12),
                         SegmentedButton<String>(
                           key: const ValueKey('import-language-selector'),
                           segments: [
@@ -584,10 +583,12 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
                           color: scheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          l10n.chunkCountPreview(_chunkCount),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                        Expanded(
+                          child: Text(
+                            l10n.chunkCountPreview(_chunkCount),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ],

@@ -73,5 +73,53 @@ void main() {
       expect(draft.body, 'Line one\nLine two');
       expect(draft.language, 'en');
     });
+
+    test('handles ... closing delimiter and mixed closing markers', () {
+      const dotsOnly =
+          '---\n'
+          'title: Dots\n'
+          'language: en\n'
+          '...\n'
+          'First line';
+      final d1 = parseImportedTextFile(
+        fileName: 'dots.md',
+        bytes: Uint8List.fromList(utf8.encode(dotsOnly)),
+      );
+      expect(d1.title, 'Dots');
+      expect(d1.language, 'en');
+      expect(d1.body, 'First line');
+
+      const dashThenDots =
+          '---\n'
+          'title: DashFirst\n'
+          'language: en-US\n'
+          '---\n'
+          'Body\n'
+          '...\n'
+          'More';
+      final d2 = parseImportedTextFile(
+        fileName: 'dash.md',
+        bytes: Uint8List.fromList(utf8.encode(dashThenDots)),
+      );
+      expect(d2.title, 'DashFirst');
+      expect(d2.language, 'en');
+      expect(d2.body, 'Body\n...\nMore');
+
+      const dotsThenDash =
+          '---\n'
+          'title: DotsFirst\n'
+          'language: english\n'
+          '...\n'
+          'Body\n'
+          '---\n'
+          'Footer';
+      final d3 = parseImportedTextFile(
+        fileName: 'dots2.md',
+        bytes: Uint8List.fromList(utf8.encode(dotsThenDash)),
+      );
+      expect(d3.title, 'DotsFirst');
+      expect(d3.language, 'en');
+      expect(d3.body, 'Body\n---\nFooter');
+    });
   });
 }

@@ -3,14 +3,18 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite3;
+
+import '../../tool/builder.dart';
 
 void main() {
   setUp(() {
@@ -306,6 +310,202 @@ void main() {
         expect(await study.chunksForPoem(poem.poemKey), isEmpty);
         expect(await study.reviewHistory(poem.poemKey), isEmpty);
         expect(await study.recentPoems(), isEmpty);
+      },
+    );
+
+    test(
+      'handles sourceUrl trimming, non-enrolled edits, listing, '
+      'and unlearned removal',
+      () async {
+        final withUrl = await study.createUserPoem(
+          title: 'With URL',
+          body: 'First stanza here\n\nSecond stanza here',
+          language: 'en',
+          sourceUrl: '  https://example.com/work  ',
+          addToStudy: false,
+        );
+        final blankUrl = await study.createUserPoem(
+          title: 'Blank URL',
+          body: 'Some body text',
+          language: 'ru',
+          sourceUrl: '   ',
+          addToStudy: false,
+        );
+        final storedWithUrl = await (studyDb.select(
+          studyDb.userPoems,
+        )..where((t) => t.poemKey.equals(withUrl.poemKey))).getSingle();
+        final storedBlankUrl = await (studyDb.select(
+          studyDb.userPoems,
+        )..where((t) => t.poemKey.equals(blankUrl.poemKey))).getSingle();
+        expect(storedWithUrl.sourceUrl, 'https://example.com/work');
+        expect(storedBlankUrl.sourceUrl, isNull);
+
+        // Update non-enrolled poem with year (hasCard == false, no chunks).
+        final updatedNonEnrolled = await study.updateUserPoem(
+          poemKey: withUrl.poemKey,
+          title: 'With URL Edited',
+          year: ' 1920 ',
+          body: 'Replaced body only',
+          language: 'en',
+        );
+        expect(updatedNonEnrolled?.year, '1920');
+
+        // getUserPoems with/without languages, userPoemCount with languages.
+        final all = await study.getUserPoems();
+        expect(all, hasLength(2));
+        final ruOnly = await study.getUserPoems(languages: const ['ru']);
+        expect(ruOnly.map((p) => p.poemKey), [blankUrl.poemKey]);
+        expect(await study.userPoemCount(languages: const ['ru']), 1);
+
+        // Removing an unlearned chunk (lastReviewMillis == null) must not count
+        // it as reset studied progress.
+        await study.addPoemToStudy(
+          poemKey: blankUrl.poemKey,
+          poemBody: 'First part\n\nSecond part',
+          now: DateTime.utc(2026),
+        );
+        final unlearnedImpact = await study.previewUserPoemEditImpact(
+          poemKey: blankUrl.poemKey,
+          oldBody: 'First part\n\nSecond part',
+          newBody: 'First part',
+        );
+        expect(unlearnedImpact.resetStudiedChunks, 0);
+        expect(unlearnedImpact.preservedChunks, 1);
+      },
+    );
+
+    test(
+      'merges user and corpus search, passages, hashes, '
+      'and SearchCubit customOnly',
+      () async {
+        final corpusDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(corpusDb.close);
+        await seedDatabase(corpusDb, language: 'en');
+        await buildPassages(corpusDb);
+        await corpusDb.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages',
+        );
+        final raven = await (corpusDb.select(
+          corpusDb.poems,
+        )..limit(1)).getSingle();
+        final ravenHash = computePoemContentHash(raven.body);
+        await (corpusDb.update(
+          corpusDb.poems,
+        )..where((t) => t.id.equals(raven.id))).write(
+          PoemsCompanion(contentHash: Value(ravenHash)),
+        );
+
+        final combinedRepo = PoetryRepository.multi(
+          {'en': corpusDb},
+          userPoemsDb: studyDb,
+        );
+
+        final userPoem = await study.createUserPoem(
+          title: 'Midnight Echo',
+          authorNames: 'User Author',
+          body: 'Once upon a midnight dreary cat dog sun',
+          language: 'en',
+        );
+        final secondUser = await study.createUserPoem(
+          title: 'Other Custom',
+          authorNames: 'Another Writer',
+          body: 'Second custom work text here',
+          language: 'en',
+          addToStudy: false,
+        );
+
+        // Combined user + corpus search with pagination.
+        final page0 = await combinedRepo.searchPoems(
+          'midnight',
+          const ['en'],
+          limit: 1,
+        );
+        expect(page0, hasLength(1));
+        expect(page0.first.poemKey, userPoem.poemKey);
+
+        final allMatches = await combinedRepo.searchPoems(
+          'midnight',
+          const ['en'],
+        );
+        expect(allMatches.map((p) => p.poemKey), contains(userPoem.poemKey));
+        expect(allMatches.map((p) => p.poemKey), contains(raven.poemKey));
+
+        final emptyPage = await combinedRepo.searchPoems(
+          'midnight',
+          const ['en'],
+          offset: 100,
+        );
+        expect(emptyPage, isEmpty);
+
+        // Combined user + corpus passages.
+        final combinedPassages = await combinedRepo.findCandidatePassages(
+          const ['once', 'upon', 'midnight'],
+        );
+        expect(
+          combinedPassages.map((p) => p.poemKey),
+          contains(userPoem.poemKey),
+        );
+        expect(
+          combinedPassages.map((p) => p.poemKey),
+          contains(raven.poemKey),
+        );
+
+        // Short 3-letter words cover long3 fallback in user passage search.
+        final shortPassages = await combinedRepo.findCandidatePassages(
+          const ['cat', 'dog', 'sun'],
+        );
+        expect(
+          shortPassages.map((p) => p.poemKey),
+          contains(userPoem.poemKey),
+        );
+
+        // findPoemByContentHash across user and corpus DBs with excludePoemKey.
+        final hashDupUser = await study.createUserPoem(
+          title: 'Raven Copy',
+          body: raven.body,
+          language: 'en',
+        );
+        final foundCorpus = await combinedRepo.findPoemByContentHash(
+          ravenHash,
+          excludePoemKey: hashDupUser.poemKey,
+        );
+        expect(foundCorpus?.poemKey, raven.poemKey);
+        final excludedBoth = await combinedRepo.findPoemByContentHash(
+          ravenHash,
+          excludePoemKey: raven.poemKey,
+        );
+        expect(excludedBoth?.poemKey, hashDupUser.poemKey);
+
+        // SearchCubit with customOnly: true skips corpus study chunks/cards
+        // and applies authorFilter to non-enrolled user poems.
+        await study.submitReview(
+          poemKey: raven.poemKey,
+          rating: fsrs.Rating.good,
+        );
+        await study.addPoemToStudy(
+          poemKey: raven.poemKey,
+          poemBody: raven.body,
+          now: DateTime.utc(2026),
+        );
+        final cubit = SearchCubit(combinedRepo, study: study);
+        addTearDown(cubit.close);
+
+        final loadedFuture = cubit.stream.firstWhere((s) => s is SearchLoaded);
+        cubit.query(
+          '',
+          const ['en'],
+          customOnly: true,
+          authorFilter: 'Another Writer',
+          immediate: true,
+        );
+        final loaded = await loadedFuture as SearchLoaded;
+        expect(
+          loaded.poems.map((p) => p.poemKey),
+          [secondUser.poemKey],
+        );
+        expect(loaded.chunks, isEmpty);
+        expect(loaded.studyPoems, isEmpty);
       },
     );
   });

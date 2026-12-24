@@ -450,6 +450,102 @@ void main() {
         expect(phonemizer.disposeCalls, 1);
       },
     );
+
+    testWidgets(
+      'restores corpus-free mode and delivers/clears initial share payload',
+      (tester) async {
+        const importChannel = MethodChannel('com.mnemeverse.mneme/import');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              ..setMockMethodCallHandler(importChannel, (call) async {
+                if (call.method == 'getInitialShare') {
+                  return <String, Object?>{
+                    'kind': 'text',
+                    'text': 'Shared verse text',
+                    'subject': 'Shared Subject',
+                  };
+                }
+                return null;
+              });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(importChannel, null);
+        });
+
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'corpus_skipped': true,
+        });
+        final harness = _AppHarness();
+
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
+
+        expect(harness.openedLanguages, isEmpty);
+        expect(find.byType(HomePage, skipOffstage: false), findsOneWidget);
+        expect(
+          find.widgetWithText(TextFormField, 'Shared Subject'),
+          findsOneWidget,
+        );
+        Navigator.of(
+          tester.element(find.widgetWithText(TextFormField, 'Shared Subject')),
+        ).pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(HomePage), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'skipping onboarding initializes speech models for corpus-free mode',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final harness = _AppHarness();
+
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
+
+        final skipButton = find.byKey(const ValueKey('onboarding-skip-button'));
+        await tester.ensureVisible(skipButton);
+        await tester.pumpAndSettle();
+        await tester.tap(skipButton);
+        await tester.pumpAndSettle();
+
+        expect(harness.openedLanguages, isEmpty);
+        expect(find.byType(HomePage), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'enabling a second language in settings resolves its default model id',
+      (tester) async {
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final harness = _AppHarness()
+          ..installGateFiles(language: 'en')
+          ..installGateFiles(
+            language: 'ru',
+            modelId: russianSpeechModelId,
+          );
+
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('home-settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        expect(home.languages, containsAll(['en', 'ru']));
+      },
+    );
   });
 }
 

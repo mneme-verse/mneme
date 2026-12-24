@@ -359,10 +359,7 @@ class _AppState extends State<App> {
     await prefs.setStringList(selectedLanguagesPrefKey, next);
     await prefs.setString('selected_language', next.first);
     final modelsByLanguage = <String, String>{
-      for (final lang in next)
-        lang:
-            _selectedSpeechModel.byLanguage[lang] ??
-            resolveSelectedSpeechModelId(prefs, lang),
+      for (final lang in next) lang: ?_selectedSpeechModel.byLanguage[lang],
     };
     if (!mounted) return;
     _openLanguages(next, modelsByLanguage: modelsByLanguage);

@@ -56,5 +56,38 @@ void main() {
       expect(windows[2].endToken, 50);
       expect(buildPoemPassageWindows('   ...   '), isEmpty);
     });
+
+    test('ImportedWorkDraft.copyWith preserves and overrides fields', () {
+      const draft = ImportedWorkDraft(
+        title: 'Title',
+        author: 'Author',
+        year: '1829',
+        body: 'Body text',
+        language: 'en',
+        sourceUrl: 'https://example.com/orig',
+      );
+      final unchanged = draft.copyWith();
+      expect(unchanged.title, 'Title');
+      expect(unchanged.author, 'Author');
+      expect(unchanged.year, '1829');
+      expect(unchanged.body, 'Body text');
+      expect(unchanged.language, 'en');
+      expect(unchanged.sourceUrl, 'https://example.com/orig');
+
+      final updated = draft.copyWith(
+        title: 'New Title',
+        author: 'New Author',
+        year: '1830',
+        body: 'New body',
+        language: 'ru',
+        sourceUrl: 'https://example.com/new',
+      );
+      expect(updated.title, 'New Title');
+      expect(updated.author, 'New Author');
+      expect(updated.year, '1830');
+      expect(updated.body, 'New body');
+      expect(updated.language, 'ru');
+      expect(updated.sourceUrl, 'https://example.com/new');
+    });
   });
 }
