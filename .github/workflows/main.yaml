@@ -194,7 +194,7 @@ jobs:
         uses: ./.github/actions/setup-flutter
 
       - name: ⚡ Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: 🔑 Keystore (stable secret, ephemeral for forks)
         env:
