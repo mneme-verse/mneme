@@ -69,5 +69,42 @@ void main() {
         expect(await service.search('love', ['en', 'ru']), isEmpty);
       },
     );
+
+    test(
+      'forwards allowedPoemKeys and returns early on empty allowed set',
+      () async {
+        final files = <String, Uint8List>{
+          defaultEmbeddingModelId: buildModelBytes(),
+          vectorIndexFileFor('en'): VectorIndex.encode(
+            entries: [
+              (poemKey: 'en-1', vector: Float32List(32)..[0] = 1.0),
+              (poemKey: 'en-2', vector: Float32List(32)..[0] = 0.9),
+            ],
+            dims: 32,
+          ),
+        };
+        var reads = 0;
+        final service = SemanticSearchService(
+          isModulePresent: files.containsKey,
+          readModuleBytes: (id) async {
+            reads++;
+            return files[id];
+          },
+        );
+
+        expect(
+          await service.search('love', ['en'], allowedPoemKeys: const {}),
+          isEmpty,
+        );
+        expect(reads, 0);
+
+        final hits = await service.search(
+          'love',
+          ['en'],
+          allowedPoemKeys: const {'en-2'},
+        );
+        expect(hits.map((h) => h.poemKey).toList(), ['en-2']);
+      },
+    );
   });
 }

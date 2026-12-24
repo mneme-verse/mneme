@@ -234,34 +234,74 @@ class SearchCubit extends Cubit<SearchState> {
       if (!studyOnly) {
         final studyKeySet = {for (final p in matchedStudyPoems) p.poemKey};
         if (authorFilter != null) {
-          final byAuthor = await _poetry.getPoemsByAuthor(
-            authorFilter,
-            language: languageFilter,
-          );
-          corpusPoems = [
-            for (final poem in byAuthor)
-              if ((effectiveLanguages.isEmpty ||
-                      effectiveLanguages.contains(poem.language)) &&
-                  !studyKeySet.contains(poem.poemKey) &&
-                  (normalizedQuery.isEmpty ||
-                      _matchesPoem(poem, normalizedQuery)))
-                poem,
-          ];
+          if (trimmed.isEmpty) {
+            final byAuthor = await _poetry.getPoemsByAuthor(
+              authorFilter,
+              language: languageFilter,
+            );
+            corpusPoems = [
+              for (final poem in byAuthor)
+                if ((effectiveLanguages.isEmpty ||
+                        effectiveLanguages.contains(poem.language)) &&
+                    !studyKeySet.contains(poem.poemKey))
+                  poem,
+            ];
+          } else {
+            final authorPoems = await _poetry.searchPoemsByAuthor(
+              authorFilter,
+              rawQuery,
+              effectiveLanguages,
+            );
+            semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            corpusPoems = [
+              for (final poem in authorPoems)
+                if (!studyKeySet.contains(poem.poemKey)) poem,
+            ];
+          }
         } else {
           final foundAuthors = await _poetry.searchAuthors(
             trimmed,
             effectiveLanguages,
           );
-          final foundPoems = await _poetry.searchPoems(
-            rawQuery,
+          final recognized = await _poetry.recognizeAuthorInQuery(
+            trimmed,
             effectiveLanguages,
           );
-          semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
-          matchedAuthors = foundAuthors;
-          corpusPoems = [
-            for (final poem in foundPoems)
-              if (!studyKeySet.contains(poem.poemKey)) poem,
-          ];
+          if (recognized != null) {
+            final recognizedName = recognized.author.author.name;
+            matchedAuthors = [
+              recognized.author,
+              for (final item in foundAuthors)
+                if (item.author.name != recognizedName) item,
+            ];
+            var foundPoems = await _poetry.searchPoemsByAuthor(
+              recognizedName,
+              recognized.remainingQuery,
+              effectiveLanguages,
+            );
+            if (foundPoems.isEmpty) {
+              foundPoems = await _poetry.searchPoems(
+                rawQuery,
+                effectiveLanguages,
+              );
+            }
+            semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            corpusPoems = [
+              for (final poem in foundPoems)
+                if (!studyKeySet.contains(poem.poemKey)) poem,
+            ];
+          } else {
+            final foundPoems = await _poetry.searchPoems(
+              rawQuery,
+              effectiveLanguages,
+            );
+            semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            matchedAuthors = foundAuthors;
+            corpusPoems = [
+              for (final poem in foundPoems)
+                if (!studyKeySet.contains(poem.poemKey)) poem,
+            ];
+          }
         }
       }
 

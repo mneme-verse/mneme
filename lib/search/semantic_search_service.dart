@@ -45,13 +45,20 @@ class SemanticSearchService {
 
   /// Searches all ready language vector indexes in [languages] using the shared
   /// multilingual embedding model.
+  ///
+  /// When [allowedPoemKeys] is provided, only poems in that set are scored and
+  /// oversampling expands to avoid truncating candidates within the subset.
   Future<List<VectorSearchHit>> search(
     String query,
     List<String> languages, {
     int limit = 30,
+    Set<String>? allowedPoemKeys,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty || limit <= 0) return const <VectorSearchHit>[];
+    if (allowedPoemKeys != null && allowedPoemKeys.isEmpty) {
+      return const <VectorSearchHit>[];
+    }
 
     final readyLanguages = [
       for (final lang in languages)
@@ -71,10 +78,19 @@ class SemanticSearchService {
       for (final lang in readyLanguages) _getIndex(lang),
     ]);
 
+    final oversample = allowedPoemKeys == null
+        ? 200
+        : (allowedPoemKeys.length * 2).clamp(200, 2000);
+
     final bestByKey = <String, double>{};
     for (final index in loadedIndexes) {
       if (index == null) continue;
-      final hits = index.search(queryVec, limit: limit);
+      final hits = index.search(
+        queryVec,
+        limit: limit,
+        oversample: oversample,
+        allowedPoemKeys: allowedPoemKeys,
+      );
       for (final hit in hits) {
         final prev = bestByKey[hit.poemKey];
         if (prev == null || hit.score > prev) {

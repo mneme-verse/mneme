@@ -1063,6 +1063,34 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         final emptyAuthor = cubit.state as SearchLoaded;
         expect(emptyAuthor.isEmpty, isTrue);
+
+        // Study-only search matches poem altTitles.
+        await enDb.batchInsertPoems([
+          {
+            'id': 999,
+            'title': 'Plain Title',
+            'author_names': 'Someone',
+            'body': 'Simple body text',
+            'year': 1900,
+            'alt_titles': 'Secret Alternate Name',
+            'poemKey': 'en:alt:999',
+            'language': 'en',
+            'contentHash': '9' * 64,
+          },
+        ]);
+        await study.addPoemToStudy(
+          poemKey: 'en:alt:999',
+          poemBody: 'Simple body text',
+        );
+        cubit.query(
+          'Secret Alternate',
+          const ['en'],
+          studyOnly: true,
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final altMatch = cubit.state as SearchLoaded;
+        expect(altMatch.studyPoems.map((p) => p.poemKey), ['en:alt:999']);
       },
     );
 

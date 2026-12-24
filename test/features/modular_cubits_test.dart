@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
@@ -17,6 +18,8 @@ import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
+import 'package:mneme/search/static_embedder.dart';
+import 'package:mneme/search/vector_index.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _MapShardLoader implements CorpusShardLoader {
@@ -538,6 +541,315 @@ void main() {
       expect(cubit.state.installingLanguage, isNull);
     },
   );
+
+  group('Author recognition and author-scoped hybrid search', () {
+    Future<AppDatabase> buildAuthorDb() async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.batchInsertAuthors([
+        {'id': 1, 'name': 'Михаил Юрьевич Лермонтов', 'poem_count': 473},
+        {'id': 2, 'name': 'Анна Андреевна Ахматова', 'poem_count': 500},
+        {
+          'id': 3,
+          'name': 'Владимир Владимирович Маяковский',
+          'poem_count': 300,
+        },
+        {'id': 4, 'name': 'Андрей Белый', 'poem_count': 502},
+        {'id': 5, 'name': 'Лев Николаевич Толстой', 'poem_count': 100},
+        {'id': 6, 'name': 'Алексей Константинович Толстой', 'poem_count': 50},
+        {'id': 7, 'name': 'Ли Бо', 'poem_count': 10},
+      ]);
+      await db.batchInsertPoems([
+        {
+          'id': 1,
+          'title': 'Парус',
+          'author_names': 'Михаил Юрьевич Лермонтов',
+          'body': 'Белеет парус одинокой в тумане моря голубом.',
+          'year': 1832,
+          'alt_titles': 'Одинокий корабль',
+          'poemKey': 'ru:lerm:sail',
+          'language': 'ru',
+          'contentHash': '1' * 64,
+        },
+        {
+          'id': 2,
+          'title': 'Смерть поэта',
+          'author_names': 'Михаил Юрьевич Лермонтов',
+          'body': 'Погиб поэт! невольник чести.',
+          'year': 1837,
+          'alt_titles': null,
+          'poemKey': 'ru:lerm:poet',
+          'language': 'ru',
+          'contentHash': '2' * 64,
+        },
+        {
+          'id': 3,
+          'title': 'Морская буря',
+          'author_names': 'Анна Андреевна Ахматова',
+          'body': 'Море и одиночество над берегом.',
+          'year': 1912,
+          'alt_titles': null,
+          'poemKey': 'ru:akhm:sea',
+          'language': 'ru',
+          'contentHash': '3' * 64,
+        },
+        {
+          'id': 4,
+          'title': 'Петербург',
+          'author_names': 'Андрей Белый',
+          'body': 'Белый снег и туман.',
+          'year': 1913,
+          'alt_titles': null,
+          'poemKey': 'ru:bely:spb',
+          'language': 'ru',
+          'contentHash': '4' * 64,
+        },
+      ]);
+      await db.batchInsertPoemAuthors([
+        {'poem_id': 1, 'author_id': 1},
+        {'poem_id': 2, 'author_id': 1},
+        {'poem_id': 3, 'author_id': 2},
+        {'poem_id': 4, 'author_id': 4},
+      ]);
+      return db;
+    }
+
+    test('recognizeAuthorInQuery handles inflections and guards', () async {
+      final db = await buildAuthorDb();
+      final repo = PoetryRepository(db);
+
+      expect(await repo.recognizeAuthorInQuery('Лермонтов', ['ru']), isNull);
+      expect(await repo.recognizeAuthorInQuery('   ', ['ru']), isNull);
+
+      final exact = await repo.recognizeAuthorInQuery('море Лермонтов', [
+        'ru',
+      ]);
+      expect(exact?.author.author.name, 'Михаил Юрьевич Лермонтов');
+      expect(exact?.remainingQuery, 'море');
+
+      final genitive = await repo.recognizeAuthorInQuery('Парус Лермонтова', [
+        'ru',
+      ]);
+      expect(genitive?.author.author.name, 'Михаил Юрьевич Лермонтов');
+      expect(genitive?.remainingQuery, 'Парус');
+
+      final vowel = await repo.recognizeAuthorInQuery('стихи Ахматовой', [
+        'ru',
+      ]);
+      expect(vowel?.author.author.name, 'Анна Андреевна Ахматова');
+      expect(vowel?.remainingQuery, 'стихи');
+
+      final adj = await repo.recognizeAuthorInQuery('облако Маяковского', [
+        'ru',
+      ]);
+      expect(adj?.author.author.name, 'Владимир Владимирович Маяковский');
+      expect(adj?.remainingQuery, 'облако');
+
+      final nonMatch = await repo.recognizeAuthorInQuery(
+        'парус Лермонтовский',
+        ['ru'],
+      );
+      expect(nonMatch, isNull);
+
+      final nonMatchVowel = await repo.recognizeAuthorInQuery(
+        'стихи Ахматовский',
+        ['ru'],
+      );
+      expect(nonMatchVowel, isNull);
+
+      final nonMatchAdj = await repo.recognizeAuthorInQuery(
+        'облако Маяковскиx',
+        ['ru'],
+      );
+      expect(nonMatchAdj, isNull);
+
+      // Entire query is an author name -> returns null.
+      expect(
+        await repo.recognizeAuthorInQuery('Михаил Лермонтов', ['ru']),
+        isNull,
+      );
+
+      // Short 2-char surname ignored.
+      expect(await repo.recognizeAuthorInQuery('стихи Бо', ['ru']), isNull);
+
+      // Ambiguous common-word surname skipped on single-token match.
+      expect(await repo.recognizeAuthorInQuery('белый снег', ['ru']), isNull);
+
+      // First + last name matches even for ambiguous surname.
+      final fullAmbiguous = await repo.recognizeAuthorInQuery(
+        'Андрей Белый петербург',
+        ['ru'],
+      );
+      expect(fullAmbiguous?.author.author.name, 'Андрей Белый');
+      expect(fullAmbiguous?.remainingQuery, 'петербург');
+
+      // Prefers author matching more tokens over higher poem count.
+      final multiToken = await repo.recognizeAuthorInQuery(
+        'Алексей Толстой море',
+        ['ru'],
+      );
+      expect(multiToken?.author.author.name, 'Алексей Константинович Толстой');
+      expect(multiToken?.remainingQuery, 'море');
+
+      // English possessive works too.
+      final enDb = AppDatabase(NativeDatabase.memory());
+      addTearDown(enDb.close);
+      await enDb.batchInsertAuthors([
+        {'id': 1, 'name': 'Edgar Allan Poe', 'poem_count': 50},
+      ]);
+      final enRepo = PoetryRepository(enDb, language: 'en');
+      final possessive = await enRepo.recognizeAuthorInQuery("Poe's raven", [
+        'en',
+      ]);
+      expect(possessive?.author.author.name, 'Edgar Allan Poe');
+      expect(possessive?.remainingQuery, 'raven');
+    });
+
+    test('searchPoemsByAuthor supports lexical fallback and hybrid', () async {
+      final db = await buildAuthorDb();
+      final enDb = AppDatabase(NativeDatabase.memory());
+      addTearDown(enDb.close);
+      final weights = Int8List(2 * 32)
+        ..[0] = 100
+        ..[32] = 100;
+      final modelBytes = StaticEmbedder.encodeBytes(
+        vocab: ['море', 'одиночество'],
+        dims: 32,
+        scales: Float32List.fromList([0.01, 0.01]),
+        weights: weights,
+      );
+      final vecBytes = VectorIndex.encode(
+        entries: [
+          (poemKey: 'ru:akhm:sea', vector: Float32List(32)..[0] = 1.0),
+          (poemKey: 'ru:lerm:sail', vector: Float32List(32)..[0] = 0.9),
+          (poemKey: 'ru:lerm:poet', vector: Float32List(32)..[1] = 1.0),
+        ],
+        dims: 32,
+      );
+      final files = <String, Uint8List>{
+        defaultEmbeddingModelId: modelBytes,
+        vectorIndexFileFor('ru'): vecBytes,
+      };
+      final semantic = SemanticSearchService(
+        isModulePresent: files.containsKey,
+        readModuleBytes: (id) async => files[id],
+      );
+
+      final lexicalRepo = PoetryRepository.multi({'ru': db, 'en': enDb});
+      expect(
+        await lexicalRepo.searchPoemsByAuthor('Unknown', 'море', ['de']),
+        isEmpty,
+      );
+      expect(
+        await lexicalRepo.searchPoemsByAuthor('Unknown', 'море', ['ru']),
+        isEmpty,
+      );
+      expect(
+        (await lexicalRepo.searchPoemsByAuthor('Михаил Юрьевич Лермонтов', '', [
+          'ru',
+        ])).length,
+        2,
+      );
+      // Substring fallback on altTitles & body.
+      final byAlt = await lexicalRepo.searchPoemsByAuthor(
+        'Михаил Юрьевич Лермонтов',
+        'инокий кораб',
+        ['ru'],
+      );
+      expect(byAlt.map((p) => p.poemKey), ['ru:lerm:sail']);
+      final byBody = await lexicalRepo.searchPoemsByAuthor(
+        'Михаил Юрьевич Лермонтов',
+        'невольник чес',
+        ['ru'],
+      );
+      expect(byBody.map((p) => p.poemKey), ['ru:lerm:poet']);
+      // Limit capping.
+      final capped = await lexicalRepo.searchPoemsByAuthor(
+        'Михаил Юрьевич Лермонтов',
+        'п',
+        ['ru'],
+        limit: 1,
+      );
+      expect(capped, hasLength(1));
+
+      // Hybrid mode scopes vectors to author (excludes Akhmatova).
+      final hybridRepo = PoetryRepository.multi({
+        'ru': db,
+        'en': enDb,
+      }, semanticSearch: semantic);
+      final hybridHits = await hybridRepo.searchPoemsByAuthor(
+        'Михаил Юрьевич Лермонтов',
+        'море',
+        ['ru'],
+      );
+      expect(hybridHits.map((p) => p.poemKey).toList(), [
+        'ru:lerm:sail',
+        'ru:lerm:poet',
+      ]);
+    });
+
+    test('SearchCubit uses author-scoped hybrid and implicit chip', () async {
+      final db = await buildAuthorDb();
+      final modelBytes = StaticEmbedder.encodeBytes(
+        vocab: ['море'],
+        dims: 32,
+        scales: Float32List.fromList([0.01]),
+        weights: Int8List(32)..[0] = 100,
+      );
+      final vecBytes = VectorIndex.encode(
+        entries: [
+          (poemKey: 'ru:akhm:sea', vector: Float32List(32)..[0] = 1.0),
+          (poemKey: 'ru:lerm:sail', vector: Float32List(32)..[0] = 0.8),
+        ],
+        dims: 32,
+      );
+      final files = <String, Uint8List>{
+        defaultEmbeddingModelId: modelBytes,
+        vectorIndexFileFor('ru'): vecBytes,
+      };
+      final semantic = SemanticSearchService(
+        isModulePresent: files.containsKey,
+        readModuleBytes: (id) async => files[id],
+      );
+      final repo = PoetryRepository(db, semanticSearch: semantic);
+      final cubit = SearchCubit(repo, debounce: Duration.zero);
+      addTearDown(cubit.close);
+
+      // Explicit author filter with non-empty query runs hybrid search.
+      cubit.query(
+        'море',
+        const ['ru'],
+        authorFilter: 'Михаил Юрьевич Лермонтов',
+        immediate: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final explicit = cubit.state as SearchLoaded;
+      expect(explicit.semanticActive, isTrue);
+      expect(explicit.poems.map((p) => p.poemKey), ['ru:lerm:sail']);
+
+      // Implicit author recognition prepends author chip and scopes results.
+      cubit.query('море Лермонтов', const ['ru'], immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final implicit = cubit.state as SearchLoaded;
+      expect(implicit.semanticActive, isTrue);
+      expect(
+        implicit.authors.first.author.name,
+        'Михаил Юрьевич Лермонтов',
+      );
+      expect(implicit.poems.map((p) => p.poemKey), ['ru:lerm:sail']);
+
+      // Fallback to global searchPoems when author-scoped query has no matches.
+      cubit.query('Лермонтов несуществующееслово', const [
+        'ru',
+      ], immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final fallback = cubit.state as SearchLoaded;
+      expect(
+        fallback.authors.first.author.name,
+        'Михаил Юрьевич Лермонтов',
+      );
+    });
+  });
 }
 
 class _DelegatingResourceRepository extends ResourceRepository {

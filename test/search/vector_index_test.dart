@@ -63,6 +63,28 @@ void main() {
       expect(hits.first.score, greaterThan(hits.last.score));
     });
 
+    test('filters candidates by allowedPoemKeys', () {
+      const dims = 32;
+      final a = _basisVec(dims, 0);
+      final b = _basisVec(dims, 1);
+      final c = Float32List(dims)
+        ..[0] = 0.8
+        ..[1] = 0.6;
+      final bytes = VectorIndex.encode(
+        entries: [
+          (poemKey: 'p1', vector: a),
+          (poemKey: 'p2', vector: c),
+          (poemKey: 'p3', vector: b),
+        ],
+        dims: dims,
+      );
+      final index = VectorIndex.fromBytes(bytes);
+
+      expect(index.search(a, allowedPoemKeys: const <String>{}), isEmpty);
+      final filtered = index.search(a, limit: 3, allowedPoemKeys: {'p2', 'p3'});
+      expect(filtered.map((h) => h.poemKey).toList(), ['p2', 'p3']);
+    });
+
     test('rejects invalid dims and truncated payloads', () {
       expect(
         () => VectorIndex.encode(entries: const [], dims: 24),

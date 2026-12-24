@@ -261,6 +261,52 @@ void main() {
             ),
       ],
     );
+
+    blocTest<SearchCubit, SearchState>(
+      'implicit author recognition deduplicates recognized author chip',
+      build: () {
+        final mockRepo = MockPoetryRepository();
+        const poe = AuthorListItem(
+          author: Author(id: 1, name: 'Edgar Allan Poe', poemCount: 50),
+          language: 'en',
+        );
+        const other = AuthorListItem(
+          author: Author(id: 2, name: 'Other Poet', poemCount: 10),
+          language: 'en',
+        );
+        when(
+          () => mockRepo.searchAuthors(any(), any()),
+        ).thenAnswer((_) async => const [other, poe]);
+        when(
+          () => mockRepo.recognizeAuthorInQuery(any(), any()),
+        ).thenAnswer(
+          (_) async => const RecognizedAuthorQuery(
+            author: poe,
+            remainingQuery: 'raven',
+          ),
+        );
+        when(
+          () => mockRepo.searchPoemsByAuthor(any(), any(), any()),
+        ).thenAnswer((_) async => const []);
+        when(
+          () => mockRepo.searchPoems(any(), any()),
+        ).thenAnswer((_) async => const []);
+        when(
+          () => mockRepo.isSemanticSearchReady(any()),
+        ).thenReturn(false);
+        return SearchCubit(mockRepo, debounce: Duration.zero);
+      },
+      act: (cubit) => cubit.query('raven Poe', ['en'], immediate: true),
+      wait: const Duration(milliseconds: 20),
+      expect: () => [
+        const SearchLoading(),
+        isA<SearchLoaded>().having(
+          (state) => state.authors.map((a) => a.author.name).toList(),
+          'authors',
+          ['Edgar Allan Poe', 'Other Poet'],
+        ),
+      ],
+    );
   });
 
   group('emit-after-close safety', () {
@@ -284,6 +330,9 @@ void main() {
       when(
         () => mockRepo.searchAuthors(any(), any()),
       ).thenAnswer((_) => completer.future);
+      when(
+        () => mockRepo.recognizeAuthorInQuery(any(), any()),
+      ).thenAnswer((_) async => null);
       when(
         () => mockRepo.searchPoems(any(), any()),
       ).thenAnswer((_) async => const []);

@@ -300,12 +300,17 @@ class VectorIndex {
   /// Stage 1 filters to [oversample] candidates using 1-bit Hamming distance.
   /// Stage 2 rescores those candidates using quantized `int8` cosine similarity
   /// when available, then deduplicates by `poemKey` keeping the maximum score.
+  /// When [allowedPoemKeys] is provided, only poems in that set are considered.
   List<VectorSearchHit> search(
     Float32List queryVector, {
     int limit = 20,
     int oversample = 200,
+    Set<String>? allowedPoemKeys,
   }) {
     if (count == 0 || limit <= 0) return const <VectorSearchHit>[];
+    if (allowedPoemKeys != null && allowedPoemKeys.isEmpty) {
+      return const <VectorSearchHit>[];
+    }
     if (queryVector.length != dims) {
       throw ArgumentError(
         'Query vector length ${queryVector.length} '
@@ -336,6 +341,10 @@ class VectorIndex {
     var worstDist = -1;
 
     for (var i = 0; i < count; i++) {
+      if (allowedPoemKeys != null &&
+          !allowedPoemKeys.contains(_uniqueKeys[_poemKeyIndices[i]])) {
+        continue;
+      }
       final base = i * _wordsPerVec;
       var dist = 0;
       for (var w = 0; w < _wordsPerVec; w++) {

@@ -13,6 +13,17 @@ class AuthorListItem {
   final String language;
 }
 
+/// Result of recognizing an author name embedded inside a free-text query.
+class RecognizedAuthorQuery {
+  const RecognizedAuthorQuery({
+    required this.author,
+    required this.remainingQuery,
+  });
+
+  final AuthorListItem author;
+  final String remainingQuery;
+}
+
 /// Repository providing unified read access across one or more language
 /// corpus databases.
 class PoetryRepository {
@@ -357,17 +368,9 @@ class PoetryRepository {
     return merged.sublist(offset, end > merged.length ? merged.length : end);
   }
 
-  /// Searches authors across [activeLanguages] using `е`/`ё`-normalized
-  /// substring matching, sorted by poem count descending and deduplicated by
-  /// name.
-  Future<List<AuthorListItem>> searchAuthors(
-    String query,
-    List<String> activeLanguages, {
-    int limit = 8,
-  }) async {
-    final normalized = normalizeForSearch(query.trim());
-    if (normalized.isEmpty) return const <AuthorListItem>[];
-
+  Future<List<AuthorListItem>> _allAuthorsSorted(
+    List<String> activeLanguages,
+  ) async {
     final entries = _entriesFor(
       activeLanguages,
       restrictToExisting: _databases.length > 1,
@@ -388,8 +391,7 @@ class PoetryRepository {
                   .get();
           return [
             for (final author in rows)
-              if (normalizeForSearch(author.name).contains(normalized))
-                AuthorListItem(author: author, language: entry.key),
+              AuthorListItem(author: author, language: entry.key),
           ];
         }(),
     ]);
@@ -398,14 +400,199 @@ class PoetryRepository {
       ..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
 
     final seen = <String>{};
+    return [
+      for (final item in merged)
+        if (seen.add(item.author.name)) item,
+    ];
+  }
+
+  /// Searches authors across [activeLanguages] using `е`/`ё`-normalized
+  /// substring matching, sorted by poem count descending and deduplicated by
+  /// name.
+  Future<List<AuthorListItem>> searchAuthors(
+    String query,
+    List<String> activeLanguages, {
+    int limit = 8,
+  }) async {
+    final normalized = normalizeForSearch(query.trim());
+    if (normalized.isEmpty) return const <AuthorListItem>[];
+
+    final authors = await _allAuthorsSorted(activeLanguages);
     final result = <AuthorListItem>[];
-    for (final item in merged) {
-      if (seen.add(item.author.name)) {
+    for (final item in authors) {
+      if (normalizeForSearch(item.author.name).contains(normalized)) {
         result.add(item);
         if (result.length >= limit) break;
       }
     }
     return result;
+  }
+
+  /// Detects an author name (including inflected Russian surname cases and
+  /// English possessives) inside a multi-word free-text [query].
+  ///
+  /// Returns `null` when fewer than two tokens are present, when every token
+  /// belongs to the author's name, or when only an ambiguous common-word
+  /// surname matches.
+  Future<RecognizedAuthorQuery?> recognizeAuthorInQuery(
+    String query,
+    List<String> activeLanguages,
+  ) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return null;
+    final rawTokens = trimmed.split(RegExp(r'\s+'));
+    if (rawTokens.length < 2) return null;
+
+    final edgePunct = RegExp(
+      r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+      unicode: true,
+    );
+    final normalizedTokens = [
+      for (final token in rawTokens)
+        normalizeForSearch(token.replaceAll(edgePunct, '')),
+    ];
+
+    final authors = await _allAuthorsSorted(activeLanguages);
+    RecognizedAuthorQuery? best;
+    var bestMatchCount = 0;
+
+    for (final item in authors) {
+      final nameParts = [
+        for (final part in normalizeForSearch(
+          item.author.name,
+        ).split(RegExp(r'\s+')))
+          if (part.isNotEmpty) part,
+      ];
+      if (nameParts.isEmpty || nameParts.last.length < 3) continue;
+
+      final surname = nameParts.last;
+      final matchedIndices = <int>{};
+      for (var i = 0; i < normalizedTokens.length; i++) {
+        if (_matchesSurname(normalizedTokens[i], surname)) {
+          matchedIndices.add(i);
+        }
+      }
+      if (matchedIndices.isEmpty) continue;
+
+      for (var i = 0; i < normalizedTokens.length; i++) {
+        if (matchedIndices.contains(i)) continue;
+        final token = normalizedTokens[i];
+        if (token.length < 3) continue;
+        for (var p = 0; p < nameParts.length - 1; p++) {
+          if (_matchesSurname(token, nameParts[p])) {
+            matchedIndices.add(i);
+            break;
+          }
+        }
+      }
+
+      if (matchedIndices.length == rawTokens.length) return null;
+      if (matchedIndices.length == 1 &&
+          _ambiguousSurnameWords.contains(surname)) {
+        continue;
+      }
+
+      if (matchedIndices.length > bestMatchCount) {
+        final remaining = [
+          for (var i = 0; i < rawTokens.length; i++)
+            if (!matchedIndices.contains(i)) rawTokens[i],
+        ];
+        bestMatchCount = matchedIndices.length;
+        best = RecognizedAuthorQuery(
+          author: item,
+          remainingQuery: remaining.join(' '),
+        );
+      }
+    }
+    return best;
+  }
+
+  /// Searches poems strictly scoped to [authorName] using FTS5, substring
+  /// fallback, and optional hybrid RRF fusion with author-scoped semantic
+  /// vector search.
+  Future<List<Poem>> searchPoemsByAuthor(
+    String authorName,
+    String query,
+    List<String> activeLanguages, {
+    int limit = 30,
+  }) async {
+    final entries = _entriesFor(
+      activeLanguages,
+      restrictToExisting: _databases.length > 1,
+    ).toList();
+    if (entries.isEmpty) return const <Poem>[];
+
+    final targetLanguages = [for (final e in entries) e.key];
+    final byAuthor = await getPoemsByAuthor(
+      authorName,
+      language: targetLanguages.length == 1 ? targetLanguages.first : null,
+    );
+    final scoped = [
+      for (final poem in byAuthor)
+        if (targetLanguages.contains(poem.language)) poem,
+    ];
+    if (scoped.isEmpty) return const <Poem>[];
+
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return scoped;
+
+    final authorByKey = <String, Poem>{
+      for (final poem in scoped) poem.poemKey: poem,
+    };
+    final authorKeys = authorByKey.keys.toSet();
+    final candidateDepth = limit * 3 < 60 ? 60 : limit * 3;
+
+    final perDb = await Future.wait([
+      for (final entry in entries)
+        _searchInDb(
+          entry.key,
+          entry.value,
+          trimmed,
+          limit: candidateDepth,
+          offset: 0,
+        ),
+    ]);
+    final ftsMerged = _interleavePoems(perDb);
+    final lexicalSeen = <String>{};
+    final lexicalKeys = <String>[];
+    for (final poem in ftsMerged) {
+      if (authorKeys.contains(poem.poemKey) && lexicalSeen.add(poem.poemKey)) {
+        lexicalKeys.add(poem.poemKey);
+      }
+    }
+
+    final normalizedQuery = normalizeForSearch(trimmed);
+    for (final poem in scoped) {
+      if (!lexicalSeen.contains(poem.poemKey) &&
+          _matchesPoemText(poem, normalizedQuery)) {
+        lexicalSeen.add(poem.poemKey);
+        lexicalKeys.add(poem.poemKey);
+      }
+    }
+
+    if (semanticSearch?.isReadyForAny(targetLanguages) ?? false) {
+      final semanticHits = await semanticSearch!.search(
+        trimmed,
+        targetLanguages,
+        limit: candidateDepth,
+        allowedPoemKeys: authorKeys,
+      );
+      final semanticKeys = [for (final h in semanticHits) h.poemKey];
+      final fused = fuseRrf(
+        lexicalKeys: lexicalKeys,
+        semanticKeys: semanticKeys,
+        limit: limit,
+      );
+      return [
+        for (final item in fused)
+          if (authorByKey[item.poemKey] != null) authorByKey[item.poemKey]!,
+      ];
+    }
+
+    final cappedKeys = lexicalKeys.length > limit
+        ? lexicalKeys.sublist(0, limit)
+        : lexicalKeys;
+    return [for (final key in cappedKeys) authorByKey[key]!];
   }
 
   /// Get metadata value by key.
@@ -761,6 +948,94 @@ class PoetryRepository {
 /// diaresis-insensitive matching.
 String normalizeForSearch(String value) =>
     value.toLowerCase().replaceAll('ё', 'е');
+
+const Set<String> _ambiguousSurnameWords = <String>{
+  'белый',
+  'черный',
+  'white',
+  'black',
+  'green',
+  'brown',
+  'gray',
+  'grey',
+  'wood',
+  'stone',
+  'king',
+  'day',
+  'hill',
+  'west',
+  'long',
+  'young',
+  'love',
+  'rose',
+  'snow',
+  'wild',
+};
+
+const Set<String> _vowelSurnameEndings = <String>{
+  'а',
+  'у',
+  'е',
+  'ы',
+  'и',
+  'я',
+  'ю',
+  'ой',
+  'ей',
+  'ою',
+  'ею',
+};
+
+const Set<String> _adjSurnameEndings = <String>{
+  'ого',
+  'его',
+  'ому',
+  'ему',
+  'им',
+  'ым',
+  'ом',
+  'ем',
+};
+
+const Set<String> _consonantSurnameEndings = <String>{
+  'а',
+  'у',
+  'е',
+  'ом',
+  'ем',
+  'ым',
+  'им',
+};
+
+bool _matchesSurname(String token, String surname) {
+  if (token == surname) return true;
+  if (token.replaceAll('’', "'") == "$surname's") return true;
+  if (surname.length < 4) return false;
+
+  if (surname.endsWith('а') || surname.endsWith('я')) {
+    final stem = surname.substring(0, surname.length - 1);
+    if (!token.startsWith(stem)) return false;
+    return _vowelSurnameEndings.contains(token.substring(stem.length));
+  }
+  if (surname.endsWith('ий') ||
+      surname.endsWith('ый') ||
+      surname.endsWith('ой')) {
+    final stem = surname.substring(0, surname.length - 2);
+    if (!token.startsWith(stem)) return false;
+    return _adjSurnameEndings.contains(token.substring(stem.length));
+  }
+  if (!token.startsWith(surname)) return false;
+  return _consonantSurnameEndings.contains(token.substring(surname.length));
+}
+
+bool _matchesPoemText(Poem poem, String normalizedQuery) {
+  if (normalizeForSearch(poem.title).contains(normalizedQuery)) return true;
+  final alt = poem.altTitles;
+  if (alt != null && normalizeForSearch(alt).contains(normalizedQuery)) {
+    return true;
+  }
+  return normalizeForSearch(poem.body).contains(normalizedQuery);
+}
 
 /// Sanitizes a raw user query into a safe FTS5 MATCH expression with prefix
 /// matching on the last term (`Pus` matches `Pushkin`).
