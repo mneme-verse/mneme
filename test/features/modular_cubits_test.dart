@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -419,4 +420,143 @@ void main() {
       expect(ftsReloaded, ['ru', 'ru']);
     },
   );
+
+  test(
+    'SettingsCubit.toggleLanguage filters progress, guards concurrency, '
+    'and cancels',
+    () async {
+      final tempDir = Directory.systemTemp.createTempSync('mneme_lang_cubit_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final statesController = StreamController<ResourceState>.broadcast();
+      addTearDown(statesController.close);
+
+      final dbBytes = utf8.encode('db');
+      final catBytes = utf8.encode('cat');
+      final httpClient = MockClient((request) async {
+        final name = request.url.pathSegments.last;
+        if (name == 'manifest.json') {
+          return http.Response(
+            jsonEncode({
+              'en': {
+                'file': 'en.db.gz',
+                'size': dbBytes.length,
+                'sha256': sha256.convert(dbBytes).toString(),
+                'version': corpusDataVersion,
+                'schema_version': 3,
+                'modules': {
+                  'catalog': {
+                    'file': 'en.catalog.db.gz',
+                    'size': catBytes.length,
+                    'sha256': sha256.convert(catBytes).toString(),
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final resources = _DelegatingResourceRepository(
+        modelDir: Directory('${tempDir.path}/models'),
+        corpusDir: Directory('${tempDir.path}/corpora'),
+        client: httpClient,
+        statesOverride: statesController.stream,
+      );
+      addTearDown(resources.dispose);
+      final manifestClient = CorpusManifestClient(
+        client: httpClient,
+        manifestUrl: Uri.parse('https://example.com/data/manifest.json'),
+      );
+
+      final cubit = SettingsCubit(
+        language: 'ru',
+        languages: const ['ru'],
+        resources: resources,
+        manifestClient: manifestClient,
+        isWeb: false,
+      );
+      addTearDown(cubit.close);
+      await cubit.load();
+
+      // Cancel when idle is a no-op.
+      cubit.cancelLanguageInstall();
+
+      final pending = Completer<void>();
+      var callCount = 0;
+      final first = cubit.toggleLanguage(
+        'en',
+        enabled: true,
+        onToggleLanguage: (lang, {required enabled}) async {
+          callCount++;
+          await pending.future;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.installingLanguage, 'en');
+      expect(cubit.state.languageTotalBytes, catBytes.length);
+
+      // Guard ignores concurrent toggleLanguage calls.
+      await cubit.toggleLanguage(
+        'en',
+        enabled: true,
+        onToggleLanguage: (lang, {required enabled}) async => callCount++,
+      );
+      expect(callCount, 1);
+
+      // Unrelated resource updates are ignored.
+      statesController.add(
+        const ResourceState(
+          id: 'unrelated.bin',
+          phase: ResourcePhase.downloading,
+          receivedBytes: 999,
+          totalBytes: 1000,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.languageReceivedBytes, 0);
+
+      // Update with totalBytes == 0 keeps previous expectedTotal.
+      statesController.add(
+        const ResourceState(
+          id: 'en.catalog.db.gz',
+          phase: ResourcePhase.downloading,
+          receivedBytes: 2,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.languageReceivedBytes, 2);
+      expect(cubit.state.languageTotalBytes, catBytes.length);
+
+      // Cancel cancels both catalog and full pack ids.
+      cubit.cancelLanguageInstall();
+      expect(resources.canceledIds, ['en.catalog.db.gz', 'en.db.gz']);
+
+      pending.completeError(const InstallCanceledException('en.catalog.db.gz'));
+      await first;
+      expect(cubit.state.installingLanguage, isNull);
+    },
+  );
+}
+
+class _DelegatingResourceRepository extends ResourceRepository {
+  _DelegatingResourceRepository({
+    required super.modelDir,
+    required super.corpusDir,
+    required this.statesOverride,
+    super.client,
+  });
+
+  final Stream<ResourceState> statesOverride;
+  final List<String> canceledIds = [];
+
+  @override
+  Stream<ResourceState> get states => statesOverride;
+
+  @override
+  void cancel(String id) {
+    canceledIds.add(id);
+    super.cancel(id);
+  }
 }

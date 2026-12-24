@@ -46,6 +46,10 @@ void main() {
       resources = MockResourceRepository();
       when(() => resources.modelFile(any())).thenReturn(File('model.gguf'));
       when(() => resources.isModelPresent(any())).thenReturn(true);
+      when(() => resources.isLanguageInstalled(any())).thenReturn(true);
+      when(
+        () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+      ).thenReturn(false);
     });
 
     tearDown(() async {

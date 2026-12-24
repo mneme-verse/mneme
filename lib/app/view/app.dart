@@ -126,6 +126,7 @@ class _AppState extends State<App> {
             speechModelById(resolveSelectedSpeechModelId(prefs, lang));
         final modelReady =
             speechDeferred ||
+            storedLanguages.length > 1 ||
             (model != null &&
                 widget.resources.isModelPresent(model.id) &&
                 (!isTinyAsrModelId(model.id) ||
@@ -136,7 +137,8 @@ class _AppState extends State<App> {
             prefs.getString('installed_corpus_version') == corpusDataVersion;
         if (langIntact) {
           validLanguages.add(lang);
-          modelsByLanguage[lang] = isWebSpeechGate || speechDeferred
+          modelsByLanguage[lang] =
+              isWebSpeechGate || speechDeferred || storedLanguages.length > 1
               ? resolveSelectedSpeechModelId(prefs, lang)
               : model!.id;
         }
@@ -261,35 +263,24 @@ class _AppState extends State<App> {
     final next = List<String>.from(_languages);
     if (enabled) {
       if (next.contains(language)) return;
-      final isWebSpeechGate =
-          widget.speechModel?.id == webSpeechModelResource.id;
-      final speechDeferred =
-          !isWebSpeechGate && (prefs.getBool('speech_model_deferred') ?? false);
       if (!widget.resources.isLanguageInstalled(language)) {
         final pack = await widget.manifestClient.packFor(language);
+        final catalog = pack.modules?.catalog;
+        final targetFile = catalog?.file ?? pack.file;
+        final targetUrl = catalog != null
+            ? widget.manifestClient.resourceUrl(catalog.file)
+            : widget.manifestClient.packUrl(pack);
+        final targetSha = catalog?.sha256 ?? pack.sha256;
+        final targetSize = catalog?.sizeBytes ?? pack.sizeBytes;
         await widget.resources.installCorpusPack(
-          pack.file,
-          widget.manifestClient.packUrl(pack).toString(),
-          pack.sha256,
-          sizeBytes: pack.sizeBytes,
+          targetFile,
+          targetUrl.toString(),
+          targetSha,
+          sizeBytes: targetSize,
           fallbackUrl: widget.manifestClient
-              .fallbackResourceUrl(pack.file)
+              .fallbackResourceUrl(targetFile)
               ?.toString(),
         );
-      }
-      if (!isWebSpeechGate && !speechDeferred && widget.speechModel == null) {
-        final defaultModel = speechModelForLanguage(language);
-        final tinyInstalled =
-            widget.resources.isModelPresent(tinyAsrEnRuUkModelId) &&
-            widget.resources.isModelPresent(tinyAsrVadModelId);
-        if (!widget.resources.isModelPresent(defaultModel.id) &&
-            !tinyInstalled) {
-          await widget.resources.installSpeechModel(defaultModel);
-          final vad = requiredVadModelFor(defaultModel.id);
-          if (vad != null) {
-            await widget.resources.installSpeechModel(vad);
-          }
-        }
       }
       next.add(language);
     } else {

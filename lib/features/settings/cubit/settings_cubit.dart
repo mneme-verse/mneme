@@ -80,6 +80,10 @@ class SettingsState {
     this.moduleReceivedBytes = 0,
     this.moduleTotalBytes = 0,
     this.moduleError,
+    this.installedLanguages = const <String, bool>{},
+    this.installingLanguage,
+    this.languageReceivedBytes = 0,
+    this.languageTotalBytes = 0,
   }) : languages = languages ?? const <String>[],
        modelsByLanguage =
            modelsByLanguage ?? const <String, List<SpeechModelOption>>{},
@@ -107,6 +111,10 @@ class SettingsState {
   final int moduleReceivedBytes;
   final int moduleTotalBytes;
   final Object? moduleError;
+  final Map<String, bool> installedLanguages;
+  final String? installingLanguage;
+  final int languageReceivedBytes;
+  final int languageTotalBytes;
 
   bool get isDownloading => downloadingModelId != null;
 
@@ -143,6 +151,11 @@ class SettingsState {
     int? moduleTotalBytes,
     Object? moduleError,
     bool clearModuleError = false,
+    Map<String, bool>? installedLanguages,
+    String? installingLanguage,
+    bool clearInstallingLanguage = false,
+    int? languageReceivedBytes,
+    int? languageTotalBytes,
   }) {
     return SettingsState(
       language: language,
@@ -176,6 +189,13 @@ class SettingsState {
       moduleReceivedBytes: moduleReceivedBytes ?? this.moduleReceivedBytes,
       moduleTotalBytes: moduleTotalBytes ?? this.moduleTotalBytes,
       moduleError: clearModuleError ? null : (moduleError ?? this.moduleError),
+      installedLanguages: installedLanguages ?? this.installedLanguages,
+      installingLanguage: clearInstallingLanguage
+          ? null
+          : (installingLanguage ?? this.installingLanguage),
+      languageReceivedBytes:
+          languageReceivedBytes ?? this.languageReceivedBytes,
+      languageTotalBytes: languageTotalBytes ?? this.languageTotalBytes,
     );
   }
 }
@@ -269,6 +289,13 @@ class SettingsCubit extends Cubit<SettingsState> {
                        ? initialModelId
                        : speechModelIdForLanguage(lang)),
            },
+           installedLanguages: {
+             for (final lang
+                 in (languages != null && languages.isNotEmpty)
+                     ? languages
+                     : <String>[language])
+               lang: true,
+           },
          ),
        );
 
@@ -285,6 +312,7 @@ class SettingsCubit extends Cubit<SettingsState> {
   final bool _isWeb;
   StreamSubscription<ResourceState>? _subscription;
   StreamSubscription<ResourceState>? _moduleSubscription;
+  StreamSubscription<ResourceState>? _languageSubscription;
   var _canceled = false;
 
   static List<SpeechModelOption> _optionsForLanguage(
@@ -332,10 +360,123 @@ class SettingsCubit extends Cubit<SettingsState> {
         languages: _languages,
         modelsByLanguage: _buildAllOptions(),
         selectedModelIdsByLanguage: selectedMap,
+        installedLanguages: _buildInstalledLanguages(),
         ftsInstalledByLanguage: _buildFtsPresence(),
         vectorsInstalledByLanguage: _buildVectorPresence(),
       ),
     );
+  }
+
+  Map<String, bool> _buildInstalledLanguages() => {
+    for (final lang in onboardingLanguages)
+      lang: _resources.isLanguageInstalled(lang),
+  };
+
+  /// Installs or toggles [language], streaming live download progress into
+  /// [SettingsState] and updating installed flags upon completion.
+  Future<void> toggleLanguage(
+    String language, {
+    required bool enabled,
+    required Future<void> Function(String language, {required bool enabled})
+    onToggleLanguage,
+  }) async {
+    if (state.installingLanguage != null) return;
+    final alreadyInstalled = _resources.isLanguageInstalled(language);
+    final pack = state.manifest?.packs[language];
+    final catalog = pack?.modules?.catalog;
+    final expectedTotal = enabled && !alreadyInstalled
+        ? (catalog?.sizeBytes ??
+              pack?.sizeBytes ??
+              fallbackCatalogPackBytes[language] ??
+              0)
+        : 0;
+
+    _languageSubscription = _resources.states.listen((update) {
+      if (isClosed || state.installingLanguage != language) return;
+      if (update.id != '$language.catalog.db.gz' &&
+          update.id != '$language.db.gz') {
+        return;
+      }
+      emit(
+        state.copyWith(
+          languageReceivedBytes: update.receivedBytes,
+          languageTotalBytes: update.totalBytes > 0
+              ? update.totalBytes
+              : state.languageTotalBytes,
+        ),
+      );
+    });
+
+    emit(
+      state.copyWith(
+        installingLanguage: language,
+        languageReceivedBytes: 0,
+        languageTotalBytes: expectedTotal,
+      ),
+    );
+
+    try {
+      await onToggleLanguage(language, enabled: enabled);
+      if (isClosed) return;
+      final next = List<String>.from(_languages);
+      if (enabled && !next.contains(language)) next.add(language);
+      if (!enabled) next.remove(language);
+      _languages = List<String>.unmodifiable(next);
+      final selectedMap = Map<String, String>.from(
+        state.selectedModelIdsByLanguage,
+      );
+      for (final lang in _languages) {
+        selectedMap.putIfAbsent(lang, () => speechModelIdForLanguage(lang));
+      }
+      emit(
+        state.copyWith(
+          languages: _languages,
+          modelsByLanguage: _buildAllOptions(),
+          selectedModelIdsByLanguage: selectedMap,
+          installedLanguages: _buildInstalledLanguages(),
+          ftsInstalledByLanguage: _buildFtsPresence(),
+          vectorsInstalledByLanguage: _buildVectorPresence(),
+          clearInstallingLanguage: true,
+          languageReceivedBytes: 0,
+          languageTotalBytes: 0,
+        ),
+      );
+    } on InstallCanceledException {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            installedLanguages: _buildInstalledLanguages(),
+            clearInstallingLanguage: true,
+            languageReceivedBytes: 0,
+            languageTotalBytes: 0,
+          ),
+        );
+      }
+    } on Object {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            installedLanguages: _buildInstalledLanguages(),
+            clearInstallingLanguage: true,
+            languageReceivedBytes: 0,
+            languageTotalBytes: 0,
+          ),
+        );
+      }
+      rethrow;
+    } finally {
+      unawaited(_languageSubscription?.cancel());
+      _languageSubscription = null;
+    }
+  }
+
+  /// Cancels an in-flight corpus language download, if any.
+  void cancelLanguageInstall() {
+    final lang = state.installingLanguage;
+    if (lang == null) return;
+    _resources
+      ..cancel('$lang.catalog.db.gz')
+      ..cancel('$lang.db.gz');
   }
 
   Map<String, bool> _buildFtsPresence() => {
@@ -386,6 +527,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         selectedModelId: selectedId,
         modelsByLanguage: _buildAllOptions(),
         selectedModelIdsByLanguage: selectedMap,
+        installedLanguages: _buildInstalledLanguages(),
         embeddingModelInstalled: _isEmbeddingModelInstalled(),
         ftsInstalledByLanguage: _buildFtsPresence(),
         vectorsInstalledByLanguage: _buildVectorPresence(),
@@ -740,8 +882,10 @@ class SettingsCubit extends Cubit<SettingsState> {
   @override
   Future<void> close() async {
     cancelDownload();
+    cancelLanguageInstall();
     await _subscription?.cancel();
     await _moduleSubscription?.cancel();
+    await _languageSubscription?.cancel();
     return super.close();
   }
 }

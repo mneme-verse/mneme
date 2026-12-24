@@ -165,13 +165,15 @@ class _TestSettingsCubit extends SettingsCubit {
 }
 
 class _AppTestHarness {
-  _AppTestHarness() : speechModel = null {
+  _AppTestHarness({bool withCatalog = false}) : speechModel = null {
     final dir = Directory.systemTemp.createTempSync('mneme_cov_app_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final enBytes = utf8.encode('en-pack');
     final ruBytes = utf8.encode('ru-pack');
+    final ruCatBytes = utf8.encode('ru-cat');
     enSha = sha256.convert(enBytes).toString();
     ruSha = sha256.convert(ruBytes).toString();
+    final ruCatSha = sha256.convert(ruCatBytes).toString();
     manifestClient = CorpusManifestClient(
       manifestUrl: Uri.parse('https://example.test/manifest.json'),
       fallbackManifestUrl: Uri.parse(
@@ -189,19 +191,37 @@ class _AppTestHarness {
                 'size': enBytes.length,
                 'version': corpusDataVersion,
               },
-              'ru': {
-                'schema_version': 2,
-                'file': 'ru.db.gz',
-                'sha256': ruSha,
-                'size': ruBytes.length,
-                'version': corpusDataVersion,
-              },
+              'ru': withCatalog
+                  ? {
+                      'schema_version': 3,
+                      'file': 'ru.db.gz',
+                      'sha256': ruSha,
+                      'size': ruBytes.length,
+                      'version': corpusDataVersion,
+                      'modules': {
+                        'catalog': {
+                          'file': 'ru.catalog.db.gz',
+                          'sha256': ruCatSha,
+                          'size': ruCatBytes.length,
+                        },
+                      },
+                    }
+                  : {
+                      'schema_version': 2,
+                      'file': 'ru.db.gz',
+                      'sha256': ruSha,
+                      'size': ruBytes.length,
+                      'version': corpusDataVersion,
+                    },
             }),
             200,
           );
         }
         if (path.endsWith('en.db.gz')) {
           return http.Response.bytes(enBytes, 200);
+        }
+        if (path.endsWith('ru.catalog.db.gz')) {
+          return http.Response.bytes(ruCatBytes, 200);
         }
         if (path.endsWith('ru.db.gz')) {
           return http.Response.bytes(ruBytes, 200);
@@ -492,6 +512,7 @@ void main() {
 
         final resources = _MockResourceRepository();
         when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(() => resources.isLanguageInstalled(any())).thenReturn(true);
         when(
           () =>
               resources.isModulePresent(any(), isModel: any(named: 'isModel')),
@@ -524,15 +545,24 @@ void main() {
     testWidgets('SettingsView font slider and language toggles', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(1200, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final prefs = await SharedPreferences.getInstance();
       final prefsCubit = AppPreferencesCubit(prefs: Future.value(prefs));
       addTearDown(prefsCubit.close);
       final resources = _MockResourceRepository();
+      final statesController = StreamController<ResourceState>.broadcast();
+      addTearDown(statesController.close);
       when(() => resources.isModelPresent(any())).thenReturn(true);
+      when(() => resources.isLanguageInstalled('ru')).thenReturn(true);
+      when(() => resources.isLanguageInstalled('en')).thenReturn(false);
       when(
         () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
       ).thenReturn(false);
-      when(() => resources.states).thenAnswer((_) => const Stream.empty());
+      when(() => resources.states).thenAnswer((_) => statesController.stream);
+      when(() => resources.cancel(any())).thenReturn(null);
 
       var shouldThrow = false;
       Completer<void>? pendingToggle;
@@ -556,6 +586,11 @@ void main() {
                   }
                   if (shouldThrow) throw StateError('disk full');
                   toggled.add((lang, enabled));
+                  if (enabled) {
+                    when(
+                      () => resources.isLanguageInstalled(lang),
+                    ).thenReturn(true);
+                  }
                 },
               ),
             ),
@@ -582,38 +617,180 @@ void main() {
       ).hideCurrentSnackBar();
       await tester.pumpAndSettle();
 
-      // Enable English with pending Completer -> covers downloading subtitle.
+      // Uninstalled English shows Install button, catalog-only description,
+      // and fallback catalog size (5.3 MB).
+      expect(
+        find.byKey(const ValueKey('settings-lang-install-en')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Catalog index only · poem texts download on demand'),
+        findsOneWidget,
+      );
+      expect(find.text('5.3 MB'), findsOneWidget);
+
+      // Tap Install with pending Completer -> indeterminate -> determinate ->
+      // cancel without error SnackBar.
       pendingToggle = Completer<void>();
-      await tester.tap(find.byKey(const ValueKey('settings-lang-en')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-install-en')));
       await tester.pump();
-      expect(find.textContaining('Downloading'), findsOneWidget);
-      pendingToggle.complete();
+      expect(find.text('Downloading English catalog…'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      statesController.add(
+        const ResourceState(
+          id: 'en.catalog.db.gz',
+          phase: ResourcePhase.downloading,
+          receivedBytes: 2 * 1024 * 1024,
+          totalBytes: 5 * 1024 * 1024,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('2 of 5 MB'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('settings-lang-cancel-en')));
+      verify(() => resources.cancel('en.catalog.db.gz')).called(1);
+      verify(() => resources.cancel('en.db.gz')).called(1);
+      pendingToggle.completeError(
+        const InstallCanceledException('en.catalog.db.gz'),
+      );
       pendingToggle = null;
+      await tester.pumpAndSettle();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+
+      // Install English successfully -> turns into checked CheckboxListTile.
+      await tester.tap(find.byKey(const ValueKey('settings-lang-install-en')));
       await tester.pumpAndSettle();
       expect(toggled, [('en', true)]);
-      expect(find.textContaining('English'), findsWidgets);
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const ValueKey('settings-lang-en')),
+            )
+            .value,
+        isTrue,
+      );
 
-      // Disable Russian while both active with pending Completer -> ru label.
-      pendingToggle = Completer<void>();
+      // Disable Russian while both active, re-enable, then disable English.
       await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
-      await tester.pump();
-      expect(find.textContaining('Downloading'), findsOneWidget);
-      pendingToggle.complete();
-      pendingToggle = null;
       await tester.pumpAndSettle();
-      // Re-enable Russian then disable English.
       await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('settings-lang-en')));
       await tester.pumpAndSettle();
+      expect(toggled, [
+        ('en', true),
+        ('ru', false),
+        ('ru', true),
+        ('en', false),
+      ]);
 
-      // Error path when enabling English throws.
+      // Error path when re-enabling English throws.
       shouldThrow = true;
       await tester.tap(find.byKey(const ValueKey('settings-lang-en')));
       await tester.pumpAndSettle();
       expect(find.textContaining('disk full'), findsOneWidget);
+      ScaffoldMessenger.of(
+        tester.element(find.byType(SettingsView)),
+      ).hideCurrentSnackBar();
+      await tester.pumpAndSettle();
 
-      // Empty languages fallback in SettingsView (lines 165 & 206).
+      // Schema v2 manifest (no catalog) displays Full offline corpus label and
+      // "Downloading English pack…" while installing.
+      final v2Cubit =
+          _TestSettingsCubit(
+            language: 'ru',
+            resources: resources,
+          )..forceState(
+            SettingsState(
+              language: 'ru',
+              languages: const ['ru'],
+              models: const <SpeechModelOption>[],
+              selectedModelId: russianSpeechModelId,
+              installedLanguages: const {'ru': true, 'en': false},
+              installingLanguage: 'en',
+              manifest: CorpusManifest(
+                packs: {
+                  'en': CorpusPackInfo(
+                    language: 'en',
+                    file: 'en.db.gz',
+                    sha256: 'a' * 64,
+                    sizeBytes: 10 * 1024 * 1024,
+                    version: '1.0+5',
+                  ),
+                },
+              ),
+            ),
+          );
+      addTearDown(v2Cubit.close);
+      await tester.pumpWidget(
+        BlocProvider<SettingsCubit>.value(
+          value: v2Cubit,
+          child: _wrapApp(
+            SettingsView(
+              onToggleLanguage: (_, {required enabled}) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Full offline corpus'), findsOneWidget);
+      expect(find.text('10.0 MB'), findsOneWidget);
+      expect(find.text('Downloading English pack…'), findsOneWidget);
+
+      // Schema v3 manifest with catalog shows exact catalog sizeBytes.
+      v2Cubit.forceState(
+        v2Cubit.state.copyWith(
+          clearInstallingLanguage: true,
+          manifest: CorpusManifest(
+            packs: {
+              'en': CorpusPackInfo(
+                language: 'en',
+                file: 'en.db.gz',
+                sha256: 'a' * 64,
+                sizeBytes: 100 * 1024 * 1024,
+                version: '1.0+6',
+                schemaVersion: 3,
+                modules: CorpusModulesInfo(
+                  catalog: ResourceFileInfo(
+                    file: 'en.catalog.db.gz',
+                    sha256: 'b' * 64,
+                    sizeBytes: 7 * 1024 * 1024,
+                  ),
+                ),
+              ),
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('7.0 MB'), findsOneWidget);
+      expect(
+        find.text('Catalog index only · poem texts download on demand'),
+        findsOneWidget,
+      );
+
+      // Schema v2 toggleLanguage uses pack.sizeBytes when catalog is absent.
+      when(() => resources.isLanguageInstalled('en')).thenReturn(false);
+      v2Cubit.forceState(
+        v2Cubit.state.copyWith(
+          manifest: CorpusManifest(
+            packs: {
+              'en': CorpusPackInfo(
+                language: 'en',
+                file: 'en.db.gz',
+                sha256: 'a' * 64,
+                sizeBytes: 10 * 1024 * 1024,
+                version: '1.0+5',
+              ),
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('settings-lang-install-en')));
+      await tester.pumpAndSettle();
+
+      // Empty languages fallback in SettingsView.
       final emptyLangCubit =
           _TestSettingsCubit(
             language: 'ru',
@@ -1347,7 +1524,8 @@ void main() {
 
   group('App multi-language toggle coverage', () {
     testWidgets(
-      'enables second language, uses PoetryRepository.multi, disables it',
+      'enables second language (v2 full pack) without auto-downloading speech '
+      'model, uses PoetryRepository.multi, disables it',
       (tester) async {
         final enModel = speechModelForLanguage('en');
         SharedPreferences.setMockInitialValues({
@@ -1373,10 +1551,6 @@ void main() {
         ).thenReturn(false);
         when(() => harness.resources.isModelPresent(russianSpeechModelId))
             .thenReturn(false);
-        when(() => harness.resources.isModelPresent(tinyAsrEnRuUkModelId))
-            .thenReturn(true);
-        when(() => harness.resources.isModelPresent(tinyAsrVadModelId))
-            .thenReturn(false);
 
         await tester.pumpWidget(harness.build());
         await tester.pumpAndSettle();
@@ -1387,12 +1561,11 @@ void main() {
         home.onSpeechModelChanged?.call(tinyAsrEnRuUkModelId);
         await tester.pumpAndSettle();
 
-        // Enable Russian (downloads pack + russianSpeechModelId + sileroVad).
+        // Enable Russian (v2 manifest -> downloads ru.db.gz, no speech model).
         await home.onToggleLanguage!('ru', enabled: true);
         await tester.pumpAndSettle();
-        expect(harness.installedPacks, contains('ru.db.gz'));
-        expect(harness.installedModels, contains(russianSpeechModelId));
-        expect(harness.installedModels, contains(sileroVadModel.id));
+        expect(harness.installedPacks, ['ru.db.gz']);
+        expect(harness.installedModels, isEmpty);
         // Calling enable again when already present is a no-op.
         await home.onToggleLanguage!('ru', enabled: true);
         await tester.pumpAndSettle();
@@ -1403,6 +1576,71 @@ void main() {
         // Disabling last language is a no-op.
         await home.onToggleLanguage!('en', enabled: false);
         await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'enables second language (v3 catalog only) and restores multi-language '
+      'without requiring dedicated speech model',
+      (tester) async {
+        final enModel = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          selectedLanguagesPrefKey: ['en'],
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': enModel.id,
+          'installed_model_sha256': enModel.sha256,
+        });
+        final harness = _AppTestHarness(withCatalog: true);
+        when(() => harness.resources.isCorpusPackPresent('en.db.gz'))
+            .thenReturn(true);
+        when(() => harness.resources.isLanguageInstalled('en'))
+            .thenReturn(true);
+        when(() => harness.resources.isLanguageInstalled('ru'))
+            .thenReturn(false);
+        when(
+          () => harness.resources.isModulePresent(
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenReturn(false);
+
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+
+        await home.onToggleLanguage!('ru', enabled: true);
+        await tester.pumpAndSettle();
+        expect(harness.installedPacks, ['ru.catalog.db.gz']);
+        expect(harness.installedModels, isEmpty);
+
+        // Relaunch restores both languages even though Russian speech model
+        // is not installed.
+        final relaunch = _AppTestHarness(withCatalog: true);
+        when(() => relaunch.resources.isLanguageInstalled('en'))
+            .thenReturn(true);
+        when(() => relaunch.resources.isLanguageInstalled('ru'))
+            .thenReturn(true);
+        when(() => relaunch.resources.isModelPresent(enModel.id))
+            .thenReturn(true);
+        when(() => relaunch.resources.isModelPresent(russianSpeechModelId))
+            .thenReturn(false);
+        when(
+          () => relaunch.resources.isModulePresent(
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenReturn(false);
+
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: const ValueKey('relaunch-app'),
+            child: relaunch.build(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(relaunch.openedLanguages, ['en', 'ru']);
       },
     );
 

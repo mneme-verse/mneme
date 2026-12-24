@@ -163,8 +163,6 @@ class SettingsView extends StatefulWidget {
 }
 
 class _SettingsViewState extends State<SettingsView> {
-  String? _busyLanguage;
-
   AppPreferencesCubit? _maybeReadPrefs(BuildContext context) {
     try {
       return context.read<AppPreferencesCubit>();
@@ -180,33 +178,28 @@ class _SettingsViewState extends State<SettingsView> {
     bool enabled,
   ) async {
     final l10n = context.l10n;
+    final messenger = ScaffoldMessenger.of(context);
     final active = state.languages.isNotEmpty
         ? state.languages
         : <String>[state.language];
     if (!enabled && active.length <= 1) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text(l10n.atLeastOneLanguageRequired)),
       );
       return;
     }
     final callback = widget.onToggleLanguage;
     if (callback == null) return;
-    setState(() => _busyLanguage = lang);
     try {
-      await callback(lang, enabled: enabled);
-      if (!context.mounted) return;
-      final next = List<String>.from(active);
-      if (enabled && !next.contains(lang)) next.add(lang);
-      if (!enabled) next.remove(lang);
-      context.read<SettingsCubit>().updateLanguages(next);
+      await context.read<SettingsCubit>().toggleLanguage(
+        lang,
+        enabled: enabled,
+        onToggleLanguage: callback,
+      );
     } on Object catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$error')));
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('$error')));
       }
-    } finally {
-      if (mounted) setState(() => _busyLanguage = null);
     }
   }
 
@@ -336,33 +329,65 @@ class _SettingsViewState extends State<SettingsView> {
                           for (final lang in onboardingLanguages) ...[
                             if (lang != onboardingLanguages.first)
                               const Divider(height: 1),
-                            CheckboxListTile(
-                              key: ValueKey('settings-lang-$lang'),
-                              value: activeLanguages.contains(lang),
-                              onChanged: _busyLanguage != null
-                                  ? null
-                                  : (checked) => unawaited(
-                                      _toggleLanguage(
-                                        context,
-                                        state,
-                                        lang,
-                                        checked ?? false,
-                                      ),
-                                    ),
-                              title: Text(
-                                lang == 'ru'
+                            Builder(
+                              builder: (context) {
+                                final isActive = activeLanguages.contains(lang);
+                                final isInstalled =
+                                    isActive ||
+                                    (state.installedLanguages[lang] ?? false);
+                                final label = lang == 'ru'
                                     ? l10n.languageRussian
-                                    : l10n.languageEnglish,
-                              ),
-                              subtitle: _busyLanguage == lang
-                                  ? Text(
-                                      l10n.downloadingLanguagePack(
-                                        lang == 'ru'
-                                            ? l10n.languageRussian
-                                            : l10n.languageEnglish,
-                                      ),
-                                    )
-                                  : null,
+                                    : l10n.languageEnglish;
+                                if (isInstalled) {
+                                  return CheckboxListTile(
+                                    key: ValueKey('settings-lang-$lang'),
+                                    value: isActive,
+                                    onChanged: state.installingLanguage != null
+                                        ? null
+                                        : (checked) => unawaited(
+                                            _toggleLanguage(
+                                              context,
+                                              state,
+                                              lang,
+                                              checked ?? false,
+                                            ),
+                                          ),
+                                    title: Text(label),
+                                  );
+                                }
+                                final pack = state.manifest?.packs[lang];
+                                final hasCatalog =
+                                    pack == null ||
+                                    pack.modules?.catalog != null;
+                                final sizeBytes = hasCatalog
+                                    ? (pack?.modules?.catalog?.sizeBytes ??
+                                          fallbackCatalogPackBytes[lang] ??
+                                          defaultFallbackCorpusPackBytes)
+                                    : pack.sizeBytes;
+                                return _LanguageInstallRow(
+                                  key: ValueKey('settings-lang-$lang'),
+                                  language: lang,
+                                  title: label,
+                                  description: hasCatalog
+                                      ? l10n.languageCatalogOnlyDesc
+                                      : l10n.languageFullCorpusDesc,
+                                  sizeBytes: sizeBytes,
+                                  isInstalling:
+                                      state.installingLanguage == lang,
+                                  isBusy: state.installingLanguage != null,
+                                  receivedBytes: state.languageReceivedBytes,
+                                  totalBytes: state.languageTotalBytes,
+                                  downloadingLabel: hasCatalog
+                                      ? l10n.downloadingLanguageCatalog(label)
+                                      : l10n.downloadingLanguagePack(label),
+                                  onInstall: () => unawaited(
+                                    _toggleLanguage(context, state, lang, true),
+                                  ),
+                                  onCancel: () => context
+                                      .read<SettingsCubit>()
+                                      .cancelLanguageInstall(),
+                                );
+                              },
                             ),
                           ],
                         ],
@@ -811,6 +836,109 @@ class _ModuleRow extends StatelessWidget {
               value: totalBytes > 0
                   ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
                   : null,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LanguageInstallRow extends StatelessWidget {
+  const _LanguageInstallRow({
+    required this.language,
+    required this.title,
+    required this.description,
+    required this.sizeBytes,
+    required this.isInstalling,
+    required this.isBusy,
+    required this.receivedBytes,
+    required this.totalBytes,
+    required this.downloadingLabel,
+    required this.onInstall,
+    required this.onCancel,
+    super.key,
+  });
+
+  final String language;
+  final String title;
+  final String description;
+  final int sizeBytes;
+  final bool isInstalling;
+  final bool isBusy;
+  final int receivedBytes;
+  final int totalBytes;
+  final String downloadingLabel;
+  final VoidCallback onInstall;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final mbLabel = '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    final hasDeterminate = totalBytes > 0 && receivedBytes > 0;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 2),
+                    Text(description, style: theme.textTheme.bodySmall),
+                    const SizedBox(height: 2),
+                    Text(
+                      mbLabel,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                key: ValueKey('settings-lang-install-$language'),
+                onPressed: isBusy ? null : onInstall,
+                child: Text(l10n.installModule),
+              ),
+            ],
+          ),
+          if (isInstalling) ...[
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: hasDeterminate
+                  ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+                  : null,
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    hasDeterminate
+                        ? SettingsView._formatProgress(
+                            l10n,
+                            receivedBytes,
+                            totalBytes,
+                          )
+                        : downloadingLabel,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  key: ValueKey('settings-lang-cancel-$language'),
+                  onPressed: onCancel,
+                  child: Text(l10n.cancel),
+                ),
+              ],
             ),
           ],
         ],

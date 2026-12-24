@@ -389,6 +389,7 @@ void main() {
         );
         when(() => resources.states).thenAnswer((_) => const Stream.empty());
         when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.isLanguageInstalled(any())).thenReturn(false);
         when(
           () =>
               resources.isModulePresent(any(), isModel: any(named: 'isModel')),

@@ -623,6 +623,23 @@
             }
         }
     },
+    "downloadingLanguageCatalog": "Downloading {language} catalog…",
+    "@downloadingLanguageCatalog": {
+        "description": "Status message while installing an additional language catalog index from Settings",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "languageCatalogOnlyDesc": "Catalog index only · poem texts download on demand",
+    "@languageCatalogOnlyDesc": {
+        "description": "Subtitle on an uninstalled language row when only the lightweight catalog index will be downloaded"
+    },
+    "languageFullCorpusDesc": "Full offline corpus",
+    "@languageFullCorpusDesc": {
+        "description": "Subtitle on an uninstalled language row when the full corpus pack will be downloaded"
+    },
     "moreOptions": "More options",
     "@moreOptions": {
         "description": "Tooltip for overflow menu button"
