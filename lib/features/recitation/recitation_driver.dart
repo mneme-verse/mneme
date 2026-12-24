@@ -140,6 +140,7 @@ class RecitationDriver {
       if (!await _audio.ensurePermission()) {
         throw const RecitationPermissionDenied();
       }
+      if (_disposed) return;
       onPrepareProgress?.call(
         const TranscribePrepareProgress(stage: TranscribePrepareStage.loading),
       );
@@ -158,6 +159,11 @@ class RecitationDriver {
             if (!_disposed) onPrepareProgress?.call(progress);
           },
         );
+        if (_disposed) {
+          engine.dispose();
+          await _releaseKeepAlive();
+          return;
+        }
         engine
           ..onText = (text) {
             if (!_listening || _disposed) return;
@@ -169,6 +175,15 @@ class RecitationDriver {
           }
           ..begin();
         final stream = await _audio.startPcm16();
+        if (_disposed) {
+          await _audio.stop();
+          engine
+            ..onText = null
+            ..onError = null
+            ..dispose();
+          await _releaseKeepAlive();
+          return;
+        }
         _engine = engine;
         _listening = true;
         _lastText = null;

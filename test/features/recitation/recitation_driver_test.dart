@@ -917,7 +917,167 @@ void main() {
         expect(created.onError, isNull);
       },
     );
+    test('dispose during ensurePermission aborts start cleanly', () async {
+      final gate = Completer<bool>();
+      final delayedAudio = _DelayedAudioInput(permissionGate: gate);
+      final wakeLock = _FakeWakeLock();
+      final bg = _FakeBackgroundRecitationService();
+      var engineOpened = false;
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: delayedAudio,
+        wakeLock: wakeLock,
+        backgroundService: bg,
+        openEngine: (path) {
+          engineOpened = true;
+          return _ProgressForwardingEngine(path);
+        },
+      );
+
+      final startFuture = driver.start();
+      await delayedAudio.permissionCalled.future;
+      await driver.dispose();
+      gate.complete(true);
+      await startFuture;
+
+      expect(driver.isListening, isFalse);
+      expect(engineOpened, isFalse);
+      expect(wakeLock.acquires, 0);
+      expect(delayedAudio.disposed, isTrue);
+    });
+
+    test('dispose during engine.prepare disposes engine and releases '
+        'keep-alive', () async {
+      final gate = Completer<void>();
+      final delayedAudio = _DelayedAudioInput();
+      final wakeLock = _FakeWakeLock();
+      final bg = _FakeBackgroundRecitationService();
+      final engineCreated = Completer<_DelayedPrepareEngine>();
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: delayedAudio,
+        wakeLock: wakeLock,
+        backgroundService: bg,
+        openEngine: (path) {
+          final engine = _DelayedPrepareEngine(gate);
+          engineCreated.complete(engine);
+          return engine;
+        },
+      );
+
+      final startFuture = driver.start();
+      final createdEngine = await engineCreated.future;
+      await createdEngine.prepareCalled.future;
+      await driver.dispose();
+      gate.complete();
+      await startFuture;
+
+      expect(driver.isListening, isFalse);
+      expect(createdEngine.disposed, isTrue);
+      expect(wakeLock.releases, 1);
+      expect(bg.stops, 1);
+    });
+
+    test('dispose during startPcm16 stops audio, disposes engine, and releases '
+        'keep-alive', () async {
+      final gate = Completer<Stream<Uint8List>>();
+      final delayedAudio = _DelayedAudioInput(startGate: gate);
+      final wakeLock = _FakeWakeLock();
+      final bg = _FakeBackgroundRecitationService();
+      late _DelayedPrepareEngine createdEngine;
+      final driver = RecitationDriver(
+        modelPath: 'model.gguf',
+        audio: delayedAudio,
+        wakeLock: wakeLock,
+        backgroundService: bg,
+        openEngine: (path) => createdEngine = _DelayedPrepareEngine(
+          Completer<void>()..complete(),
+        ),
+      );
+
+      final startFuture = driver.start();
+      await delayedAudio.startCalled.future;
+      await driver.dispose();
+      final controller = StreamController<Uint8List>.broadcast();
+      addTearDown(controller.close);
+      gate.complete(controller.stream);
+      await startFuture;
+
+      expect(driver.isListening, isFalse);
+      expect(delayedAudio.stops, 1);
+      expect(createdEngine.disposed, isTrue);
+      expect(createdEngine.onText, isNull);
+      expect(createdEngine.onError, isNull);
+      expect(wakeLock.releases, 1);
+      expect(bg.stops, 1);
+    });
   });
+}
+
+class _DelayedAudioInput implements AudioInput {
+  _DelayedAudioInput({this.permissionGate, this.startGate});
+
+  final Completer<bool>? permissionGate;
+  final Completer<Stream<Uint8List>>? startGate;
+  final Completer<void> permissionCalled = Completer<void>();
+  final Completer<void> startCalled = Completer<void>();
+  final StreamController<Uint8List> _controller =
+      StreamController<Uint8List>.broadcast();
+  int stops = 0;
+  bool disposed = false;
+
+  @override
+  Future<bool> ensurePermission() async {
+    if (!permissionCalled.isCompleted) permissionCalled.complete();
+    return permissionGate != null ? permissionGate!.future : true;
+  }
+
+  @override
+  Future<Stream<Uint8List>> startPcm16() async {
+    if (!startCalled.isCompleted) startCalled.complete();
+    return startGate != null ? startGate!.future : _controller.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    unawaited(_controller.close());
+  }
+}
+
+class _DelayedPrepareEngine extends Fake implements TranscribeEngine {
+  _DelayedPrepareEngine(this._prepareGate);
+
+  final Completer<void> _prepareGate;
+  final Completer<void> prepareCalled = Completer<void>();
+  bool disposed = false;
+
+  @override
+  void Function(String text)? onText;
+
+  @override
+  void Function(Object error)? onError;
+
+  @override
+  Future<void> prepare({
+    void Function(TranscribePrepareProgress progress)? onProgress,
+  }) {
+    if (!prepareCalled.isCompleted) prepareCalled.complete();
+    return _prepareGate.future;
+  }
+
+  @override
+  void begin() {}
+
+  @override
+  void dispose() {
+    disposed = true;
+  }
 }
 
 class _ProgressForwardingEngine extends Fake implements TranscribeEngine {

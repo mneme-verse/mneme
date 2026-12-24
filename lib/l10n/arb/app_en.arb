@@ -498,17 +498,9 @@
     "@studyLegend": {
         "description": "Single-line legend explaining word mistake styling"
     },
-    "recitationEmptyTitle": "Ready to recite",
-    "@recitationEmptyTitle": {
-        "description": "Title on the untargeted Recitation welcome state"
-    },
-    "recitationEmptySubtitle": "Search for a poem or tap Recite below to start practicing aloud.",
-    "@recitationEmptySubtitle": {
-        "description": "Subtitle on the untargeted Recitation welcome state"
-    },
-    "browseLibrary": "Back to search",
-    "@browseLibrary": {
-        "description": "Button to return to Home search from empty Recitation state"
+    "recitationListeningPrompt": "Start reciting any poem aloud.",
+    "@recitationListeningPrompt": {
+        "description": "Prompt shown on untargeted Recitation screen before speech is heard"
     },
     "recitingPoem": "Reciting",
     "@recitingPoem": {

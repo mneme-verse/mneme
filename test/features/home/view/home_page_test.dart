@@ -10,6 +10,7 @@ import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
@@ -324,8 +325,11 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
-        await tester.pumpAndSettle();
-        expect(find.text('Ready to recite'), findsOneWidget);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.text('Start reciting any poem aloud.'), findsOneWidget);
+        expect(find.text('Ready to recite'), findsNothing);
         verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
 
         await tester.pageBack();
@@ -340,7 +344,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
         verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
       },
     );
@@ -354,7 +359,8 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
       verify(() => resources.modelFile(russianSpeechModelId)).called(1);
     });
 

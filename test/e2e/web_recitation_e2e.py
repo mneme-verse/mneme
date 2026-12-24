@@ -768,13 +768,13 @@ def run_e2e(
             # 3) Main-screen free recitation (HomePage -> Recite header button)
             print("Step 3: Main-screen free recitation with real sherpa-onnx WASM & FTS5 lookup")
             click_semantic(page, "Recite", role="button")
-            wait_for_text(page, "Ready to recite", timeout_s=10)
-            assert not any("The Raven" in s for s in all_labels(page)), (
+            labels_on_open = all_labels(page)
+            assert not any("Ready to recite" in s for s in labels_on_open), (
+                "Interstitial 'Ready to recite' screen should be skipped!"
+            )
+            assert not any("The Raven" in s for s in labels_on_open), (
                 "Main-screen Recite should start without a pre-selected target poem!"
             )
-
-            # Click the Recite FAB (last button matching 'Recite').
-            click_semantic(page, "Recite", role="button", last=True)
 
             # Observe downloading/loading progress bar before Listening… starts.
             saw_prepare_bar = False
@@ -847,9 +847,6 @@ def run_e2e(
             print("  PASS: Free recitation saved 'The Raven' into study")
             click_semantic(page, "Recite", role="button", min_x=396)
             wait_for_text(page, "Reciting", timeout_s=10)
-
-            # Click the Recite FAB (last button matching 'Recite').
-            click_semantic(page, "Recite", role="button", last=True)
 
             saw_listening = False
             saw_audio_level = False
@@ -963,8 +960,6 @@ def run_e2e(
             complete_english_onboarding(long_page)
 
             click_semantic(long_page, "Recite", role="button")
-            wait_for_text(long_page, "Ready to recite", timeout_s=10)
-            click_semantic(long_page, "Recite", role="button", last=True)
             wait_for_text(long_page, "Listening", timeout_s=120)
 
             max_correct = 0

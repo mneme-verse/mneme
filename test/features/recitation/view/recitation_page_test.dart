@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
+import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
@@ -21,10 +22,13 @@ import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
 
 class MockBindings extends Mock implements TranscribeBindings {}
+
+class _MockResourceRepository extends Mock implements ResourceRepository {}
 
 class _NoopWakeLock implements DeviceWakeLock {
   const _NoopWakeLock();
@@ -130,14 +134,18 @@ void main() {
     backgroundService: const _NoopBackgroundRecitationService(),
   );
 
-  Future<void> pumpPage(WidgetTester tester, RecitationDriver driver) {
+  Future<void> pumpPage(
+    WidgetTester tester,
+    RecitationDriver driver, {
+    bool autoStart = true,
+  }) {
     return tester.pumpWidget(
       RepositoryProvider.value(
         value: poetry,
         child: MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: RecitationPage(driver: driver),
+          home: RecitationPage(driver: driver, autoStart: autoStart),
         ),
       ),
     );
@@ -155,9 +163,25 @@ void main() {
 
   group('RecitationPage', () {
     testWidgets('idle page offers the microphone', (tester) async {
-      await pumpPage(tester, openDriver());
+      await pumpPage(tester, openDriver(), autoStart: false);
       expect(find.byIcon(Icons.mic), findsOneWidget);
       expect(find.text('Recite'), findsWidgets);
+      expect(find.text('Start reciting any poem aloud.'), findsOneWidget);
+      expect(find.text('Ready to recite'), findsNothing);
+    });
+
+    testWidgets('auto-starts listening on open without an extra tap', (
+      tester,
+    ) async {
+      final driver = openDriver();
+      addTearDown(driver.dispose);
+      await pumpPage(tester, driver);
+      await tester.pumpAndSettle();
+      expect(find.text('Listening…'), findsOneWidget);
+      expect(find.byIcon(Icons.stop), findsOneWidget);
+      expect(find.byIcon(Icons.graphic_eq), findsOneWidget);
+      expect(find.text('Start reciting any poem aloud.'), findsOneWidget);
+      expect(find.text('Ready to recite'), findsNothing);
     });
 
     testWidgets('denied permission renders instead of crashing', (
@@ -167,7 +191,6 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
       await tester.pumpAndSettle();
       expect(find.text('Microphone permission denied'), findsOneWidget);
     });
@@ -182,7 +205,6 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
       await tester.pumpAndSettle();
       expect(find.textContaining('backend'), findsOneWidget);
     });
@@ -192,7 +214,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
+      await tester.pump();
       await tester.pump();
       when(
         () => bindings.streamText(any()),
@@ -207,7 +229,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
+      await tester.pump();
       await tester.pump();
       when(
         () => bindings.streamText(any()),
@@ -223,8 +245,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Listening…'), findsOneWidget);
 
       audio.pushChunk(pcm16(1600));
@@ -259,8 +280,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
@@ -284,7 +304,6 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
       await tester.pumpAndSettle();
       // A platform fault renders like the known cases, and the page is
       // idle enough to retry.
@@ -293,7 +312,7 @@ void main() {
 
       audio.startHook = null;
       await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Listening…'), findsOneWidget);
     });
 
@@ -306,8 +325,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       audio.pushChunk(pcm16(1600));
       // The teardown chain (subscription cancel, recorder stop) drains
       // on real event-loop turns that settle does not await.
@@ -324,8 +342,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Listening…'), findsOneWidget);
       audio.pushError(StateError('mic died'));
       // Same real-turn drain as above: the error teardown cancels the
@@ -345,8 +362,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
       expect(find.textContaining('midnight dreary'), findsOneWidget);
@@ -369,8 +385,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
       // No speech recognized is not an error: the take stays open and
@@ -408,8 +423,7 @@ void main() {
         final driver = openDriver();
         addTearDown(driver.dispose);
         await pumpPage(tester, driver);
-        await tester.tap(find.byIcon(Icons.mic));
-        await tester.pump();
+        await tester.pumpAndSettle();
         audio.pushChunk(pcm16(1600));
         await tester.pumpAndSettle();
 
@@ -449,8 +463,7 @@ void main() {
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
-      await tester.tap(find.byIcon(Icons.mic));
-      await tester.pump();
+      await tester.pumpAndSettle();
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
 
@@ -479,7 +492,7 @@ void main() {
         addTearDown(driver.dispose);
 
         await pumpPage(tester, driver);
-        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
         await tester.pump();
         audio.pushChunk(pcm16(1600));
         await tester.pump();
@@ -508,7 +521,7 @@ void main() {
         addTearDown(driver.dispose);
 
         await pumpPage(tester, driver);
-        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
         await tester.pump();
         await tester.pump();
 
@@ -604,7 +617,7 @@ void main() {
             ),
           ),
         );
-        await tester.pump();
+        await tester.pumpAndSettle();
         // Initial window starts at 0..96.
         expect(capturedVocabularies, isNotEmpty);
         expect(capturedVocabularies.last, contains('слово0'));
@@ -612,8 +625,6 @@ void main() {
         expect(capturedVocabularies.last, isNot(contains('слово120')));
 
         final beforeRefresh = capturedVocabularies.length;
-        await tester.tap(find.byType(FloatingActionButton));
-        await tester.pump();
 
         // Advance frontier to token 80 (>= 20 tokens past initial frontier 0).
         // Window moves to [64, 176), near window to [72, 124).
@@ -645,13 +656,7 @@ void main() {
             ),
           ),
         );
-        expect(
-          find.byKey(const ValueKey('recitation-playback-bar')),
-          findsNothing,
-        );
-
-        await tester.tap(find.byIcon(Icons.mic));
-        await tester.pump();
+        await tester.pumpAndSettle();
         audio.pushChunk(pcm16(16000));
         await tester.pumpAndSettle();
         expect(
@@ -690,7 +695,7 @@ void main() {
 
         // Starting another take clears the playback bar.
         await tester.tap(find.byIcon(Icons.mic));
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(player.clears, greaterThanOrEqualTo(2));
         expect(
           find.byKey(const ValueKey('recitation-playback-bar')),
@@ -748,9 +753,7 @@ void main() {
             ),
           ),
         );
-
-        await tester.tap(find.byIcon(Icons.mic));
-        await tester.pump();
+        await tester.pumpAndSettle();
 
         // Recite Poem 1 ("The Raven").
         await driver.onTranscript('Once upon a midnight dreary');
@@ -864,8 +867,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
-        await tester.tap(find.byIcon(Icons.mic));
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('recitation-next-poem')),
           findsNothing,
@@ -922,12 +924,12 @@ void main() {
           find.textContaining('Saved 2 poems · 1 chunks with mistakes'),
           findsOneWidget,
         );
-        expect(tester.takeException(), isNull);
+        expect(tester.takeException(), null);
 
         // Switch to Desktop width (>= 840) to verify no layout overflow.
         tester.view.physicalSize = const Size(1280, 800);
         await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
+        expect(tester.takeException(), null);
       },
     );
 
@@ -953,16 +955,110 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.byType(FloatingActionButton));
-      await tester.pump();
+      await tester.pumpAndSettle();
       await driver.onTranscript('Once upon a midnight dreary');
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('recitation-next-poem')), findsNothing);
     });
+
+    testWidgets(
+      'unmounting while driver.start() is pending does not throw',
+      (tester) async {
+        final gate = Completer<Stream<Uint8List>>();
+        audio.startHook = () => gate.future;
+        final driver = openDriver();
+        addTearDown(driver.dispose);
+
+        await pumpPage(tester, driver);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pump();
+
+        final controller = StreamController<Uint8List>.broadcast();
+        addTearDown(controller.close);
+        gate.complete(controller.stream);
+        await tester.pump();
+        expect(tester.takeException(), null);
+      },
+    );
+
+    testWidgets(
+      'unmounting while player.clear() is pending does not throw',
+      (tester) async {
+        final clearGate = Completer<void>();
+        final player = _FakeRecordingPlayer(clearGate: clearGate);
+        final driver = openDriver();
+        addTearDown(driver.dispose);
+
+        await tester.pumpWidget(
+          RepositoryProvider.value(
+            value: poetry,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(driver: driver, player: player),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pump();
+        clearGate.complete();
+        await tester.pump();
+        expect(tester.takeException(), null);
+        expect(driver.isListening, isFalse);
+      },
+    );
+
+    testWidgets(
+      'switching language while auto-starting restarts on the new driver',
+      (tester) async {
+        final resources = _MockResourceRepository();
+        final modelFile = File('/tmp/nonexistent-model');
+        when(() => resources.modelFile(any())).thenReturn(modelFile);
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'ru',
+                availableLanguages: ['ru', 'en'],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('recitation-lang-en')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), null);
+      },
+    );
   });
 }
 
 class _FakeRecordingPlayer implements RecordingPlayer {
+  _FakeRecordingPlayer({this.clearGate});
+
+  final Completer<void>? clearGate;
   final ValueNotifier<RecordingPlaybackState> _state =
       ValueNotifier<RecordingPlaybackState>(const RecordingPlaybackState());
   final List<RecordedAudio> loaded = [];
@@ -1009,6 +1105,9 @@ class _FakeRecordingPlayer implements RecordingPlayer {
   @override
   Future<void> clear() async {
     clears++;
+    if (clearGate != null) {
+      await clearGate!.future;
+    }
     _state.value = const RecordingPlaybackState();
   }
 
