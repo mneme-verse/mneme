@@ -9,6 +9,10 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/cross_script_phonetics.dart';
+
+export 'package:mneme/recitation/cross_script_phonetics.dart';
+
 /// Verdict for one expected word.
 enum WordVerdict {
   /// The recognizer produced the expected word.
@@ -66,25 +70,37 @@ const minLocatedWords = 3;
 const minLocatedScore = 0.5;
 
 // Scaled DP costs (x10) so exact 1:1 matches strictly beat word-boundary
-// shifts, while substitution still ties delete + insert (20 == 10 + 10).
+// shifts and cross-script matches, while substitution still ties delete +
+// insert (20 == 10 + 10).
 const _costExact = 0;
 const _costCompoundExact = 1;
+const _costCrossScript = 1;
 const _costResegmentExact = 2;
+const _costCrossScriptCompound = 2;
 const _costDelete = 10;
 const _costInsert = 10;
 const _costSubstitute = 20;
 
+const _maxCrossScriptSpan = 3;
+const int _ringSize = _maxCrossScriptSpan + 1;
+const _opCrossScriptBase = 16;
+
 /// Aligns [hypothesisKeys] against [expectedKeys] with word edit distance.
 ///
-/// Matching is strict on word spelling (no stemming or fuzzy substitution),
-/// while tolerating exact word-boundary (space) errors against the known
-/// reference text:
+/// Matching is strict on word spelling within the same script (no stemming or
+/// fuzzy substitution), while tolerating exact word-boundary (space) errors
+/// against the known reference text:
 /// - **1:2 split**: one expected token heard as two hypothesis tokens
 ///   (`незаметно` → `не` + `заметно`).
 /// - **2:1 merge**: two expected tokens heard as one hypothesis token
 ///   (`в` + `лесу` → `влесу`).
 /// - **2:2 re-segmentation**: shifted space across two adjacent tokens
 ///   (`передо` + `мной` → `перед` + `омной`).
+///
+/// When [allowCrossScript] is `true` (default), tokens written in distinct
+/// Unicode scripts (e.g. Latin↔Cyrillic, Greek↔Cyrillic, Greek↔Latin,
+/// Cyrillic↔Latin) are matched via `any_ascii` romanization and Double
+/// Metaphone phonetic codes across 1:1 and multi-token spans up to length 3.
 ///
 /// Substitutions tie delete + insert (`20 == 10 + 10`) and win ties, so a
 /// misrecognized word reports what was heard. Insertions (repeated or
@@ -96,8 +112,15 @@ const _costSubstitute = 20;
 AlignmentResult alignRecitation({
   required List<String> expectedKeys,
   required List<String> hypothesisKeys,
+  bool allowCrossScript = true,
+  Phonemizer? phonemizer,
 }) {
-  final operations = _computeAlignment(expectedKeys, hypothesisKeys);
+  final operations = _computeAlignment(
+    expectedKeys,
+    hypothesisKeys,
+    allowCrossScript: allowCrossScript,
+    phonemizer: phonemizer,
+  );
 
   var lastHeardOp = -1;
   for (var i = 0; i < operations.length; i++) {
@@ -160,6 +183,18 @@ AlignmentResult alignRecitation({
             heard: null,
           ));
         tokenIndex += 2;
+      case _OpType.crossScript:
+        final hypStart = op.hypothesisIndex - op.hypLen + 1;
+        if (firstMatchedHyp < 0) firstMatchedHyp = hypStart;
+        lastMatchedHyp = op.hypothesisIndex;
+        for (var k = 0; k < op.expLen; k++) {
+          words.add((
+            tokenIndex: tokenIndex + k,
+            verdict: WordVerdict.correct,
+            heard: null,
+          ));
+        }
+        tokenIndex += op.expLen;
       case _OpType.substitute:
         words.add((
           tokenIndex: tokenIndex,
@@ -191,11 +226,15 @@ AlignmentResult alignRecitation({
 double scoreRecitation({
   required List<String> expectedKeys,
   required List<String> hypothesisKeys,
+  bool allowCrossScript = true,
+  Phonemizer? phonemizer,
 }) {
   if (hypothesisKeys.isEmpty) return 0;
   final matched = alignRecitation(
     expectedKeys: expectedKeys,
     hypothesisKeys: hypothesisKeys,
+    allowCrossScript: allowCrossScript,
+    phonemizer: phonemizer,
   ).matchedWords;
   return (matched / hypothesisKeys.length).clamp(0.0, 1.0);
 }
@@ -204,9 +243,268 @@ double scoreRecitation({
 bool isLocated({required int matchedWords, required double score}) =>
     matchedWords >= minLocatedWords && score >= minLocatedScore;
 
-enum _OpType { match, split, merge, resegment, substitute, delete, insert }
+enum _OpType {
+  match,
+  split,
+  merge,
+  resegment,
+  substitute,
+  delete,
+  insert,
+  crossScript,
+}
 
-typedef _Op = ({_OpType type, int hypothesisIndex});
+int _encodeCrossScriptOp(int expLen, int hypLen) =>
+    _opCrossScriptBase + (expLen - 1) * _maxCrossScriptSpan + (hypLen - 1);
+
+typedef _Op = ({_OpType type, int hypothesisIndex, int expLen, int hypLen});
+
+_Op _decodeOp(int opCode, int j) {
+  if (opCode >= _opCrossScriptBase) {
+    final encoded = opCode - _opCrossScriptBase;
+    final expLen = (encoded ~/ _maxCrossScriptSpan) + 1;
+    final hypLen = (encoded % _maxCrossScriptSpan) + 1;
+    return (
+      type: _OpType.crossScript,
+      hypothesisIndex: j - 1,
+      expLen: expLen,
+      hypLen: hypLen,
+    );
+  }
+  final type = _OpType.values[opCode];
+  return switch (type) {
+    _OpType.match || _OpType.substitute || _OpType.crossScript => (
+      type: type == _OpType.crossScript ? _OpType.substitute : type,
+      hypothesisIndex: j - 1,
+      expLen: 1,
+      hypLen: 1,
+    ),
+    _OpType.split => (
+      type: type,
+      hypothesisIndex: j - 1,
+      expLen: 1,
+      hypLen: 2,
+    ),
+    _OpType.merge => (
+      type: type,
+      hypothesisIndex: j - 1,
+      expLen: 2,
+      hypLen: 1,
+    ),
+    _OpType.resegment => (
+      type: type,
+      hypothesisIndex: j - 1,
+      expLen: 2,
+      hypLen: 2,
+    ),
+    _OpType.delete => (
+      type: type,
+      hypothesisIndex: -1,
+      expLen: 1,
+      hypLen: 0,
+    ),
+    _OpType.insert => (
+      type: type,
+      hypothesisIndex: j - 1,
+      expLen: 0,
+      hypLen: 1,
+    ),
+  };
+}
+
+class _CrossScriptContext {
+  _CrossScriptContext._({
+    required this.expectedKeys,
+    required this.hypothesisKeys,
+    required this.expectedScripts,
+    required this.hypothesisScripts,
+    required this.expectedRunLen,
+    required this.hypothesisRunLen,
+    required this.expectedAscii,
+    required this.hypothesisAscii,
+    required this.expectedCodes,
+    required this.hypothesisCodes,
+    required this.codeCache,
+    required this.phonemizer,
+  });
+
+  final List<String> expectedKeys;
+  final List<String> hypothesisKeys;
+  final List<TextScript?> expectedScripts;
+  final List<TextScript?> hypothesisScripts;
+  final List<int> expectedRunLen;
+  final List<int> hypothesisRunLen;
+  final List<String> expectedAscii;
+  final List<String> hypothesisAscii;
+  final List<Set<String>> expectedCodes;
+  final List<Set<String>> hypothesisCodes;
+  final Map<(TextScript?, String), Set<String>> codeCache;
+  final Phonemizer? phonemizer;
+
+  Set<String> codesFor(String text, TextScript? script) {
+    if (text.isEmpty) return const {};
+    return codeCache.putIfAbsent(
+      (script, text),
+      () => crossScriptPhoneticCodes(
+        text,
+        script: script,
+        phonemizer: phonemizer,
+      ),
+    );
+  }
+
+  String joinedExpectedAscii(int endExclusive, int len) {
+    if (len == 1) return expectedAscii[endExclusive - 1];
+    final buf = StringBuffer();
+    final start = endExclusive - len;
+    for (var k = start; k < endExclusive; k++) {
+      buf.write(expectedAscii[k]);
+    }
+    return buf.toString();
+  }
+
+  String joinedExpectedText(int endExclusive, int len) {
+    if (len == 1) return expectedKeys[endExclusive - 1];
+    return expectedKeys.sublist(endExclusive - len, endExclusive).join(' ');
+  }
+
+  String joinedHypothesisAscii(int endExclusive, int len) {
+    if (len == 1) return hypothesisAscii[endExclusive - 1];
+    final buf = StringBuffer();
+    final start = endExclusive - len;
+    for (var k = start; k < endExclusive; k++) {
+      buf.write(hypothesisAscii[k]);
+    }
+    return buf.toString();
+  }
+
+  String joinedHypothesisText(int endExclusive, int len) {
+    if (len == 1) return hypothesisKeys[endExclusive - 1];
+    return hypothesisKeys.sublist(endExclusive - len, endExclusive).join(' ');
+  }
+
+  static _CrossScriptContext? tryBuild({
+    required List<String> expectedKeys,
+    required List<String> hypothesisKeys,
+    required bool allowCrossScript,
+    required Phonemizer? phonemizer,
+  }) {
+    final n = expectedKeys.length;
+    final m = hypothesisKeys.length;
+    if (!allowCrossScript || n == 0 || m == 0) return null;
+
+    final expectedScripts = List<TextScript?>.filled(n, null);
+    final expectedScriptSet = <TextScript>{};
+    for (var i = 0; i < n; i++) {
+      final script = detectTextScript(expectedKeys[i]);
+      expectedScripts[i] = script;
+      if (script != null) expectedScriptSet.add(script);
+    }
+    if (expectedScriptSet.isEmpty) return null;
+
+    final hypothesisScripts = List<TextScript?>.filled(m, null);
+    final hypothesisScriptSet = <TextScript>{};
+    for (var j = 0; j < m; j++) {
+      final script = detectTextScript(hypothesisKeys[j]);
+      hypothesisScripts[j] = script;
+      if (script != null) hypothesisScriptSet.add(script);
+    }
+    if (hypothesisScriptSet.isEmpty) return null;
+
+    // Fast path: when both sides use the exact same single script, avoid all
+    // romanization and phonetic work in the DP loop.
+    if (expectedScriptSet.length == 1 &&
+        hypothesisScriptSet.length == 1 &&
+        expectedScriptSet.first == hypothesisScriptSet.first) {
+      return null;
+    }
+
+    final expectedRunLen = List<int>.filled(n, 0);
+    for (var i = 0; i < n; i++) {
+      final script = expectedScripts[i];
+      if (script == null) continue;
+      if (i > 0 && expectedScripts[i - 1] == script) {
+        final next = expectedRunLen[i - 1] + 1;
+        expectedRunLen[i] = next > _maxCrossScriptSpan
+            ? _maxCrossScriptSpan
+            : next;
+      } else {
+        expectedRunLen[i] = 1;
+      }
+    }
+
+    final hypothesisRunLen = List<int>.filled(m, 0);
+    for (var j = 0; j < m; j++) {
+      final script = hypothesisScripts[j];
+      if (script == null) continue;
+      if (j > 0 && hypothesisScripts[j - 1] == script) {
+        final next = hypothesisRunLen[j - 1] + 1;
+        hypothesisRunLen[j] = next > _maxCrossScriptSpan
+            ? _maxCrossScriptSpan
+            : next;
+      } else {
+        hypothesisRunLen[j] = 1;
+      }
+    }
+
+    final codeCache = <(TextScript?, String), Set<String>>{};
+    Set<String> lookupCodes(String text, TextScript script, String ascii) {
+      if (ascii.length < 3) return const {};
+      return codeCache.putIfAbsent(
+        (script, text),
+        () => crossScriptPhoneticCodes(
+          text,
+          script: script,
+          phonemizer: phonemizer,
+        ),
+      );
+    }
+
+    final expectedAscii = List<String>.filled(n, '');
+    final expectedCodes = List<Set<String>>.filled(n, const {});
+    for (var i = 0; i < n; i++) {
+      final script = expectedScripts[i];
+      if (script == null) continue;
+      final hasOpposite =
+          hypothesisScriptSet.length > 1 ||
+          !hypothesisScriptSet.contains(script);
+      if (!hasOpposite) continue;
+      final token = expectedKeys[i];
+      final ascii = romanizeToAsciiLetters(token);
+      expectedAscii[i] = ascii;
+      expectedCodes[i] = lookupCodes(token, script, ascii);
+    }
+
+    final hypothesisAscii = List<String>.filled(m, '');
+    final hypothesisCodes = List<Set<String>>.filled(m, const {});
+    for (var j = 0; j < m; j++) {
+      final script = hypothesisScripts[j];
+      if (script == null) continue;
+      final hasOpposite =
+          expectedScriptSet.length > 1 || !expectedScriptSet.contains(script);
+      if (!hasOpposite) continue;
+      final token = hypothesisKeys[j];
+      final ascii = romanizeToAsciiLetters(token);
+      hypothesisAscii[j] = ascii;
+      hypothesisCodes[j] = lookupCodes(token, script, ascii);
+    }
+
+    return _CrossScriptContext._(
+      expectedKeys: expectedKeys,
+      hypothesisKeys: hypothesisKeys,
+      expectedScripts: expectedScripts,
+      hypothesisScripts: hypothesisScripts,
+      expectedRunLen: expectedRunLen,
+      hypothesisRunLen: hypothesisRunLen,
+      expectedAscii: expectedAscii,
+      hypothesisAscii: hypothesisAscii,
+      expectedCodes: expectedCodes,
+      hypothesisCodes: hypothesisCodes,
+      codeCache: codeCache,
+      phonemizer: phonemizer,
+    );
+  }
+}
 
 const _bandedThreshold = 250000;
 const _initialBand = 128;
@@ -215,8 +513,16 @@ const int _infCost = 1 << 29;
 
 List<_Op> _computeAlignment(
   List<String> expectedKeys,
-  List<String> hypothesisKeys,
-) {
+  List<String> hypothesisKeys, {
+  required bool allowCrossScript,
+  required Phonemizer? phonemizer,
+}) {
+  final context = _CrossScriptContext.tryBuild(
+    expectedKeys: expectedKeys,
+    hypothesisKeys: hypothesisKeys,
+    allowCrossScript: allowCrossScript,
+    phonemizer: phonemizer,
+  );
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
   if (n * m > _bandedThreshold) {
@@ -225,38 +531,45 @@ List<_Op> _computeAlignment(
         expectedKeys,
         hypothesisKeys,
         band,
+        context,
       );
       if (!touchedEdge) return ops;
     }
   }
-  return _computeFullAlignment(expectedKeys, hypothesisKeys);
+  return _computeFullAlignment(expectedKeys, hypothesisKeys, context);
 }
 
 (List<_Op>, bool) _computeBandedAlignment(
   List<String> expectedKeys,
   List<String> hypothesisKeys,
   int band,
+  _CrossScriptContext? context,
 ) {
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
   final effectiveN = n < m + band ? n : m + band;
   final stride = 2 * band + 1;
-  var prev2 = Int32List(stride)..fillRange(0, stride, _infCost);
-  var prev1 = Int32List(stride)..fillRange(0, stride, _infCost);
-  var curr = Int32List(stride)..fillRange(0, stride, _infCost);
+  final rows = List<Int32List>.generate(_ringSize, (_) => Int32List(stride));
+  rows[0].fillRange(0, stride, _infCost);
   final ops = Uint8List((effectiveN + 1) * stride);
 
   final jEnd0 = m < band ? m : band;
   for (var j = 0; j <= jEnd0; j++) {
     final col = j + band;
-    prev1[col] = j * _costInsert;
+    rows[0][col] = j * _costInsert;
     ops[col] = _OpType.insert.index;
   }
 
   for (var i = 1; i <= effectiveN; i++) {
     final exp = expectedKeys[i - 1];
     final rowOffset = i * stride;
-    curr.fillRange(0, stride, _infCost);
+    final curr = rows[i % _ringSize]..fillRange(0, stride, _infCost);
+    final prev1 = rows[(i - 1) % _ringSize];
+    final prev2 = i >= 2 ? rows[(i - 2) % _ringSize] : null;
+    final expScript = context?.expectedScripts[i - 1];
+    final expRun = context?.expectedRunLen[i - 1] ?? 0;
+    final expAscii = context?.expectedAscii[i - 1] ?? '';
+    final expCodes = context?.expectedCodes[i - 1] ?? const {};
     final jLow = i - band > 0 ? i - band : 0;
     final jHigh = i + band < m ? i + band : m;
 
@@ -268,20 +581,29 @@ List<_Op> _computeAlignment(
         continue;
       }
       final hyp = hypothesisKeys[j - 1];
+      final hypScript = context?.hypothesisScripts[j - 1];
+      final isCrossScript =
+          expScript != null && hypScript != null && expScript != hypScript;
 
-      // 1:1 exact match or substitute from (i-1, j-1) -> same col in prev1.
+      // 1:1 exact match, cross-script match, or substitute from (i-1, j-1).
       final diag = prev1[col];
       int best;
-      _OpType bestOp;
-      if (diag >= _infCost) {
-        best = _infCost;
-        bestOp = _OpType.substitute;
-      } else if (exp == hyp) {
+      int bestOpCode;
+      if (exp == hyp) {
         best = diag + _costExact;
-        bestOp = _OpType.match;
+        bestOpCode = _OpType.match.index;
+      } else if (isCrossScript &&
+          matchesCrossScriptAscii(
+            expAscii,
+            expCodes,
+            context!.hypothesisAscii[j - 1],
+            context.hypothesisCodes[j - 1],
+          )) {
+        best = diag + _costCrossScript;
+        bestOpCode = _encodeCrossScriptOp(1, 1);
       } else {
         best = diag + _costSubstitute;
-        bestOp = _OpType.substitute;
+        bestOpCode = _OpType.substitute.index;
       }
 
       // 1:0 deletion from (i-1, j) -> col + 1 in prev1.
@@ -289,7 +611,7 @@ List<_Op> _computeAlignment(
         final deletion = prev1[col + 1] + _costDelete;
         if (deletion < best) {
           best = deletion;
-          bestOp = _OpType.delete;
+          bestOpCode = _OpType.delete.index;
         }
       }
 
@@ -298,7 +620,7 @@ List<_Op> _computeAlignment(
         final insertion = curr[col - 1] + _costInsert;
         if (insertion < best) {
           best = insertion;
-          bestOp = _OpType.insert;
+          bestOpCode = _OpType.insert.index;
         }
       }
 
@@ -310,26 +632,26 @@ List<_Op> _computeAlignment(
           final candidate = prev1[col - 1] + _costCompoundExact;
           if (candidate < best) {
             best = candidate;
-            bestOp = _OpType.split;
+            bestOpCode = _OpType.split.index;
           }
         }
       }
 
       // 2:1 merge from (i-2, j-1) -> col + 1 in prev2.
-      if (i >= 2 && col + 1 < stride && prev2[col + 1] < _infCost) {
+      if (prev2 != null && col + 1 < stride && prev2[col + 1] < _infCost) {
         final prevExp = expectedKeys[i - 2];
         if (prevExp.length + exp.length == hyp.length &&
             '$prevExp$exp' == hyp) {
           final candidate = prev2[col + 1] + _costCompoundExact;
           if (candidate < best) {
             best = candidate;
-            bestOp = _OpType.merge;
+            bestOpCode = _OpType.merge.index;
           }
         }
       }
 
       // 2:2 re-segmentation from (i-2, j-2) -> col in prev2.
-      if (i >= 2 && j >= 2 && prev2[col] < _infCost) {
+      if (prev2 != null && j >= 2 && prev2[col] < _infCost) {
         final prevExp = expectedKeys[i - 2];
         final prevHyp = hypothesisKeys[j - 2];
         if (prevExp != prevHyp &&
@@ -339,23 +661,53 @@ List<_Op> _computeAlignment(
           final candidate = prev2[col] + _costResegmentExact;
           if (candidate < best) {
             best = candidate;
-            bestOp = _OpType.resegment;
+            bestOpCode = _OpType.resegment.index;
+          }
+        }
+      }
+
+      // Multi-token cross-script spans (1..3 x 1..3, excluding 1:1).
+      if (isCrossScript) {
+        final hypRun = context!.hypothesisRunLen[j - 1];
+        for (var expLen = 1; expLen <= expRun; expLen++) {
+          if (i < expLen) break;
+          final row = rows[(i - expLen) % _ringSize];
+          for (var hypLen = 1; hypLen <= hypRun; hypLen++) {
+            if (expLen == 1 && hypLen == 1) continue;
+            if (j < hypLen) break;
+            final prevCol = col + expLen - hypLen;
+            if (prevCol < 0 || prevCol >= stride) continue;
+            final prevCost = row[prevCol];
+            if (prevCost >= _infCost) continue;
+            final candidate = prevCost + _costCrossScriptCompound;
+            if (candidate >= best) continue;
+            final expJoined = context.joinedExpectedAscii(i, expLen);
+            if (expJoined.length < 4) continue;
+            final hypJoined = context.joinedHypothesisAscii(j, hypLen);
+            if (hypJoined.length < 4) continue;
+            final expText = context.joinedExpectedText(i, expLen);
+            final hypText = context.joinedHypothesisText(j, hypLen);
+            if (matchesCrossScriptAscii(
+              expJoined,
+              context.codesFor(expText, expScript),
+              hypJoined,
+              context.codesFor(hypText, hypScript),
+            )) {
+              best = candidate;
+              bestOpCode = _encodeCrossScriptOp(expLen, hypLen);
+            }
           }
         }
       }
 
       curr[col] = best;
-      ops[rowOffset + col] = bestOp.index;
+      ops[rowOffset + col] = bestOpCode;
     }
-
-    final recycled = prev2;
-    prev2 = prev1;
-    prev1 = curr;
-    curr = recycled;
   }
 
   final endCol = m - effectiveN + band;
-  if (endCol < 0 || endCol >= stride || prev1[endCol] >= _infCost) {
+  final lastRow = rows[effectiveN % _ringSize];
+  if (endCol < 0 || endCol >= stride || lastRow[endCol] >= _infCost) {
     return (const [], true);
   }
 
@@ -370,36 +722,19 @@ List<_Op> _computeAlignment(
     if ((col == 0 && j > 0 && i < effectiveN) || (col == stride - 1 && j < m)) {
       touchedEdge = true;
     }
-    final op = _OpType.values[ops[i * stride + col]];
-    switch (op) {
-      case _OpType.match:
-      case _OpType.substitute:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i--;
-        j--;
-      case _OpType.split:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i--;
-        j -= 2;
-      case _OpType.merge:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i -= 2;
-        j--;
-      case _OpType.resegment:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i -= 2;
-        j -= 2;
-      case _OpType.delete:
-        operations.add((type: op, hypothesisIndex: -1));
-        i--;
-      case _OpType.insert:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        j--;
-    }
+    final op = _decodeOp(ops[i * stride + col], j);
+    operations.add(op);
+    i -= op.expLen;
+    j -= op.hypLen;
   }
   final forward = operations.reversed.toList();
   for (var k = effectiveN; k < n; k++) {
-    forward.add((type: _OpType.delete, hypothesisIndex: -1));
+    forward.add((
+      type: _OpType.delete,
+      hypothesisIndex: -1,
+      expLen: 1,
+      hypLen: 0,
+    ));
   }
   return (forward, touchedEdge);
 }
@@ -407,52 +742,71 @@ List<_Op> _computeAlignment(
 List<_Op> _computeFullAlignment(
   List<String> expectedKeys,
   List<String> hypothesisKeys,
+  _CrossScriptContext? context,
 ) {
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
   final stride = m + 1;
-  var prev2 = Int32List(stride);
-  var prev1 = Int32List(stride);
-  var curr = Int32List(stride);
+  final rows = List<Int32List>.generate(_ringSize, (_) => Int32List(stride));
   final ops = Uint8List((n + 1) * stride);
 
   for (var j = 1; j <= m; j++) {
-    prev1[j] = j * _costInsert;
+    rows[0][j] = j * _costInsert;
     ops[j] = _OpType.insert.index;
   }
 
   for (var i = 1; i <= n; i++) {
     final exp = expectedKeys[i - 1];
     final rowOffset = i * stride;
+    final curr = rows[i % _ringSize];
+    final prev1 = rows[(i - 1) % _ringSize];
+    final prev2 = i >= 2 ? rows[(i - 2) % _ringSize] : null;
+    final expScript = context?.expectedScripts[i - 1];
+    final expRun = context?.expectedRunLen[i - 1] ?? 0;
+    final expAscii = context?.expectedAscii[i - 1] ?? '';
+    final expCodes = context?.expectedCodes[i - 1] ?? const {};
+
     curr[0] = i * _costDelete;
     ops[rowOffset] = _OpType.delete.index;
     for (var j = 1; j <= m; j++) {
       final hyp = hypothesisKeys[j - 1];
+      final hypScript = context?.hypothesisScripts[j - 1];
+      final isCrossScript =
+          expScript != null && hypScript != null && expScript != hypScript;
 
-      // 1:1 exact match or substitute (checked first so substitution wins ties
-      // against delete + insert).
+      // 1:1 exact match, cross-script match, or substitute (checked first so
+      // substitution wins ties against delete + insert).
       int best;
-      _OpType bestOp;
+      int bestOpCode;
       if (exp == hyp) {
         best = prev1[j - 1] + _costExact;
-        bestOp = _OpType.match;
+        bestOpCode = _OpType.match.index;
+      } else if (isCrossScript &&
+          matchesCrossScriptAscii(
+            expAscii,
+            expCodes,
+            context!.hypothesisAscii[j - 1],
+            context.hypothesisCodes[j - 1],
+          )) {
+        best = prev1[j - 1] + _costCrossScript;
+        bestOpCode = _encodeCrossScriptOp(1, 1);
       } else {
         best = prev1[j - 1] + _costSubstitute;
-        bestOp = _OpType.substitute;
+        bestOpCode = _OpType.substitute.index;
       }
 
       // 1:0 deletion (skip).
       final deletion = prev1[j] + _costDelete;
       if (deletion < best) {
         best = deletion;
-        bestOp = _OpType.delete;
+        bestOpCode = _OpType.delete.index;
       }
 
       // 0:1 insertion (extra).
       final insertion = curr[j - 1] + _costInsert;
       if (insertion < best) {
         best = insertion;
-        bestOp = _OpType.insert;
+        bestOpCode = _OpType.insert.index;
       }
 
       // 1:2 split: one expected token heard as two hypothesis tokens
@@ -464,28 +818,28 @@ List<_Op> _computeFullAlignment(
           final candidate = prev1[j - 2] + _costCompoundExact;
           if (candidate < best) {
             best = candidate;
-            bestOp = _OpType.split;
+            bestOpCode = _OpType.split.index;
           }
         }
       }
 
       // 2:1 merge: two expected tokens heard as one hypothesis token
       // (e.g. `в` + `лесу` -> `влесу`).
-      if (i >= 2) {
+      if (prev2 != null) {
         final prevExp = expectedKeys[i - 2];
         if (prevExp.length + exp.length == hyp.length &&
             '$prevExp$exp' == hyp) {
           final candidate = prev2[j - 1] + _costCompoundExact;
           if (candidate < best) {
             best = candidate;
-            bestOp = _OpType.merge;
+            bestOpCode = _OpType.merge.index;
           }
         }
       }
 
       // 2:2 re-segmentation: shifted word boundary across two adjacent tokens
       // (e.g. `передо` + `мной` -> `перед` + `омной`).
-      if (i >= 2 && j >= 2) {
+      if (prev2 != null && j >= 2) {
         final prevExp = expectedKeys[i - 2];
         final prevHyp = hypothesisKeys[j - 2];
         if (prevExp != prevHyp &&
@@ -495,50 +849,54 @@ List<_Op> _computeFullAlignment(
           final candidate = prev2[j - 2] + _costResegmentExact;
           if (candidate < best) {
             best = candidate;
-            bestOp = _OpType.resegment;
+            bestOpCode = _OpType.resegment.index;
+          }
+        }
+      }
+
+      // Multi-token cross-script spans (1..3 x 1..3, excluding 1:1).
+      if (isCrossScript) {
+        final hypRun = context!.hypothesisRunLen[j - 1];
+        for (var expLen = 1; expLen <= expRun; expLen++) {
+          if (i < expLen) break;
+          final row = rows[(i - expLen) % _ringSize];
+          for (var hypLen = 1; hypLen <= hypRun; hypLen++) {
+            if (expLen == 1 && hypLen == 1) continue;
+            if (j < hypLen) break;
+            final candidate = row[j - hypLen] + _costCrossScriptCompound;
+            if (candidate >= best) continue;
+            final expJoined = context.joinedExpectedAscii(i, expLen);
+            if (expJoined.length < 4) continue;
+            final hypJoined = context.joinedHypothesisAscii(j, hypLen);
+            if (hypJoined.length < 4) continue;
+            final expText = context.joinedExpectedText(i, expLen);
+            final hypText = context.joinedHypothesisText(j, hypLen);
+            if (matchesCrossScriptAscii(
+              expJoined,
+              context.codesFor(expText, expScript),
+              hypJoined,
+              context.codesFor(hypText, hypScript),
+            )) {
+              best = candidate;
+              bestOpCode = _encodeCrossScriptOp(expLen, hypLen);
+            }
           }
         }
       }
 
       curr[j] = best;
-      ops[rowOffset + j] = bestOp.index;
+      ops[rowOffset + j] = bestOpCode;
     }
-    final recycled = prev2;
-    prev2 = prev1;
-    prev1 = curr;
-    curr = recycled;
   }
 
   final operations = <_Op>[];
   var i = n;
   var j = m;
   while (i > 0 || j > 0) {
-    final op = _OpType.values[ops[i * stride + j]];
-    switch (op) {
-      case _OpType.match:
-      case _OpType.substitute:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i--;
-        j--;
-      case _OpType.split:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i--;
-        j -= 2;
-      case _OpType.merge:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i -= 2;
-        j--;
-      case _OpType.resegment:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        i -= 2;
-        j -= 2;
-      case _OpType.delete:
-        operations.add((type: op, hypothesisIndex: -1));
-        i--;
-      case _OpType.insert:
-        operations.add((type: op, hypothesisIndex: j - 1));
-        j--;
-    }
+    final op = _decodeOp(ops[i * stride + j], j);
+    operations.add(op);
+    i -= op.expLen;
+    j -= op.hypLen;
   }
   return operations.reversed.toList();
 }

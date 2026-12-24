@@ -9,17 +9,22 @@ runs:
       shell: bash
       run: echo "sha=$(git rev-parse HEAD:third_party/transcribe.cpp)" >> "$GITHUB_OUTPUT"
 
+    - name: 🔍 Resolve uccharan revision
+      id: uccharan_ref
+      shell: bash
+      run: echo "sha=$(git rev-parse HEAD:third_party/uccharan)" >> "$GITHUB_OUTPUT"
+
     - name: ⚡ Cache native arm64 libraries
       id: transcribe_cache
       uses: actions/cache@v4
       with:
         path: android/app/src/main/jniLibs/arm64-v8a
-        key: native-arm64-${{ runner.os }}-ndk28.2.13676358-${{ steps.transcribe_ref.outputs.sha }}-${{ hashFiles('tool/cmake/**') }}
+        key: native-arm64-${{ runner.os }}-ndk28.2.13676358-${{ steps.transcribe_ref.outputs.sha }}-${{ steps.uccharan_ref.outputs.sha }}-${{ hashFiles('tool/cmake/**') }}
 
     - name: 📥 Checkout native submodule
       if: steps.transcribe_cache.outputs.cache-hit != 'true'
       shell: bash
-      run: git submodule update --init --recursive --depth 1 third_party/transcribe.cpp
+      run: git submodule update --init --recursive --depth 1 third_party/transcribe.cpp third_party/uccharan
 
     - name: 🗣️ Build transcribe.cpp for arm64
       if: steps.transcribe_cache.outputs.cache-hit != 'true'
@@ -75,3 +80,28 @@ runs:
         test "$count" -ge 4 || { echo "::error::expected at least 4 staged libs, got $count:$staged"; exit 1; }
         cp /tmp/transcribe-jni/*.so* android/app/src/main/jniLibs/arm64-v8a/
         ls -la android/app/src/main/jniLibs/arm64-v8a/
+
+    - name: 🦀 Setup Rust for arm64
+      if: steps.transcribe_cache.outputs.cache-hit != 'true'
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+
+    - name: 🗣️ Build uccharan for arm64
+      if: steps.transcribe_cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+        NDK_BIN="$SDK_ROOT/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+        export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+        cargo build \
+          --manifest-path "${{ github.workspace }}/third_party/uccharan/crates/uccharan-capi/Cargo.toml" \
+          --target aarch64-linux-android \
+          --release \
+          --no-default-features \
+          --features embed-en-us,embed-en-gb,embed-fr,embed-de,embed-it,embed-pt,embed-cs,embed-hu,embed-nb,embed-pl,embed-nl,embed-sv \
+          --target-dir /tmp/uccharan-android
+        cp /tmp/uccharan-android/aarch64-linux-android/release/libuccharan.so \
+          android/app/src/main/jniLibs/arm64-v8a/libuccharan.so
+        ls -lh android/app/src/main/jniLibs/arm64-v8a/libuccharan.so

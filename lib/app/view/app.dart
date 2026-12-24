@@ -11,6 +11,8 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/cross_script_phonetics.dart';
+import 'package:mneme/recitation/phonetics/uccharan_phonemizer.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
@@ -34,6 +36,10 @@ typedef FtsDatabaseOpener = Future<FtsDatabase?> Function(String language);
 /// closes it on dispose.
 typedef StudyDatabaseOpener = StudyDatabase Function();
 
+/// Creates the optional G2P phonemizer for cross-script matching. The app owns
+/// the returned instance and disposes it when disposed.
+typedef PhonemizerOpener = Phonemizer? Function();
+
 /// Root widget. Owns the open corpus databases for active languages and the
 /// repositories derived from them.
 class App extends StatefulWidget {
@@ -45,6 +51,7 @@ class App extends StatefulWidget {
     this.studyDatabaseOpener,
     this.prefs,
     this.speechModel,
+    this.phonemizerOpener,
     super.key,
   });
 
@@ -61,6 +68,10 @@ class App extends StatefulWidget {
   /// per language.
   final LockedResource? speechModel;
 
+  /// Optional factory for the G2P phonemizer; defaults to
+  /// [UccharanPhonemizer.tryCreate].
+  final PhonemizerOpener? phonemizerOpener;
+
   @override
   State<App> createState() => _AppState();
 }
@@ -72,6 +83,7 @@ class _AppState extends State<App> {
   late final AppPreferencesCubit _preferencesCubit;
   late final SemanticSearchService _semanticSearch;
   late final ManifestCorpusShardLoader _shardLoader;
+  late final Phonemizer? _phonemizer;
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   final Map<String, AppDatabase> _databases = <String, AppDatabase>{};
   final Map<String, FtsDatabase> _ftsDatabases = <String, FtsDatabase>{};
@@ -99,6 +111,10 @@ class _AppState extends State<App> {
       manifestClient: widget.manifestClient,
       resources: widget.resources,
     );
+    _phonemizer = (widget.phonemizerOpener ?? UccharanPhonemizer.tryCreate)();
+    if (_phonemizer case final phonemizer?) {
+      unawaited(phonemizer.prepare());
+    }
     unawaited(_preferencesCubit.load());
     unawaited(_restoreState());
   }
@@ -309,6 +325,7 @@ class _AppState extends State<App> {
     _ftsDatabases.clear();
     unawaited(_studyDatabase?.close() ?? Future<void>.value());
     unawaited(_preferencesCubit.close());
+    _phonemizer?.dispose();
     super.dispose();
   }
 
@@ -379,6 +396,8 @@ class _AppState extends State<App> {
         RepositoryProvider.value(value: _selectedSpeechModel),
         RepositoryProvider.value(value: widget.manifestClient),
         RepositoryProvider.value(value: _semanticSearch),
+        if (_phonemizer case final phonemizer?)
+          RepositoryProvider<Phonemizer>.value(value: phonemizer),
       ],
       child: withPreferences,
     );

@@ -52,3 +52,37 @@ else
   printf '%s\n' "$EXPECTED" > "$MARKER"
   echo "Installed web Drift runtime ($EXPECTED)."
 fi
+
+UCCHARAN_VERSION="1.2.2"
+UCCHARAN_DIR="$WEB_DIR/uccharan"
+UCCHARAN_DATA_DIR="$UCCHARAN_DIR/data"
+UCCHARAN_WASM="$UCCHARAN_DIR/uccharan_wasm_bg.wasm"
+UCCHARAN_JS="$UCCHARAN_DIR/uccharan_wasm.js"
+UCCHARAN_MARKER="$UCCHARAN_DIR/.uccharan-wasm.version"
+UCCHARAN_PACKS=(en-us en-gb fr de it pt cs hu nb pl nl sv)
+
+if [ -f "$UCCHARAN_MARKER" ] && [ "$(cat "$UCCHARAN_MARKER")" = "$UCCHARAN_VERSION" ] \
+  && [ -s "$UCCHARAN_WASM" ] && [ -s "$UCCHARAN_JS" ]; then
+  echo "uccharan WASM runtime already up to date ($UCCHARAN_VERSION)."
+else
+  mkdir -p "$UCCHARAN_DIR" "$UCCHARAN_DATA_DIR"
+  TMP_UCCHARAN="$(mktemp -d)"
+  trap 'rm -rf "$TMP_UCCHARAN"' EXIT
+  echo "Fetching uccharan WASM runtime (v${UCCHARAN_VERSION})..."
+  curl -fsSL \
+    "https://github.com/cB-Sigma/uccharan/releases/download/v${UCCHARAN_VERSION}/uccharan-${UCCHARAN_VERSION}.tgz" \
+    | tar -xz -C "$TMP_UCCHARAN"
+  cp "$TMP_UCCHARAN/package/dist/uccharan_wasm.js" "$UCCHARAN_JS.tmp"
+  cp "$TMP_UCCHARAN/package/dist/uccharan_wasm_bg.wasm" "$UCCHARAN_WASM.tmp"
+  mv "$UCCHARAN_JS.tmp" "$UCCHARAN_JS"
+  mv "$UCCHARAN_WASM.tmp" "$UCCHARAN_WASM"
+  for pack in "${UCCHARAN_PACKS[@]}"; do
+    src="$TMP_UCCHARAN/package/data/${pack}.ucd"
+    if [ -s "$src" ]; then
+      cp "$src" "$UCCHARAN_DATA_DIR/${pack}.ucd.tmp"
+      mv "$UCCHARAN_DATA_DIR/${pack}.ucd.tmp" "$UCCHARAN_DATA_DIR/${pack}.ucd"
+    fi
+  done
+  printf '%s\n' "$UCCHARAN_VERSION" > "$UCCHARAN_MARKER"
+  echo "Installed uccharan WASM runtime (v${UCCHARAN_VERSION})."
+fi

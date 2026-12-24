@@ -154,6 +154,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   RecitationCubit({
     required this._poetryRepository,
     this._target,
+    this._phonemizer,
   }) : super(const RecitationState.initial());
 
   static const _midPoemSwitchMinWords = 4;
@@ -164,6 +165,7 @@ class RecitationCubit extends Cubit<RecitationState> {
 
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;
+  final Phonemizer? _phonemizer;
 
   /// Monotonic id of the latest listening attempt. Retrieval is async, so
   /// a newer transcript (or [stop]/[start]) must invalidate results that
@@ -831,6 +833,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     final alignment = alignRecitation(
       expectedKeys: expectedKeys,
       hypothesisKeys: hypothesisKeys,
+      phonemizer: _phonemizer,
     );
     final span = expectedKeys.isEmpty
         ? hypothesisKeys.length
@@ -926,6 +929,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         final alignment = alignRecitation(
           expectedKeys: expectedKeys,
           hypothesisKeys: hypothesisKeys,
+          phonemizer: _phonemizer,
         );
         // Precision against the window being aligned: a transcript
         // longer than the window scores its best window-sized span, so

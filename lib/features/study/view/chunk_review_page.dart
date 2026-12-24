@@ -10,7 +10,7 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart'
-    show formatPrepareLabel;
+    show formatPrepareLabel, maybeReadPhonemizer;
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
@@ -112,6 +112,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _recitationCubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
       target: _targetFor(_chunks[_index]),
+      phonemizer: maybeReadPhonemizer(context),
     );
     _player = widget.recordingPlayer ?? createRecordingPlayer();
   }

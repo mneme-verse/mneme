@@ -30,6 +30,7 @@ void main(List<String> args) async {
     if (input.config.code.targetOS != OS.linux) return;
 
     await _buildTranscribeCpp(input, output, logger);
+    await _buildUccharan(input, output, logger);
   });
 }
 
@@ -90,6 +91,79 @@ Future<void> _buildTranscribeCpp(
     );
   }
   logger.info('Bundled native libraries: ${staged.keys.toList()}');
+}
+
+const _uccharanFeatures =
+    'embed-en-us,embed-en-gb,embed-fr,embed-de,embed-it,embed-pt,'
+    'embed-cs,embed-hu,embed-nb,embed-pl,embed-nl,embed-sv';
+
+Future<void> _buildUccharan(
+  BuildInput input,
+  BuildOutputBuilder output,
+  Logger logger,
+) async {
+  final sourceDir = input.packageRoot.resolve('third_party/uccharan/');
+  final cargoToml = sourceDir.resolve('crates/uccharan-capi/Cargo.toml');
+  if (!File.fromUri(cargoToml).existsSync()) {
+    logger.warning(
+      'Skipping uccharan build: submodule not checked out.',
+    );
+    return;
+  }
+  final capiSrcDir = Directory.fromUri(
+    sourceDir.resolve('crates/uccharan-capi/src/'),
+  );
+  final rustFiles = capiSrcDir.existsSync()
+      ? capiSrcDir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.rs'))
+            .map((f) => f.uri)
+      : const <Uri>[];
+  output.dependencies.addAll([
+    cargoToml,
+    sourceDir.resolve('crates/uccharan-capi/include/uccharan.h'),
+    ...rustFiles,
+  ]);
+  final targetDir = Directory.fromUri(
+    input.outputDirectory.resolve('uccharan-target/'),
+  )..createSync(recursive: true);
+  final result = Process.runSync(
+    'cargo',
+    [
+      'build',
+      '--manifest-path',
+      File.fromUri(cargoToml).path,
+      '--release',
+      '--no-default-features',
+      '--features',
+      _uccharanFeatures,
+      '--target-dir',
+      targetDir.path,
+    ],
+  );
+  if (result.exitCode != 0) {
+    throw StateError(
+      'uccharan build failed (${result.exitCode}):\n${result.stderr}',
+    );
+  }
+  final built = File(p.join(targetDir.path, 'release', 'libuccharan.so'));
+  if (!built.existsSync()) {
+    throw StateError('uccharan build produced no ${built.path}');
+  }
+  final stageDir = Directory.fromUri(input.outputDirectory.resolve('staged/'))
+    ..createSync(recursive: true);
+  final stagedPath = p.join(stageDir.path, 'libuccharan.so');
+  built.copySync(stagedPath);
+  output.assets.code.add(
+    CodeAsset(
+      package: input.packageName,
+      name: 'package:mneme/recitation/phonetics/uccharan_bindings.dart',
+      linkMode: DynamicLoadingBundled(),
+      file: Uri.file(stagedPath),
+    ),
+  );
+  logger.info('Bundled uccharan library: $stagedPath');
 }
 
 /// Copies the runtime library closure into `<outDir>/staged/`, keyed by

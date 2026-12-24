@@ -20,6 +20,15 @@ import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
 
+/// Reads an optional [Phonemizer] provided by the widget tree.
+Phonemizer? maybeReadPhonemizer(BuildContext context) {
+  try {
+    return context.read<Phonemizer>();
+  } on ProviderNotFoundException {
+    return null;
+  }
+}
+
 /// Live recitation page: microphone capture, offline transcription,
 /// and accessible word-level feedback against the corpus.
 class RecitationPage extends StatefulWidget {
@@ -87,6 +96,7 @@ class _RecitationPageState extends State<RecitationPage> {
     _cubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
       target: widget.target,
+      phonemizer: _maybeReadPhonemizer(context),
     );
     _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);
@@ -275,6 +285,9 @@ class _RecitationPageState extends State<RecitationPage> {
       return null;
     }
   }
+
+  Phonemizer? _maybeReadPhonemizer(BuildContext context) =>
+      maybeReadPhonemizer(context);
 
   @override
   void dispose() {
