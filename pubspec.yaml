@@ -32,7 +32,7 @@ dependencies:
   shared_preferences: ^2.5.5
   sqlite3: ^3.9.3
   sqlite3_flutter_libs: ^0.6.0+eol
-  unorm_dart: 0.3.2
+  unorm_dart: 0.3.4
   wakelock_plus: ^1.8.0
 
 dev_dependencies:
