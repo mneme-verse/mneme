@@ -38,6 +38,11 @@ on:
         default: ''
         type: choice
         options: ['', cs, de, en, hu, no, pt, ru, sl]
+      mirror_from_r2:
+        description: 'Mirror an existing R2 corpus release tag to GitHub Releases (e.g. data-v1.0+6)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -244,3 +249,154 @@ jobs:
           fi
           tag=$(python3 -c 'import json; d = json.load(open("assets/database/manifest.json")); print("data-v" + next(v["version"] for k, v in d.items() if k not in ("license", "embedding_model") and "version" in v))')
           bash tool/sync_r2_assets.sh --corpora "$tag"
+
+  mirror-r2-to-release:
+    if: inputs.mirror_from_r2 != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: corpus-data-publish
+      cancel-in-progress: false
+    steps:
+      - name: 🪞 Mirror R2 corpus release to GitHub Releases
+        env:
+          MIRROR_TAG: ${{ inputs.mirror_from_r2 }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import concurrent.futures
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          import time
+          import urllib.request
+          from pathlib import Path
+
+          tag = os.environ["MIRROR_TAG"].strip()
+          r2_base = os.environ["R2_BASE_URL"].strip().rstrip("/")
+          if not re.fullmatch(r"data-v[0-9A-Za-z.+-]+", tag):
+              raise SystemExit(f"Invalid MIRROR_TAG: {tag!r}")
+          if not r2_base:
+              raise SystemExit("MNEME_CORPUS_BASE_URL repository variable is empty")
+
+          safe_file = re.compile(r"^[A-Za-z0-9._-]+$")
+          release_url = f"{r2_base}/{tag}"
+
+          def download_bytes(url: str, retries: int = 3) -> bytes:
+              last_err = None
+              for attempt in range(retries):
+                  try:
+                      req = urllib.request.Request(
+                          url, headers={"User-Agent": "mneme-r2-mirror/1.0"}
+                      )
+                      with urllib.request.urlopen(req, timeout=180) as resp:
+                          return resp.read()
+                  except Exception as exc:
+                      last_err = exc
+                      time.sleep(2 ** attempt)
+              raise RuntimeError(f"Failed to download {url}: {last_err}")
+
+          with tempfile.TemporaryDirectory(prefix="mneme-mirror-") as tmp:
+              work = Path(tmp)
+              manifest_bytes = download_bytes(f"{release_url}/manifest.json")
+              manifest_path = work / "manifest.json"
+              manifest_path.write_bytes(manifest_bytes)
+              manifest = json.loads(manifest_bytes.decode("utf-8"))
+
+              assets: dict[str, str] = {}
+
+              def add_asset(obj: object) -> None:
+                  if not isinstance(obj, dict):
+                      return
+                  fname = obj.get("file")
+                  sha = obj.get("sha256")
+                  if isinstance(fname, str) and isinstance(sha, str):
+                      if not safe_file.fullmatch(fname):
+                          raise SystemExit(f"Unsafe asset filename: {fname!r}")
+                      assets[fname] = sha.lower()
+
+              add_asset(manifest.get("embedding_model"))
+              for key, entry in manifest.items():
+                  if key in ("license", "embedding_model") or not isinstance(entry, dict):
+                      continue
+                  add_asset(entry)
+                  modules = entry.get("modules")
+                  if not isinstance(modules, dict):
+                      continue
+                  add_asset(modules.get("catalog"))
+                  add_asset(modules.get("fts"))
+                  add_asset(modules.get("vectors"))
+                  shards = modules.get("shards")
+                  if isinstance(shards, dict):
+                      for shard in shards.values():
+                          add_asset(shard)
+
+              if not assets:
+                  raise SystemExit("No downloadable assets found in manifest.json")
+              print(f"Downloading & verifying {len(assets)} assets from {release_url}...")
+
+              def fetch_and_verify(item: tuple[str, str]) -> Path:
+                  fname, expected_sha = item
+                  dest = work / fname
+                  data = download_bytes(f"{release_url}/{fname}")
+                  actual_sha = hashlib.sha256(data).hexdigest()
+                  if actual_sha != expected_sha:
+                      raise RuntimeError(
+                          f"SHA-256 mismatch for {fname}: "
+                          f"expected {expected_sha}, got {actual_sha}"
+                      )
+                  dest.write_bytes(data)
+                  return dest
+
+              downloaded: list[Path] = []
+              with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                  for path in pool.map(fetch_and_verify, sorted(assets.items())):
+                      downloaded.append(path)
+              print(f"Verified SHA-256 for all {len(downloaded)} files.")
+
+              view = subprocess.run(
+                  ["gh", "release", "view", tag],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              if view.returncode != 0:
+                  version = tag.removeprefix("data-v")
+                  subprocess.run(
+                      [
+                          "gh",
+                          "release",
+                          "create",
+                          tag,
+                          "--title",
+                          f"Data Release v{version}",
+                          "--notes",
+                          "Data release mirrored from Cloudflare R2.",
+                      ],
+                      check=True,
+                  )
+                  print(f"Created GitHub release {tag}.")
+              else:
+                  print(f"GitHub release {tag} already exists; uploading assets...")
+
+              batch_size = 30
+              total_batches = (len(downloaded) + batch_size - 1) // batch_size
+              for idx in range(0, len(downloaded), batch_size):
+                  batch = [str(p) for p in downloaded[idx : idx + batch_size]]
+                  batch_num = (idx // batch_size) + 1
+                  print(f"Uploading batch {batch_num}/{total_batches} ({len(batch)} files)...")
+                  subprocess.run(
+                      ["gh", "release", "upload", tag, *batch, "--clobber"],
+                      check=True,
+                  )
+
+              print("Uploading manifest.json last...")
+              subprocess.run(
+                  ["gh", "release", "upload", tag, str(manifest_path), "--clobber"],
+                  check=True,
+              )
+              print(f"Mirrored {len(downloaded) + 1} verified assets to GitHub release {tag}.")
+          EOF
