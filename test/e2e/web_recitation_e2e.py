@@ -913,8 +913,15 @@ def run_e2e(
             if not opened_practice:
                 click_semantic(page, "Practice all", role="button")
             wait_for_text(page, "Check by voice", timeout_s=10)
+            # Let the MaterialPageRoute push animation settle before clicking.
+            page.wait_for_timeout(450)
             click_semantic(page, "Check by voice", role="button")
-            wait_for_text(page, "Stop", timeout_s=20)
+            try:
+                wait_for_text(page, "Stop", timeout_s=10)
+            except AssertionError:
+                if any("check by voice" in s.lower() for s in all_labels(page)):
+                    click_semantic(page, "Check by voice", role="button")
+                wait_for_text(page, "Stop", timeout_s=20)
             page.wait_for_timeout(2500)
             click_semantic(page, "Stop", role="button")
             page.wait_for_timeout(1000)
