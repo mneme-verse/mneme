@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assembles the multi-version Cloudflare Pages site directory for Mneme.
 
-Layout produced under --output:
+Production layout produced under --output:
   /_headers             COOP/COEP + CORP headers for sqlite3.wasm & sherpa-onnx
   /versions.json        Version registry consumed by switcher.js
   /switcher.js          Floating version switcher injected into every build
@@ -10,6 +10,14 @@ Layout produced under --output:
   /latest/index.html    Redirect to the newest web-enabled release (when present)
   /main/                Latest main branch build (--base-href /main/)
   /<tag>/               Each release build (--base-href /<tag>/)
+
+Staging layout produced under --output (shared origin across open PRs):
+  /_headers             COOP/COEP + CORP headers for sqlite3.wasm & sherpa-onnx
+  /versions.json        Open PR registry consumed by switcher.js
+  /switcher.js          Floating PR switcher injected into every PR build
+  /switcher.css         Styles for the version/PR switcher
+  /index.html           Redirect to /pr-<newest>/
+  /pr-<number>/         Each open PR build (rewritten to --base-href /pr-<number>/)
 """
 
 from __future__ import annotations
@@ -23,6 +31,8 @@ import tarfile
 from datetime import datetime, timezone
 
 SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
+PR_DIR_RE = re.compile(r"^pr-(\d+)$")
+BASE_HREF_RE = re.compile(r'<base\s+href="[^"]*"\s*/?>', re.IGNORECASE)
 
 HEADERS_CONTENT = """/*
   Cross-Origin-Opener-Policy: same-origin
@@ -108,33 +118,37 @@ SWITCHER_JS = """(function () {
     return box;
   }
 
-  if (stagingPr) {
+  function appendProdLink(box, url) {
+    if (!url) return;
+    var link = document.createElement('a');
+    link.href = url;
+    link.textContent = 'Prod';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    box.appendChild(link);
+  }
+
+  function mountStagingFallback() {
+    if (!stagingPr) return;
     var box = buildContainer();
     var badge = document.createElement('label');
     badge.textContent = 'PR #' + stagingPr + ' staging';
     box.appendChild(badge);
-    if (prodUrl) {
-      var link = document.createElement('a');
-      link.href = prodUrl;
-      link.textContent = 'Prod';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      box.appendChild(link);
-    }
+    appendProdLink(box, prodUrl);
     mount(box);
-    return;
   }
 
   fetch('/versions.json', { cache: 'no-cache' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
       if (!data || !Array.isArray(data.versions) || data.versions.length === 0) {
+        mountStagingFallback();
         return;
       }
       var box = buildContainer();
       var label = document.createElement('label');
       label.setAttribute('for', 'mneme-version-select');
-      label.textContent = 'Version';
+      label.textContent = stagingPr ? 'Staging' : 'Version';
       box.appendChild(label);
 
       var select = document.createElement('select');
@@ -158,10 +172,12 @@ SWITCHER_JS = """(function () {
       });
 
       box.appendChild(select);
+      appendProdLink(box, prodUrl || data.prodUrl);
       mount(box);
     })
     .catch(function () {
-      // Non-fatal: app remains usable without the switcher.
+      // Non-fatal: fall back to static PR badge in staging or keep app usable.
+      mountStagingFallback();
     });
 })();
 """
@@ -196,22 +212,36 @@ def write_redirect(dest: pathlib.Path, target: str, title: str) -> None:
     dest.write_text(html, encoding="utf-8")
 
 
+def set_base_href(index_html: pathlib.Path, base_href: str) -> None:
+    if not index_html.is_file():
+        return
+    html = index_html.read_text(encoding="utf-8")
+    replacement = f'<base href="{base_href}">'
+    updated, count = BASE_HREF_RE.subn(replacement, html, count=1)
+    if count == 0:
+        head_match = re.search(r"<head[^>]*>", html, re.IGNORECASE)
+        if head_match:
+            pos = head_match.end()
+            updated = html[:pos] + f"\n  {replacement}" + html[pos:]
+        else:
+            updated = f"{replacement}\n" + html
+    index_html.write_text(updated, encoding="utf-8")
+
+
 def inject_switcher(index_html: pathlib.Path, staging_pr: str | None = None, prod_url: str | None = None) -> None:
     if not index_html.is_file():
         return
     html = index_html.read_text(encoding="utf-8")
     if "mneme-version-switcher" in html or "/switcher.js" in html:
         return
-    css_path = "/switcher.css" if not staging_pr else "switcher.css"
-    js_path = "/switcher.js" if not staging_pr else "switcher.js"
     attrs = ""
     if staging_pr:
         attrs += f' data-staging-pr="{staging_pr}"'
     if prod_url:
         attrs += f' data-prod-url="{prod_url}"'
     snippet = (
-        f'  <link rel="stylesheet" href="{css_path}">\n'
-        f'  <script src="{js_path}"{attrs} defer></script>\n'
+        '  <link rel="stylesheet" href="/switcher.css">\n'
+        f'  <script src="/switcher.js"{attrs} defer></script>\n'
     )
     if "</head>" in html:
         html = html.replace("</head>", f"{snippet}</head>", 1)
@@ -226,14 +256,65 @@ def extract_tarball(archive: pathlib.Path, target_dir: pathlib.Path) -> None:
         tf.extractall(target_dir, filter="data")
 
 
-def assemble_staging(build_dir: pathlib.Path, output_dir: pathlib.Path, pr_number: str, prod_url: str | None) -> None:
+def assemble_staging(
+    build_dir: pathlib.Path,
+    output_dir: pathlib.Path,
+    pr_number: str,
+    prod_url: str | None,
+    pr_builds_dir: pathlib.Path | None = None,
+) -> None:
+    raw_pr = pr_number.strip()
+    if not re.fullmatch(r"\d+", raw_pr):
+        raise ValueError(f"pr_number must be digits, got {pr_number!r}")
+    current_pr = int(raw_pr)
+
     if output_dir.exists():
         shutil.rmtree(output_dir)
-    shutil.copytree(build_dir, output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    pr_sources: dict[int, pathlib.Path] = {}
+    if pr_builds_dir and pr_builds_dir.is_dir():
+        for child in pr_builds_dir.iterdir():
+            if not child.is_dir():
+                continue
+            match = PR_DIR_RE.match(child.name)
+            if not match:
+                continue
+            if (child / "index.html").is_file():
+                pr_sources[int(match.group(1))] = child
+
+    # Current PR's fresh build always takes precedence over cached/downloaded copies.
+    pr_sources[current_pr] = build_dir
+
+    sorted_prs = sorted(pr_sources.keys(), reverse=True)
+    versions = []
+    for num in sorted_prs:
+        dest = output_dir / f"pr-{num}"
+        shutil.copytree(pr_sources[num], dest)
+        set_base_href(dest / "index.html", f"/pr-{num}/")
+        inject_switcher(dest / "index.html", staging_pr=str(num), prod_url=prod_url)
+        versions.append({
+            "id": f"pr-{num}",
+            "label": f"PR #{num}",
+            "path": f"/pr-{num}/",
+            "kind": "pr",
+        })
+
+    default_pr = sorted_prs[0]
+    write_redirect(output_dir / "index.html", f"/pr-{default_pr}/", f"Mneme PR #{default_pr} staging")
+
+    manifest: dict[str, object] = {
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "defaultPath": f"/pr-{default_pr}/",
+        "versions": versions,
+    }
+    if prod_url:
+        manifest["prodUrl"] = prod_url
+
+    (output_dir / "versions.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (output_dir / "_headers").write_text(HEADERS_CONTENT, encoding="utf-8")
     (output_dir / "switcher.css").write_text(SWITCHER_CSS, encoding="utf-8")
     (output_dir / "switcher.js").write_text(SWITCHER_JS, encoding="utf-8")
-    inject_switcher(output_dir / "index.html", staging_pr=pr_number, prod_url=prod_url)
 
 
 def assemble_production(
@@ -297,6 +378,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["production", "staging"], required=True)
     parser.add_argument("--main-build", type=pathlib.Path, required=True)
     parser.add_argument("--releases-dir", type=pathlib.Path)
+    parser.add_argument("--pr-builds-dir", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--pr-number")
     parser.add_argument("--prod-url")
@@ -305,7 +387,13 @@ def main() -> None:
     if args.mode == "staging":
         if not args.pr_number:
             parser.error("--pr-number is required for --mode staging")
-        assemble_staging(args.main_build, args.output, args.pr_number, args.prod_url)
+        assemble_staging(
+            args.main_build,
+            args.output,
+            args.pr_number,
+            args.prod_url,
+            pr_builds_dir=args.pr_builds_dir,
+        )
     else:
         assemble_production(args.main_build, args.releases_dir, args.output)
 

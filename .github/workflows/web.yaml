@@ -45,6 +45,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
+  actions: read
   contents: read
   pull-requests: write
 
@@ -94,6 +95,9 @@ jobs:
       - name: 🧪 Test web ASR bridges
         run: node --test test/web/audio_player_test.mjs test/web/sherpa_bridge_test.mjs test/web/tinyasr_bridge_test.mjs
 
+      - name: 🧪 Test web site assembler
+        run: python3 -m unittest discover -s test/web -p 'test_*.py' -v
+
       - name: 🗣️ Setup web runtimes
         uses: ./.github/actions/setup-sherpa-wasm
 
@@ -115,14 +119,19 @@ jobs:
         with:
           name: web-build-pr-${{ github.event.pull_request.number }}
           path: build/web
-          retention-days: 1
+          retention-days: 30
           if-no-files-found: error
 
-  # Assembles and deploys an isolated Cloudflare Pages preview in parallel with
-  # Playwright E2E so reviewers get a staging URL as soon as the build finishes.
+  # Assembles open PR builds onto a shared Cloudflare Pages staging origin
+  # (/pr-<number>/) in parallel with Playwright E2E so reviewers reuse browser
+  # Cache Storage / OPFS / localStorage across PRs while staying isolated from
+  # production.
   pr-staging:
     needs: pr-build
     if: github.event_name == 'pull_request'
+    concurrency:
+      group: web-pr-staging-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout
@@ -134,11 +143,38 @@ jobs:
           name: web-build-pr-${{ github.event.pull_request.number }}
           path: build/web
 
+      - name: 📥 Download other open PR web builds
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_PR: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p /tmp/pr-builds
+          open_prs=$(gh pr list --state open --limit 30 --json number,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository == false) | .number' || true)
+          for pr in $open_prs; do
+            if [ "$pr" = "$CURRENT_PR" ]; then
+              continue
+            fi
+            run_id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=web-build-pr-${pr}&per_page=10" \
+              --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | reverse | .[0].workflow_run.id // empty' || true)
+            if [ -z "$run_id" ]; then
+              continue
+            fi
+            echo "Downloading web-build-pr-${pr} from run ${run_id}..."
+            if ! gh run download "$run_id" --name "web-build-pr-${pr}" --dir "/tmp/pr-builds/pr-${pr}"; then
+              echo "::warning::Failed to download web-build-pr-${pr} from run ${run_id}; skipping."
+              rm -rf "/tmp/pr-builds/pr-${pr}"
+            fi
+          done
+          ls -la /tmp/pr-builds
+
       - name: 🧩 Assemble PR staging site
         run: |
           python3 tool/assemble_web_site.py \
             --mode staging \
             --main-build build/web \
+            --pr-builds-dir /tmp/pr-builds \
             --output /tmp/mneme-staging \
             --pr-number "${{ github.event.pull_request.number }}" \
             --prod-url "${{ vars.MNEME_WEB_PROD_URL }}"
@@ -147,7 +183,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mneme-web-pr-${{ github.event.pull_request.number }}
-          path: /tmp/mneme-staging
+          path: /tmp/mneme-staging/pr-${{ github.event.pull_request.number }}
           retention-days: 7
           if-no-files-found: error
 
@@ -165,11 +201,24 @@ jobs:
           fi
           output=$(npx --yes wrangler@4 pages deploy /tmp/mneme-staging \
             --project-name="$PROJECT_NAME" \
-            --branch="pr-${{ github.event.pull_request.number }}" \
+            --branch="staging" \
             --commit-hash="${{ github.event.pull_request.head.sha }}" \
             --commit-dirty=true 2>&1)
           echo "$output"
-          url=$(echo "$output" | grep -Eo 'https://[a-zA-Z0-9.-]+\.pages\.dev' | tail -n 1 || true)
+          base_url=$(echo "$output" | grep -Eo 'https://staging\.[a-zA-Z0-9.-]+\.pages\.dev' | tail -n 1 || true)
+          if [ -z "$base_url" ]; then
+            deploy_url=$(echo "$output" | grep -Eo 'https://[a-zA-Z0-9.-]+\.pages\.dev' | tail -n 1 || true)
+            if [ -n "$deploy_url" ]; then
+              host="${deploy_url#https://}"
+              project_host="${host#*.}"
+              if [[ "$project_host" == *.pages.dev ]]; then
+                base_url="https://staging.${project_host}"
+              else
+                base_url="$deploy_url"
+              fi
+            fi
+          fi
+          url="${base_url:+${base_url}/pr-${{ github.event.pull_request.number }}/}"
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: 💬 Comment staging preview URL on PR
