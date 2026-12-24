@@ -21,6 +21,7 @@ import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
+import 'package:mneme/search/semantic_search_backend.dart';
 import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -105,6 +106,9 @@ class _AppState extends State<App> {
       readModuleBytes: (id) => widget.resources.readGunzippedModuleBytes(
         id,
         isModel: id == defaultEmbeddingModelId,
+      ),
+      backend: createPlatformSemanticSearchBackend(
+        embeddingModelId: defaultEmbeddingModelId,
       ),
     );
     _shardLoader = ManifestCorpusShardLoader(
@@ -237,6 +241,7 @@ class _AppState extends State<App> {
       _mode = 'home';
     });
     unawaited(_syncFtsDatabases(languages));
+    unawaited(_semanticSearch.warmUp(languages));
   }
 
   Future<void> _onOnboardingCompleted(List<String> languages) async {
@@ -325,6 +330,7 @@ class _AppState extends State<App> {
     _ftsDatabases.clear();
     unawaited(_studyDatabase?.close() ?? Future<void>.value());
     unawaited(_preferencesCubit.close());
+    _semanticSearch.dispose();
     _phonemizer?.dispose();
     super.dispose();
   }

@@ -93,7 +93,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: 🧪 Test web ASR bridges
-        run: node --test test/web/audio_player_test.mjs test/web/sherpa_bridge_test.mjs test/web/uccharan_bridge_test.mjs
+        run: node --test test/web/audio_player_test.mjs test/web/sherpa_bridge_test.mjs test/web/uccharan_bridge_test.mjs test/web/semantic_search_bridge_test.mjs
 
       - name: 🧪 Test web site assembler
         run: python3 -m unittest discover -s test/web -p 'test_*.py' -v

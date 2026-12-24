@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:mneme/search/semantic_search_backend_types.dart';
 import 'package:mneme/search/text_embedder.dart';
 import 'package:mneme/search/vector_index.dart';
 
@@ -17,11 +18,13 @@ class SemanticSearchService {
     required this._isModulePresent,
     required this._readModuleBytes,
     this.embeddingModelId = defaultEmbeddingModelId,
+    this._backend,
   });
 
   final bool Function(String id) _isModulePresent;
   final Future<Uint8List?> Function(String id) _readModuleBytes;
   final String embeddingModelId;
+  final SemanticSearchBackend? _backend;
 
   TextEmbedder? _embedder;
   Future<TextEmbedder?>? _embedderLoad;
@@ -41,6 +44,19 @@ class SemanticSearchService {
   bool isReadyForAny(List<String> languages) {
     if (!isModelReady()) return false;
     return languages.any(isVectorIndexReady);
+  }
+
+  /// Preloads the embedding model and vector indexes for ready [languages]
+  /// when an off-thread [SemanticSearchBackend] is attached.
+  Future<void> warmUp(List<String> languages) async {
+    final backend = _backend;
+    if (backend == null || !isModelReady()) return;
+    final readyLanguages = [
+      for (final lang in languages)
+        if (isVectorIndexReady(lang)) lang,
+    ];
+    if (readyLanguages.isEmpty) return;
+    await backend.warmUp(readyLanguages);
   }
 
   /// Searches all ready language vector indexes in [languages] using the shared
@@ -68,6 +84,21 @@ class SemanticSearchService {
       return const <VectorSearchHit>[];
     }
 
+    final oversample = allowedPoemKeys == null
+        ? 200
+        : (allowedPoemKeys.length * 2).clamp(200, 2000);
+
+    final backend = _backend;
+    if (backend != null) {
+      return backend.search(
+        trimmed,
+        readyLanguages,
+        limit: limit,
+        oversample: oversample,
+        allowedPoemKeys: allowedPoemKeys,
+      );
+    }
+
     final embedder = await _getEmbedder();
     if (embedder == null) return const <VectorSearchHit>[];
 
@@ -77,10 +108,6 @@ class SemanticSearchService {
     final loadedIndexes = await Future.wait([
       for (final lang in readyLanguages) _getIndex(lang),
     ]);
-
-    final oversample = allowedPoemKeys == null
-        ? 200
-        : (allowedPoemKeys.length * 2).clamp(200, 2000);
 
     final bestByKey = <String, double>{};
     for (final index in loadedIndexes) {
@@ -110,6 +137,7 @@ class SemanticSearchService {
   /// Drops cached model and/or vector index instances after an install or
   /// uninstall so subsequent searches pick up the updated files.
   void invalidate({String? language}) {
+    _backend?.invalidate(language: language);
     if (language == null) {
       _embedder = null;
       _embedderLoad = null;
@@ -119,6 +147,12 @@ class SemanticSearchService {
     }
     _indexes.remove(language);
     _indexLoads.remove(language)?.ignore();
+  }
+
+  /// Clears cached models/indexes and releases any attached backend resources.
+  void dispose() {
+    invalidate();
+    _backend?.dispose();
   }
 
   Future<TextEmbedder?> _getEmbedder() {

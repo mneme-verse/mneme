@@ -58,6 +58,18 @@ class PoetryRepository {
   final String _defaultLanguage;
   final SemanticSearchService? semanticSearch;
   final CorpusShardLoader? shardLoader;
+  final Map<String, List<_IndexedAuthor>> _indexedAuthorsCache =
+      <String, List<_IndexedAuthor>>{};
+
+  static final RegExp _edgePunctPattern = RegExp(
+    r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+    unicode: true,
+  );
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final RegExp _ftsTokenPattern = RegExp(
+    r'[\p{L}\p{N}]+',
+    unicode: true,
+  );
 
   /// Active language codes backed by open databases.
   List<String> get activeLanguages => _databases.keys.toList(growable: false);
@@ -115,7 +127,7 @@ class PoetryRepository {
 
     if (useHybrid) {
       final candidateDepth = (limit + offset) < 60 ? 60 : (limit + offset);
-      final perDb = await Future.wait([
+      final ftsFuture = Future.wait([
         for (final entry in entries)
           _searchInDb(
             entry.key,
@@ -125,14 +137,15 @@ class PoetryRepository {
             offset: 0,
           ),
       ]);
-      final ftsMerged = _interleavePoems(perDb);
-      final ftsKeys = [for (final p in ftsMerged) p.poemKey];
-
-      final semanticHits = await semanticSearch!.search(
+      final semanticFuture = semanticSearch!.search(
         trimmed,
         targetLanguages,
         limit: candidateDepth,
       );
+      final perDb = await ftsFuture;
+      final semanticHits = await semanticFuture;
+      final ftsMerged = _interleavePoems(perDb);
+      final ftsKeys = [for (final p in ftsMerged) p.poemKey];
       final semanticKeys = [for (final h in semanticHits) h.poemKey];
 
       final fused = fuseRrf(
@@ -368,14 +381,18 @@ class PoetryRepository {
     return merged.sublist(offset, end > merged.length ? merged.length : end);
   }
 
-  Future<List<AuthorListItem>> _allAuthorsSorted(
+  Future<List<_IndexedAuthor>> _indexedAuthorsSorted(
     List<String> activeLanguages,
   ) async {
     final entries = _entriesFor(
       activeLanguages,
       restrictToExisting: _databases.length > 1,
     ).toList();
-    if (entries.isEmpty) return const <AuthorListItem>[];
+    if (entries.isEmpty) return const <_IndexedAuthor>[];
+
+    final cacheKey = [for (final e in entries) e.key].join('\u0000');
+    final cached = _indexedAuthorsCache[cacheKey];
+    if (cached != null) return cached;
 
     final lists = await Future.wait([
       for (final entry in entries)
@@ -400,10 +417,24 @@ class PoetryRepository {
       ..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
 
     final seen = <String>{};
-    return [
-      for (final item in merged)
-        if (seen.add(item.author.name)) item,
-    ];
+    final indexed = <_IndexedAuthor>[];
+    for (final item in merged) {
+      if (!seen.add(item.author.name)) continue;
+      final normalized = normalizeForSearch(item.author.name);
+      final nameParts = [
+        for (final part in normalized.split(_whitespacePattern))
+          if (part.isNotEmpty) part,
+      ];
+      indexed.add(
+        _IndexedAuthor(
+          item: item,
+          normalizedName: normalized,
+          nameParts: nameParts,
+        ),
+      );
+    }
+    _indexedAuthorsCache[cacheKey] = indexed;
+    return indexed;
   }
 
   /// Searches authors across [activeLanguages] using `е`/`ё`-normalized
@@ -417,11 +448,11 @@ class PoetryRepository {
     final normalized = normalizeForSearch(query.trim());
     if (normalized.isEmpty) return const <AuthorListItem>[];
 
-    final authors = await _allAuthorsSorted(activeLanguages);
+    final authors = await _indexedAuthorsSorted(activeLanguages);
     final result = <AuthorListItem>[];
-    for (final item in authors) {
-      if (normalizeForSearch(item.author.name).contains(normalized)) {
-        result.add(item);
+    for (final entry in authors) {
+      if (entry.normalizedName.contains(normalized)) {
+        result.add(entry.item);
         if (result.length >= limit) break;
       }
     }
@@ -440,29 +471,20 @@ class PoetryRepository {
   ) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return null;
-    final rawTokens = trimmed.split(RegExp(r'\s+'));
+    final rawTokens = trimmed.split(_whitespacePattern);
     if (rawTokens.length < 2) return null;
 
-    final edgePunct = RegExp(
-      r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
-      unicode: true,
-    );
     final normalizedTokens = [
       for (final token in rawTokens)
-        normalizeForSearch(token.replaceAll(edgePunct, '')),
+        normalizeForSearch(token.replaceAll(_edgePunctPattern, '')),
     ];
 
-    final authors = await _allAuthorsSorted(activeLanguages);
+    final authors = await _indexedAuthorsSorted(activeLanguages);
     RecognizedAuthorQuery? best;
     var bestMatchCount = 0;
 
-    for (final item in authors) {
-      final nameParts = [
-        for (final part in normalizeForSearch(
-          item.author.name,
-        ).split(RegExp(r'\s+')))
-          if (part.isNotEmpty) part,
-      ];
+    for (final entry in authors) {
+      final nameParts = entry.nameParts;
       if (nameParts.isEmpty || nameParts.last.length < 3) continue;
 
       final surname = nameParts.last;
@@ -499,7 +521,7 @@ class PoetryRepository {
         ];
         bestMatchCount = matchedIndices.length;
         best = RecognizedAuthorQuery(
-          author: item,
+          author: entry.item,
           remainingQuery: remaining.join(' '),
         );
       }
@@ -542,7 +564,9 @@ class PoetryRepository {
     final authorKeys = authorByKey.keys.toSet();
     final candidateDepth = limit * 3 < 60 ? 60 : limit * 3;
 
-    final perDb = await Future.wait([
+    final semanticReady =
+        semanticSearch?.isReadyForAny(targetLanguages) ?? false;
+    final ftsFuture = Future.wait([
       for (final entry in entries)
         _searchInDb(
           entry.key,
@@ -552,6 +576,15 @@ class PoetryRepository {
           offset: 0,
         ),
     ]);
+    final semanticFuture = semanticReady
+        ? semanticSearch!.search(
+            trimmed,
+            targetLanguages,
+            limit: candidateDepth,
+            allowedPoemKeys: authorKeys,
+          )
+        : null;
+    final perDb = await ftsFuture;
     final ftsMerged = _interleavePoems(perDb);
     final lexicalSeen = <String>{};
     final lexicalKeys = <String>[];
@@ -570,13 +603,8 @@ class PoetryRepository {
       }
     }
 
-    if (semanticSearch?.isReadyForAny(targetLanguages) ?? false) {
-      final semanticHits = await semanticSearch!.search(
-        trimmed,
-        targetLanguages,
-        limit: candidateDepth,
-        allowedPoemKeys: authorKeys,
-      );
+    if (semanticFuture != null) {
+      final semanticHits = await semanticFuture;
       final semanticKeys = [for (final h in semanticHits) h.poemKey];
       final fused = fuseRrf(
         lexicalKeys: lexicalKeys,
@@ -1046,10 +1074,7 @@ String _prefixTerm(String query) {
   // Keep letters, numbers, and apostrophes/hyphens within tokens; quote every
   // token so punctuation and FTS5 keywords (AND/OR/NOT/NEAR) never cause
   // syntax errors.
-  final tokenMatches = RegExp(
-    r'[\p{L}\p{N}]+',
-    unicode: true,
-  ).allMatches(trimmed);
+  final tokenMatches = PoetryRepository._ftsTokenPattern.allMatches(trimmed);
   final tokens = [for (final m in tokenMatches) m.group(0)!];
   if (tokens.isEmpty) return '';
 
@@ -1060,6 +1085,18 @@ String _prefixTerm(String query) {
     parts.add(isLast ? '"$token"*' : '"$token"');
   }
   return parts.join(' ');
+}
+
+class _IndexedAuthor {
+  const _IndexedAuthor({
+    required this.item,
+    required this.normalizedName,
+    required this.nameParts,
+  });
+
+  final AuthorListItem item;
+  final String normalizedName;
+  final List<String> nameParts;
 }
 
 /// One FTS passage hit: the poem it belongs to plus the token window the

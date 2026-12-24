@@ -81,6 +81,7 @@ void main() {
       final index = VectorIndex.fromBytes(bytes);
 
       expect(index.search(a, allowedPoemKeys: const <String>{}), isEmpty);
+      expect(index.search(a, allowedPoemKeys: const {'missing'}), isEmpty);
       final filtered = index.search(a, limit: 3, allowedPoemKeys: {'p2', 'p3'});
       expect(filtered.map((h) => h.poemKey).toList(), ['p2', 'p3']);
     });

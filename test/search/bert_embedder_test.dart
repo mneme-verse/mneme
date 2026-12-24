@@ -123,6 +123,13 @@ void main() {
         normSq += vec[d] * vec[d];
       }
       expect(normSq, closeTo(1.0, 1e-5));
+
+      final scalarBert = BertEmbedder.fromBytes(bytes, useSimd: false);
+      final scalarVec = scalarBert.embed('a a unknown a a a a a a a');
+      expect(scalarVec, isNotNull);
+      for (var d = 0; d < 32; d++) {
+        expect(scalarVec![d], closeTo(vec[d], 1e-5));
+      }
     });
 
     test('supports CLS pooling, empty prefix, and zero-norm return', () {
