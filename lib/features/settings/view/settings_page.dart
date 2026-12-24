@@ -210,9 +210,13 @@ class _SettingsViewState extends State<SettingsView> {
       appBar: AppBar(title: Text(l10n.settings)),
       body: BlocBuilder<SettingsCubit, SettingsState>(
         builder: (context, state) {
-          final activeLanguages = state.languages.isNotEmpty
-              ? state.languages
-              : <String>[state.language];
+          final activeLanguages =
+              (state.languages.isEmpty && state.installedLanguages.isEmpty)
+              ? <String>[state.language]
+              : state.languages;
+          final modelLanguages = activeLanguages.isNotEmpty
+              ? activeLanguages
+              : onboardingLanguages;
 
           return Center(
             child: ConstrainedBox(
@@ -426,8 +430,8 @@ class _SettingsViewState extends State<SettingsView> {
                         ),
                       ),
                     ),
-                  for (final lang in activeLanguages) ...[
-                    if (activeLanguages.length > 1)
+                  for (final lang in modelLanguages) ...[
+                    if (modelLanguages.length > 1)
                       Padding(
                         padding: const EdgeInsets.only(top: 6, bottom: 8),
                         child: Text(

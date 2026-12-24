@@ -254,17 +254,15 @@ class SettingsCubit extends Cubit<SettingsState> {
     this._onFtsModuleChanged,
     bool isWeb = kIsWeb,
   }) : _language = language,
-       _languages = (languages != null && languages.isNotEmpty)
-           ? List<String>.unmodifiable(languages)
-           : <String>[language],
+       _languages = List<String>.unmodifiable(languages ?? <String>[language]),
        _resources = resources,
        _isWeb = isWeb,
        super(
          SettingsState(
            language: language,
-           languages: (languages != null && languages.isNotEmpty)
-               ? List<String>.unmodifiable(languages)
-               : <String>[language],
+           languages: List<String>.unmodifiable(
+             languages ?? <String>[language],
+           ),
            isWeb: isWeb,
            models: _optionsForLanguage(resources, language, isWeb: isWeb),
            selectedModelId: isWeb
@@ -274,16 +272,16 @@ class SettingsCubit extends Cubit<SettingsState> {
                      speechModelIdForLanguage(language)),
            modelsByLanguage: {
              for (final lang
-                 in (languages != null && languages.isNotEmpty)
+                 in ((languages != null && languages.isNotEmpty)
                      ? languages
-                     : <String>[language])
+                     : onboardingLanguages))
                lang: _optionsForLanguage(resources, lang, isWeb: isWeb),
            },
            selectedModelIdsByLanguage: {
              for (final lang
-                 in (languages != null && languages.isNotEmpty)
+                 in ((languages != null && languages.isNotEmpty)
                      ? languages
-                     : <String>[language])
+                     : onboardingLanguages))
                lang: isWeb
                    ? russianSpeechModelId
                    : (initialModelsByLanguage?[lang] ??
@@ -292,11 +290,8 @@ class SettingsCubit extends Cubit<SettingsState> {
                              : speechModelIdForLanguage(lang))),
            },
            installedLanguages: {
-             for (final lang
-                 in (languages != null && languages.isNotEmpty)
-                     ? languages
-                     : <String>[language])
-               lang: true,
+             for (final lang in onboardingLanguages)
+               lang: (languages ?? <String>[language]).contains(lang),
            },
          ),
        );
@@ -518,7 +513,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         ? russianSpeechModelId
         : resolveSelectedSpeechModelId(prefs, _language);
     final selectedMap = {
-      for (final lang in _languages)
+      for (final lang in _modelLanguages)
         lang: _isWeb
             ? russianSpeechModelId
             : resolveSelectedSpeechModelId(prefs, lang),
@@ -895,11 +890,14 @@ class SettingsCubit extends Cubit<SettingsState> {
     await prefs.setBool('speech_model_deferred', false);
   }
 
+  List<String> get _modelLanguages =>
+      _languages.isNotEmpty ? _languages : onboardingLanguages;
+
   List<SpeechModelOption> _buildOptions() =>
       _optionsForLanguage(_resources, _language, isWeb: _isWeb);
 
   Map<String, List<SpeechModelOption>> _buildAllOptions() => {
-    for (final lang in _languages)
+    for (final lang in _modelLanguages)
       lang: _optionsForLanguage(_resources, lang, isWeb: _isWeb),
   };
 

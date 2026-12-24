@@ -8,6 +8,9 @@ import 'package:mneme/db/connection/study_connection.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
+import 'package:mneme/features/import/share_intent_service.dart';
+import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
+    show onboardingLanguages;
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -53,6 +56,7 @@ class App extends StatefulWidget {
     this.prefs,
     this.speechModel,
     this.phonemizerOpener,
+    this.shareIntentService,
     super.key,
   });
 
@@ -73,6 +77,9 @@ class App extends StatefulWidget {
   /// [UccharanPhonemizer.tryCreate].
   final PhonemizerOpener? phonemizerOpener;
 
+  /// Optional share-intent bridge for Android `ACTION_SEND` / `ACTION_VIEW`.
+  final ShareIntentService? shareIntentService;
+
   @override
   State<App> createState() => _AppState();
 }
@@ -85,6 +92,10 @@ class _AppState extends State<App> {
   late final SemanticSearchService _semanticSearch;
   late final ManifestCorpusShardLoader _shardLoader;
   late final Phonemizer? _phonemizer;
+  late final ShareIntentService _shareIntentService;
+  late final bool _ownsShareService;
+  StreamSubscription<IncomingShare>? _shareSubscription;
+  IncomingShare? _pendingShare;
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   final Map<String, AppDatabase> _databases = <String, AppDatabase>{};
   final Map<String, FtsDatabase> _ftsDatabases = <String, FtsDatabase>{};
@@ -119,8 +130,28 @@ class _AppState extends State<App> {
     if (_phonemizer case final phonemizer?) {
       unawaited(phonemizer.prepare());
     }
+    _ownsShareService = widget.shareIntentService == null;
+    _shareIntentService = widget.shareIntentService ?? ShareIntentService();
+    _shareSubscription = _shareIntentService.shares.listen(_onIncomingShare);
+    unawaited(_checkInitialShare());
     unawaited(_preferencesCubit.load());
     unawaited(_restoreState());
+  }
+
+  Future<void> _checkInitialShare() async {
+    final initial = await _shareIntentService.consumeInitialShare();
+    if (initial == null || !mounted) return;
+    _onIncomingShare(initial);
+  }
+
+  void _onIncomingShare(IncomingShare share) {
+    if (!mounted) return;
+    setState(() => _pendingShare = share);
+  }
+
+  void _clearPendingShare() {
+    if (!mounted || _pendingShare == null) return;
+    setState(() => _pendingShare = null);
   }
 
   Future<SharedPreferences> _resolvePrefs() async =>
@@ -129,8 +160,18 @@ class _AppState extends State<App> {
   Future<void> _restoreState() async {
     final prefs = await _resolvePrefs();
     final completed = prefs.getBool('onboarding_completed') ?? false;
+    final corpusSkipped = prefs.getBool('corpus_skipped') ?? false;
     final storedLanguages = resolveSelectedLanguages(prefs);
     if (!mounted) return;
+
+    if (completed && corpusSkipped && storedLanguages.isEmpty) {
+      final modelsByLanguage = <String, String>{
+        for (final lang in onboardingLanguages)
+          lang: resolveSelectedSpeechModelId(prefs, lang),
+      };
+      _openLanguages(const <String>[], modelsByLanguage: modelsByLanguage);
+      return;
+    }
 
     final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
     final speechDeferred =
@@ -230,18 +271,26 @@ class _AppState extends State<App> {
           widget.studyDatabaseOpener?.call() ??
           StudyDatabase(openStudyConnection());
       _languages = List<String>.unmodifiable(languages);
-      _language = languages.first;
+      _language = languages.isNotEmpty ? languages.first : 'ru';
       final primaryModelId =
           modelsByLanguage[_language] ?? speechModelIdForLanguage(_language);
       _speechModelId = primaryModelId;
       _selectedSpeechModel.byLanguage
         ..clear()
         ..addAll(modelsByLanguage);
+      for (final lang in onboardingLanguages) {
+        _selectedSpeechModel.byLanguage.putIfAbsent(
+          lang,
+          () => speechModelIdForLanguage(lang),
+        );
+      }
       _selectedSpeechModel.value = primaryModelId;
       _mode = 'home';
     });
     unawaited(_syncFtsDatabases(languages));
-    unawaited(_semanticSearch.warmUp(languages));
+    if (languages.isNotEmpty) {
+      unawaited(_semanticSearch.warmUp(languages));
+    }
   }
 
   Future<void> _onOnboardingCompleted(List<String> languages) async {
@@ -301,6 +350,7 @@ class _AppState extends State<App> {
         );
       }
       next.add(language);
+      await prefs.setBool('corpus_skipped', false);
     } else {
       if (next.length <= 1) return;
       next.remove(language);
@@ -320,6 +370,10 @@ class _AppState extends State<App> {
 
   @override
   void dispose() {
+    unawaited(_shareSubscription?.cancel());
+    if (_ownsShareService) {
+      _shareIntentService.dispose();
+    }
     for (final db in _databases.values) {
       unawaited(db.close());
     }
@@ -338,7 +392,10 @@ class _AppState extends State<App> {
   @override
   Widget build(BuildContext context) {
     final studyDatabase = _studyDatabase;
-    final hasDatabases = _databases.isNotEmpty && studyDatabase != null;
+    final hasDatabases = studyDatabase != null;
+    final effectiveLanguages = _languages.isNotEmpty
+        ? _languages
+        : onboardingLanguages;
 
     final app = BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
       builder: (context, prefsState) {
@@ -362,10 +419,13 @@ class _AppState extends State<App> {
             ),
             _ => HomePage(
               language: _language,
-              languages: _languages,
+              languages: effectiveLanguages,
+              corpusLanguages: _languages,
               speechModelId: _speechModelId,
               onSpeechModelChanged: _onSpeechModelChanged,
               onToggleLanguage: _onToggleLanguage,
+              pendingShare: _pendingShare,
+              onPendingShareConsumed: _clearPendingShare,
             ),
           },
         );
@@ -386,12 +446,14 @@ class _AppState extends State<App> {
             ftsDatabases: _ftsDatabases,
             semanticSearch: _semanticSearch,
             shardLoader: _shardLoader,
+            userPoemsDb: studyDatabase,
           )
         : PoetryRepository.multi(
             _databases,
             ftsDatabases: _ftsDatabases,
             semanticSearch: _semanticSearch,
             shardLoader: _shardLoader,
+            userPoemsDb: studyDatabase,
           );
 
     return MultiRepositoryProvider(

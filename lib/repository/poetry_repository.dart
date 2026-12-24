@@ -1,5 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/search/hybrid_ranker.dart';
@@ -25,7 +27,7 @@ class RecognizedAuthorQuery {
 }
 
 /// Repository providing unified read access across one or more language
-/// corpus databases.
+/// corpus databases and optional user-imported works in [StudyDatabase].
 class PoetryRepository {
   /// Creates a single-database repository for [db].
   PoetryRepository(
@@ -34,6 +36,7 @@ class PoetryRepository {
     Map<String, FtsDatabase>? ftsDatabases,
     this.semanticSearch,
     this.shardLoader,
+    this.userPoemsDb,
   }) : _databases = <String, AppDatabase>{language: db},
        _ftsDatabases = ftsDatabases == null
            ? const <String, FtsDatabase>{}
@@ -42,11 +45,15 @@ class PoetryRepository {
 
   /// Creates a multi-language repository backed by [databases] keyed by
   /// language code (e.g., `{'ru': ruDb, 'en': enDb}`).
+  ///
+  /// [databases] may be empty when the user skipped corpus downloads and uses
+  /// only imported works in [userPoemsDb].
   PoetryRepository.multi(
     Map<String, AppDatabase> databases, {
     Map<String, FtsDatabase>? ftsDatabases,
     this.semanticSearch,
     this.shardLoader,
+    this.userPoemsDb,
   }) : _databases = Map<String, AppDatabase>.unmodifiable(databases),
        _ftsDatabases = ftsDatabases == null
            ? const <String, FtsDatabase>{}
@@ -58,6 +65,7 @@ class PoetryRepository {
   final String _defaultLanguage;
   final SemanticSearchService? semanticSearch;
   final CorpusShardLoader? shardLoader;
+  final StudyDatabase? userPoemsDb;
   final Map<String, List<_IndexedAuthor>> _indexedAuthorsCache =
       <String, List<_IndexedAuthor>>{};
 
@@ -107,26 +115,52 @@ class PoetryRepository {
   /// [query] is the search string; the last term becomes a prefix query
   /// (`Pus` matches `Pushkin`), so results narrow while typing.
   /// [activeLanguages] filters results by language code.
+  /// When [customOnly] is `true`, only user-imported works are returned.
   Future<List<Poem>> searchPoems(
     String query,
     List<String> activeLanguages, {
     int limit = 20,
     int offset = 0,
+    bool customOnly = false,
   }) async {
+    final trimmed = query.trim();
+    final fetchDepth = limit + offset;
+    final userMatches = await _searchUserPoems(
+      trimmed,
+      activeLanguages,
+      limit: fetchDepth,
+      offset: 0,
+    );
+    if (customOnly) {
+      if (offset >= userMatches.length) return const <Poem>[];
+      final end = offset + limit;
+      return userMatches.sublist(
+        offset,
+        end > userMatches.length ? userMatches.length : end,
+      );
+    }
+
     final entries = _entriesFor(
       activeLanguages,
       restrictToExisting: _databases.length > 1,
     ).toList();
-    if (entries.isEmpty) return const <Poem>[];
+    if (entries.isEmpty) {
+      if (offset >= userMatches.length) return const <Poem>[];
+      final end = offset + limit;
+      return userMatches.sublist(
+        offset,
+        end > userMatches.length ? userMatches.length : end,
+      );
+    }
 
-    final trimmed = query.trim();
     final targetLanguages = [for (final e in entries) e.key];
     final useHybrid =
         trimmed.isNotEmpty &&
         (semanticSearch?.isReadyForAny(targetLanguages) ?? false);
 
+    List<Poem> corpusMatches;
     if (useHybrid) {
-      final candidateDepth = (limit + offset) < 60 ? 60 : (limit + offset);
+      final candidateDepth = fetchDepth < 60 ? 60 : fetchDepth;
       final ftsFuture = Future.wait([
         for (final entry in entries)
           _searchInDb(
@@ -151,7 +185,7 @@ class PoetryRepository {
       final fused = fuseRrf(
         lexicalKeys: ftsKeys,
         semanticKeys: semanticKeys,
-        limit: limit + offset,
+        limit: fetchDepth,
       );
 
       final cachedByKey = <String, Poem>{
@@ -166,43 +200,104 @@ class PoetryRepository {
         cachedByKey.addAll(hydrated);
       }
 
-      final ordered = <Poem>[
+      corpusMatches = <Poem>[
         for (final item in fused)
           if (cachedByKey[item.poemKey] != null) cachedByKey[item.poemKey]!,
       ];
-      if (offset >= ordered.length) return const <Poem>[];
-      final end = offset + limit;
-      return ordered.sublist(
-        offset,
-        end > ordered.length ? ordered.length : end,
-      );
-    }
-
-    if (entries.length == 1) {
-      return _searchInDb(
+    } else if (entries.length == 1) {
+      corpusMatches = await _searchInDb(
         entries.first.key,
         entries.first.value,
         trimmed,
-        limit: limit,
-        offset: offset,
+        limit: fetchDepth,
+        offset: 0,
+      );
+    } else {
+      final perDb = await Future.wait([
+        for (final entry in entries)
+          _searchInDb(
+            entry.key,
+            entry.value,
+            trimmed,
+            limit: fetchDepth,
+            offset: 0,
+          ),
+      ]);
+      corpusMatches = _interleavePoems(perDb);
+    }
+
+    if (userMatches.isEmpty) {
+      if (offset >= corpusMatches.length) return const <Poem>[];
+      final end = offset + limit;
+      return corpusMatches.sublist(
+        offset,
+        end > corpusMatches.length ? corpusMatches.length : end,
       );
     }
 
-    final fetchCount = limit + offset;
-    final perDb = await Future.wait([
-      for (final entry in entries)
-        _searchInDb(
-          entry.key,
-          entry.value,
-          trimmed,
-          limit: fetchCount,
-          offset: 0,
-        ),
-    ]);
-    final merged = _interleavePoems(perDb);
-    if (offset >= merged.length) return const <Poem>[];
+    final seen = <String>{};
+    final combined = <Poem>[];
+    for (final poem in [...userMatches, ...corpusMatches]) {
+      if (seen.add(poem.poemKey)) {
+        combined.add(poem);
+      }
+    }
+    if (offset >= combined.length) return const <Poem>[];
     final end = offset + limit;
-    return merged.sublist(offset, end > merged.length ? merged.length : end);
+    return combined.sublist(
+      offset,
+      end > combined.length ? combined.length : end,
+    );
+  }
+
+  Future<List<Poem>> _searchUserPoems(
+    String trimmedQuery,
+    List<String> activeLanguages, {
+    required int limit,
+    required int offset,
+  }) async {
+    final db = userPoemsDb;
+    if (db == null || limit <= 0) return const <Poem>[];
+
+    if (trimmedQuery.isEmpty) {
+      final query = db.select(db.userPoems);
+      if (activeLanguages.isNotEmpty) {
+        query.where((t) => t.language.isIn(activeLanguages));
+      }
+      query
+        ..orderBy([(t) => OrderingTerm.desc(t.updatedAtMillis)])
+        ..limit(limit, offset: offset);
+      final rows = await query.get();
+      return [for (final row in rows) userPoemToPoem(row)];
+    }
+
+    final searchTerm = _prefixTerm(trimmedQuery);
+    if (searchTerm.isEmpty) return const <Poem>[];
+
+    final hasLangFilter = activeLanguages.isNotEmpty;
+    final langPlaceholders = hasLangFilter
+        ? List.filled(activeLanguages.length, '?').join(', ')
+        : '';
+    final sql =
+        'SELECT user_poems.* '
+        'FROM user_poems '
+        'JOIN user_poems_fts ON user_poems.id = user_poems_fts.rowid '
+        'WHERE user_poems_fts MATCH ? '
+        '${hasLangFilter ? 'AND user_poems.language IN '
+                  '($langPlaceholders) ' : ''}'
+        'ORDER BY bm25(user_poems_fts, 10.0, 5.0, 1.0), user_poems.id '
+        'LIMIT ? OFFSET ?';
+    final variables = <Variable<Object>>[
+      Variable.withString(searchTerm),
+      if (hasLangFilter)
+        for (final lang in activeLanguages) Variable.withString(lang),
+      Variable.withInt(limit),
+      Variable.withInt(offset),
+    ];
+    final rows = await db
+        .customSelect(sql, variables: variables, readsFrom: {db.userPoems})
+        .get();
+    return [for (final row in rows) userPoemToPoem(db.userPoems.map(row.data))];
   }
 
   List<Poem> _interleavePoems(List<List<Poem>> perDb) {
@@ -437,6 +532,43 @@ class PoetryRepository {
     return indexed;
   }
 
+  Future<List<AuthorListItem>> _userPoemAuthors(
+    List<String> activeLanguages,
+  ) async {
+    final db = userPoemsDb;
+    if (db == null) return const <AuthorListItem>[];
+    final query = db.select(db.userPoems);
+    if (activeLanguages.isNotEmpty) {
+      query.where((t) => t.language.isIn(activeLanguages));
+    }
+    final rows = await query.get();
+    final counts = <String, ({int count, String language})>{};
+    for (final row in rows) {
+      for (final raw in row.authorNames.split(',')) {
+        final name = raw.trim();
+        if (name.isEmpty) continue;
+        final prev = counts[name];
+        counts[name] = (
+          count: (prev?.count ?? 0) + 1,
+          language: prev?.language ?? row.language,
+        );
+      }
+    }
+    var syntheticId = -1;
+    final items = <AuthorListItem>[
+      for (final entry in counts.entries)
+        AuthorListItem(
+          author: Author(
+            id: syntheticId--,
+            name: entry.key,
+            poemCount: entry.value.count,
+          ),
+          language: entry.value.language,
+        ),
+    ]..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
+    return items;
+  }
+
   /// Searches authors across [activeLanguages] using `е`/`ё`-normalized
   /// substring matching, sorted by poem count descending and deduplicated by
   /// name.
@@ -448,10 +580,21 @@ class PoetryRepository {
     final normalized = normalizeForSearch(query.trim());
     if (normalized.isEmpty) return const <AuthorListItem>[];
 
-    final authors = await _indexedAuthorsSorted(activeLanguages);
+    final corpusAuthors = await _indexedAuthorsSorted(activeLanguages);
+    final userAuthors = await _userPoemAuthors(activeLanguages);
+    final seen = <String>{};
     final result = <AuthorListItem>[];
-    for (final entry in authors) {
-      if (entry.normalizedName.contains(normalized)) {
+
+    for (final item in userAuthors) {
+      if (normalizeForSearch(item.author.name).contains(normalized) &&
+          seen.add(item.author.name)) {
+        result.add(item);
+        if (result.length >= limit) return result;
+      }
+    }
+    for (final entry in corpusAuthors) {
+      if (entry.normalizedName.contains(normalized) &&
+          seen.add(entry.item.author.name)) {
         result.add(entry.item);
         if (result.length >= limit) break;
       }
@@ -542,16 +685,16 @@ class PoetryRepository {
       activeLanguages,
       restrictToExisting: _databases.length > 1,
     ).toList();
-    if (entries.isEmpty) return const <Poem>[];
-
-    final targetLanguages = [for (final e in entries) e.key];
+    final filterLangs = entries.isNotEmpty
+        ? [for (final e in entries) e.key]
+        : activeLanguages;
     final byAuthor = await getPoemsByAuthor(
       authorName,
-      language: targetLanguages.length == 1 ? targetLanguages.first : null,
+      language: filterLangs.length == 1 ? filterLangs.first : null,
     );
     final scoped = [
       for (final poem in byAuthor)
-        if (targetLanguages.contains(poem.language)) poem,
+        if (filterLangs.isEmpty || filterLangs.contains(poem.language)) poem,
     ];
     if (scoped.isEmpty) return const <Poem>[];
 
@@ -563,19 +706,29 @@ class PoetryRepository {
     };
     final authorKeys = authorByKey.keys.toSet();
     final candidateDepth = limit * 3 < 60 ? 60 : limit * 3;
+    final targetLanguages = [for (final e in entries) e.key];
 
     final semanticReady =
-        semanticSearch?.isReadyForAny(targetLanguages) ?? false;
-    final ftsFuture = Future.wait([
-      for (final entry in entries)
-        _searchInDb(
-          entry.key,
-          entry.value,
-          trimmed,
-          limit: candidateDepth,
-          offset: 0,
-        ),
-    ]);
+        targetLanguages.isNotEmpty &&
+        (semanticSearch?.isReadyForAny(targetLanguages) ?? false);
+    final ftsFuture = entries.isEmpty
+        ? Future.value(const <List<Poem>>[])
+        : Future.wait([
+            for (final entry in entries)
+              _searchInDb(
+                entry.key,
+                entry.value,
+                trimmed,
+                limit: candidateDepth,
+                offset: 0,
+              ),
+          ]);
+    final userFtsMatches = await _searchUserPoems(
+      trimmed,
+      filterLangs,
+      limit: candidateDepth,
+      offset: 0,
+    );
     final semanticFuture = semanticReady
         ? semanticSearch!.search(
             trimmed,
@@ -585,7 +738,7 @@ class PoetryRepository {
           )
         : null;
     final perDb = await ftsFuture;
-    final ftsMerged = _interleavePoems(perDb);
+    final ftsMerged = [...userFtsMatches, ..._interleavePoems(perDb)];
     final lexicalSeen = <String>{};
     final lexicalKeys = <String>[];
     for (final poem in ftsMerged) {
@@ -625,6 +778,7 @@ class PoetryRepository {
 
   /// Get metadata value by key.
   Future<String?> getMetadata(String key, {String? language}) async {
+    if (_databases.isEmpty) return null;
     final db =
         _databases[language ?? _defaultLanguage] ?? _databases.values.first;
     final query = db.select(db.metadata)..where((t) => t.key.equals(key));
@@ -633,7 +787,7 @@ class PoetryRepository {
   }
 
   /// Finds recitation passages matching the recognized words across active
-  /// databases (or scoped to [language] when supplied).
+  /// databases and user-imported works (or scoped to [language] when supplied).
   Future<List<RecitationCandidate>> findCandidatePassages(
     List<String> termKeys, {
     int limit = 5,
@@ -645,20 +799,125 @@ class PoetryRepository {
       language == null ? null : <String>[language],
       restrictToExisting: false,
     ).toList();
-    if (entries.isEmpty) return [];
-    if (entries.length == 1) {
-      return _findPassagesInDb(
-        entries.first.key,
-        entries.first.value,
-        keys,
-        limit: limit,
-      );
+    final userFuture = _findPassagesInUserDb(
+      keys,
+      limit: limit,
+      language: language,
+    );
+    if (entries.isEmpty) {
+      return userFuture;
     }
-    final perDb = await Future.wait([
-      for (final entry in entries)
-        _findPassagesInDb(entry.key, entry.value, keys, limit: limit),
-    ]);
-    return [for (final list in perDb) ...list].take(limit).toList();
+    final corpusFuture = entries.length == 1
+        ? _findPassagesInDb(
+            entries.first.key,
+            entries.first.value,
+            keys,
+            limit: limit,
+          )
+        : Future.wait([
+            for (final entry in entries)
+              _findPassagesInDb(entry.key, entry.value, keys, limit: limit),
+          ]).then((perDb) => [for (final list in perDb) ...list]);
+    final userHits = await userFuture;
+    final corpusHits = await corpusFuture;
+    if (userHits.isEmpty) return corpusHits.take(limit).toList();
+    return [...userHits, ...corpusHits].take(limit).toList();
+  }
+
+  Future<List<RecitationCandidate>> _findPassagesInUserDb(
+    List<String> keys, {
+    required int limit,
+    String? language,
+  }) async {
+    final db = userPoemsDb;
+    if (db == null || limit <= 0) return const <RecitationCandidate>[];
+    final tailStart = keys.length - 8 < 4 ? 4 : keys.length - 8;
+    final selected = <String>[];
+    for (final term in [
+      ...keys.take(4),
+      if (keys.length > 4) ...keys.sublist(tailStart),
+    ]) {
+      if (!selected.contains(term)) {
+        selected.add(term);
+      }
+    }
+    final long4 = selected.where((term) => term.length >= 4).toList();
+    final long3 = selected.where((term) => term.length >= 3).toList();
+    final pool = long4.length >= 2
+        ? long4
+        : (long3.length >= 2 ? long3 : selected);
+    final ranked = [...pool]..sort((a, b) => b.length.compareTo(a.length));
+
+    if (ranked.length >= 2) {
+      final top = ranked.take(4).toList();
+      final pairs = [
+        for (var i = 0; i < top.length; i++)
+          for (var j = i + 1; j < top.length; j++)
+            '(${_quoteFtsTerm(top[i])} AND ${_quoteFtsTerm(top[j])})',
+      ];
+      final staged = await _queryUserPassages(
+        db,
+        pairs.join(' OR '),
+        limit,
+        language: language,
+      );
+      if (staged.isNotEmpty) return staged;
+    }
+
+    final fallback = [...selected]
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final terms = fallback.take(6).map(_quoteFtsTerm).join(' OR ');
+    return _queryUserPassages(db, terms, limit, language: language);
+  }
+
+  Future<List<RecitationCandidate>> _queryUserPassages(
+    StudyDatabase db,
+    String matchExpression,
+    int limit, {
+    String? language,
+  }) async {
+    final hasLang = language != null && language.isNotEmpty;
+    final sql =
+        '''
+      WITH hits AS (
+        SELECT rowid, rank
+        FROM user_passages_fts
+        WHERE user_passages_fts MATCH ?
+        ORDER BY rank
+        LIMIT ?
+      )
+      SELECT p.id AS passage_id, p.user_poem_id, p.start_token, p.end_token,
+        u.poem_key, u.title, u.author_names, u.body
+      FROM hits
+      JOIN user_poem_passages p ON p.id = hits.rowid
+      JOIN user_poems u ON u.id = p.user_poem_id
+      ${hasLang ? 'WHERE u.language = ?' : ''}
+      ORDER BY hits.rank, p.id
+    ''';
+    final rows = await db
+        .customSelect(
+          sql,
+          variables: [
+            Variable.withString(matchExpression),
+            Variable.withInt(limit),
+            if (hasLang) Variable.withString(language),
+          ],
+          readsFrom: {db.userPoems, db.userPoemPassages},
+        )
+        .get();
+    return [
+      for (final row in rows)
+        RecitationCandidate(
+          passageId: -row.read<int>('passage_id'),
+          poemId: -row.read<int>('user_poem_id'),
+          poemKey: row.read<String>('poem_key'),
+          poemTitle: row.read<String>('title'),
+          poemAuthorNames: row.read<String>('author_names'),
+          poemBody: row.read<String>('body'),
+          startToken: row.read<int>('start_token'),
+          endToken: row.read<int>('end_token'),
+        ),
+    ];
   }
 
   Future<List<RecitationCandidate>> _findPassagesInDb(
@@ -898,9 +1157,18 @@ class PoetryRepository {
 
   /// One poem by database id, null when absent.
   ///
+  /// Negative IDs resolve user-imported works from [userPoemsDb].
   /// When multiple language databases are open, pass [language] to disambiguate
   /// overlapping row ids.
   Future<Poem?> getPoemById(int id, {String? language}) async {
+    if (id < 0) {
+      final db = userPoemsDb;
+      if (db == null) return null;
+      final row = await (db.select(
+        db.userPoems,
+      )..where((t) => t.id.equals(-id))).getSingleOrNull();
+      return row == null ? null : userPoemToPoem(row);
+    }
     final entries = _entriesFor(
       language == null ? null : <String>[language],
       restrictToExisting: false,
@@ -915,8 +1183,16 @@ class PoetryRepository {
     return null;
   }
 
-  /// One poem by stable builder key, null when absent.
+  /// One poem by stable builder key or `user:` key, null when absent.
   Future<Poem?> getPoemByKey(String poemKey, {String? language}) async {
+    if (isUserPoemKey(poemKey)) {
+      final db = userPoemsDb;
+      if (db == null) return null;
+      final row = await (db.select(
+        db.userPoems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      return row == null ? null : userPoemToPoem(row);
+    }
     final entries = _entriesFor(
       language == null ? null : <String>[language],
       restrictToExisting: false,
@@ -931,9 +1207,48 @@ class PoetryRepository {
     return null;
   }
 
+  /// Finds any user-imported or corpus poem whose normalized body matches
+  /// [contentHash], optionally skipping [excludePoemKey].
+  Future<Poem?> findPoemByContentHash(
+    String contentHash, {
+    String? excludePoemKey,
+  }) async {
+    final userDb = userPoemsDb;
+    if (userDb != null) {
+      final query = userDb.select(userDb.userPoems)
+        ..where((t) => t.contentHash.equals(contentHash));
+      if (excludePoemKey != null) {
+        query.where((t) => t.poemKey.isNotValue(excludePoemKey));
+      }
+      query.limit(1);
+      final row = await query.getSingleOrNull();
+      if (row != null) return userPoemToPoem(row);
+    }
+    for (final entry in _databases.entries) {
+      final db = entry.value;
+      final query = db.select(db.poems)
+        ..where((t) => t.contentHash.equals(contentHash));
+      if (excludePoemKey != null) {
+        query.where((t) => t.poemKey.isNotValue(excludePoemKey));
+      }
+      query.limit(1);
+      final poem = await query.getSingleOrNull();
+      if (poem != null) return poem;
+    }
+    return null;
+  }
+
   /// Returns the language code whose database owns [poemKey], or `null` if not
-  /// found in any active database.
+  /// found in any active database or [userPoemsDb].
   Future<String?> languageForPoemKey(String poemKey) async {
+    if (isUserPoemKey(poemKey)) {
+      final db = userPoemsDb;
+      if (db == null) return null;
+      final row = await (db.select(
+        db.userPoems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      return row?.language;
+    }
     for (final entry in _databases.entries) {
       final db = entry.value;
       final poem = await (db.select(
@@ -950,16 +1265,32 @@ class PoetryRepository {
     return (await languageForPoemKey(poem.poemKey)) ?? _defaultLanguage;
   }
 
-  /// Poems for one author across active databases (or scoped to [language]).
+  /// Poems for one author across active databases and [userPoemsDb] (or scoped
+  /// to [language]).
   Future<List<Poem>> getPoemsByAuthor(
     String authorName, {
     String? language,
   }) async {
+    final result = <Poem>[];
+    final userDb = userPoemsDb;
+    if (userDb != null) {
+      final query = userDb.select(userDb.userPoems);
+      if (language != null && language.isNotEmpty) {
+        query.where((t) => t.language.equals(language));
+      }
+      final targetNorm = normalizeForSearch(authorName.trim());
+      final rows = await query.get();
+      for (final row in rows) {
+        final hasMatch = row.authorNames
+            .split(',')
+            .any((part) => normalizeForSearch(part.trim()) == targetNorm);
+        if (hasMatch) result.add(userPoemToPoem(row));
+      }
+    }
     final entries = _entriesFor(
       language == null ? null : <String>[language],
       restrictToExisting: false,
     );
-    final result = <Poem>[];
     for (final entry in entries) {
       final db = entry.value;
       final rows = await (db.select(db.poemAuthors).join([

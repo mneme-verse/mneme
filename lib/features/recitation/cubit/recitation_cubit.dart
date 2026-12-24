@@ -181,8 +181,18 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// Completes when the active lookup loop settles.
   Completer<void>? _lookupIdle;
 
-  /// Normalized poem bodies by poem id, kept for the session.
-  final _normalizedBodies = <int, NormalizedText>{};
+  /// Normalized poem bodies by stable poem key (or id fallback), kept for the
+  /// session.
+  final _normalizedBodies = <String, NormalizedText>{};
+
+  NormalizedText _normalizedFor(int poemId, String poemKey, String body) {
+    final key = poemKey.isNotEmpty ? poemKey : '$poemId';
+    final cached = _normalizedBodies[key];
+    if (cached != null && cached.original == body) return cached;
+    final fresh = normalizeRecitationText(body);
+    _normalizedBodies[key] = fresh;
+    return fresh;
+  }
 
   /// Start token index in the cumulative transcript for the current poem.
   int _segmentStart = 0;
@@ -790,9 +800,10 @@ class RecitationCubit extends Cubit<RecitationState> {
     RecitationTarget target,
     List<String> hypothesisKeys,
   ) {
-    final normalized = _normalizedBodies.putIfAbsent(
+    final normalized = _normalizedFor(
       target.poemId,
-      () => normalizeRecitationText(target.poemBody),
+      target.poemKey,
+      target.poemBody,
     );
     final start = (target.startToken ?? 0).clamp(0, normalized.tokens.length);
     final end = (target.endToken ?? normalized.tokens.length).clamp(
@@ -916,9 +927,10 @@ class RecitationCubit extends Cubit<RecitationState> {
   ) {
     _Located? best;
     for (final candidate in candidates) {
-      final normalized = _normalizedBodies.putIfAbsent(
+      final normalized = _normalizedFor(
         candidate.poemId,
-        () => normalizeRecitationText(candidate.poemBody),
+        candidate.poemKey,
+        candidate.poemBody,
       );
       final start = candidate.startToken.clamp(0, normalized.tokens.length);
       final end = candidate.endToken.clamp(start, normalized.tokens.length);

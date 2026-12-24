@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
@@ -176,6 +177,8 @@ class StudyView extends StatelessWidget {
     this.onOpenSettings,
     this.onDueCountChanged,
     this.onAuthorTap,
+    this.onImport,
+    this.onOpenMyWorks,
     super.key,
   });
 
@@ -190,6 +193,8 @@ class StudyView extends StatelessWidget {
   final VoidCallback? onOpenSettings;
   final ValueChanged<int>? onDueCountChanged;
   final ValueChanged<String>? onAuthorTap;
+  final VoidCallback? onImport;
+  final VoidCallback? onOpenMyWorks;
 
   @override
   Widget build(BuildContext context) {
@@ -213,6 +218,8 @@ class StudyView extends StatelessWidget {
             onSelectionChanged: onSelectionChanged,
             onOpenSettings: onOpenSettings,
             onAuthorTap: onAuthorTap,
+            onImport: onImport,
+            onOpenMyWorks: onOpenMyWorks,
           ),
         };
       },
@@ -236,6 +243,8 @@ class _StudyLoadedBody extends StatefulWidget {
     required this.onSelectionChanged,
     required this.onOpenSettings,
     required this.onAuthorTap,
+    required this.onImport,
+    required this.onOpenMyWorks,
   });
 
   final StudyLoaded state;
@@ -245,6 +254,8 @@ class _StudyLoadedBody extends StatefulWidget {
   final ValueChanged<StudySelection?>? onSelectionChanged;
   final VoidCallback? onOpenSettings;
   final ValueChanged<String>? onAuthorTap;
+  final VoidCallback? onImport;
+  final VoidCallback? onOpenMyWorks;
 
   @override
   State<_StudyLoadedBody> createState() => _StudyLoadedBodyState();
@@ -314,6 +325,15 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                     selected: state.activeTab == StudyTab.unlearned,
                     onTap: () => _selectTab(StudyTab.unlearned),
                   ),
+                  if (widget.onOpenMyWorks != null) ...[
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      key: const ValueKey('study-filter-my'),
+                      avatar: const Icon(Icons.edit_note, size: 18),
+                      label: Text(l10n.searchFilterMy),
+                      onPressed: widget.onOpenMyWorks,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -363,7 +383,7 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
             ],
             const SizedBox(height: 12),
             if (activeChunks.isEmpty && activePoems.isEmpty)
-              _EmptyTabState(tab: state.activeTab)
+              _EmptyTabState(tab: state.activeTab, onImport: widget.onImport)
             else ...[
               for (var i = 0; i < activeChunks.length; i++)
                 _ChunkCard(
@@ -410,7 +430,11 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                         overflow: TextOverflow.ellipsis,
                       ),
                       subtitle: Text(
-                        '${poem.authorNames} · ${l10n.wholePoemDue}',
+                        [
+                          if (isUserPoemKey(poem.poemKey)) l10n.myWorkBadge,
+                          if (poem.authorNames.isNotEmpty) poem.authorNames,
+                          l10n.wholePoemDue,
+                        ].join(' · '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -661,9 +685,10 @@ class _TabChip extends StatelessWidget {
 }
 
 class _EmptyTabState extends StatelessWidget {
-  const _EmptyTabState({required this.tab});
+  const _EmptyTabState({required this.tab, this.onImport});
 
   final StudyTab tab;
+  final VoidCallback? onImport;
 
   @override
   Widget build(BuildContext context) {
@@ -698,6 +723,15 @@ class _EmptyTabState extends StatelessWidget {
             ),
             textAlign: TextAlign.center,
           ),
+          if (onImport != null) ...[
+            const SizedBox(height: 18),
+            FilledButton.tonalIcon(
+              key: const ValueKey('study-empty-import-button'),
+              onPressed: onImport,
+              icon: const Icon(Icons.add),
+              label: Text(l10n.importYourFirstWork),
+            ),
+          ],
         ],
       ),
     );
@@ -844,9 +878,11 @@ class _ChunkCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  item.authorNames.isNotEmpty
-                      ? '${item.authorNames} · $lineLabel'
-                      : lineLabel,
+                  [
+                    if (isUserPoemKey(item.poemKey)) l10n.myWorkBadge,
+                    if (item.authorNames.isNotEmpty) item.authorNames,
+                    lineLabel,
+                  ].join(' · '),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),

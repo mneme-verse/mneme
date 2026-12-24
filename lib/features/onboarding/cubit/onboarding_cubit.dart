@@ -227,6 +227,26 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     emit(state.copyWith(deferSpeechModel: value));
   }
 
+  /// Completes onboarding without downloading any corpus pack or speech model
+  /// so the user can import and study their own works immediately.
+  Future<void> skipCorpusDownload() async {
+    if (state.phase != OnboardingPhase.languageSelection) return;
+    final prefs = await _resolvePrefs();
+    await prefs.setStringList(selectedLanguagesPrefKey, const <String>[]);
+    await prefs.remove('selected_language');
+    await prefs.setBool('corpus_skipped', true);
+    await prefs.setBool('speech_model_deferred', true);
+    await prefs.setBool('onboarding_completed', true);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          phase: OnboardingPhase.completed,
+          installedLanguages: const <String>[],
+        ),
+      );
+    }
+  }
+
   /// Fetches published corpus and catalog pack sizes from `manifest.json` so
   /// upfront estimates reflect the actual release instead of static fallbacks.
   Future<void> loadCorpusSizes() async {

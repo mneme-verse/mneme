@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
@@ -15,8 +19,8 @@ import 'package:mneme/repository/study_repository.dart';
 
 /// Distraction-free poem reader. Centered serif reading column with clean
 /// action row (`Recite` + `Add to study` or `Practice` + `In study` badge),
-/// overflow `Remove from study` confirmation, and pinned `FsrsGradeBar` when
-/// embedded or opened in review mode.
+/// overflow menu (`Edit` / `Delete` for custom works and `Remove from study`),
+/// and pinned `FsrsGradeBar` when embedded or opened in review mode.
 class ReaderPage extends StatelessWidget {
   const ReaderPage({
     required this.poemId,
@@ -25,6 +29,8 @@ class ReaderPage extends StatelessWidget {
     this.reviewMode = false,
     this.onAuthorTap,
     this.onStudyChanged,
+    this.onPoemChanged,
+    this.onPoemDeleted,
     super.key,
   });
 
@@ -34,6 +40,8 @@ class ReaderPage extends StatelessWidget {
   final bool reviewMode;
   final ValueChanged<String>? onAuthorTap;
   final VoidCallback? onStudyChanged;
+  final VoidCallback? onPoemChanged;
+  final VoidCallback? onPoemDeleted;
 
   static Route<bool> route({
     required int poemId,
@@ -42,6 +50,8 @@ class ReaderPage extends StatelessWidget {
     bool reviewMode = false,
     ValueChanged<String>? onAuthorTap,
     VoidCallback? onStudyChanged,
+    VoidCallback? onPoemChanged,
+    VoidCallback? onPoemDeleted,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => ReaderPage(
@@ -51,6 +61,8 @@ class ReaderPage extends StatelessWidget {
         reviewMode: reviewMode,
         onAuthorTap: onAuthorTap,
         onStudyChanged: onStudyChanged,
+        onPoemChanged: onPoemChanged,
+        onPoemDeleted: onPoemDeleted,
       ),
     );
   }
@@ -75,6 +87,8 @@ class ReaderPage extends StatelessWidget {
         reviewMode: reviewMode,
         onAuthorTap: onAuthorTap,
         onStudyChanged: onStudyChanged,
+        onPoemChanged: onPoemChanged,
+        onPoemDeleted: onPoemDeleted,
       ),
     );
   }
@@ -88,6 +102,8 @@ class ReaderView extends StatelessWidget {
     this.onReviewCompleted,
     this.onAuthorTap,
     this.onStudyChanged,
+    this.onPoemChanged,
+    this.onPoemDeleted,
     super.key,
   });
 
@@ -96,12 +112,15 @@ class ReaderView extends StatelessWidget {
   final VoidCallback? onReviewCompleted;
   final ValueChanged<String>? onAuthorTap;
   final VoidCallback? onStudyChanged;
+  final VoidCallback? onPoemChanged;
+  final VoidCallback? onPoemDeleted;
 
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<ReaderCubit, ReaderState>(
       builder: (context, state) {
         final loaded = state is ReaderLoaded ? state : null;
+        final isCustom = loaded != null && isUserPoemKey(loaded.poem.poemKey);
         final body = _ReaderBody(
           state: state,
           reviewMode: reviewMode,
@@ -115,7 +134,7 @@ class ReaderView extends StatelessWidget {
             ? FsrsGradeBar(onGrade: _grade(context))
             : null;
 
-        final showOverflow = loaded != null && loaded.isInStudy;
+        final showOverflow = loaded != null && (loaded.isInStudy || isCustom);
         if (embedded) {
           return Column(
             children: [
@@ -124,7 +143,7 @@ class ReaderView extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: _buildOverflowMenu(context),
+                    child: _buildOverflowMenu(context, loaded),
                   ),
                 ),
               Expanded(child: body),
@@ -135,7 +154,7 @@ class ReaderView extends StatelessWidget {
 
         return Scaffold(
           appBar: AppBar(
-            actions: [if (showOverflow) _buildOverflowMenu(context)],
+            actions: [if (showOverflow) _buildOverflowMenu(context, loaded)],
           ),
           body: body,
           bottomNavigationBar: bottomBar,
@@ -144,31 +163,128 @@ class ReaderView extends StatelessWidget {
     );
   }
 
-  Widget _buildOverflowMenu(BuildContext context) {
+  Widget _buildOverflowMenu(BuildContext context, ReaderLoaded loaded) {
+    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final isCustom = isUserPoemKey(loaded.poem.poemKey);
     return PopupMenuButton<String>(
       key: const ValueKey('reader-overflow-menu'),
-      tooltip: context.l10n.moreOptions,
+      tooltip: l10n.moreOptions,
       onSelected: (value) {
-        if (value == 'remove') {
+        if (value == 'edit') {
+          _editCustomPoem(context, loaded).ignore();
+        } else if (value == 'delete') {
+          _confirmDeleteCustomPoem(context, loaded).ignore();
+        } else if (value == 'remove') {
           _confirmRemoveFromStudy(context).ignore();
         }
       },
       itemBuilder: (context) => [
-        PopupMenuItem<String>(
-          value: 'remove',
-          child: Row(
-            children: [
-              Icon(
-                Icons.bookmark_remove_outlined,
-                color: Theme.of(context).colorScheme.error,
-              ),
-              const SizedBox(width: 12),
-              Flexible(child: Text(context.l10n.removeFromStudy)),
-            ],
+        if (isCustom)
+          PopupMenuItem<String>(
+            key: const ValueKey('reader-menu-edit'),
+            value: 'edit',
+            child: Row(
+              children: [
+                const Icon(Icons.edit_outlined),
+                const SizedBox(width: 12),
+                Flexible(child: Text(l10n.editWork)),
+              ],
+            ),
           ),
-        ),
+        if (loaded.isInStudy)
+          PopupMenuItem<String>(
+            key: const ValueKey('reader-menu-remove-study'),
+            value: 'remove',
+            child: Row(
+              children: [
+                Icon(Icons.bookmark_remove_outlined, color: scheme.error),
+                const SizedBox(width: 12),
+                Flexible(child: Text(l10n.removeFromStudy)),
+              ],
+            ),
+          ),
+        if (isCustom)
+          PopupMenuItem<String>(
+            key: const ValueKey('reader-menu-delete'),
+            value: 'delete',
+            child: Row(
+              children: [
+                Icon(Icons.delete_outline, color: scheme.error),
+                const SizedBox(width: 12),
+                Flexible(child: Text(l10n.deleteWork)),
+              ],
+            ),
+          ),
       ],
     );
+  }
+
+  Future<void> _editCustomPoem(
+    BuildContext context,
+    ReaderLoaded loaded,
+  ) async {
+    final result = await Navigator.of(context).push(
+      ImportPoemPage.route(editingPoem: loaded.poem),
+    );
+    if (!context.mounted || result == null) return;
+    final poem = result.poem;
+    await context.read<ReaderCubit>().load(
+      poem.id,
+      poemKey: poem.poemKey,
+      language: poem.language,
+    );
+    if (!context.mounted) return;
+    onPoemChanged?.call();
+    onStudyChanged?.call();
+  }
+
+  Future<void> _confirmDeleteCustomPoem(
+    BuildContext context,
+    ReaderLoaded loaded,
+  ) async {
+    StudyRepository? study;
+    try {
+      study = context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      study = null;
+    }
+    if (study == null) return;
+
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.deleteWorkTitle),
+        content: Text(l10n.deleteWorkBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('reader-confirm-delete'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.deleteWork),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    await study.deleteUserPoem(loaded.poem.poemKey);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l10n.workDeleted)),
+    );
+    onPoemDeleted?.call();
+    onStudyChanged?.call();
+    if (!embedded) {
+      Navigator.of(context).pop(true);
+    }
   }
 
   void _recite(BuildContext context, ReaderLoaded loaded) {
@@ -382,6 +498,24 @@ class _ReaderBody extends StatelessWidget {
                         style: theme.textTheme.titleMedium?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
+                      ),
+                    if (poem.year != null && poem.year!.trim().isNotEmpty)
+                      Text(
+                        poem.year!.trim(),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    if (isUserPoemKey(poem.poemKey))
+                      Chip(
+                        key: const ValueKey('reader-my-work-chip'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          Icons.edit_note,
+                          size: 16,
+                          color: scheme.secondary,
+                        ),
+                        label: Text(l10n.myWorkBadge),
                       ),
                     if (isInStudy && !reviewMode)
                       Chip(

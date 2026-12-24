@@ -356,7 +356,56 @@ class _RecitationPageState extends State<RecitationPage> {
     });
     _cubit.start();
     String? startError;
+    StreamSubscription<ResourceState>? downloadSub;
     try {
+      if (widget.driver == null && !kIsWeb) {
+        ResourceRepository? resources;
+        try {
+          resources = context.read<ResourceRepository>();
+        } on ProviderNotFoundException {
+          resources = null;
+        }
+        if (resources != null) {
+          final modelId =
+              widget.modelId ??
+              _maybeReadSelectedModel(context, _activeLanguage) ??
+              speechModelIdForLanguage(_activeLanguage ?? '');
+          final model = speechModelById(modelId);
+          final vad = requiredVadModelFor(modelId);
+          final missing = <LockedResource>[
+            if (model != null && !resources.isModelPresent(model.id)) model,
+            if (vad != null && !resources.isModelPresent(vad.id)) vad,
+          ];
+          if (missing.isNotEmpty) {
+            final totalAll = missing.fold<int>(
+              0,
+              (sum, item) => sum + item.sizeBytes,
+            );
+            var completedBytes = 0;
+            downloadSub = resources.states.listen((update) {
+              if (!mounted) return;
+              setState(() {
+                _prepareProgress = TranscribePrepareProgress(
+                  stage: TranscribePrepareStage.downloading,
+                  receivedBytes: completedBytes + update.receivedBytes,
+                  totalBytes: totalAll,
+                );
+              });
+            });
+            for (final resource in missing) {
+              if (!mounted || !identical(driver, _driver)) return;
+              await resources.installSpeechModel(resource);
+              completedBytes += resource.sizeBytes;
+            }
+            if (!mounted || !identical(driver, _driver)) return;
+            setState(() {
+              _prepareProgress = const TranscribePrepareProgress(
+                stage: TranscribePrepareStage.loading,
+              );
+            });
+          }
+        }
+      }
       await driver.start();
     } on RecitationPermissionDenied {
       startError = 'Microphone permission denied';
@@ -364,6 +413,8 @@ class _RecitationPageState extends State<RecitationPage> {
       startError = e.message;
     } on Object catch (e) {
       startError = '$e';
+    } finally {
+      await downloadSub?.cancel();
     }
     if (!mounted || !identical(driver, _driver)) return;
     _starting = false;

@@ -150,6 +150,7 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
     List<String> activeLanguages, {
     int limit = 20,
     int offset = 0,
+    bool customOnly = false,
   }) async {
     throw StateError('search boom');
   }
