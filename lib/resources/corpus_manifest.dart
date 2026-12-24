@@ -3,8 +3,11 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Base URL of the published schema-two corpus release. The trailing slash
-/// keeps [Uri.resolve] inside the tag directory instead of replacing it.
+export 'package:mneme/search/semantic_search_service.dart'
+    show defaultEmbeddingModelId;
+
+/// Base URL of the published corpus release. The trailing slash keeps
+/// [Uri.resolve] inside the tag directory instead of replacing it.
 Uri corpusReleaseBase(String tag) =>
     Uri.parse('https://github.com/mneme-verse/mneme/releases/download/$tag/');
 
@@ -12,9 +15,9 @@ Uri corpusReleaseBase(String tag) =>
 /// and published by `tool/publish_data.dart` as release `data-v<version>`.
 /// Both tools read this constant, so the client default below can never
 /// drift from the publisher tag.
-const corpusDataVersion = '1.0+5';
+const corpusDataVersion = '1.0+7';
 
-/// Release tag for a corpus data version, e.g. `data-v1.0+5`. App releases
+/// Release tag for a corpus data version, e.g. `data-v1.0+7`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
 /// versioning.
 String corpusReleaseTagFor(String version) => 'data-v$version';
@@ -29,9 +32,101 @@ const Map<String, int> fallbackCorpusPackBytes = {
   'en': 149180066,
 };
 
+/// Fallback compressed L0 catalog pack sizes in bytes for upfront Fast Start
+/// estimates before `manifest.json` loads or when offline.
+const Map<String, int> fallbackCatalogPackBytes = {
+  'ru': 8428967,
+  'en': 5560989,
+};
+
 /// Fallback compressed pack size in bytes for languages not listed in
 /// [fallbackCorpusPackBytes].
 const int defaultFallbackCorpusPackBytes = 120 * 1024 * 1024;
+
+final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+final _safeFilePattern = RegExp(r'^[A-Za-z0-9._-]+$');
+
+/// Common descriptor for a downloadable manifest resource.
+class ResourceFileInfo {
+  const ResourceFileInfo({
+    required this.file,
+    required this.sha256,
+    required this.sizeBytes,
+  });
+
+  final String file;
+  final String sha256;
+  final int sizeBytes;
+}
+
+/// One L1 author/bucket shard inside `modules.shards`.
+class CorpusShardInfo extends ResourceFileInfo {
+  const CorpusShardInfo({
+    required this.shardId,
+    required super.file,
+    required super.sha256,
+    required super.sizeBytes,
+    this.poemCount,
+    this.authorIds = const [],
+  });
+
+  final String shardId;
+  final int? poemCount;
+  final List<int> authorIds;
+}
+
+/// One L4 per-language vector index descriptor inside `modules.vectors`.
+class CorpusVectorInfo extends ResourceFileInfo {
+  const CorpusVectorInfo({
+    required super.file,
+    required super.sha256,
+    required super.sizeBytes,
+    required this.modelId,
+    required this.dims,
+    this.count,
+    this.hasInt8Rescore = true,
+  });
+
+  final String modelId;
+  final int dims;
+  final int? count;
+  final bool hasInt8Rescore;
+}
+
+/// Shared L3 multilingual embedding model descriptor at manifest root.
+class EmbeddingModelInfo extends ResourceFileInfo {
+  const EmbeddingModelInfo({
+    required this.id,
+    required super.file,
+    required super.sha256,
+    required super.sizeBytes,
+    required this.dims,
+    this.version = '',
+    this.license = '',
+  });
+
+  final String id;
+  final int dims;
+  final String version;
+  final String license;
+}
+
+/// Optional progressive-download modules for one language.
+class CorpusModulesInfo {
+  const CorpusModulesInfo({
+    this.catalog,
+    this.shards = const {},
+    this.fts,
+    this.vectors,
+  });
+
+  final ResourceFileInfo? catalog;
+  final Map<String, CorpusShardInfo> shards;
+  final ResourceFileInfo? fts;
+  final CorpusVectorInfo? vectors;
+
+  bool get hasCatalog => catalog != null;
+}
 
 /// One language pack from the published `manifest.json`.
 class CorpusPackInfo {
@@ -41,6 +136,8 @@ class CorpusPackInfo {
     required this.sha256,
     required this.sizeBytes,
     required this.version,
+    this.schemaVersion = 2,
+    this.modules,
   });
 
   final String language;
@@ -48,10 +145,26 @@ class CorpusPackInfo {
   final String sha256;
   final int sizeBytes;
   final String version;
+  final int schemaVersion;
+  final CorpusModulesInfo? modules;
+
+  bool get isModular => modules?.hasCatalog ?? false;
 }
 
-/// Thrown when the published manifest does not satisfy the schema-two
-/// contract.
+/// Parsed corpus manifest including all language packs and optional shared
+/// embedding model metadata.
+class CorpusManifest {
+  const CorpusManifest({
+    required this.packs,
+    this.embeddingModel,
+  });
+
+  final Map<String, CorpusPackInfo> packs;
+  final EmbeddingModelInfo? embeddingModel;
+}
+
+/// Thrown when the published manifest does not satisfy the schema-two or
+/// schema-three contract.
 class CorpusManifestException implements Exception {
   const CorpusManifestException(this.message);
 
@@ -66,16 +179,25 @@ class CorpusManifestClient {
   CorpusManifestClient({
     http.Client? client,
     Uri? manifestUrl,
+    this.fallbackManifestUrl,
     this.maxRetries = 3,
     this.retryDelay = defaultRetryDelay,
     this.requestTimeout = const Duration(seconds: 15),
   }) : _client = client ?? http.Client(),
        manifestUrl =
            manifestUrl ??
-           corpusReleaseBase(corpusReleaseTag).resolve('manifest.json');
+           corpusReleaseBase(corpusReleaseTag).resolve('manifest.json') {
+    _activeManifestUrl = this.manifestUrl;
+  }
 
   final http.Client _client;
   final Uri manifestUrl;
+
+  /// Optional secondary manifest URL (e.g. GitHub Releases) used when
+  /// [manifestUrl] (e.g. Cloudflare R2) is unreachable or fails.
+  final Uri? fallbackManifestUrl;
+
+  late Uri _activeManifestUrl;
 
   /// Maximum retries for transient network or 5xx/408/429 responses.
   final int maxRetries;
@@ -93,32 +215,54 @@ class CorpusManifestClient {
   /// Returns the pack entry for [language].
   ///
   /// Throws [CorpusManifestException] for missing entries or entries that
-  /// violate the schema-two contract (`sha256` hex, positive size,
-  /// `schema_version` 2, file exactly `<language>.db.gz`).
+  /// violate the schema-two/three contract.
   Future<CorpusPackInfo> packFor(String language) async {
     final manifest = _decodeManifest(await _fetchManifest());
     return _parsePack(language, manifest[language]);
   }
 
-  /// Fetches and validates all schema-two packs in `manifest.json`.
+  /// Fetches and validates all schema-two/three packs in `manifest.json`.
   ///
   /// Non-pack or invalid entries (e.g. metadata keys) are skipped so upfront
   /// size previews do not fail on unrelated manifest entries.
   Future<Map<String, CorpusPackInfo>> fetchAllPacks({bool retry = true}) async {
-    final manifest = _decodeManifest(await _fetchManifest(retry: retry));
+    final manifest = await fetchManifest(retry: retry);
+    return manifest.packs;
+  }
+
+  /// Fetches and validates the full manifest, including optional
+  /// `embedding_model` metadata.
+  Future<CorpusManifest> fetchManifest({bool retry = true}) async {
+    final raw = _decodeManifest(await _fetchManifest(retry: retry));
     final packs = <String, CorpusPackInfo>{};
-    for (final entry in manifest.entries) {
+    EmbeddingModelInfo? embeddingModel;
+    for (final entry in raw.entries) {
+      if (entry.key == 'embedding_model') {
+        embeddingModel = _tryParseEmbeddingModel(entry.value);
+        continue;
+      }
       try {
         packs[entry.key] = _parsePack(entry.key, entry.value);
       } on CorpusManifestException {
         // Skip metadata or entries for other schema versions.
       }
     }
-    return packs;
+    return CorpusManifest(packs: packs, embeddingModel: embeddingModel);
   }
 
-  /// Download URL for [pack] inside the same release as the manifest.
-  Uri packUrl(CorpusPackInfo pack) => manifestUrl.resolve(pack.file);
+  /// Download URL for [pack] inside the active release directory.
+  Uri packUrl(CorpusPackInfo pack) => _activeManifestUrl.resolve(pack.file);
+
+  /// Download URL for any module [file] inside the active release directory.
+  Uri resourceUrl(String file) => _activeManifestUrl.resolve(file);
+
+  /// Secondary download URL for [file] when [fallbackManifestUrl] is distinct
+  /// from the currently active manifest host.
+  Uri? fallbackResourceUrl(String file) {
+    final fallback = fallbackManifestUrl;
+    if (fallback == null || _activeManifestUrl == fallback) return null;
+    return fallback.resolve(file);
+  }
 
   Map<String, dynamic> _decodeManifest(http.Response response) {
     if (response.statusCode != 200) {
@@ -147,32 +291,35 @@ class CorpusManifestClient {
     }
 
     final schemaVersion = entry['schema_version'];
-    if (schemaVersion != 2) {
+    if (schemaVersion != 2 && schemaVersion != 3) {
       throw CorpusManifestException(
         'unsupported schema_version $schemaVersion for "$language"',
       );
     }
 
-    final sha256 = entry['sha256'];
-    if (sha256 is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(sha256)) {
-      throw CorpusManifestException(
-        'entry "$language" lacks a valid sha256 checksum',
-      );
-    }
+    final sha256 = _requireSha256(entry['sha256'], 'entry "$language"');
+    final size = _requirePositiveInt(entry['size'], 'entry "$language"');
 
-    final size = entry['size'];
-    if (size is! int || size <= 0) {
-      throw CorpusManifestException('entry "$language" lacks a positive size');
-    }
+    final rawModules = entry['modules'];
+    final modules = rawModules == null
+        ? null
+        : _parseModules(language, rawModules);
 
-    // The connection layer probes `<language>.db.gz` and the installer
-    // treats the id as a plain file name, so the manifest filename must
-    // be exactly the language-keyed pack: anything else would install a
-    // file the app never opens.
+    // The connection layer probes `<language>.db.gz` (or, for modular packs
+    // with a catalog descriptor, `<language>.catalog.db.gz`). Anything else
+    // would install a file the app never opens.
     final file = entry['file'];
-    if (file is! String || file != '$language.db.gz') {
+    final allowsCatalogPrimary = modules?.hasCatalog ?? false;
+    final expectedFull = '$language.db.gz';
+    final expectedCatalog = '$language.catalog.db.gz';
+    if (file is! String ||
+        (file != expectedFull &&
+            (!allowsCatalogPrimary || file != expectedCatalog))) {
       throw CorpusManifestException(
-        'entry "$language" must name "$language.db.gz"',
+        allowsCatalogPrimary
+            ? 'entry "$language" must name "$expectedFull" '
+                  'or "$expectedCatalog"'
+            : 'entry "$language" must name "$expectedFull"',
       );
     }
 
@@ -182,14 +329,199 @@ class CorpusManifestClient {
       sha256: sha256,
       sizeBytes: size,
       version: (entry['version'] ?? '').toString(),
+      schemaVersion: schemaVersion as int,
+      modules: modules,
     );
   }
 
+  CorpusModulesInfo _parseModules(String language, Object? raw) {
+    if (raw is! Map<String, dynamic>) {
+      throw CorpusManifestException(
+        'entry "$language" modules must be a JSON object',
+      );
+    }
+
+    final catalog = raw['catalog'] == null
+        ? null
+        : _parseFileInfo(
+            raw['catalog'],
+            context: 'entry "$language" catalog',
+            expectedFile: '$language.catalog.db.gz',
+          );
+    final fts = raw['fts'] == null
+        ? null
+        : _parseFileInfo(
+            raw['fts'],
+            context: 'entry "$language" fts',
+            expectedFile: '$language.fts.db.gz',
+          );
+
+    final shards = <String, CorpusShardInfo>{};
+    final rawShards = raw['shards'];
+    if (rawShards != null) {
+      if (rawShards is! Map<String, dynamic>) {
+        throw CorpusManifestException(
+          'entry "$language" shards must be a JSON object',
+        );
+      }
+      for (final entry in rawShards.entries) {
+        final shardId = entry.key;
+        final value = entry.value;
+        if (!_isSafeFileName(shardId)) {
+          throw CorpusManifestException(
+            'entry "$language" shard id "$shardId" is invalid',
+          );
+        }
+        final expectedShardFile = '$language.shard.$shardId.db.gz';
+        final info = _parseFileInfo(
+          value,
+          context: 'entry "$language" shard "$shardId"',
+          expectedFile: expectedShardFile,
+        );
+        final map = value as Map<String, dynamic>;
+        final rawAuthorIds = map['author_ids'];
+        final authorIds = rawAuthorIds is List
+            ? rawAuthorIds.whereType<int>().toList()
+            : const <int>[];
+        shards[shardId] = CorpusShardInfo(
+          shardId: shardId,
+          file: info.file,
+          sha256: info.sha256,
+          sizeBytes: info.sizeBytes,
+          poemCount: map['poem_count'] is int ? map['poem_count'] as int : null,
+          authorIds: authorIds,
+        );
+      }
+    }
+
+    CorpusVectorInfo? vectors;
+    final rawVectors = raw['vectors'];
+    if (rawVectors != null) {
+      final info = _parseFileInfo(
+        rawVectors,
+        context: 'entry "$language" vectors',
+        expectedFile: '$language.vec.bin.gz',
+      );
+      final map = rawVectors as Map<String, dynamic>;
+      final modelId = map['model_id'];
+      final dims = map['dims'];
+      if (modelId is! String || !_isSafeFileName(modelId)) {
+        throw CorpusManifestException(
+          'entry "$language" vectors lacks a valid model_id',
+        );
+      }
+      if (dims is! int || dims <= 0) {
+        throw CorpusManifestException(
+          'entry "$language" vectors lacks positive dims',
+        );
+      }
+      vectors = CorpusVectorInfo(
+        file: info.file,
+        sha256: info.sha256,
+        sizeBytes: info.sizeBytes,
+        modelId: modelId,
+        dims: dims,
+        count: map['count'] is int ? map['count'] as int : null,
+        hasInt8Rescore: map['has_int8_rescore'] != false,
+      );
+    }
+
+    return CorpusModulesInfo(
+      catalog: catalog,
+      shards: shards,
+      fts: fts,
+      vectors: vectors,
+    );
+  }
+
+  EmbeddingModelInfo? _tryParseEmbeddingModel(Object? raw) {
+    if (raw is! Map<String, dynamic>) return null;
+    try {
+      final info = _parseFileInfo(
+        raw,
+        context: 'embedding_model',
+      );
+      final dims = raw['dims'];
+      if (dims is! int || dims <= 0) return null;
+      final id = raw['id'] is String && _isSafeFileName(raw['id'] as String)
+          ? raw['id'] as String
+          : info.file;
+      return EmbeddingModelInfo(
+        id: id,
+        file: info.file,
+        sha256: info.sha256,
+        sizeBytes: info.sizeBytes,
+        dims: dims,
+        version: (raw['version'] ?? '').toString(),
+        license: (raw['license'] ?? '').toString(),
+      );
+    } on CorpusManifestException {
+      return null;
+    }
+  }
+
+  ResourceFileInfo _parseFileInfo(
+    Object? raw, {
+    required String context,
+    String? expectedFile,
+  }) {
+    if (raw is! Map<String, dynamic>) {
+      throw CorpusManifestException('$context must be a JSON object');
+    }
+    final file = raw['file'];
+    if (file is! String || !_isSafeFileName(file)) {
+      throw CorpusManifestException('$context lacks a valid file name');
+    }
+    if (expectedFile != null && file != expectedFile) {
+      throw CorpusManifestException('$context must name "$expectedFile"');
+    }
+    final sha256 = _requireSha256(raw['sha256'], context);
+    final size = _requirePositiveInt(raw['size'], context);
+    return ResourceFileInfo(file: file, sha256: sha256, sizeBytes: size);
+  }
+
+  String _requireSha256(Object? value, String context) {
+    if (value is! String || !_sha256Pattern.hasMatch(value)) {
+      throw CorpusManifestException('$context lacks a valid sha256 checksum');
+    }
+    return value;
+  }
+
+  int _requirePositiveInt(Object? value, String context) {
+    if (value is! int || value <= 0) {
+      throw CorpusManifestException('$context lacks a positive size');
+    }
+    return value;
+  }
+
+  bool _isSafeFileName(String id) {
+    if (id.isEmpty || id == '.' || id == '..') return false;
+    return _safeFilePattern.hasMatch(id);
+  }
+
   Future<http.Response> _fetchManifest({bool retry = true}) async {
+    final fallback = fallbackManifestUrl;
+    try {
+      final response = await _fetchFromUrl(manifestUrl, retry: retry);
+      if (response.statusCode == 200 || fallback == null) {
+        _activeManifestUrl = manifestUrl;
+        return response;
+      }
+    } on Object {
+      if (fallback == null) rethrow;
+    }
+    final fallbackResponse = await _fetchFromUrl(fallback, retry: retry);
+    if (fallbackResponse.statusCode == 200) {
+      _activeManifestUrl = fallback;
+    }
+    return fallbackResponse;
+  }
+
+  Future<http.Response> _fetchFromUrl(Uri url, {required bool retry}) async {
     final retryLimit = retry ? maxRetries : 0;
     for (var attempt = 0; ; attempt++) {
       try {
-        final response = await _client.get(manifestUrl).timeout(requestTimeout);
+        final response = await _client.get(url).timeout(requestTimeout);
         if (!_isTransientStatus(response.statusCode) || attempt >= retryLimit) {
           return response;
         }

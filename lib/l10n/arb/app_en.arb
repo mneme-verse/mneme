@@ -623,6 +623,23 @@
             }
         }
     },
+    "downloadingLanguageCatalog": "Downloading {language} catalog…",
+    "@downloadingLanguageCatalog": {
+        "description": "Status message while installing an additional language catalog index from Settings",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "languageCatalogOnlyDesc": "Catalog index only · poem texts download on demand",
+    "@languageCatalogOnlyDesc": {
+        "description": "Subtitle on an uninstalled language row when only the lightweight catalog index will be downloaded"
+    },
+    "languageFullCorpusDesc": "Full offline corpus",
+    "@languageFullCorpusDesc": {
+        "description": "Subtitle on an uninstalled language row when the full corpus pack will be downloaded"
+    },
     "moreOptions": "More options",
     "@moreOptions": {
         "description": "Tooltip for overflow menu button"
@@ -659,5 +676,104 @@
     "clearSearch": "Clear search",
     "@clearSearch": {
         "description": "Tooltip and button label to clear the search query"
+    },
+    "hybridSearchBadge": "Hybrid search",
+    "@hybridSearchBadge": {
+        "description": "Badge shown above search results when offline semantic vector search is active"
+    },
+    "downloadingPoemText": "Downloading poem text…",
+    "@downloadingPoemText": {
+        "description": "Progress label shown while downloading a poem body shard in the reader"
+    },
+    "downloadOffline": "Download offline",
+    "@downloadOffline": {
+        "description": "Button to download all poem shards for an author"
+    },
+    "downloadingOffline": "Downloading…",
+    "@downloadingOffline": {
+        "description": "Button label while downloading author poem shards"
+    },
+    "offlineAvailableCount": "{downloaded} of {total} offline",
+    "@offlineAvailableCount": {
+        "description": "Subtitle showing how many poems are cached offline",
+        "placeholders": {
+            "downloaded": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
+    },
+    "fastStartTitle": "Fast Start (catalog only)",
+    "@fastStartTitle": {
+        "description": "Onboarding switch to download only the lightweight L0 catalog first"
+    },
+    "fastStartDesc": "Browse authors and titles immediately, then download poem texts on demand.",
+    "@fastStartDesc": {
+        "description": "Helper text for the Fast Start onboarding toggle"
+    },
+    "deferSpeechModelTitle": "Download voice model later",
+    "@deferSpeechModelTitle": {
+        "description": "Onboarding switch to skip speech model download during initial setup"
+    },
+    "deferSpeechModelDesc": "Start reading right away; install recitation speech recognition in Settings when needed.",
+    "@deferSpeechModelDesc": {
+        "description": "Helper text for deferring speech model download during onboarding"
+    },
+    "offlineSearchAndModules": "Offline Search & Modules",
+    "@offlineSearchAndModules": {
+        "description": "Settings section heading for managing modular corpus, FTS, and vector search packs"
+    },
+    "semanticSearchTitle": "Semantic search ({language})",
+    "@semanticSearchTitle": {
+        "description": "Title for the unified semantic search module row (shared model + language vectors)",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "semanticSearchDesc": "Find poems by meaning, mood, or theme",
+    "@semanticSearchDesc": {
+        "description": "Subtitle describing semantic search in Settings"
+    },
+    "ftsIndexTitle": "Full-text search ({language})",
+    "@ftsIndexTitle": {
+        "description": "Title for a language L2 FTS index module row",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "ftsSearchDesc": "Find exact words and quotes inside poem lines",
+    "@ftsSearchDesc": {
+        "description": "Subtitle describing full-text search in Settings"
+    },
+    "moduleInstalled": "Installed",
+    "@moduleInstalled": {
+        "description": "Status chip label when an optional offline module is installed"
+    },
+    "moduleDownloadFailed": "Download failed",
+    "@moduleDownloadFailed": {
+        "description": "Error heading shown in Offline Search & Modules when a module download fails"
+    },
+    "installModule": "Install",
+    "@installModule": {
+        "description": "Button label to install an optional offline module"
+    },
+    "removeModule": "Remove",
+    "@removeModule": {
+        "description": "Button label to remove an installed optional offline module"
+    },
+    "poemTextsOfflineStatus": "Poem texts cached ({language})",
+    "@poemTextsOfflineStatus": {
+        "description": "Label showing cached poem text coverage for a language",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
     }
 }

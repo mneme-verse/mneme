@@ -11,6 +11,9 @@ class Poems extends Table {
   TextColumn get poemKey => text().withLength(min: 1, max: 256)();
   TextColumn get language => text().withLength(min: 2, max: 5)();
   TextColumn get contentHash => text().withLength(min: 64, max: 64)();
+  TextColumn get shardId => text().nullable()();
+  BoolColumn get bodyDownloaded =>
+      boolean().withDefault(const Constant(true))();
 
   @override
   List<Set<Column>> get uniqueKeys => [

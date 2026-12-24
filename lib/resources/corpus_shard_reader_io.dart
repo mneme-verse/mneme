@@ -1,0 +1,59 @@
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:mneme/resources/corpus_shard_types.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+/// Reads `shard_poems` and `shard_passages` from decompressed SQLite shard
+/// bytes using a temporary file inside an isolate.
+Future<ShardPayload> readShardPayloadBytes(
+  Uint8List dbBytes, {
+  required String shardKey,
+}) {
+  final copy = Uint8List.fromList(dbBytes);
+  return Isolate.run(() async {
+    final tempDir = Directory.systemTemp.createTempSync('mneme-shard-');
+    final tempFile = File('${tempDir.path}/shard.db');
+    try {
+      tempFile.writeAsBytesSync(copy, flush: true);
+      final db = sqlite3.open(tempFile.path, mode: OpenMode.readOnly);
+      try {
+        final poemBodies = <({String poemKey, String body})>[];
+        for (final row in db.select('SELECT poem_key, body FROM shard_poems')) {
+          poemBodies.add((
+            poemKey: row['poem_key'] as String,
+            body: row['body'] as String,
+          ));
+        }
+        final passages =
+            <
+              ({
+                String poemKey,
+                int startToken,
+                int endToken,
+                String searchText,
+              })
+            >[];
+        for (final row in db.select(
+          'SELECT poem_key, start_token, end_token, search_text '
+          'FROM shard_passages',
+        )) {
+          passages.add((
+            poemKey: row['poem_key'] as String,
+            startToken: row['start_token'] as int,
+            endToken: row['end_token'] as int,
+            searchText: row['search_text'] as String,
+          ));
+        }
+        return ShardPayload(poemBodies: poemBodies, passages: passages);
+      } finally {
+        db.close();
+      }
+    } finally {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    }
+  });
+}

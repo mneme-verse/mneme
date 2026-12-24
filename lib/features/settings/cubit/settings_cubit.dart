@@ -2,8 +2,13 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
+    show onboardingLanguages;
+import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// SharedPreferences key for the legacy single selected speech model ID.
@@ -66,6 +71,19 @@ class SettingsState {
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.error,
+    this.manifest,
+    this.embeddingModelInstalled = false,
+    this.ftsInstalledByLanguage = const <String, bool>{},
+    this.vectorsInstalledByLanguage = const <String, bool>{},
+    this.poemDownloadStats = const <String, ({int downloaded, int total})>{},
+    this.activeModuleId,
+    this.moduleReceivedBytes = 0,
+    this.moduleTotalBytes = 0,
+    this.moduleError,
+    this.installedLanguages = const <String, bool>{},
+    this.installingLanguage,
+    this.languageReceivedBytes = 0,
+    this.languageTotalBytes = 0,
   }) : languages = languages ?? const <String>[],
        modelsByLanguage =
            modelsByLanguage ?? const <String, List<SpeechModelOption>>{},
@@ -84,6 +102,19 @@ class SettingsState {
   final int receivedBytes;
   final int totalBytes;
   final Object? error;
+  final CorpusManifest? manifest;
+  final bool embeddingModelInstalled;
+  final Map<String, bool> ftsInstalledByLanguage;
+  final Map<String, bool> vectorsInstalledByLanguage;
+  final Map<String, ({int downloaded, int total})> poemDownloadStats;
+  final String? activeModuleId;
+  final int moduleReceivedBytes;
+  final int moduleTotalBytes;
+  final Object? moduleError;
+  final Map<String, bool> installedLanguages;
+  final String? installingLanguage;
+  final int languageReceivedBytes;
+  final int languageTotalBytes;
 
   bool get isDownloading => downloadingModelId != null;
 
@@ -109,6 +140,22 @@ class SettingsState {
     int? totalBytes,
     Object? error,
     bool clearError = false,
+    CorpusManifest? manifest,
+    bool? embeddingModelInstalled,
+    Map<String, bool>? ftsInstalledByLanguage,
+    Map<String, bool>? vectorsInstalledByLanguage,
+    Map<String, ({int downloaded, int total})>? poemDownloadStats,
+    String? activeModuleId,
+    bool clearActiveModule = false,
+    int? moduleReceivedBytes,
+    int? moduleTotalBytes,
+    Object? moduleError,
+    bool clearModuleError = false,
+    Map<String, bool>? installedLanguages,
+    String? installingLanguage,
+    bool clearInstallingLanguage = false,
+    int? languageReceivedBytes,
+    int? languageTotalBytes,
   }) {
     return SettingsState(
       language: language,
@@ -128,6 +175,27 @@ class SettingsState {
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
       error: clearError ? null : (error ?? this.error),
+      manifest: manifest ?? this.manifest,
+      embeddingModelInstalled:
+          embeddingModelInstalled ?? this.embeddingModelInstalled,
+      ftsInstalledByLanguage:
+          ftsInstalledByLanguage ?? this.ftsInstalledByLanguage,
+      vectorsInstalledByLanguage:
+          vectorsInstalledByLanguage ?? this.vectorsInstalledByLanguage,
+      poemDownloadStats: poemDownloadStats ?? this.poemDownloadStats,
+      activeModuleId: clearActiveModule
+          ? null
+          : (activeModuleId ?? this.activeModuleId),
+      moduleReceivedBytes: moduleReceivedBytes ?? this.moduleReceivedBytes,
+      moduleTotalBytes: moduleTotalBytes ?? this.moduleTotalBytes,
+      moduleError: clearModuleError ? null : (moduleError ?? this.moduleError),
+      installedLanguages: installedLanguages ?? this.installedLanguages,
+      installingLanguage: clearInstallingLanguage
+          ? null
+          : (installingLanguage ?? this.installingLanguage),
+      languageReceivedBytes:
+          languageReceivedBytes ?? this.languageReceivedBytes,
+      languageTotalBytes: languageTotalBytes ?? this.languageTotalBytes,
     );
   }
 }
@@ -168,7 +236,8 @@ List<String> resolveSelectedLanguages(SharedPreferences prefs) {
   return const <String>[];
 }
 
-/// Manages speech recognition model selection and on-demand downloads.
+/// Manages speech recognition model selection, optional offline search
+/// modules, and on-demand downloads.
 class SettingsCubit extends Cubit<SettingsState> {
   SettingsCubit({
     required String language,
@@ -179,6 +248,10 @@ class SettingsCubit extends Cubit<SettingsState> {
     this._prefs,
     this._onModelChanged,
     this._onLanguageModelChanged,
+    this._manifestClient,
+    this._poetry,
+    this._semanticSearch,
+    this._onFtsModuleChanged,
     bool isWeb = kIsWeb,
   }) : _language = language,
        _languages = (languages != null && languages.isNotEmpty)
@@ -216,6 +289,13 @@ class SettingsCubit extends Cubit<SettingsState> {
                        ? initialModelId
                        : speechModelIdForLanguage(lang)),
            },
+           installedLanguages: {
+             for (final lang
+                 in (languages != null && languages.isNotEmpty)
+                     ? languages
+                     : <String>[language])
+               lang: true,
+           },
          ),
        );
 
@@ -225,8 +305,14 @@ class SettingsCubit extends Cubit<SettingsState> {
   final SharedPreferences? _prefs;
   final void Function(String modelId)? _onModelChanged;
   final void Function(String language, String modelId)? _onLanguageModelChanged;
+  final CorpusManifestClient? _manifestClient;
+  final PoetryRepository? _poetry;
+  final SemanticSearchService? _semanticSearch;
+  final Future<void> Function(String language)? _onFtsModuleChanged;
   final bool _isWeb;
   StreamSubscription<ResourceState>? _subscription;
+  StreamSubscription<ResourceState>? _moduleSubscription;
+  StreamSubscription<ResourceState>? _languageSubscription;
   var _canceled = false;
 
   static List<SpeechModelOption> _optionsForLanguage(
@@ -274,11 +360,146 @@ class SettingsCubit extends Cubit<SettingsState> {
         languages: _languages,
         modelsByLanguage: _buildAllOptions(),
         selectedModelIdsByLanguage: selectedMap,
+        installedLanguages: _buildInstalledLanguages(),
+        ftsInstalledByLanguage: _buildFtsPresence(),
+        vectorsInstalledByLanguage: _buildVectorPresence(),
       ),
     );
   }
 
-  /// Loads the persisted selection and refreshes installed flags.
+  Map<String, bool> _buildInstalledLanguages() => {
+    for (final lang in onboardingLanguages)
+      lang: _resources.isLanguageInstalled(lang),
+  };
+
+  /// Installs or toggles [language], streaming live download progress into
+  /// [SettingsState] and updating installed flags upon completion.
+  Future<void> toggleLanguage(
+    String language, {
+    required bool enabled,
+    required Future<void> Function(String language, {required bool enabled})
+    onToggleLanguage,
+  }) async {
+    if (state.installingLanguage != null) return;
+    final alreadyInstalled = _resources.isLanguageInstalled(language);
+    final pack = state.manifest?.packs[language];
+    final catalog = pack?.modules?.catalog;
+    final expectedTotal = enabled && !alreadyInstalled
+        ? (catalog?.sizeBytes ??
+              pack?.sizeBytes ??
+              fallbackCatalogPackBytes[language] ??
+              0)
+        : 0;
+
+    _languageSubscription = _resources.states.listen((update) {
+      if (isClosed || state.installingLanguage != language) return;
+      if (update.id != '$language.catalog.db.gz' &&
+          update.id != '$language.db.gz') {
+        return;
+      }
+      emit(
+        state.copyWith(
+          languageReceivedBytes: update.receivedBytes,
+          languageTotalBytes: update.totalBytes > 0
+              ? update.totalBytes
+              : state.languageTotalBytes,
+        ),
+      );
+    });
+
+    emit(
+      state.copyWith(
+        installingLanguage: language,
+        languageReceivedBytes: 0,
+        languageTotalBytes: expectedTotal,
+      ),
+    );
+
+    try {
+      await onToggleLanguage(language, enabled: enabled);
+      if (isClosed) return;
+      final next = List<String>.from(_languages);
+      if (enabled && !next.contains(language)) next.add(language);
+      if (!enabled) next.remove(language);
+      _languages = List<String>.unmodifiable(next);
+      final selectedMap = Map<String, String>.from(
+        state.selectedModelIdsByLanguage,
+      );
+      for (final lang in _languages) {
+        selectedMap.putIfAbsent(lang, () => speechModelIdForLanguage(lang));
+      }
+      emit(
+        state.copyWith(
+          languages: _languages,
+          modelsByLanguage: _buildAllOptions(),
+          selectedModelIdsByLanguage: selectedMap,
+          installedLanguages: _buildInstalledLanguages(),
+          ftsInstalledByLanguage: _buildFtsPresence(),
+          vectorsInstalledByLanguage: _buildVectorPresence(),
+          clearInstallingLanguage: true,
+          languageReceivedBytes: 0,
+          languageTotalBytes: 0,
+        ),
+      );
+    } on InstallCanceledException {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            installedLanguages: _buildInstalledLanguages(),
+            clearInstallingLanguage: true,
+            languageReceivedBytes: 0,
+            languageTotalBytes: 0,
+          ),
+        );
+      }
+    } on Object {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            installedLanguages: _buildInstalledLanguages(),
+            clearInstallingLanguage: true,
+            languageReceivedBytes: 0,
+            languageTotalBytes: 0,
+          ),
+        );
+      }
+      rethrow;
+    } finally {
+      unawaited(_languageSubscription?.cancel());
+      _languageSubscription = null;
+    }
+  }
+
+  /// Cancels an in-flight corpus language download, if any.
+  void cancelLanguageInstall() {
+    final lang = state.installingLanguage;
+    if (lang == null) return;
+    _resources
+      ..cancel('$lang.catalog.db.gz')
+      ..cancel('$lang.db.gz');
+  }
+
+  Map<String, bool> _buildFtsPresence() => {
+    for (final lang in _languages)
+      lang: _resources.isModulePresent('$lang.fts.db.gz'),
+  };
+
+  Map<String, bool> _buildVectorPresence() => {
+    for (final lang in _languages)
+      lang: _resources.isModulePresent(vectorIndexFileFor(lang)),
+  };
+
+  String _embeddingModelId([CorpusManifest? manifest]) =>
+      manifest?.embeddingModel?.file ?? defaultEmbeddingModelId;
+
+  bool _isEmbeddingModelInstalled([CorpusManifest? manifest]) =>
+      _resources.isModulePresent(
+        _embeddingModelId(manifest ?? state.manifest),
+        isModel: true,
+      );
+
+  /// Loads the persisted selection, local module statuses, optional poem
+  /// cache stats, and best-effort manifest metadata.
   Future<void> load() async {
     final prefs = await _resolvePrefs();
     if (isClosed) return;
@@ -287,6 +508,18 @@ class SettingsCubit extends Cubit<SettingsState> {
       for (final lang in _languages)
         lang: resolveSelectedSpeechModelId(prefs, lang),
     };
+
+    final stats = <String, ({int downloaded, int total})>{};
+    final poetry = _poetry;
+    if (poetry != null) {
+      for (final lang in _languages) {
+        try {
+          stats[lang] = await poetry.downloadStats(language: lang);
+        } on Object catch (_) {}
+      }
+    }
+    if (isClosed) return;
+
     emit(
       state.copyWith(
         languages: _languages,
@@ -294,9 +527,209 @@ class SettingsCubit extends Cubit<SettingsState> {
         selectedModelId: selectedId,
         modelsByLanguage: _buildAllOptions(),
         selectedModelIdsByLanguage: selectedMap,
+        installedLanguages: _buildInstalledLanguages(),
+        embeddingModelInstalled: _isEmbeddingModelInstalled(),
+        ftsInstalledByLanguage: _buildFtsPresence(),
+        vectorsInstalledByLanguage: _buildVectorPresence(),
+        poemDownloadStats: Map.unmodifiable(stats),
         clearError: true,
       ),
     );
+
+    final manifestClient = _manifestClient;
+    if (manifestClient != null) {
+      try {
+        final manifest = await manifestClient.fetchManifest(retry: false);
+        if (!isClosed) {
+          emit(
+            state.copyWith(
+              manifest: manifest,
+              embeddingModelInstalled: _isEmbeddingModelInstalled(manifest),
+              ftsInstalledByLanguage: _buildFtsPresence(),
+              vectorsInstalledByLanguage: _buildVectorPresence(),
+            ),
+          );
+        }
+      } on Object catch (_) {
+        // Offline or unreachable manifest: keep local module statuses.
+      }
+    }
+  }
+
+  Future<void> _installModuleBatch({
+    required String activeKey,
+    required List<({String id, String sha256, int sizeBytes, bool isModel})>
+    items,
+    Future<void> Function()? afterInstalled,
+  }) async {
+    final manifestClient = _manifestClient;
+    if (manifestClient == null ||
+        state.activeModuleId != null ||
+        items.isEmpty) {
+      return;
+    }
+
+    final totalBytes = items.fold<int>(0, (sum, item) => sum + item.sizeBytes);
+    var completedBytes = 0;
+
+    _moduleSubscription = _resources.states.listen((update) {
+      if (isClosed || state.activeModuleId != activeKey) return;
+      emit(
+        state.copyWith(
+          moduleReceivedBytes: completedBytes + update.receivedBytes,
+          moduleTotalBytes: totalBytes,
+        ),
+      );
+    });
+
+    emit(
+      state.copyWith(
+        activeModuleId: activeKey,
+        moduleReceivedBytes: 0,
+        moduleTotalBytes: totalBytes,
+        clearModuleError: true,
+      ),
+    );
+
+    try {
+      for (final item in items) {
+        await _resources.installModule(
+          item.id,
+          manifestClient.resourceUrl(item.id).toString(),
+          item.sha256,
+          sizeBytes: item.sizeBytes,
+          isModel: item.isModel,
+          fallbackUrl: manifestClient.fallbackResourceUrl(item.id)?.toString(),
+        );
+        completedBytes += item.sizeBytes;
+      }
+      if (afterInstalled != null) {
+        await afterInstalled();
+      }
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            embeddingModelInstalled: _isEmbeddingModelInstalled(),
+            ftsInstalledByLanguage: _buildFtsPresence(),
+            vectorsInstalledByLanguage: _buildVectorPresence(),
+            clearActiveModule: true,
+            moduleReceivedBytes: 0,
+            moduleTotalBytes: 0,
+            clearModuleError: true,
+          ),
+        );
+      }
+    } on Object catch (error) {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            clearActiveModule: true,
+            moduleReceivedBytes: 0,
+            moduleTotalBytes: 0,
+            moduleError: error,
+          ),
+        );
+      }
+    } finally {
+      await _moduleSubscription?.cancel();
+      _moduleSubscription = null;
+    }
+  }
+
+  /// Installs the shared embedding model (when missing) and the vector index
+  /// for [language] as a single user-facing operation.
+  Future<void> installSemanticSearch(String language) async {
+    final embInfo = state.manifest?.embeddingModel;
+    final vecInfo = state.manifest?.packs[language]?.modules?.vectors;
+    final needModel = !_isEmbeddingModelInstalled();
+    final vectorId = vectorIndexFileFor(language);
+    final needVectors = needModel || !_resources.isModulePresent(vectorId);
+    if ((needModel && embInfo == null) || (needVectors && vecInfo == null)) {
+      return;
+    }
+    if (needModel) {
+      final knownLanguages = <String>{...onboardingLanguages, ..._languages};
+      for (final lang in knownLanguages) {
+        final staleId = vectorIndexFileFor(lang);
+        if (_resources.isModulePresent(staleId)) {
+          await _resources.uninstallModule(staleId);
+        }
+      }
+    }
+    final items = <({String id, String sha256, int sizeBytes, bool isModel})>[
+      if (needModel && embInfo != null)
+        (
+          id: embInfo.file,
+          sha256: embInfo.sha256,
+          sizeBytes: embInfo.sizeBytes,
+          isModel: true,
+        ),
+      if (needVectors && vecInfo != null)
+        (
+          id: vecInfo.file,
+          sha256: vecInfo.sha256,
+          sizeBytes: vecInfo.sizeBytes,
+          isModel: false,
+        ),
+    ];
+    await _installModuleBatch(
+      activeKey: 'semantic:$language',
+      items: items,
+      afterInstalled: () async => _semanticSearch?.invalidate(),
+    );
+  }
+
+  /// Removes the vector index for [language] and automatically removes the
+  /// shared embedding model when no other language vector index remains.
+  Future<void> removeSemanticSearch(String language) async {
+    await _resources.uninstallModule(vectorIndexFileFor(language));
+    final knownLanguages = <String>{...onboardingLanguages, ..._languages};
+    final anyVectorsRemain = knownLanguages.any(
+      (lang) => _resources.isModulePresent(vectorIndexFileFor(lang)),
+    );
+    if (!anyVectorsRemain && _isEmbeddingModelInstalled()) {
+      await _resources.uninstallModule(_embeddingModelId(), isModel: true);
+    }
+    _semanticSearch?.invalidate();
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          embeddingModelInstalled: _isEmbeddingModelInstalled(),
+          vectorsInstalledByLanguage: _buildVectorPresence(),
+          clearModuleError: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> installFtsModule(String language) async {
+    final info = state.manifest?.packs[language]?.modules?.fts;
+    if (info == null) return;
+    await _installModuleBatch(
+      activeKey: info.file,
+      items: [
+        (
+          id: info.file,
+          sha256: info.sha256,
+          sizeBytes: info.sizeBytes,
+          isModel: false,
+        ),
+      ],
+      afterInstalled: () async => _onFtsModuleChanged?.call(language),
+    );
+  }
+
+  Future<void> removeFtsModule(String language) async {
+    await _resources.uninstallModule('$language.fts.db.gz');
+    await _onFtsModuleChanged?.call(language);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          ftsInstalledByLanguage: _buildFtsPresence(),
+          clearModuleError: true,
+        ),
+      );
+    }
   }
 
   /// Switches the active speech recognition model to [modelId] for [language]
@@ -442,6 +875,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (!_isWeb) {
       await prefs.setString('installed_model_id', model.id);
       await prefs.setString('installed_model_sha256', model.sha256);
+      await prefs.setBool('speech_model_deferred', false);
     }
   }
 
@@ -456,7 +890,10 @@ class SettingsCubit extends Cubit<SettingsState> {
   @override
   Future<void> close() async {
     cancelDownload();
+    cancelLanguageInstall();
     await _subscription?.cancel();
+    await _moduleSubscription?.cancel();
+    await _languageSubscription?.cancel();
     return super.close();
   }
 }

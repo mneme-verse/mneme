@@ -6,6 +6,7 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_installer_web.dart';
 
 /// Opens the corpus database for [name] in browser storage (OPFS / IndexedDB).
@@ -32,7 +33,9 @@ QueryExecutor openCorpusConnection({
       driftWorkerUri: Uri.parse('drift_worker.js'),
       initializeDatabase: demoMode
           ? null
-          : () => readCachedCorpusBytes('$name.db.gz'),
+          : () async =>
+                await readCachedCorpusBytes('$name.db.gz') ??
+                await readCachedCorpusBytes('$name.catalog.db.gz'),
     );
 
     if (result.missingFeatures.isNotEmpty) {
@@ -51,6 +54,30 @@ QueryExecutor openCorpusConnection({
     }
     return executor;
   });
+}
+
+/// Opens the optional L2 full-text index database for [name] in browser
+/// storage when `<name>.fts.db.gz` is cached.
+///
+/// Returns `null` when unavailable (e.g. demo mode or module not installed).
+Future<FtsDatabase?> openFtsConnection({
+  required String name,
+  Object? supportDir,
+  Object? documentsDir,
+  bool demoMode = false,
+}) async {
+  if (demoMode) return null;
+  final bytes = await readCachedCorpusBytes('$name.fts.db.gz');
+  if (bytes == null) return null;
+
+  final versionSlug = corpusDataVersion.replaceAll(RegExp('[^A-Za-z0-9]'), '_');
+  final result = await WasmDatabase.open(
+    databaseName: 'fts_${name}_v$versionSlug',
+    sqlite3Uri: Uri.parse('sqlite3.wasm'),
+    driftWorkerUri: Uri.parse('drift_worker.js'),
+    initializeDatabase: () async => bytes,
+  );
+  return ExecutorFtsDatabase(result.resolvedExecutor);
 }
 
 Future<void> _seedDemoIfEmpty(AppDatabase db, String language) async {

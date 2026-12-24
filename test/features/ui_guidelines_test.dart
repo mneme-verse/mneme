@@ -226,6 +226,7 @@ void main() {
           any(),
           any(),
           sizeBytes: any(named: 'sizeBytes'),
+          fallbackUrl: any(named: 'fallbackUrl'),
         ),
       ).thenAnswer((_) async => File('/tmp/pack'));
       when(() => resources.installSpeechModel(any()))
@@ -250,6 +251,8 @@ void main() {
       );
       when(() => manifest.packUrl(any()))
           .thenReturn(Uri.parse('https://example.test/pack.db.gz'));
+      when(() => manifest.fallbackResourceUrl(any()))
+          .thenReturn(Uri.parse('https://fallback.example.test/pack.db.gz'));
 
       final prefs = await SharedPreferences.getInstance();
       final cubit = OnboardingCubit(
@@ -399,6 +402,10 @@ void main() {
       addTearDown(prefsCubit.close);
       final resources = _MockResourceRepository();
       when(() => resources.isModelPresent(any())).thenReturn(true);
+      when(() => resources.isLanguageInstalled(any())).thenReturn(false);
+      when(
+        () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+      ).thenReturn(false);
 
       final semantics = tester.ensureSemantics();
 

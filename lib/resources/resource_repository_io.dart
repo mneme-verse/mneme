@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:mneme/resources/resource_installer_io.dart';
@@ -70,6 +72,60 @@ class ResourceRepository {
   /// as [isModelPresent].
   bool isCorpusPackPresent(String id) => _corpora.exists(id);
 
+  /// True when either the full `<lang>.db.gz` pack or the L0
+  /// `<lang>.catalog.db.gz` pack is installed for [language].
+  bool isLanguageInstalled(String language) =>
+      isCorpusPackPresent('$language.db.gz') ||
+      isCorpusPackPresent('$language.catalog.db.gz');
+
+  /// Removes a corpus pack or module file by [id].
+  Future<void> uninstallCorpusPack(String id) => _corpora.uninstall(id);
+
+  /// Installs a modular resource (catalog, shard, FTS index, vector index, or
+  /// embedding model) with SHA-256 verification and optional [fallbackUrl].
+  Future<File> installModule(
+    String id,
+    String url,
+    String sha256, {
+    int? sizeBytes,
+    bool isModel = false,
+    String? fallbackUrl,
+  }) {
+    return _installWithFallback(
+      id: id,
+      url: url,
+      fallbackUrl: fallbackUrl,
+      sha256: sha256,
+      sizeBytes: sizeBytes,
+      installer: isModel ? _models : _corpora,
+    );
+  }
+
+  /// True when module [id] exists locally (cheap launch gate).
+  bool isModulePresent(String id, {bool isModel = false}) =>
+      (isModel ? _models : _corpora).exists(id);
+
+  /// Removes module [id] from local storage.
+  Future<void> uninstallModule(String id, {bool isModel = false}) =>
+      (isModel ? _models : _corpora).uninstall(id);
+
+  /// Reads and (when `.gz`) gunzips module [id] off the UI isolate.
+  /// Returns `null` when the module is not installed.
+  Future<Uint8List?> readGunzippedModuleBytes(
+    String id, {
+    bool isModel = false,
+  }) async {
+    final installer = isModel ? _models : _corpora;
+    if (!installer.exists(id)) return null;
+    final path = installer.pathFor(id).path;
+    final decodeGzip = id.endsWith('.gz');
+    final bytes = await Isolate.run(() {
+      final raw = File(path).readAsBytesSync();
+      return Uint8List.fromList(decodeGzip ? GZipCodec().decode(raw) : raw);
+    });
+    return bytes;
+  }
+
   /// Starts installing [model] (no-op when already installed).
   ///
   /// Progress and errors surface through [states]; the returned future
@@ -88,16 +144,50 @@ class ResourceRepository {
     String url,
     String sha256, {
     int? sizeBytes,
+    String? fallbackUrl,
   }) {
-    return _install(
-      LockedResource(
-        id: id,
-        url: url,
-        sha256: sha256,
-        sizeBytes: sizeBytes ?? 0,
-      ),
-      _corpora,
+    return _installWithFallback(
+      id: id,
+      url: url,
+      fallbackUrl: fallbackUrl,
+      sha256: sha256,
+      sizeBytes: sizeBytes,
+      installer: _corpora,
     );
+  }
+
+  Future<File> _installWithFallback({
+    required String id,
+    required String url,
+    required String sha256,
+    required ResourceInstaller installer,
+    int? sizeBytes,
+    String? fallbackUrl,
+  }) async {
+    try {
+      return await _install(
+        LockedResource(
+          id: id,
+          url: url,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    } on InstallCanceledException {
+      rethrow;
+    } on Object {
+      if (fallbackUrl == null || fallbackUrl == url) rethrow;
+      return _install(
+        LockedResource(
+          id: id,
+          url: fallbackUrl,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    }
   }
 
   /// Cancels the in-flight install of [id], if any.
