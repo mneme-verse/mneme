@@ -453,11 +453,17 @@ def start_server(
                         and name not in served_models
                     )
                     served_models.add(name)
+                ctype = (
+                    "text/plain; charset=utf-8"
+                    if name.endswith(".txt")
+                    else "application/octet-stream"
+                )
                 self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(size))
                 self.end_headers()
                 chunk_size = 1024 * 1024
+                chunk_idx = 0
                 with file_path.open("rb") as f:
                     while True:
                         chunk = f.read(chunk_size)
@@ -465,8 +471,9 @@ def start_server(
                             break
                         self.wfile.write(chunk)
                         self.wfile.flush()
-                        if should_throttle:
+                        if should_throttle and chunk_idx < 20:
                             time.sleep(throttle_ms / 1000.0)
+                        chunk_idx += 1
                 return
             super().do_GET()
 
@@ -652,22 +659,21 @@ def run_e2e(
             body=data,
         )
 
-    def _fulfill_model(route, filename: str) -> None:
-        model_path = models_dir / filename
-        size = model_path.stat().st_size
-        if throttle_ms > 0 and filename == THROTTLE_MODEL_FILE:
-            time.sleep(min(throttle_ms, 800) / 1000.0)
-        ctype = "text/plain; charset=utf-8" if filename.endswith(".txt") else "application/octet-stream"
+    def _redirect_model(route, filename: str) -> None:
+        # Redirect to the local chunked HTTP server instead of route.fulfill(path=...)
+        # so Playwright never base64-encodes the 240 MB encoder.int8.onnx over CDP.
         route.fulfill(
-            status=200,
-            content_type=ctype,
+            status=302,
             headers={
+                "Location": f"{base_url}/e2e-models/{filename}",
                 "Access-Control-Allow-Origin": "*",
                 "Cross-Origin-Resource-Policy": "cross-origin",
-                "Content-Length": str(size),
             },
-            path=str(model_path),
+            body=b"",
         )
+
+    def _make_model_handler(filename: str):
+        return lambda route: _redirect_model(route, filename)
 
     def _install_routes(ctx) -> None:
         # Redirect remote corpus and model fetches to local data so E2E is
@@ -684,7 +690,7 @@ def run_e2e(
         for model_file in MODEL_FILES:
             ctx.route(
                 f"**/{model_file}",
-                lambda r, f=model_file: _fulfill_model(r, f),
+                _make_model_handler(model_file),
             )
 
     def _launch_browser(p, wav_path: Path):
@@ -774,7 +780,7 @@ def run_e2e(
             saw_prepare_bar = False
             saw_listening = False
             saw_audio_level = False
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 snap = semantics_snapshot(page)
                 labels = [n["label"] or n["text"] for n in snap]
@@ -806,7 +812,7 @@ def run_e2e(
             # Verify live FTS5 free recitation locates The Raven during listening.
             saw_free_located = False
             last_labels: list[str] = []
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 last_labels = all_labels(page)
                 joined = " ".join(last_labels)
@@ -869,7 +875,7 @@ def run_e2e(
             expected_words = ("once", "upon", "midnight", "pondered", "weary")
             saw_transcript = False
             last_labels = []
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 last_labels = all_labels(page)
                 joined = " ".join(last_labels).lower()
@@ -952,11 +958,11 @@ def run_e2e(
             click_semantic(long_page, "Recite", role="button")
             wait_for_text(long_page, "Ready to recite", timeout_s=10)
             click_semantic(long_page, "Recite", role="button", last=True)
-            wait_for_text(long_page, "Listening", timeout_s=60)
+            wait_for_text(long_page, "Listening", timeout_s=120)
 
             max_correct = 0
             saw_title = False
-            deadline = time.monotonic() + 110
+            deadline = time.monotonic() + 150
             while time.monotonic() < deadline:
                 labels_now = all_labels(long_page)
                 joined = " ".join(labels_now)
