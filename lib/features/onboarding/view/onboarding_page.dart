@@ -151,9 +151,6 @@ class _LanguageSelector extends StatelessWidget {
     if (isWeb) {
       return 'Corpus ~$corpusMb MB';
     }
-    if (state.useCompactModel) {
-      return 'Corpus ~$corpusMb MB · shared compact model';
-    }
     final model = speechModelForLanguage(language);
     final vad = requiredVadModelFor(model.id);
     final modelMb = ((model.sizeBytes + (vad?.sizeBytes ?? 0)) / (1024 * 1024))
@@ -172,7 +169,6 @@ class _LanguageSelector extends StatelessWidget {
     final selected = state.selectedLanguages;
     final totalMb = estimateOnboardingDownloadMb(
       languages: selected,
-      useCompactModel: state.useCompactModel,
       corpusPackBytes: state.corpusPackBytes,
       isWeb: isWeb,
     );
@@ -223,27 +219,7 @@ class _LanguageSelector extends StatelessWidget {
           ),
           const SizedBox(height: 8),
         ],
-        if (!isWeb) ...[
-          SwitchListTile(
-            key: const ValueKey('onboarding-compact-model-switch'),
-            dense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            value: state.useCompactModel,
-            onChanged: (value) => cubit.toggleCompactModel(value: value),
-            title: Text(
-              l10n.compactVoiceModelTitle,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            subtitle: Text(
-              l10n.compactVoiceModelDesc,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ] else ...[
+        if (isWeb) ...[
           const SizedBox(height: 4),
           Container(
             padding: const EdgeInsets.all(10),

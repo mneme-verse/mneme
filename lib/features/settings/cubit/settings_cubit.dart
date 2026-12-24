@@ -194,10 +194,11 @@ class SettingsCubit extends Cubit<SettingsState> {
                : <String>[language],
            isWeb: isWeb,
            models: _optionsForLanguage(resources, language, isWeb: isWeb),
-           selectedModelId:
-               initialModelId ??
-               initialModelsByLanguage?[language] ??
-               speechModelIdForLanguage(language),
+           selectedModelId: isWeb
+               ? russianSpeechModelId
+               : (initialModelId ??
+                     initialModelsByLanguage?[language] ??
+                     speechModelIdForLanguage(language)),
            modelsByLanguage: {
              for (final lang
                  in (languages != null && languages.isNotEmpty)
@@ -210,11 +211,12 @@ class SettingsCubit extends Cubit<SettingsState> {
                  in (languages != null && languages.isNotEmpty)
                      ? languages
                      : <String>[language])
-               lang:
-                   initialModelsByLanguage?[lang] ??
-                   (lang == language && initialModelId != null
-                       ? initialModelId
-                       : speechModelIdForLanguage(lang)),
+               lang: isWeb
+                   ? russianSpeechModelId
+                   : (initialModelsByLanguage?[lang] ??
+                         (lang == language && initialModelId != null
+                             ? initialModelId
+                             : speechModelIdForLanguage(lang))),
            },
          ),
        );
@@ -234,21 +236,27 @@ class SettingsCubit extends Cubit<SettingsState> {
     String language, {
     required bool isWeb,
   }) {
+    if (isWeb) {
+      return [
+        SpeechModelOption(
+          resource: speechModelById(russianSpeechModelId)!,
+          isInstalled: true,
+        ),
+      ];
+    }
     return [
       for (final model in availableSpeechModelsForLanguage(language))
         SpeechModelOption(
           resource: model,
-          isInstalled: _isModelReady(resources, model.id, isWeb: isWeb),
+          isInstalled: _isModelReady(resources, model.id),
         ),
     ];
   }
 
   static bool _isModelReady(
     ResourceRepository resources,
-    String modelId, {
-    required bool isWeb,
-  }) {
-    if (isWeb) return true;
+    String modelId,
+  ) {
     if (!resources.isModelPresent(modelId)) return false;
     final vad = requiredVadModelFor(modelId);
     if (vad != null && !resources.isModelPresent(vad.id)) return false;
@@ -267,7 +275,10 @@ class SettingsCubit extends Cubit<SettingsState> {
       state.selectedModelIdsByLanguage,
     );
     for (final lang in _languages) {
-      selectedMap.putIfAbsent(lang, () => speechModelIdForLanguage(lang));
+      selectedMap.putIfAbsent(
+        lang,
+        () => _isWeb ? russianSpeechModelId : speechModelIdForLanguage(lang),
+      );
     }
     emit(
       state.copyWith(
@@ -282,10 +293,14 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> load() async {
     final prefs = await _resolvePrefs();
     if (isClosed) return;
-    final selectedId = resolveSelectedSpeechModelId(prefs, _language);
+    final selectedId = _isWeb
+        ? russianSpeechModelId
+        : resolveSelectedSpeechModelId(prefs, _language);
     final selectedMap = {
       for (final lang in _languages)
-        lang: resolveSelectedSpeechModelId(prefs, lang),
+        lang: _isWeb
+            ? russianSpeechModelId
+            : resolveSelectedSpeechModelId(prefs, lang),
     };
     emit(
       state.copyWith(
@@ -302,19 +317,19 @@ class SettingsCubit extends Cubit<SettingsState> {
   /// Switches the active speech recognition model to [modelId] for [language]
   /// (defaults to the primary language), downloading if absent.
   Future<void> selectModel(String modelId, {String? language}) async {
-    if (state.isDownloading) return;
+    if (state.isDownloading || _isWeb) return;
     final targetLang = language ?? _language;
     final model = speechModelById(modelId);
     if (model == null) return;
     if (modelId == state.selectedIdFor(targetLang) &&
-        _isModelReady(_resources, modelId, isWeb: _isWeb)) {
+        _isModelReady(_resources, modelId)) {
       return;
     }
 
     _canceled = false;
     final vadModel = requiredVadModelFor(model.id);
 
-    if (_isModelReady(_resources, model.id, isWeb: _isWeb)) {
+    if (_isModelReady(_resources, model.id)) {
       await _persistSelection(targetLang, model);
       if (isClosed) return;
       final nextSelected = {
@@ -439,10 +454,8 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (language == _language) {
       await prefs.setString(selectedSpeechModelPrefKey, model.id);
     }
-    if (!_isWeb) {
-      await prefs.setString('installed_model_id', model.id);
-      await prefs.setString('installed_model_sha256', model.sha256);
-    }
+    await prefs.setString('installed_model_id', model.id);
+    await prefs.setString('installed_model_sha256', model.sha256);
   }
 
   List<SpeechModelOption> _buildOptions() =>

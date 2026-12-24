@@ -20,13 +20,6 @@ const webSherpaModelsBaseUrl = String.fromEnvironment(
   'MNEME_SHERPA_MODELS_BASE_URL',
 );
 
-/// Compile-time base URL for the `tinyasr` WebAssembly runtime assets
-/// (`tinyasr.wasm`). Defaults to `tinyasr/` relative to the app.
-const webTinyAsrWasmBaseUrl = String.fromEnvironment(
-  'MNEME_TINYASR_WASM_BASE_URL',
-  defaultValue: 'tinyasr/',
-);
-
 /// Synthetic speech model descriptor used during web onboarding so browsers
 /// never download the 750 MB native GGUF model meant for `transcribe.cpp`.
 const webSpeechModelResource = LockedResource(
@@ -70,14 +63,17 @@ class WebSherpaModelSpec {
   List<String> get files => [encoder, decoder, joiner, tokens];
 }
 
+const _gigaAmWebModelId =
+    'sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28';
+
 /// Supported ONNX models for browser recitation.
 ///
-/// Russian uses GigaAM v4 (`nemo_transducer`, offline) for poetry accuracy;
-/// English uses streaming Zipformer.
+/// Both Russian and English use the bilingual MIT-licensed GigaAM v4 model
+/// (`nemo_transducer`, offline with Silero VAD chunking).
 const Map<String, WebSherpaModelSpec> webSherpaModels = {
   'ru': WebSherpaModelSpec(
     language: 'ru',
-    id: 'sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28',
+    id: _gigaAmWebModelId,
     encoder: 'encoder.int8.onnx',
     decoder: 'decoder.onnx',
     joiner: 'joiner.onnx',
@@ -88,16 +84,19 @@ const Map<String, WebSherpaModelSpec> webSherpaModels = {
   ),
   'en': WebSherpaModelSpec(
     language: 'en',
-    id: 'sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06',
-    encoder: 'encoder.onnx',
+    id: _gigaAmWebModelId,
+    encoder: 'encoder.int8.onnx',
     decoder: 'decoder.onnx',
     joiner: 'joiner.onnx',
     tokens: 'tokens.txt',
+    mode: 'offline',
+    modelType: 'nemo_transducer',
+    featureDim: 64,
   ),
 };
 
-/// Returns the web streaming ASR model spec for [language], falling back to
-/// English when the language has no dedicated model.
+/// Returns the web ASR model spec for [language], falling back to English
+/// when the language has no dedicated model.
 WebSherpaModelSpec webSherpaModelFor(String language) =>
     webSherpaModels[language] ?? webSherpaModels['en']!;
 
@@ -144,7 +143,7 @@ Uri? resolveCorpusManifestUrl({
   return corpusReleaseBase(corpusReleaseTag).resolve('manifest.json');
 }
 
-/// Resolves the base URL for `sherpa-onnx` streaming model files on web.
+/// Resolves the base URL for `sherpa-onnx` model files on web.
 ///
 /// Falls back to `<corpusBase>/sherpa-models/` when [modelsBaseUrl] is empty
 /// and [corpusBaseUrl] is configured, or `null` when neither is configured.
@@ -166,18 +165,10 @@ Uri resolveSherpaWasmBaseUrl({
   return normalizeBaseUrl(wasmBaseUrl) ?? Uri.parse('sherpa/');
 }
 
-/// Resolves the base URL for `tinyasr` WASM runtime assets.
-Uri resolveTinyAsrWasmBaseUrl({
-  String wasmBaseUrl = webTinyAsrWasmBaseUrl,
-}) {
-  return normalizeBaseUrl(wasmBaseUrl) ?? Uri.parse('tinyasr/');
-}
-
 /// Resolves the model identifier passed to `RecitationDriver`.
 ///
-/// On web, encodes the selected engine and active language (`tinyasr:<lang>`
-/// when [modelId] is a `tinyasr` model, or `sherpa-onnx:<lang>` otherwise).
-/// On native, delegates to [nativeModelPath] for the installed model file path.
+/// On web, returns `sherpa-onnx:<lang>`. On native, delegates to
+/// [nativeModelPath] for the installed model file path.
 String resolveRecitationModelPath({
   required bool isWeb,
   required String Function() nativeModelPath,
@@ -185,11 +176,7 @@ String resolveRecitationModelPath({
   String? modelId,
 }) {
   if (isWeb) {
-    final lang = language ?? 'en';
-    if (modelId != null && isTinyAsrModelId(modelId)) {
-      return 'tinyasr:$lang';
-    }
-    return 'sherpa-onnx:$lang';
+    return 'sherpa-onnx:${language ?? 'en'}';
   }
   return nativeModelPath();
 }

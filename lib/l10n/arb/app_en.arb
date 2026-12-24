@@ -294,14 +294,6 @@
     "@modelNemotronDesc": {
         "description": "Description for Nemotron 3.5 speech model"
     },
-    "modelTinyAsrName": "tinyasr (Zipformer)",
-    "@modelTinyAsrName": {
-        "description": "Display name for tinyasr speech model"
-    },
-    "modelTinyAsrDesc": "Lightweight streaming model (~32 MB)",
-    "@modelTinyAsrDesc": {
-        "description": "Description for tinyasr speech model"
-    },
     "webModelSwitchNote": "Models are downloaded and cached in your browser on first use.",
     "@webModelSwitchNote": {
         "description": "Informational note shown on web in the speech model settings section"
@@ -309,14 +301,6 @@
     "speechModelWebReady": "WebAssembly",
     "@speechModelWebReady": {
         "description": "Status label for a speech model available via WebAssembly in the browser"
-    },
-    "modelSherpaZipformerEnName": "Zipformer EN (sherpa-onnx)",
-    "@modelSherpaZipformerEnName": {
-        "description": "Display name for the English sherpa-onnx Zipformer web model"
-    },
-    "modelSherpaZipformerEnDesc": "Streaming English model (WebAssembly)",
-    "@modelSherpaZipformerEnDesc": {
-        "description": "Description for the English sherpa-onnx Zipformer web model"
     },
     "modelGigaAmWebDesc": "High accuracy Russian & English (WebAssembly)",
     "@modelGigaAmWebDesc": {
@@ -398,14 +382,6 @@
     "onboardingSubtitle": "Choose your poetry libraries. Offline packs and speech models are downloaded once.",
     "@onboardingSubtitle": {
         "description": "Subtitle on the onboarding screen explaining offline downloads"
-    },
-    "compactVoiceModelTitle": "Compact voice model (~35 MB)",
-    "@compactVoiceModelTitle": {
-        "description": "Title for the compact shared voice model toggle during onboarding"
-    },
-    "compactVoiceModelDesc": "Shared across languages. Lighter download with slightly lower accuracy.",
-    "@compactVoiceModelDesc": {
-        "description": "Description for the compact voice model toggle"
     },
     "continueWithCount": "Continue ({count})",
     "@continueWithCount": {

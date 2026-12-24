@@ -21,9 +21,11 @@ class MockPoetryRepository extends Mock implements PoetryRepository {}
 void main() {
   late MockResourceRepository resources;
   late StreamController<ResourceState> statesController;
+  final defaultModel = speechModelForLanguage('en');
+  final russianModel = speechModelForLanguage('ru');
 
   setUpAll(() {
-    registerFallbackValue(tinyAsrEnRuUkModel);
+    registerFallbackValue(defaultModel);
   });
 
   setUp(() {
@@ -43,8 +45,8 @@ void main() {
     test('stores mutable value and works with RepositoryProvider.value', () {
       final holder = SelectedSpeechModel(russianSpeechModelId);
       expect(holder.value, russianSpeechModelId);
-      holder.value = tinyAsrEnRuUkModelId;
-      expect(holder.value, tinyAsrEnRuUkModelId);
+      holder.value = defaultSpeechModelId;
+      expect(holder.value, defaultSpeechModelId);
     });
   });
 
@@ -56,10 +58,13 @@ void main() {
         expect(resolveSelectedSpeechModelId(prefs, 'ru'), russianSpeechModelId);
         expect(resolveSelectedSpeechModelId(prefs, 'en'), defaultSpeechModelId);
 
-        await prefs.setString(selectedSpeechModelPrefKey, tinyAsrEnRuUkModelId);
-        expect(resolveSelectedSpeechModelId(prefs, 'ru'), tinyAsrEnRuUkModelId);
-        expect(resolveSelectedSpeechModelId(prefs, 'en'), tinyAsrEnRuUkModelId);
+        await prefs.setString(selectedSpeechModelPrefKey, russianSpeechModelId);
+        expect(resolveSelectedSpeechModelId(prefs, 'ru'), russianSpeechModelId);
+        expect(resolveSelectedSpeechModelId(prefs, 'en'), russianSpeechModelId);
         expect(resolveSelectedSpeechModelId(prefs, 'fr'), defaultSpeechModelId);
+
+        await prefs.setString(selectedSpeechModelPrefKey, defaultSpeechModelId);
+        expect(resolveSelectedSpeechModelId(prefs, 'ru'), defaultSpeechModelId);
 
         await prefs.setString(selectedSpeechModelPrefKey, 'unknown-model');
         expect(resolveSelectedSpeechModelId(prefs, 'ru'), russianSpeechModelId);
@@ -69,17 +74,14 @@ void main() {
 
   group('SettingsCubit', () {
     test(
-      'switches immediately when target model and VAD are installed',
+      'switches immediately when target model is installed',
       () async {
         when(
           () => resources.isModelPresent(russianSpeechModelId),
         ).thenReturn(true);
         when(() => resources.isModelPresent(sileroVadModelId)).thenReturn(true);
         when(
-          () => resources.isModelPresent(tinyAsrEnRuUkModelId),
-        ).thenReturn(true);
-        when(
-          () => resources.isModelPresent(tinyAsrVadModelId),
+          () => resources.isModelPresent(defaultSpeechModelId),
         ).thenReturn(true);
 
         final prefs = await SharedPreferences.getInstance();
@@ -98,15 +100,15 @@ void main() {
         await cubit.selectModel(russianSpeechModelId);
         expect(changedTo, isNull);
 
-        await cubit.selectModel(tinyAsrEnRuUkModelId);
+        await cubit.selectModel(defaultSpeechModelId);
 
-        expect(cubit.state.selectedModelId, tinyAsrEnRuUkModelId);
-        expect(changedTo, tinyAsrEnRuUkModelId);
+        expect(cubit.state.selectedModelId, defaultSpeechModelId);
+        expect(changedTo, defaultSpeechModelId);
         expect(
           prefs.getString(selectedSpeechModelPrefKey),
-          tinyAsrEnRuUkModelId,
+          defaultSpeechModelId,
         );
-        expect(prefs.getString('installed_model_id'), tinyAsrEnRuUkModelId);
+        expect(prefs.getString('installed_model_id'), defaultSpeechModelId);
         verifyNever(() => resources.installSpeechModel(any()));
         await cubit.close();
       },
@@ -114,79 +116,78 @@ void main() {
 
     test('downloads model and companion VAD when not installed', () async {
       when(
-        () => resources.isModelPresent(russianSpeechModelId),
+        () => resources.isModelPresent(defaultSpeechModelId),
       ).thenReturn(true);
-      when(() => resources.isModelPresent(sileroVadModelId)).thenReturn(true);
       when(
-        () => resources.installSpeechModel(tinyAsrEnRuUkModel),
+        () => resources.installSpeechModel(russianModel),
       ).thenAnswer((_) async {
         statesController.add(
           const ResourceState(
-            id: tinyAsrEnRuUkModelId,
+            id: russianSpeechModelId,
             phase: ResourcePhase.downloading,
             receivedBytes: 1000,
             totalBytes: 2000,
           ),
         );
-        return File('/tmp/$tinyAsrEnRuUkModelId');
+        return File('/tmp/$russianSpeechModelId');
       });
       when(
-        () => resources.installSpeechModel(tinyAsrVadModel),
-      ).thenAnswer((_) async => File('/tmp/$tinyAsrVadModelId'));
+        () => resources.installSpeechModel(sileroVadModel),
+      ).thenAnswer((_) async => File('/tmp/$sileroVadModelId'));
 
       final prefs = await SharedPreferences.getInstance();
       String? changedTo;
       final cubit = SettingsCubit(
-        language: 'ru',
+        language: 'en',
         resources: resources,
         prefs: prefs,
         onModelChanged: (id) => changedTo = id,
       );
 
-      await cubit.selectModel(tinyAsrEnRuUkModelId);
+      await cubit.selectModel(russianSpeechModelId);
 
-      expect(cubit.state.selectedModelId, tinyAsrEnRuUkModelId);
+      expect(cubit.state.selectedModelId, russianSpeechModelId);
       expect(cubit.state.isDownloading, isFalse);
-      expect(changedTo, tinyAsrEnRuUkModelId);
-      verify(() => resources.installSpeechModel(tinyAsrEnRuUkModel)).called(1);
-      verify(() => resources.installSpeechModel(tinyAsrVadModel)).called(1);
+      expect(changedTo, russianSpeechModelId);
+      verify(() => resources.installSpeechModel(russianModel)).called(1);
+      verify(() => resources.installSpeechModel(sileroVadModel)).called(1);
       await cubit.close();
     });
 
     test('cancelDownload cancels active model and VAD', () async {
       final completer = Completer<File>();
       when(
-        () => resources.installSpeechModel(tinyAsrEnRuUkModel),
+        () => resources.installSpeechModel(russianModel),
       ).thenAnswer((_) => completer.future);
 
       final prefs = await SharedPreferences.getInstance();
       final cubit = SettingsCubit(
-        language: 'ru',
+        language: 'en',
         resources: resources,
         prefs: prefs,
       );
 
-      final future = cubit.selectModel(tinyAsrEnRuUkModelId);
-      expect(cubit.state.downloadingModelId, tinyAsrEnRuUkModelId);
+      final future = cubit.selectModel(russianSpeechModelId);
+      expect(cubit.state.downloadingModelId, russianSpeechModelId);
 
       cubit.cancelDownload();
-      verify(() => resources.cancel(tinyAsrEnRuUkModelId)).called(1);
-      verify(() => resources.cancel(tinyAsrVadModelId)).called(1);
+      verify(() => resources.cancel(russianSpeechModelId)).called(1);
+      verify(() => resources.cancel(sileroVadModelId)).called(1);
 
       completer.completeError(
-        const InstallCanceledException(tinyAsrEnRuUkModelId),
+        const InstallCanceledException(russianSpeechModelId),
       );
       await future;
 
       expect(cubit.state.isDownloading, isFalse);
-      expect(cubit.state.selectedModelId, russianSpeechModelId);
+      expect(cubit.state.selectedModelId, defaultSpeechModelId);
       expect(cubit.state.error, isNull);
       await cubit.close();
     });
 
     test('surfaces error when model download fails', () async {
       when(
-        () => resources.installSpeechModel(tinyAsrEnRuUkModel),
+        () => resources.installSpeechModel(defaultModel),
       ).thenThrow(StateError('network offline'));
 
       final prefs = await SharedPreferences.getInstance();
@@ -196,7 +197,7 @@ void main() {
         prefs: prefs,
       );
 
-      await cubit.selectModel(tinyAsrEnRuUkModelId);
+      await cubit.selectModel(defaultSpeechModelId);
 
       expect(cubit.state.isDownloading, isFalse);
       expect(cubit.state.error, isA<StateError>());
@@ -217,7 +218,7 @@ void main() {
     });
 
     test(
-      'on web switches selection without downloading or touching gate prefs',
+      'on web offers only bilingual GigaAM v4 without downloading',
       () async {
         SharedPreferences.setMockInitialValues({
           'installed_model_id': 'sherpa-onnx-wasm-streaming',
@@ -226,7 +227,7 @@ void main() {
         final prefs = await SharedPreferences.getInstance();
         String? changedTo;
         final cubit = SettingsCubit(
-          language: 'ru',
+          language: 'en',
           resources: resources,
           prefs: prefs,
           isWeb: true,
@@ -236,16 +237,16 @@ void main() {
         await cubit.load();
         expect(cubit.state.isWeb, isTrue);
         expect(cubit.state.selectedModelId, russianSpeechModelId);
+        expect(
+          cubit.state.models.map((m) => m.resource.id),
+          [russianSpeechModelId],
+        );
         expect(cubit.state.models.every((m) => m.isInstalled), isTrue);
 
-        await cubit.selectModel(tinyAsrEnRuUkModelId);
-
-        expect(cubit.state.selectedModelId, tinyAsrEnRuUkModelId);
-        expect(changedTo, tinyAsrEnRuUkModelId);
-        expect(
-          prefs.getString(selectedSpeechModelPrefKey),
-          tinyAsrEnRuUkModelId,
-        );
+        // Selecting an unavailable native model on web is a no-op.
+        await cubit.selectModel(defaultSpeechModelId);
+        expect(cubit.state.selectedModelId, russianSpeechModelId);
+        expect(changedTo, isNull);
         expect(
           prefs.getString('installed_model_id'),
           'sherpa-onnx-wasm-streaming',
@@ -267,9 +268,8 @@ void main() {
       ).thenReturn(true);
       when(() => resources.isModelPresent(sileroVadModelId)).thenReturn(true);
       when(
-        () => resources.isModelPresent(tinyAsrEnRuUkModelId),
+        () => resources.isModelPresent(defaultSpeechModelId),
       ).thenReturn(true);
-      when(() => resources.isModelPresent(tinyAsrVadModelId)).thenReturn(true);
 
       final prefs = await SharedPreferences.getInstance();
       String? changedTo;
@@ -299,14 +299,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('GigaAM v4'), findsOneWidget);
-      expect(find.text('tinyasr (Zipformer)'), findsOneWidget);
+      expect(find.text('Nemotron 3.5'), findsOneWidget);
 
       await tester.tap(
-        find.byKey(const ValueKey('speech-model-$tinyAsrEnRuUkModelId')),
+        find.byKey(const ValueKey('speech-model-$defaultSpeechModelId')),
       );
       await tester.pumpAndSettle();
 
-      expect(changedTo, tinyAsrEnRuUkModelId);
+      expect(changedTo, defaultSpeechModelId);
     });
 
     testWidgets('shows download progress, cancel button, and error banner', (
@@ -317,7 +317,7 @@ void main() {
         () => resources.isModelPresent(defaultSpeechModelId),
       ).thenReturn(true);
       when(
-        () => resources.installSpeechModel(tinyAsrEnRuUkModel),
+        () => resources.installSpeechModel(russianModel),
       ).thenAnswer((_) => completer.future);
 
       final prefs = await SharedPreferences.getInstance();
@@ -335,12 +335,12 @@ void main() {
 
       expect(find.text('Nemotron 3.5'), findsOneWidget);
       await tester.tap(
-        find.byKey(const ValueKey('speech-model-$tinyAsrEnRuUkModelId')),
+        find.byKey(const ValueKey('speech-model-$russianSpeechModelId')),
       );
       await tester.pump();
       statesController.add(
         const ResourceState(
-          id: tinyAsrEnRuUkModelId,
+          id: russianSpeechModelId,
           phase: ResourcePhase.downloading,
         ),
       );
@@ -348,7 +348,7 @@ void main() {
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       statesController.add(
         const ResourceState(
-          id: tinyAsrEnRuUkModelId,
+          id: russianSpeechModelId,
           phase: ResourcePhase.downloading,
           receivedBytes: 10 * 1024 * 1024,
           totalBytes: 32 * 1024 * 1024,
@@ -359,10 +359,10 @@ void main() {
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.text('10 of 32 MB'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
-      verify(() => resources.cancel(tinyAsrEnRuUkModelId)).called(1);
+      verify(() => resources.cancel(russianSpeechModelId)).called(1);
 
       completer.completeError(
-        const InstallCanceledException(tinyAsrEnRuUkModelId),
+        const InstallCanceledException(russianSpeechModelId),
       );
       await tester.pumpAndSettle();
 
@@ -375,7 +375,7 @@ void main() {
         () => resources.isModelPresent(defaultSpeechModelId),
       ).thenReturn(true);
       when(
-        () => resources.installSpeechModel(tinyAsrEnRuUkModel),
+        () => resources.installSpeechModel(russianModel),
       ).thenThrow(StateError('boom'));
 
       final prefs = await SharedPreferences.getInstance();
@@ -392,7 +392,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(
-        find.byKey(const ValueKey('speech-model-$tinyAsrEnRuUkModelId')),
+        find.byKey(const ValueKey('speech-model-$russianSpeechModelId')),
       );
       await tester.pumpAndSettle();
 
@@ -427,11 +427,10 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
     });
 
-    testWidgets('on web allows switching models and shows WebAssembly labels', (
+    testWidgets('on web shows bilingual GigaAM v4 with WebAssembly label', (
       tester,
     ) async {
       final prefs = await SharedPreferences.getInstance();
-      String? changedTo;
 
       await tester.pumpWidget(
         RepositoryProvider<ResourceRepository>.value(
@@ -443,7 +442,6 @@ void main() {
               language: 'ru',
               prefs: prefs,
               isWeb: true,
-              onModelChanged: (id) => changedTo = id,
             ),
           ),
         ),
@@ -461,15 +459,7 @@ void main() {
         find.text('High accuracy Russian & English (WebAssembly)'),
         findsOneWidget,
       );
-      expect(find.text('WebAssembly'), findsNWidgets(2));
-
-      await tester.tap(
-        find.byKey(const ValueKey('speech-model-$tinyAsrEnRuUkModelId')),
-      );
-      await tester.pumpAndSettle();
-
-      expect(changedTo, tinyAsrEnRuUkModelId);
-      verifyNever(() => resources.installSpeechModel(any()));
+      expect(find.text('WebAssembly'), findsOneWidget);
 
       await tester.pumpWidget(
         RepositoryProvider<ResourceRepository>.value(
@@ -488,11 +478,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Zipformer EN (sherpa-onnx)'), findsOneWidget);
+      expect(find.text('GigaAM v4'), findsOneWidget);
       expect(
-        find.text('Streaming English model (WebAssembly)'),
+        find.text('High accuracy Russian & English (WebAssembly)'),
         findsOneWidget,
       );
+      expect(find.text('WebAssembly'), findsOneWidget);
     });
   });
 }

@@ -260,7 +260,7 @@ jobs:
           ls -la build/app/outputs/flutter-apk/
           apk=$(ls build/app/outputs/flutter-apk/app-production-release.apk)
           apk_contents=$(unzip -l "$apk")
-          for lib in libtranscribe.so libggml.so libggml-base.so libggml-cpu.so libtinyasr.so; do
+          for lib in libtranscribe.so libggml.so libggml-base.so libggml-cpu.so; do
             grep -q "/$lib$" <<< "$apk_contents" || { echo "::error::APK is missing $lib"; exit 1; }
           done
           echo "APK native libraries verified."

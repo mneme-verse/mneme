@@ -50,8 +50,6 @@ const List<LockedResource> lockedSpeechModels = [
     sizeBytes: 751094240,
   ),
   sileroVadModel,
-  tinyAsrEnRuUkModel,
-  tinyAsrVadModel,
 ];
 
 /// Locked Silero VAD v6.2 model for native streaming speech segmentation.
@@ -65,38 +63,11 @@ const LockedResource sileroVadModel = LockedResource(
   sizeBytes: 1241056,
 );
 
-/// Locked tinyasr multilingual INT4 Zipformer model for English, Russian, and
-/// Ukrainian.
-const LockedResource tinyAsrEnRuUkModel = LockedResource(
-  id: tinyAsrEnRuUkModelId,
-  url:
-      'https://raw.githubusercontent.com/dkaraush/tinyasr/'
-      '27a9038d667b49350b529dfcadb45c210f98be75/models/en-ru-uk.tzf.gz',
-  sha256: '5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53',
-  sizeBytes: 33400935,
-);
-
-/// Locked Silero VAD ONNX model required by `tinyasr_load`.
-const LockedResource tinyAsrVadModel = LockedResource(
-  id: tinyAsrVadModelId,
-  url:
-      'https://raw.githubusercontent.com/dkaraush/tinyasr/'
-      '27a9038d667b49350b529dfcadb45c210f98be75/models/silero_vad.onnx.gz',
-  sha256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13',
-  sizeBytes: 1936861,
-);
-
 /// Identifier for the locked Silero VAD v6.2 model.
 const String sileroVadModelId = 'silero-vad-v6.2-f32';
 
-/// Identifier for the locked `tinyasr` English/Russian/Ukrainian model.
-const String tinyAsrEnRuUkModelId = 'tinyasr-en-ru-uk';
-
-/// Identifier for the locked `tinyasr` Silero VAD ONNX model.
-const String tinyAsrVadModelId = 'tinyasr-silero-vad';
-
-/// Languages supported by [tinyAsrEnRuUkModel].
-const Set<String> tinyAsrEnRuUkLanguages = {'en', 'ru', 'uk'};
+/// Languages supported by GigaAM v4 (`ru` and `en`).
+const Set<String> gigaAmLanguages = {'ru', 'en'};
 
 /// The multilingual streaming model installed for languages without a
 /// dedicated override.
@@ -129,13 +100,9 @@ LockedResource? speechModelById(String id) {
   return null;
 }
 
-/// Whether [modelId] is a `tinyasr` model.
-bool isTinyAsrModelId(String modelId) => modelId == tinyAsrEnRuUkModelId;
-
 /// Returns the companion VAD model required by [modelId], if any.
 LockedResource? requiredVadModelFor(String modelId) {
   if (modelId == russianSpeechModelId) return sileroVadModel;
-  if (isTinyAsrModelId(modelId)) return tinyAsrVadModel;
   return null;
 }
 
@@ -143,19 +110,16 @@ LockedResource? requiredVadModelFor(String modelId) {
 /// language's default model first.
 List<LockedResource> availableSpeechModelsForLanguage(String language) {
   final primary = speechModelForLanguage(language);
-  return [
-    primary,
-    if (tinyAsrEnRuUkLanguages.contains(language) &&
-        primary.id != tinyAsrEnRuUkModelId)
-      tinyAsrEnRuUkModel,
-  ];
+  if (!gigaAmLanguages.contains(language)) return [primary];
+  final alternateId = primary.id == russianSpeechModelId
+      ? defaultSpeechModelId
+      : russianSpeechModelId;
+  return [primary, speechModelById(alternateId)!];
 }
 
 /// Speech model license notices that must ship with each download.
 const Map<String, String> speechModelLicenseFiles = {
   'gigaam-v4-e2e-rnnt-q8_0': 'MIT',
   'nemotron-3.5-asr-streaming-0.6b-q8_0': 'OpenMDW-1.1',
-  sileroVadModelId: 'MIT',
-  tinyAsrEnRuUkModelId: 'GPL-3.0-or-later',
-  tinyAsrVadModelId: 'MIT',
+  sileroVadModelId: 'Silero-VAD-MIT',
 };

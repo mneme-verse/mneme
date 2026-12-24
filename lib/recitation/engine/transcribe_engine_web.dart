@@ -6,7 +6,6 @@ import 'dart:typed_data';
 import 'package:mneme/recitation/engine/recitation_engine_config.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
-import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/web_config.dart';
 
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
@@ -46,42 +45,8 @@ external JSPromise<JSString> _jsFinalize(JSString sessionId);
 @JS('MnemeSherpaAsr.dispose')
 external void _jsDispose(JSString sessionId);
 
-@JS('MnemeTinyAsr.isAvailable')
-external JSBoolean _tinyIsAvailable();
-
-@JS('MnemeTinyAsr.prepare')
-external JSPromise<JSString> _tinyPrepare(
-  JSString configJson,
-  JSFunction? onProgress,
-);
-
-@JS('MnemeTinyAsr.setCallbacks')
-external void _tinySetCallbacks(
-  JSString sessionId,
-  JSFunction onTranscript,
-  JSFunction onError,
-);
-
-@JS('MnemeTinyAsr.begin')
-external void _tinyBegin(JSString sessionId);
-
-@JS('MnemeTinyAsr.feed')
-external void _tinyFeed(JSString sessionId, JSFloat32Array pcm);
-
-@JS('MnemeTinyAsr.getText')
-external JSString _tinyGetText(JSString sessionId);
-
-@JS('MnemeTinyAsr.finalize')
-external JSPromise<JSString> _tinyFinalize(JSString sessionId);
-
-@JS('MnemeTinyAsr.setContext')
-external void _tinySetContext(JSString sessionId, JSString contextJson);
-
-@JS('MnemeTinyAsr.dispose')
-external void _tinyDispose(JSString sessionId);
-
-/// Browser streaming transcription engine backed by either `sherpa-onnx` or
-/// `tinyasr` WebAssembly running inside a dedicated Web Worker.
+/// Browser transcription engine backed by `sherpa-onnx` WebAssembly running
+/// inside a dedicated Web Worker.
 class TranscribeEngine {
   TranscribeEngine(
     this._modelPath, {
@@ -90,20 +55,13 @@ class TranscribeEngine {
     String? vadModelPath,
     String? language,
     List<String> vocabulary = const [],
-    String? contextTitle,
-    String? contextText,
   }) : _languageOverride = language,
-       _vocabulary = List<String>.unmodifiable(vocabulary),
-       _contextTitle = contextTitle?.trim(),
-       _contextText = contextText?.trim();
+       _vocabulary = List<String>.unmodifiable(vocabulary);
 
   final String _modelPath;
   final String? _languageOverride;
   List<String> _vocabulary;
-  String? _contextTitle;
-  String? _contextText;
   String? _sessionId;
-  TinyAsrContextPayload? _lastPushedTinyContext;
   List<String>? _lastPushedSherpaVocabulary;
   var _active = false;
   var _disposed = false;
@@ -116,43 +74,15 @@ class TranscribeEngine {
   /// error while the take is active.
   void Function(Object error)? onError;
 
-  bool get _isTinyAsr => _modelPath.startsWith('tinyasr:');
+  String get version => 'sherpa-onnx-wasm';
 
-  String get version => _isTinyAsr ? 'tinyasr-wasm' : 'sherpa-onnx-wasm';
-
-  /// Updates boosted vocabulary phrases for both `tinyasr` and `sherpa-onnx`
-  /// sessions.
+  /// Updates boosted vocabulary phrases for `sherpa-onnx` sessions.
   void setVocabulary(List<String> vocabulary) {
     _vocabulary = List<String>.unmodifiable(vocabulary);
     final id = _sessionId;
     if (id != null && !_disposed) {
-      if (_isTinyAsr) {
-        _pushTinyContext(id);
-      } else {
-        _pushSherpaVocabulary(id);
-      }
+      _pushSherpaVocabulary(id);
     }
-  }
-
-  /// Updates expected-text context biasing for `tinyasr` sessions.
-  void setContext({String? title, String? text}) {
-    _contextTitle = title?.trim();
-    _contextText = text?.trim();
-    final id = _sessionId;
-    if (_isTinyAsr && id != null && !_disposed) {
-      _pushTinyContext(id);
-    }
-  }
-
-  void _pushTinyContext(String sessionId) {
-    final payload = resolveTinyAsrContext(
-      title: _contextTitle,
-      text: _contextText,
-      vocabulary: _vocabulary,
-    );
-    if (payload == _lastPushedTinyContext) return;
-    _lastPushedTinyContext = payload;
-    _tinySetContext(sessionId.toJS, jsonEncode(payload.toJson()).toJS);
   }
 
   void _pushSherpaVocabulary(String sessionId) {
@@ -171,11 +101,7 @@ class TranscribeEngine {
         onError?.call(TranscribeEngineException(error.toDart));
       }
     }).toJS;
-    if (_isTinyAsr) {
-      _tinySetCallbacks(sessionId.toJS, onTranscript, onWorkerError);
-    } else {
-      _jsSetCallbacks(sessionId.toJS, onTranscript, onWorkerError);
-    }
+    _jsSetCallbacks(sessionId.toJS, onTranscript, onWorkerError);
   }
 
   static bool _stringListsEqual(List<String> a, List<String> b) {
@@ -187,18 +113,17 @@ class TranscribeEngine {
   }
 
   String get _language {
-    for (final prefix in const ['tinyasr:', 'sherpa-onnx:']) {
-      if (_modelPath.startsWith(prefix)) {
-        final lang = _modelPath.substring(prefix.length);
-        if (lang.isNotEmpty) return lang;
-      }
+    const prefix = 'sherpa-onnx:';
+    if (_modelPath.startsWith(prefix)) {
+      final lang = _modelPath.substring(prefix.length);
+      if (lang.isNotEmpty) return lang;
     }
     final override = _languageOverride;
     if (override != null && override.isNotEmpty) return override;
     return 'en';
   }
 
-  /// Loads the selected WASM runtime and model files inside a Web Worker.
+  /// Loads the `sherpa-onnx` WASM runtime and model files inside a Web Worker.
   Future<void> prepare({
     void Function(TranscribePrepareProgress progress)? onProgress,
   }) async {
@@ -224,10 +149,6 @@ class TranscribeEngine {
               ),
             );
           }).toJS;
-    if (_isTinyAsr) {
-      await _prepareTinyAsr(jsProgress);
-      return;
-    }
     if (!_jsIsAvailable().toDart) {
       throw const TranscribeEngineUnavailable(
         'sherpa-onnx WASM bridge is not loaded on this page',
@@ -285,66 +206,15 @@ class TranscribeEngine {
     }
   }
 
-  Future<void> _prepareTinyAsr(JSFunction? jsProgress) async {
-    if (!_tinyIsAvailable().toDart) {
-      throw const TranscribeEngineUnavailable(
-        'tinyasr WASM bridge is not loaded on this page',
-      );
-    }
-
-    final initialContext = resolveTinyAsrContext(
-      title: _contextTitle,
-      text: _contextText,
-      vocabulary: _vocabulary,
-    );
-    final config = {
-      'wasmBaseUrl': resolveTinyAsrWasmBaseUrl().toString(),
-      'modelId': tinyAsrEnRuUkModel.id,
-      'modelUrl': tinyAsrEnRuUkModel.url,
-      'vadUrl': tinyAsrVadModel.url,
-      'language': _language,
-      'context': initialContext.toJson(),
-      'contextTitle': initialContext.title,
-      'contextText': initialContext.description,
-    };
-
-    try {
-      final id = (await _tinyPrepare(
-        jsonEncode(config).toJS,
-        jsProgress,
-      ).toDart).toDart;
-      if (_disposed) {
-        _tinyDispose(id.toJS);
-        throw const TranscribeEngineException('engine is disposed');
-      }
-      _sessionId = id;
-      _lastPushedTinyContext = initialContext;
-      _attachCallbacks(id);
-      _pushTinyContext(id);
-    } on TranscribeEngineException {
-      rethrow;
-    } on Object catch (error) {
-      throw TranscribeEngineException(
-        'cannot initialize tinyasr WASM (${tinyAsrEnRuUkModel.id}): $error',
-      );
-    }
-  }
-
   void begin() {
     _requireLive();
     final id = _sessionId;
     if (id == null) {
-      throw TranscribeEngineException(
-        _isTinyAsr
-            ? 'tinyasr WASM session not prepared'
-            : 'sherpa-onnx WASM session not prepared',
+      throw const TranscribeEngineException(
+        'sherpa-onnx WASM session not prepared',
       );
     }
-    if (_isTinyAsr) {
-      _tinyBegin(id.toJS);
-    } else {
-      _jsBegin(id.toJS);
-    }
+    _jsBegin(id.toJS);
     _active = true;
   }
 
@@ -352,20 +222,14 @@ class TranscribeEngine {
     _requireLive();
     final id = _sessionId;
     if (!_active || id == null || pcm.isEmpty) return;
-    if (_isTinyAsr) {
-      _tinyFeed(id.toJS, pcm.toJS);
-    } else {
-      _jsFeed(id.toJS, pcm.toJS);
-    }
+    _jsFeed(id.toJS, pcm.toJS);
   }
 
   String text() {
     _requireLive();
     final id = _sessionId;
     if (!_active || id == null) return '';
-    return _isTinyAsr
-        ? _tinyGetText(id.toJS).toDart
-        : _jsGetText(id.toJS).toDart;
+    return _jsGetText(id.toJS).toDart;
   }
 
   Future<String> finalize() async {
@@ -374,14 +238,10 @@ class TranscribeEngine {
     if (!_active || id == null) return '';
     _active = false;
     try {
-      return _isTinyAsr
-          ? (await _tinyFinalize(id.toJS).toDart).toDart
-          : (await _jsFinalize(id.toJS).toDart).toDart;
+      return (await _jsFinalize(id.toJS).toDart).toDart;
     } on Object catch (error) {
       throw TranscribeEngineException(
-        _isTinyAsr
-            ? 'cannot finalize tinyasr stream: $error'
-            : 'cannot finalize sherpa-onnx stream: $error',
+        'cannot finalize sherpa-onnx stream: $error',
       );
     }
   }
@@ -395,11 +255,7 @@ class TranscribeEngine {
     final id = _sessionId;
     _sessionId = null;
     if (id != null) {
-      if (_isTinyAsr) {
-        _tinyDispose(id.toJS);
-      } else {
-        _jsDispose(id.toJS);
-      }
+      _jsDispose(id.toJS);
     }
   }
 

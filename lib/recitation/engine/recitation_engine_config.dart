@@ -1,6 +1,6 @@
 /// Shared platform-independent configuration for native (Android/IO) and Web
 /// recitation recognition engines so VAD timing, offline re-decoding caps,
-/// beam settings, and `tinyasr` context payloads stay in sync.
+/// and beam settings stay in sync.
 library;
 
 /// Shared Voice Activity Detection settings for 16 kHz mono float32 PCM.
@@ -171,73 +171,4 @@ class RecitationOfflineConfig {
     'beamSize': beamSize,
     'hotwordsScore': hotwordsScore,
   };
-}
-
-/// Normalized context-biasing payload passed to
-/// `tinyasr_session_set_context` on both Android and Web.
-typedef TinyAsrContextPayload = ({
-  String? title,
-  String? description,
-  String? caption,
-  double score,
-});
-
-/// Helpers for [TinyAsrContextPayload].
-extension TinyAsrContextPayloadX on TinyAsrContextPayload {
-  /// Whether all text slots are empty.
-  bool get isEmpty =>
-      (title == null || title!.isEmpty) &&
-      (description == null || description!.isEmpty) &&
-      (caption == null || caption!.isEmpty);
-
-  /// Serializes this payload for JS Web Workers.
-  Map<String, Object?> toJson() => {
-    'title': title,
-    'description': description,
-    'caption': caption,
-    'score': score,
-  };
-}
-
-String? _trimToNull(String? value) {
-  if (value == null) return null;
-  final trimmed = value.trim();
-  return trimmed.isEmpty ? null : trimmed;
-}
-
-/// Resolves raw recitation context and vocabulary into the canonical
-/// [TinyAsrContextPayload] shared by Android and Web.
-///
-/// Explicit [title] or [text] always takes precedence over [vocabulary], and
-/// `caption` is always `null`. When neither is present, non-empty trimmed
-/// [vocabulary] terms are joined with spaces into `description`.
-TinyAsrContextPayload resolveTinyAsrContext({
-  String? title,
-  String? text,
-  List<String> vocabulary = const [],
-  double score = 0,
-}) {
-  final cleanTitle = _trimToNull(title);
-  final cleanText = _trimToNull(text);
-  if (cleanTitle != null || cleanText != null) {
-    return (
-      title: cleanTitle,
-      description: cleanText,
-      caption: null,
-      score: score,
-    );
-  }
-  final cleanVocab = <String>[
-    for (final term in vocabulary)
-      if (term.trim().isNotEmpty) term.trim(),
-  ];
-  if (cleanVocab.isNotEmpty) {
-    return (
-      title: null,
-      description: cleanVocab.join(' '),
-      caption: null,
-      score: score,
-    );
-  }
-  return (title: null, description: null, caption: null, score: score);
 }

@@ -34,7 +34,7 @@ class _MockCorpusManifestClient extends Mock implements CorpusManifestClient {}
 
 void main() {
   setUpAll(() {
-    registerFallbackValue(tinyAsrEnRuUkModel);
+    registerFallbackValue(speechModelForLanguage('ru'));
     registerFallbackValue(
       const CorpusPackInfo(
         language: 'en',
@@ -184,102 +184,91 @@ void main() {
     });
   });
 
-  group('OnboardingCubit multi-language & compact model', () {
+  group('OnboardingCubit multi-language', () {
     test('estimateOnboardingDownloadMb uses real model and corpus sizes', () {
       final ruFull = estimateOnboardingDownloadMb(
         languages: ['ru'],
-        useCompactModel: false,
         isWeb: false,
       );
       final ruEnFull = estimateOnboardingDownloadMb(
         languages: ['ru', 'en'],
-        useCompactModel: false,
-        isWeb: false,
-      );
-      final ruEnCompact = estimateOnboardingDownloadMb(
-        languages: ['ru', 'en'],
-        useCompactModel: true,
         isWeb: false,
       );
       final ruLive = estimateOnboardingDownloadMb(
         languages: ['ru'],
-        useCompactModel: false,
         corpusPackBytes: const {'ru': 100 * 1024 * 1024},
         isWeb: true,
       );
       expect(ruFull, greaterThan(340));
       expect(ruEnFull, greaterThan(1150));
-      expect(ruEnCompact, greaterThan(250));
-      expect(ruEnCompact, lessThan(320));
       expect(ruLive, 100);
     });
 
-    test('installs shared compact model once for multiple languages', () async {
-      final resources = _MockResourceRepository();
-      final manifest = _MockCorpusManifestClient();
-      final states = StreamController<ResourceState>.broadcast();
-      addTearDown(states.close);
-      when(() => resources.states).thenAnswer((_) => states.stream);
-      when(
-        () => resources.installCorpusPack(
-          any(),
-          any(),
-          any(),
-          sizeBytes: any(named: 'sizeBytes'),
-        ),
-      ).thenAnswer((_) async => File('/tmp/pack'));
-      when(() => resources.installSpeechModel(any()))
-          .thenAnswer((_) async => File('/tmp/model'));
-      when(() => manifest.packFor('ru')).thenAnswer(
-        (_) async => const CorpusPackInfo(
-          language: 'ru',
-          file: 'ru.db.gz',
-          sha256: 'a',
-          sizeBytes: 1000,
-          version: '1.0+1',
-        ),
-      );
-      when(() => manifest.packFor('en')).thenAnswer(
-        (_) async => const CorpusPackInfo(
-          language: 'en',
-          file: 'en.db.gz',
-          sha256: 'b',
-          sizeBytes: 1000,
-          version: '1.0+1',
-        ),
-      );
-      when(() => manifest.packUrl(any()))
-          .thenReturn(Uri.parse('https://example.test/pack.db.gz'));
+    test(
+      'installs per-language speech models for multiple languages',
+      () async {
+        final resources = _MockResourceRepository();
+        final manifest = _MockCorpusManifestClient();
+        final states = StreamController<ResourceState>.broadcast();
+        addTearDown(states.close);
+        when(() => resources.states).thenAnswer((_) => states.stream);
+        when(
+          () => resources.installCorpusPack(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+          ),
+        ).thenAnswer((_) async => File('/tmp/pack'));
+        when(() => resources.installSpeechModel(any()))
+            .thenAnswer((_) async => File('/tmp/model'));
+        when(() => manifest.packFor('ru')).thenAnswer(
+          (_) async => const CorpusPackInfo(
+            language: 'ru',
+            file: 'ru.db.gz',
+            sha256: 'a',
+            sizeBytes: 1000,
+            version: '1.0+1',
+          ),
+        );
+        when(() => manifest.packFor('en')).thenAnswer(
+          (_) async => const CorpusPackInfo(
+            language: 'en',
+            file: 'en.db.gz',
+            sha256: 'b',
+            sizeBytes: 1000,
+            version: '1.0+1',
+          ),
+        );
+        when(() => manifest.packUrl(any()))
+            .thenReturn(Uri.parse('https://example.test/pack.db.gz'));
 
-      final prefs = await SharedPreferences.getInstance();
-      final cubit = OnboardingCubit(
-        resources: resources,
-        manifestClient: manifest,
-        prefs: prefs,
-        isWeb: false,
-      );
-      addTearDown(cubit.close);
+        final prefs = await SharedPreferences.getInstance();
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: manifest,
+          prefs: prefs,
+          isWeb: false,
+        );
+        addTearDown(cubit.close);
 
-      expect(cubit.state.selectedLanguages, ['ru']);
-      cubit
-        ..toggleLanguage('en')
-        ..toggleCompactModel(value: true);
-      expect(cubit.state.selectedLanguages, ['ru', 'en']);
-      expect(cubit.state.useCompactModel, isTrue);
+        expect(cubit.state.selectedLanguages, ['ru']);
+        cubit.toggleLanguage('en');
+        expect(cubit.state.selectedLanguages, ['ru', 'en']);
 
-      await cubit.installLanguages(cubit.state.selectedLanguages);
-      expect(cubit.state.phase, OnboardingPhase.completed);
-      expect(cubit.state.installedLanguages, ['ru', 'en']);
-      expect(prefs.getStringList('selected_languages'), ['ru', 'en']);
-      verify(() => resources.installSpeechModel(tinyAsrEnRuUkModel)).called(1);
-      verify(() => resources.installSpeechModel(tinyAsrVadModel)).called(1);
-      verifyNever(
-        () => resources.installSpeechModel(speechModelForLanguage('ru')),
-      );
-      verifyNever(
-        () => resources.installSpeechModel(speechModelForLanguage('en')),
-      );
-    });
+        await cubit.installLanguages(cubit.state.selectedLanguages);
+        expect(cubit.state.phase, OnboardingPhase.completed);
+        expect(cubit.state.installedLanguages, ['ru', 'en']);
+        expect(prefs.getStringList('selected_languages'), ['ru', 'en']);
+        verify(
+          () => resources.installSpeechModel(speechModelForLanguage('ru')),
+        ).called(1);
+        verify(() => resources.installSpeechModel(sileroVadModel)).called(1);
+        verify(
+          () => resources.installSpeechModel(speechModelForLanguage('en')),
+        ).called(1);
+      },
+    );
   });
 
   group('Adaptive layouts & accessibility', () {

@@ -99,8 +99,6 @@ class _AppState extends State<App> {
         final langIntact =
             model != null &&
             widget.resources.isModelPresent(model.id) &&
-            (!isTinyAsrModelId(model.id) ||
-                widget.resources.isModelPresent(tinyAsrVadModelId)) &&
             widget.resources.isCorpusPackPresent('$lang.db.gz') &&
             prefs.getString('installed_corpus_version') == corpusDataVersion;
         if (langIntact) {
@@ -214,11 +212,7 @@ class _AppState extends State<App> {
       }
       if (!isWebSpeechGate && widget.speechModel == null) {
         final defaultModel = speechModelForLanguage(language);
-        final tinyInstalled =
-            widget.resources.isModelPresent(tinyAsrEnRuUkModelId) &&
-            widget.resources.isModelPresent(tinyAsrVadModelId);
-        if (!widget.resources.isModelPresent(defaultModel.id) &&
-            !tinyInstalled) {
+        if (!widget.resources.isModelPresent(defaultModel.id)) {
           await widget.resources.installSpeechModel(defaultModel);
           final vad = requiredVadModelFor(defaultModel.id);
           if (vad != null) {

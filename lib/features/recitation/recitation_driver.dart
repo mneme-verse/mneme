@@ -39,8 +39,6 @@ class RecitationDriver {
     this.vadModelPath,
     this.language,
     List<String> vocabulary = const [],
-    this._contextTitle,
-    this._contextText,
     FutureOr<void> Function(String text)? onTranscript,
     void Function(Object error)? onError,
     this.onPrepareProgress,
@@ -89,8 +87,6 @@ class RecitationDriver {
   final DeviceWakeLock _wakeLock;
   final BackgroundRecitationService _backgroundService;
   List<String> _vocabulary;
-  String? _contextTitle;
-  String? _contextText;
   TranscribeEngine? _engine;
   StreamSubscription<Uint8List>? _subscription;
   var _listening = false;
@@ -116,14 +112,6 @@ class RecitationDriver {
   void setVocabulary(List<String> vocabulary) {
     _vocabulary = List<String>.unmodifiable(vocabulary);
     _engine?.setVocabulary(_vocabulary);
-  }
-
-  /// Updates raw expected-text context biasing (for engines such as `tinyasr`)
-  /// on the active and future takes.
-  void setContext({String? title, String? text}) {
-    _contextTitle = title;
-    _contextText = text;
-    _engine?.setContext(title: _contextTitle, text: _contextText);
   }
 
   /// Whether a take is in progress.
@@ -162,8 +150,6 @@ class RecitationDriver {
               vadModelPath: vadModelPath,
               language: language,
               vocabulary: _vocabulary,
-              contextTitle: _contextTitle,
-              contextText: _contextText,
             );
       try {
         await _acquireKeepAlive();

@@ -248,38 +248,3 @@ List<String> extractVocabularyFromNormalized(
 
   return List.unmodifiable(terms);
 }
-
-/// Extracts raw expected text from [text] within optional token bounds
-/// `[startToken, endToken)` for `tinyasr` context biasing.
-///
-/// Preserves original capitalization, punctuation, and sentence boundaries so
-/// `tinyasr` can apply orthographic proper-noun boosting cues.
-String extractRecitationContextText(
-  String text, {
-  int? startToken,
-  int? endToken,
-}) {
-  if (startToken == null && endToken == null) return text.trim();
-  return extractContextTextFromNormalized(
-    normalizeRecitationText(text),
-    startToken: startToken,
-    endToken: endToken,
-  );
-}
-
-/// Extracts raw expected text from an already-[normalized] poem within
-/// optional token bounds `[startToken, endToken)`.
-String extractContextTextFromNormalized(
-  NormalizedText normalized, {
-  int? startToken,
-  int? endToken,
-}) {
-  final tokens = normalized.tokens;
-  if (tokens.isEmpty) return '';
-  final start = (startToken ?? 0).clamp(0, tokens.length);
-  final end = (endToken ?? tokens.length).clamp(start, tokens.length);
-  if (start >= end) return '';
-  return normalized.original
-      .substring(tokens[start].start, tokens[end - 1].end)
-      .trim();
-}

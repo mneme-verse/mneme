@@ -77,9 +77,12 @@ if [ -n "$SYNC_CORPORA" ]; then
 fi
 
 if [ "$SYNC_MODELS" -eq 1 ]; then
+  ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   declare -A MODELS=(
     ["sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"]="encoder.int8.onnx decoder.onnx joiner.onnx tokens.txt"
-    ["sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06"]="encoder.onnx decoder.onnx joiner.onnx tokens.txt"
+  )
+  declare -A MODEL_LICENSES=(
+    ["sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"]="${ROOT_DIR}/docs/licenses/MIT.txt"
   )
 
   for model_id in "${!MODELS[@]}"; do
@@ -103,6 +106,16 @@ if [ "$SYNC_MODELS" -eq 1 ]; then
       echo "Uploading sherpa-models/${model_id}/${fname} to R2..."
       r2_put "sherpa-models/${model_id}/${fname}" "$src" "$ctype"
     done
+
+    license_file="${MODEL_LICENSES[$model_id]:-}"
+    if [ -n "$license_file" ]; then
+      if [ ! -f "$license_file" ]; then
+        echo "error: missing license file ${license_file} for ${model_id}" >&2
+        exit 1
+      fi
+      echo "Uploading sherpa-models/${model_id}/LICENSE to R2..."
+      r2_put "sherpa-models/${model_id}/LICENSE" "$license_file" "text/plain; charset=utf-8"
+    fi
   done
 
   echo "Fetching silero_vad.onnx..."
@@ -113,6 +126,16 @@ if [ "$SYNC_MODELS" -eq 1 ]; then
   r2_put "sherpa-models/silero_vad.onnx" \
     "$WORK_DIR/silero_vad.onnx" \
     "application/octet-stream"
+
+  silero_license="${ROOT_DIR}/docs/licenses/Silero-VAD-MIT.txt"
+  if [ ! -f "$silero_license" ]; then
+    echo "error: missing license file ${silero_license} for silero_vad.onnx" >&2
+    exit 1
+  fi
+  echo "Uploading sherpa-models/silero_vad.LICENSE to R2..."
+  r2_put "sherpa-models/silero_vad.LICENSE" \
+    "$silero_license" \
+    "text/plain; charset=utf-8"
 fi
 
 echo "R2 sync complete."
