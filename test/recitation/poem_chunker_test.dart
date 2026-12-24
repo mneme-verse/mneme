@@ -187,4 +187,141 @@ void main() {
       ]);
     });
   });
+
+  group('extractChunkContext', () {
+    test('returns empty window for empty poem', () {
+      final window = extractChunkContext(
+        normalizeRecitationText('   '),
+        startToken: 0,
+        endToken: 1,
+        beforeCount: 2,
+        afterCount: 2,
+      );
+      expect(window.beforeStanzas, isEmpty);
+      expect(window.afterStanzas, isEmpty);
+      expect(window.totalBefore, 0);
+      expect(window.totalAfter, 0);
+      expect(window.hasMoreBefore, isFalse);
+      expect(window.hasMoreAfter, isFalse);
+    });
+
+    test('returns zero totals for single-stanza poem', () {
+      final normalized = normalizeRecitationText('Only one stanza here');
+      final chunks = splitPoemIntoChunks(normalized);
+      final window = extractChunkContext(
+        normalized,
+        startToken: chunks.single.startToken,
+        endToken: chunks.single.endToken,
+        beforeCount: 1,
+        afterCount: 1,
+      );
+      expect(window.beforeStanzas, isEmpty);
+      expect(window.afterStanzas, isEmpty);
+      expect(window.totalBefore, 0);
+      expect(window.totalAfter, 0);
+      expect(window.hasMoreBefore, isFalse);
+      expect(window.hasMoreAfter, isFalse);
+    });
+
+    test('extracts ordered stanzas and clamps counts on 4-stanza poem', () {
+      const body =
+          'Stanza one line\n\n'
+          'Stanza two line\n\n'
+          'Stanza three line\n\n'
+          'Stanza four line';
+      final normalized = normalizeRecitationText(body);
+      final chunks = splitPoemIntoChunks(normalized);
+      final third = chunks[2];
+
+      final collapsed = extractChunkContext(
+        normalized,
+        startToken: third.startToken,
+        endToken: third.endToken,
+      );
+      expect(collapsed.beforeStanzas, isEmpty);
+      expect(collapsed.afterStanzas, isEmpty);
+      expect(collapsed.totalBefore, 2);
+      expect(collapsed.totalAfter, 1);
+      expect(collapsed.hasMoreBefore, isTrue);
+      expect(collapsed.hasMoreAfter, isTrue);
+
+      final oneEach = extractChunkContext(
+        normalized,
+        startToken: third.startToken,
+        endToken: third.endToken,
+        beforeCount: 1,
+        afterCount: 1,
+      );
+      expect(oneEach.beforeStanzas, ['Stanza two line']);
+      expect(oneEach.afterStanzas, ['Stanza four line']);
+      expect(oneEach.hasMoreBefore, isTrue);
+      expect(oneEach.hasMoreAfter, isFalse);
+
+      final expandedClamped = extractChunkContext(
+        normalized,
+        startToken: third.startToken,
+        endToken: third.endToken,
+        beforeCount: 5,
+        afterCount: 5,
+      );
+      expect(expandedClamped.beforeStanzas, [
+        'Stanza one line',
+        'Stanza two line',
+      ]);
+      expect(expandedClamped.afterStanzas, ['Stanza four line']);
+      expect(expandedClamped.hasMoreBefore, isFalse);
+      expect(expandedClamped.hasMoreAfter, isFalse);
+    });
+
+    test('omits before on first stanza and after on last stanza', () {
+      const body = 'First stanza\n\nSecond stanza\n\nThird stanza';
+      final normalized = normalizeRecitationText(body);
+      final chunks = splitPoemIntoChunks(normalized);
+
+      final firstWindow = extractChunkContext(
+        normalized,
+        startToken: chunks.first.startToken,
+        endToken: chunks.first.endToken,
+        beforeCount: 1,
+        afterCount: 1,
+      );
+      expect(firstWindow.totalBefore, 0);
+      expect(firstWindow.totalAfter, 2);
+      expect(firstWindow.beforeStanzas, isEmpty);
+      expect(firstWindow.afterStanzas, ['Second stanza']);
+
+      final lastWindow = extractChunkContext(
+        normalized,
+        startToken: chunks.last.startToken,
+        endToken: chunks.last.endToken,
+        beforeCount: 1,
+        afterCount: 1,
+      );
+      expect(lastWindow.totalBefore, 2);
+      expect(lastWindow.totalAfter, 0);
+      expect(lastWindow.beforeStanzas, ['Second stanza']);
+      expect(lastWindow.afterStanzas, isEmpty);
+    });
+
+    test('never overlaps current chunk for non-exact token spans', () {
+      const body =
+          'Alpha beta\n\n'
+          'Gamma delta\n\n'
+          'Epsilon zeta\n\n'
+          'Eta theta';
+      final normalized = normalizeRecitationText(body);
+      // Span overlaps inside stanza 2 (tokens 2..3) and stanza 3 (tokens 4..5).
+      final window = extractChunkContext(
+        normalized,
+        startToken: 3,
+        endToken: 5,
+        beforeCount: 2,
+        afterCount: 2,
+      );
+      expect(window.beforeStanzas, ['Alpha beta']);
+      expect(window.afterStanzas, ['Eta theta']);
+      expect(window.totalBefore, 1);
+      expect(window.totalAfter, 1);
+    });
+  });
 }

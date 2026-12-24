@@ -794,6 +794,34 @@
             }
         }
     },
+    "contextShowPrevious": "Show previous",
+    "@contextShowPrevious": {
+        "description": "Button revealing the stanza immediately preceding the current chunk"
+    },
+    "contextShowEarlier": "Show earlier",
+    "@contextShowEarlier": {
+        "description": "Button revealing one additional earlier stanza above the current chunk"
+    },
+    "contextShowNext": "Show next",
+    "@contextShowNext": {
+        "description": "Button revealing the stanza immediately following the current chunk"
+    },
+    "contextShowMore": "Show more",
+    "@contextShowMore": {
+        "description": "Button revealing one additional later stanza below the current chunk"
+    },
+    "contextHide": "Hide",
+    "@contextHide": {
+        "description": "Button collapsing the revealed before or after context stanzas"
+    },
+    "contextStartOfPoem": "Start of poem",
+    "@contextStartOfPoem": {
+        "description": "Muted boundary label shown once all preceding stanzas are revealed"
+    },
+    "contextEndOfPoem": "End of poem",
+    "@contextEndOfPoem": {
+        "description": "Muted boundary label shown once all following stanzas are revealed"
+    },
     "importWork": "Import",
     "@importWork": {
         "description": "Title and tooltip for importing a custom work"
