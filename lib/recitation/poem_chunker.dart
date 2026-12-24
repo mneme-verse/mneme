@@ -198,6 +198,97 @@ String extractChunkText(
   return original.substring(startOffset, endOffset).trimRight();
 }
 
+/// Neighboring stanza texts surrounding a chunk being reviewed.
+class ChunkContextWindow {
+  const ChunkContextWindow({
+    required this.beforeStanzas,
+    required this.afterStanzas,
+    required this.totalBefore,
+    required this.totalAfter,
+  });
+
+  /// Visible stanzas before the current chunk, in poem reading order.
+  final List<String> beforeStanzas;
+
+  /// Visible stanzas after the current chunk, in poem reading order.
+  final List<String> afterStanzas;
+
+  /// Total number of stanzas preceding the current chunk.
+  final int totalBefore;
+
+  /// Total number of stanzas following the current chunk.
+  final int totalAfter;
+
+  /// Whether more stanzas exist before [beforeStanzas].
+  bool get hasMoreBefore => beforeStanzas.length < totalBefore;
+
+  /// Whether more stanzas exist after [afterStanzas].
+  bool get hasMoreAfter => afterStanzas.length < totalAfter;
+}
+
+/// Extracts up to [beforeCount] stanzas immediately preceding [startToken] and
+/// up to [afterCount] stanzas immediately following [endToken].
+///
+/// Only chunks strictly outside `[startToken, endToken)` are included so the
+/// context never overlaps the current chunk.
+ChunkContextWindow extractChunkContext(
+  NormalizedText normalized, {
+  required int startToken,
+  required int endToken,
+  int beforeCount = 0,
+  int afterCount = 0,
+}) {
+  final chunks = splitPoemIntoChunks(normalized);
+  if (chunks.isEmpty) {
+    return const ChunkContextWindow(
+      beforeStanzas: [],
+      afterStanzas: [],
+      totalBefore: 0,
+      totalAfter: 0,
+    );
+  }
+
+  final beforeChunks = [
+    for (final chunk in chunks)
+      if (chunk.endToken <= startToken) chunk,
+  ];
+  final afterChunks = [
+    for (final chunk in chunks)
+      if (chunk.startToken >= endToken) chunk,
+  ];
+
+  final clampedBefore = beforeCount.clamp(0, beforeChunks.length);
+  final clampedAfter = afterCount.clamp(0, afterChunks.length);
+
+  final selectedBefore = clampedBefore == 0
+      ? const <PoemChunk>[]
+      : beforeChunks.sublist(beforeChunks.length - clampedBefore);
+  final selectedAfter = clampedAfter == 0
+      ? const <PoemChunk>[]
+      : afterChunks.sublist(0, clampedAfter);
+
+  return ChunkContextWindow(
+    beforeStanzas: [
+      for (final chunk in selectedBefore)
+        extractChunkText(
+          normalized,
+          startToken: chunk.startToken,
+          endToken: chunk.endToken,
+        ),
+    ],
+    afterStanzas: [
+      for (final chunk in selectedAfter)
+        extractChunkText(
+          normalized,
+          startToken: chunk.startToken,
+          endToken: chunk.endToken,
+        ),
+    ],
+    totalBefore: beforeChunks.length,
+    totalAfter: afterChunks.length,
+  );
+}
+
 /// Builds a masked active-recall cue for [chunkText]: keeps the first word of
 /// each non-empty line and replaces remaining words with underscores.
 String buildChunkHintText(String chunkText) {

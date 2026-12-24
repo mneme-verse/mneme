@@ -970,9 +970,12 @@ void main() {
         );
 
         // Start playback and open full poem -> playback pauses.
-        await tester.tap(
-          find.byKey(const ValueKey('recitation-playback-toggle')),
+        final playbackToggle = find.byKey(
+          const ValueKey('recitation-playback-toggle'),
         );
+        await tester.ensureVisible(playbackToggle);
+        await tester.pumpAndSettle();
+        await tester.tap(playbackToggle);
         await tester.pump();
         expect(player.plays, 1);
 
@@ -991,6 +994,407 @@ void main() {
           find.byKey(const ValueKey('recitation-playback-bar')),
           findsNothing,
         );
+      },
+    );
+  });
+
+  group('ChunkReviewPage stanza context', () {
+    Future<List<StudyChunkItem>> createItemsForPoem({
+      required String poemKey,
+      required String title,
+      required String body,
+    }) async {
+      await corpusDb
+          .into(corpusDb.poems)
+          .insert(
+            PoemsCompanion.insert(
+              title: title,
+              authorNames: 'Test Poet',
+              body: body,
+              poemKey: poemKey,
+              language: 'en',
+              contentHash: poemKey.padRight(64, '0').substring(0, 64),
+            ),
+          );
+      final poem = (await poetry.getPoemByKey(poemKey))!;
+      final rows = await study.addPoemToStudy(
+        poemKey: poem.poemKey,
+        poemBody: poem.body,
+      );
+      return [
+        for (final row in rows)
+          StudyChunkItem(
+            chunkId: row.id,
+            poemId: poem.id,
+            poemKey: poem.poemKey,
+            poemTitle: poem.title,
+            authorNames: poem.authorNames,
+            poemBody: poem.body,
+            language: poem.language,
+            chunkIndex: row.chunkIndex,
+            startToken: row.startToken,
+            endToken: row.endToken,
+            startLine: row.startLine,
+            endLine: row.endLine,
+            excerpt: row.excerpt,
+            status: StudyChunkStatus.fromValue(row.status),
+            wrongWordsCount: row.wrongWordsCount,
+            totalWordsCount: row.totalWordsCount,
+            lastScore: row.lastScore,
+            mistakes: decodeMistakesJson(row.lastMistakesJson),
+          ),
+      ];
+    }
+
+    testWidgets('hides context controls for a single-stanza poem', (
+      tester,
+    ) async {
+      final items = await createItemsForPoem(
+        poemKey: 'test:single-stanza',
+        title: 'Single Stanza',
+        body: 'Just one lonely stanza',
+      );
+
+      await pumpApp(tester, ChunkReviewPage(chunks: items));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('chunk-context-before-expand')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('chunk-context-after-expand')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('chunk-context-before-text')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('chunk-context-after-text')),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+      'expands before and after independently stepwise and hides in one click',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:four-stanzas',
+          title: 'Four Stanzas',
+          body:
+              'One alpha beta\n\n'
+              'Two gamma delta\n\n'
+              'Three epsilon zeta\n\n'
+              'Four eta theta',
+        );
+
+        // First stanza has no before control.
+        await pumpApp(tester, ChunkReviewPage(chunks: items));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+          findsOneWidget,
+        );
+
+        // Last stanza has no after control.
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            key: const ValueKey('last-stanza'),
+            chunks: items,
+            initialIndex: 3,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+          findsNothing,
+        );
+
+        // Middle stanza (index 2): collapsed by default on both sides.
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            key: const ValueKey('middle-stanza'),
+            chunks: items,
+            initialIndex: 2,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-text')),
+          findsNothing,
+        );
+        expect(find.text('Show previous'), findsOneWidget);
+        expect(find.text('Show next'), findsOneWidget);
+
+        // Stepwise expand before: 1st stanza -> Show earlier + Hide.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsOneWidget,
+        );
+        expect(find.text('Two gamma delta'), findsOneWidget);
+        expect(find.text('One alpha beta'), findsNothing);
+        expect(find.text('Show earlier'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-hide')),
+          findsOneWidget,
+        );
+        // After stays collapsed independently.
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-text')),
+          findsNothing,
+        );
+
+        // 2nd click reaches start of poem.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text('One alpha beta\n\nTwo gamma delta'),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-context-start-label')),
+          findsOneWidget,
+        );
+        expect(find.text('Start of poem'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+          findsNothing,
+        );
+
+        // Stepwise expand after: only 1 stanza exists after index 2.
+        final afterExpand = find.byKey(
+          const ValueKey('chunk-context-after-expand'),
+        );
+        await tester.ensureVisible(afterExpand);
+        await tester.pumpAndSettle();
+        await tester.tap(afterExpand);
+        await tester.pumpAndSettle();
+        expect(find.text('Four eta theta'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-context-end-label')),
+          findsOneWidget,
+        );
+        expect(find.text('End of poem'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+          findsNothing,
+        );
+
+        // One-click hide collapses only that side.
+        final beforeHide = find.byKey(
+          const ValueKey('chunk-context-before-hide'),
+        );
+        await tester.ensureVisible(beforeHide);
+        await tester.pumpAndSettle();
+        await tester.tap(beforeHide);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsNothing,
+        );
+        expect(find.text('Show previous'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-text')),
+          findsOneWidget,
+        );
+
+        final afterHide = find.byKey(
+          const ValueKey('chunk-context-after-hide'),
+        );
+        await tester.ensureVisible(afterHide);
+        await tester.pumpAndSettle();
+        await tester.tap(afterHide);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-text')),
+          findsNothing,
+        );
+        expect(find.text('Show next'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'keeps full unmasked context across mode switches and voice check',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:context-modes',
+          title: 'Context Modes',
+          body: 'Before alpha beta\n\nTarget gamma delta\n\nAfter epsilon zeta',
+        );
+        final normalized = normalizeRecitationText(items.first.poemBody);
+        await study.recordRecitation(
+          poemKey: items.first.poemKey,
+          normalizedText: normalized,
+          feedback: const [
+            (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 4, verdict: WordVerdict.wrong, heard: 'oops'),
+            (tokenIndex: 5, verdict: WordVerdict.correct, heard: null),
+          ],
+        );
+        final refreshed = await study.getChunkById(items[1].chunkId);
+        final withMistake = items[1].copyFromChunk(refreshed!);
+        when(() => bindings.streamText(any())).thenReturn('Target gamma delta');
+
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: [items[0], withMistake, items[2]],
+            initialIndex: 1,
+            recitationDriver: makeDriver(),
+            recordingPlayer: _FakeRecordingPlayer(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Expand both sides while starting in Mistakes mode.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Hide mode using display mode selector scope.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('chunk-display-mode')),
+            matching: find.text('Hide'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Target ____ ____'), findsOneWidget);
+        expect(find.text('Before alpha beta'), findsOneWidget);
+        expect(find.text('After epsilon zeta'), findsOneWidget);
+
+        // Switch to Reveal mode -> context still visible.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('chunk-display-mode')),
+            matching: find.text('Reveal'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Before alpha beta'), findsOneWidget);
+        expect(find.text('After epsilon zeta'), findsOneWidget);
+
+        // Voice check keeps expanded context visible.
+        final checkVoice = find.byKey(const ValueKey('chunk-check-voice'));
+        await tester.ensureVisible(checkVoice);
+        await tester.pumpAndSettle();
+        await tester.tap(checkVoice);
+        await tester.pumpAndSettle();
+        expect(find.text('Before alpha beta'), findsOneWidget);
+        expect(find.text('After epsilon zeta'), findsOneWidget);
+        audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        final stopVoice = find.byKey(const ValueKey('chunk-stop-voice'));
+        await tester.ensureVisible(stopVoice);
+        await tester.pumpAndSettle();
+        await tester.tap(stopVoice);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Before alpha beta'), findsOneWidget);
+        expect(find.text('After epsilon zeta'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'resets expanded context when grading or switching embedded chunk',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:context-reset',
+          title: 'Context Reset',
+          body: 'First line\n\nSecond line\n\nThird line',
+        );
+
+        await pumpApp(tester, ChunkReviewPage(chunks: items, initialIndex: 1));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-context-after-text')),
+          findsOneWidget,
+        );
+
+        // Grade -> advances to index 2 and resets context.
+        await tester.tap(find.text('Good'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsNothing,
+        );
+        expect(find.text('Show previous'), findsOneWidget);
+
+        // Embedded mode switch resets context as well.
+        await pumpApp(
+          tester,
+          Scaffold(
+            body: ChunkReviewPage(
+              chunks: items,
+              initialIndex: 1,
+              embedded: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsOneWidget,
+        );
+
+        await pumpApp(
+          tester,
+          Scaffold(
+            body: ChunkReviewPage(
+              chunks: items,
+              initialIndex: 2,
+              embedded: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-text')),
+          findsNothing,
+        );
+        expect(find.text('Show previous'), findsOneWidget);
       },
     );
   });
