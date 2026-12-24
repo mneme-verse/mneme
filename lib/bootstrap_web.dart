@@ -59,6 +59,8 @@ Future<void> bootstrap() async {
       databaseOpener: (language) => AppDatabase(
         openCorpusConnection(name: language, demoMode: demoMode),
       ),
+      ftsDatabaseOpener: (language) =>
+          openFtsConnection(name: language, demoMode: demoMode),
       resources: resources,
       manifestClient: manifestClient,
       speechModel: webSpeechModelResource,

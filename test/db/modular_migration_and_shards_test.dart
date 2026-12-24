@@ -1,0 +1,385 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mneme/db/database.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_shard_types.dart';
+import 'package:mneme/resources/fts_database.dart';
+import 'package:mneme/search/semantic_search_service.dart';
+import 'package:mneme/search/static_embedder.dart';
+import 'package:mneme/search/vector_index.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
+
+class _FakeShardLoader implements CorpusShardLoader {
+  _FakeShardLoader(this.shards);
+
+  final Map<String, ShardPayload> shards;
+  final List<String> requested = [];
+
+  @override
+  Future<ShardPayload?> loadShard({
+    required String language,
+    required String shardId,
+  }) async {
+    final key = '$language/$shardId';
+    requested.add(key);
+    return shards[key];
+  }
+}
+
+void main() {
+  group('Schema v3 migration and shard merging', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('mneme-v3-');
+    });
+
+    tearDown(() {
+      tempDir.deleteSync(recursive: true);
+    });
+
+    test('migrates v2 database non-destructively to v3', () async {
+      final file = File(p.join(tempDir.path, 'ru.db'));
+      sqlite3.open(file.path)
+        ..execute('''
+          CREATE TABLE poems (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author_names TEXT NOT NULL,
+            body TEXT NOT NULL,
+            year INTEGER,
+            alt_titles TEXT,
+            poem_key TEXT NOT NULL UNIQUE,
+            language TEXT NOT NULL,
+            content_hash TEXT NOT NULL
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE authors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            poem_count INTEGER NOT NULL DEFAULT 0
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE poem_authors (
+            poem_id INTEGER NOT NULL,
+            author_id INTEGER NOT NULL,
+            PRIMARY KEY (poem_id, author_id)
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE poem_passages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poem_id INTEGER NOT NULL,
+            start_token INTEGER NOT NULL,
+            end_token INTEGER NOT NULL,
+            search_text TEXT NOT NULL
+          )
+        ''')
+        ..execute(
+          'INSERT INTO poems (title, author_names, body, poem_key, language, '
+          "content_hash) VALUES ('Old title', 'Author', 'Old body', 'ru:1', "
+          "'ru', '${'a' * 64}')",
+        )
+        ..execute('PRAGMA user_version = 2')
+        ..close();
+
+      final db = AppDatabase(NativeDatabase(file));
+      addTearDown(db.close);
+
+      final poems = await db.select(db.poems).get();
+      expect(poems, hasLength(1));
+      expect(poems.single.poemKey, 'ru:1');
+      expect(poems.single.shardId, isNull);
+      expect(poems.single.bodyDownloaded, isTrue);
+
+      final version = (await db.customSelect('PRAGMA user_version').getSingle())
+          .read<int>('user_version');
+      expect(version, corpusSchemaVersion);
+    });
+
+    test(
+      'mergeShardData updates poems_fts and replaces external-content '
+      'passages_fts safely',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertAuthors([
+          {'id': 1, 'name': 'Pushkin', 'poem_count': 1},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 10,
+            'title': 'Winter Morning',
+            'author_names': 'Pushkin',
+            'body': '',
+            'year': 1829,
+            'alt_titles': null,
+            'poemKey': 'ru:10',
+            'language': 'ru',
+            'contentHash': 'b' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 0,
+          },
+        ]);
+        await db.batchInsertPoemAuthors([
+          {'poem_id': 10, 'author_id': 1},
+        ]);
+        // Seed an old passage to verify external-content delete command works.
+        await db.batchInsertPassages([
+          {
+            'poem_id': 10,
+            'start_token': 0,
+            'end_token': 2,
+            'search_text': 'stale passage',
+          },
+        ]);
+        await db.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages',
+        );
+
+        await db.mergeShardData(
+          poemBodies: const [(poemKey: 'ru:10', body: 'Frost and sun')],
+          passages: const [
+            (
+              poemKey: 'ru:10',
+              startToken: 0,
+              endToken: 3,
+              searchText: 'frost and sun',
+            ),
+          ],
+        );
+
+        final poem = (await db.select(db.poems).get()).single;
+        expect(poem.body, 'Frost and sun');
+        expect(poem.bodyDownloaded, isTrue);
+
+        final staleHits = await db
+            .customSelect(
+              "SELECT rowid FROM passages_fts WHERE passages_fts MATCH 'stale'",
+            )
+            .get();
+        expect(staleHits, isEmpty);
+
+        final newHits = await db
+            .customSelect(
+              "SELECT rowid FROM passages_fts WHERE passages_fts MATCH 'frost'",
+            )
+            .get();
+        expect(newHits, hasLength(1));
+
+        final bodyHits = await db
+            .customSelect(
+              "SELECT rowid FROM poems_fts WHERE poems_fts MATCH 'frost*'",
+            )
+            .get();
+        expect(bodyHits, hasLength(1));
+      },
+    );
+
+    test(
+      'PoetryRepository supports L2 FTS, hybrid RRF, shard loading, and stats',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertAuthors([
+          {'id': 1, 'name': 'Author A', 'poem_count': 2},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Alpha Poem',
+            'author_names': 'Author A',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'en:1',
+            'language': 'en',
+            'contentHash': 'c' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 2,
+            'title': 'Beta Poem',
+            'author_names': 'Author A',
+            'body': 'Moonlight sea',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'en:2',
+            'language': 'en',
+            'contentHash': 'd' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 1,
+          },
+        ]);
+        await db.batchInsertPoemAuthors([
+          {'poem_id': 1, 'author_id': 1},
+          {'poem_id': 2, 'author_id': 1},
+        ]);
+
+        // Build L2 standalone FTS database covering both poems' full bodies.
+        final ftsRaw = sqlite3.openInMemory()
+          ..execute(
+            'CREATE TABLE poems_index (poem_id INTEGER PRIMARY KEY, '
+            'poem_key TEXT NOT NULL, title TEXT NOT NULL, '
+            'author_names TEXT NOT NULL, year INTEGER, alt_titles TEXT, '
+            'shard_id TEXT, content_hash TEXT NOT NULL)',
+          )
+          ..execute('''
+            CREATE VIRTUAL TABLE poems_fts USING fts5(
+              title, author_names, body, alt_titles,
+              prefix='2 3', tokenize='unicode61 remove_diacritics 2'
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE poem_passages (
+              id INTEGER PRIMARY KEY,
+              poem_id INTEGER NOT NULL,
+              poem_key TEXT NOT NULL,
+              start_token INTEGER NOT NULL,
+              end_token INTEGER NOT NULL,
+              search_text TEXT NOT NULL
+            )
+          ''')
+          ..execute('''
+            CREATE VIRTUAL TABLE passages_fts USING fts5(
+              search_text, content='poem_passages', content_rowid='id'
+            )
+          ''')
+          ..execute(
+            "INSERT INTO poems_index VALUES (1, 'en:1', 'Alpha Poem', "
+            "'Author A', NULL, NULL, 'a1', '${'c' * 64}')",
+          )
+          ..execute(
+            'INSERT INTO poems_fts (rowid, title, author_names, body, '
+            "alt_titles) VALUES (1, 'Alpha Poem', 'Author A', 'Ocean waves', "
+            'NULL)',
+          )
+          ..execute(
+            "INSERT INTO poems_index VALUES (2, 'en:2', 'Beta Poem', "
+            "'Author A', NULL, NULL, 'a1', '${'d' * 64}')",
+          )
+          ..execute(
+            'INSERT INTO poems_fts (rowid, title, author_names, body, '
+            "alt_titles) VALUES (2, 'Beta Poem', 'Author A', 'Moonlight sea', "
+            'NULL)',
+          )
+          ..execute(
+            "INSERT INTO poem_passages VALUES (1, 1, 'en:1', 0, 2, "
+            "'ocean waves')",
+          )
+          ..execute(
+            'INSERT INTO passages_fts (rowid, search_text) VALUES (1, '
+            "'ocean waves')",
+          );
+        final ftsDb = SqliteFtsDatabase(ftsRaw);
+        addTearDown(ftsDb.close);
+
+        // Build tiny semantic model + vector index pointing "ocean" -> en:1.
+        final weights = Int8List(32);
+        weights[0] = 100;
+        final modelBytes = StaticEmbedder.encodeBytes(
+          vocab: ['ocean'],
+          dims: 32,
+          scales: Float32List.fromList([0.01]),
+          weights: weights,
+        );
+        final vec1 = Float32List(32)..[0] = 1.0;
+        final vec2 = Float32List(32)..[1] = 1.0;
+        final indexBytes = VectorIndex.encode(
+          entries: [
+            (poemKey: 'en:1', vector: vec1),
+            (poemKey: 'en:2', vector: vec2),
+          ],
+          dims: 32,
+        );
+        final files = <String, Uint8List>{
+          defaultEmbeddingModelId: modelBytes,
+          vectorIndexFileFor('en'): indexBytes,
+        };
+        final semantic = SemanticSearchService(
+          isModulePresent: files.containsKey,
+          readModuleBytes: (id) async => files[id],
+        );
+        final shardLoader = _FakeShardLoader({
+          'en/a1': const ShardPayload(
+            poemBodies: [(poemKey: 'en:1', body: 'Ocean waves crash')],
+            passages: [
+              (
+                poemKey: 'en:1',
+                startToken: 0,
+                endToken: 3,
+                searchText: 'ocean waves crash',
+              ),
+            ],
+          ),
+        });
+
+        final lexicalOnlyRepo = PoetryRepository(
+          db,
+          language: 'en',
+          ftsDatabases: {'en': ftsDb},
+        );
+        // Safe FTS5 sanitization quotes "NOT" literally instead of throwing.
+        expect(
+          await lexicalOnlyRepo.searchPoems('ocean NOT beta', ['en']),
+          isEmpty,
+        );
+
+        final repo = PoetryRepository(
+          db,
+          language: 'en',
+          ftsDatabases: {'en': ftsDb},
+          semanticSearch: semantic,
+          shardLoader: shardLoader,
+        );
+
+        // Hybrid search finds en:1 even though catalog body is empty.
+        final oceanHits = await repo.searchPoems('ocean!', ['en']);
+        expect(oceanHits.first.poemKey, 'en:1');
+
+        final passageHits = await repo.findCandidatePassages(
+          ['ocean', 'waves'],
+          language: 'en',
+        );
+        expect(passageHits.single.poemKey, 'en:1');
+
+        expect(await repo.downloadStats(language: 'en'), (
+          downloaded: 1,
+          total: 2,
+        ));
+        expect(await repo.authorDownloadStats('Author A', language: 'en'), (
+          downloaded: 1,
+          total: 2,
+        ));
+
+        // On-demand shard download hydrates en:1 body and passages.
+        final loaded = await repo.ensurePoemBodyLoaded(oceanHits.first);
+        expect(loaded!.bodyDownloaded, isTrue);
+        expect(loaded.body, 'Ocean waves crash');
+        expect(shardLoader.requested, ['en/a1']);
+
+        expect(await repo.downloadStats(language: 'en'), (
+          downloaded: 2,
+          total: 2,
+        ));
+        expect(await repo.downloadAuthorPoems('Author A', language: 'en'), 0);
+      },
+    );
+  });
+}

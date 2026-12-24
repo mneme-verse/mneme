@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:http/http.dart' as http;
 import 'package:mneme/db/database.dart';
+import 'package:mneme/resources/corpus_shard_reader.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:path/path.dart' as path;
@@ -843,6 +845,85 @@ void main() {
         ..close();
       expect(PoeTreeBuilder.readCorpusBuildMarker(partial), '1.0+2');
     });
+
+    test(
+      'buildModularArtifacts generates catalog, shards, fts, and v3 manifest',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          compressor: (filePath) async {
+            final src = File(filePath);
+            File(path.setExtension(filePath, '.db.gz'))
+                .writeAsBytesSync(GZipCodec().encode(src.readAsBytesSync()));
+          },
+          minPoemsForStanzaCheck: 1,
+        );
+        const lang = 'en';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+        File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'm1',
+            'title': 'Sea Song',
+            'author': {'name': 'Sailor'},
+            'body': [
+              {'stanza_id': 0, 'text': 'Waves roll across the deep blue sea'},
+              {'stanza_id': 1, 'text': 'Wind carries every memory home'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, [lang], {});
+        await builder.compressDatabases([lang]);
+        await builder.buildModularArtifacts([lang], majorAuthorThreshold: 1);
+        await builder.generateManifest();
+
+        expect(
+          File(path.join(tempDir.path, 'en.catalog.db.gz')).existsSync(),
+          isTrue,
+        );
+        expect(
+          File(path.join(tempDir.path, 'en.fts.db.gz')).existsSync(),
+          isTrue,
+        );
+        final manifestJson = jsonDecode(
+          File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
+        ) as Map<String, dynamic>;
+        final en = manifestJson['en'] as Map<String, dynamic>;
+        expect(en['schema_version'], 3);
+        final modules = en['modules'] as Map<String, dynamic>;
+        expect(modules['catalog'], isNotNull);
+        expect(modules['fts'], isNotNull);
+        final shards = modules['shards'] as Map<String, dynamic>;
+        expect(shards, hasLength(1));
+
+        // Round-trip: open catalog, read shard payload, merge into catalog.
+        final catalogDb = AppDatabase(
+          NativeDatabase(File(path.join(tempDir.path, 'en.catalog.db'))),
+        );
+        addTearDown(catalogDb.close);
+        final before = (await catalogDb.select(catalogDb.poems).get()).single;
+        expect(before.bodyDownloaded, isFalse);
+        expect(before.body, isEmpty);
+
+        final shardEntry = shards.values.first as Map<String, dynamic>;
+        final shardGz = File(
+          path.join(tempDir.path, shardEntry['file'] as String),
+        ).readAsBytesSync();
+        final shardBytes = Uint8List.fromList(GZipCodec().decode(shardGz));
+        final payload = await readShardPayloadBytes(
+          shardBytes,
+          shardKey: 'en_test',
+        );
+        await catalogDb.mergeShardData(
+          poemBodies: payload.poemBodies,
+          passages: payload.passages,
+        );
+
+        final after = (await catalogDb.select(catalogDb.poems).get()).single;
+        expect(after.bodyDownloaded, isTrue);
+        expect(after.body, contains('Waves roll across the deep blue sea'));
+      },
+    );
   });
 }
 

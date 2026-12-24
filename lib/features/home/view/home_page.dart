@@ -558,6 +558,7 @@ class _HomeViewState extends State<HomeView> {
             :final studyPoems,
             :final chunks,
             :final authors,
+            :final semanticActive,
           ) =>
             state.isEmpty
                 ? _EmptySearchResults(
@@ -672,6 +673,22 @@ class _HomeViewState extends State<HomeView> {
                         ),
                       ],
                       if (!_studyOnly && poems.isNotEmpty) ...[
+                        if (semanticActive)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Chip(
+                                key: const ValueKey('search-hybrid-chip'),
+                                avatar: const Icon(
+                                  Icons.auto_awesome_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(l10n.hybridSearchBadge),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                          ),
                         _SectionHeader(label: l10n.searchPoemsHeader),
                         for (final poem in poems)
                           _PoemResultCard(
@@ -878,15 +895,30 @@ class _PoemResultCard extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-          trailing: showLangBadge
-              ? Chip(
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!poem.bodyDownloaded)
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: Icon(
+                    Icons.cloud_download_outlined,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              if (showLangBadge)
+                Chip(
                   label: Text(poem.language.toUpperCase()),
                   visualDensity: VisualDensity.compact,
                 )
-              : Icon(
+              else
+                Icon(
                   Icons.chevron_right,
                   color: scheme.onSurfaceVariant,
                 ),
+            ],
+          ),
           onTap: onTap,
         ),
       ),

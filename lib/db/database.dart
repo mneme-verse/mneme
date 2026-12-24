@@ -5,12 +5,13 @@ import 'package:mneme/db/tables.dart';
 
 part 'database.g.dart';
 
-/// Corpus schema version. Corpus databases are derived artifacts (built by
-/// `tool/builder.dart`, installed by `ResourceRepository`); the connection
-/// layer deletes files below this version before drift opens them, so an
-/// upgrade normally never meets a stale file. The destructive `onUpgrade`
-/// below is the backstop for opens that bypass that check.
-const corpusSchemaVersion = 2;
+/// Minimum schema version that can migrate in place without deleting the file.
+const minMigratableCorpusSchemaVersion = 2;
+
+/// Corpus schema version. v3 adds `shard_id` and `body_downloaded` to `poems`
+/// so catalog packs can be installed first and shards merged progressively.
+/// Upgrading from v2 runs a non-destructive `ALTER TABLE`.
+const corpusSchemaVersion = 3;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {
@@ -45,6 +46,17 @@ class AppDatabase extends _$AppDatabase {
           }
           await m.createAll();
           await createSearchObjects();
+          return;
+        }
+        if (from < 3) {
+          await customStatement('ALTER TABLE poems ADD COLUMN shard_id TEXT');
+          await customStatement(
+            'ALTER TABLE poems '
+            'ADD COLUMN body_downloaded INTEGER NOT NULL DEFAULT 1',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS poems_shard_id_idx ON poems (shard_id)',
+          );
         }
       },
     );
@@ -52,10 +64,11 @@ class AppDatabase extends _$AppDatabase {
 
   /// Creates the FTS5 tables, the passage index and the sync triggers.
   Future<void> createSearchObjects() async {
-    // Manually create FTS5 table
+    // External-content FTS5 table with prefix index for fast as-you-type
+    // queries and full diacritic folding across all PoeTree languages.
     await customStatement(
       // ignore: lines_longer_than_80_chars // SQL statement
-      "CREATE VIRTUAL TABLE poems_fts USING fts5(title, author_names, body, alt_titles, content='poems', content_rowid='id')",
+      "CREATE VIRTUAL TABLE poems_fts USING fts5(title, author_names, body, alt_titles, content='poems', content_rowid='id', prefix='2 3', tokenize='unicode61 remove_diacritics 2')",
     );
 
     await customStatement(
@@ -65,6 +78,10 @@ class AppDatabase extends _$AppDatabase {
 
     await customStatement(
       'CREATE INDEX poem_passages_poem_id_idx ON poem_passages (poem_id)',
+    );
+
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS poems_shard_id_idx ON poems (shard_id)',
     );
 
     // Create triggers to keep FTS in sync
@@ -106,7 +123,7 @@ class AppDatabase extends _$AppDatabase {
       r'''
       INSERT INTO poems (
         id, title, author_names, body, year, alt_titles, poem_key, language,
-        content_hash
+        content_hash, shard_id, body_downloaded
       )
       SELECT
         json_extract(value, '$.id'),
@@ -117,7 +134,9 @@ class AppDatabase extends _$AppDatabase {
         json_extract(value, '$.alt_titles'),
         json_extract(value, '$.poemKey'),
         json_extract(value, '$.language'),
-        json_extract(value, '$.contentHash')
+        json_extract(value, '$.contentHash'),
+        json_extract(value, '$.shard_id'),
+        COALESCE(json_extract(value, '$.body_downloaded'), 1)
       FROM json_each(?)
       ''',
       [jsonString],
@@ -183,5 +202,100 @@ class AppDatabase extends _$AppDatabase {
       ''',
       [jsonString],
     );
+  }
+
+  /// Merges downloaded shard content (poem bodies and recitation passages)
+  /// into this database inside a single transaction.
+  ///
+  /// Updating `poems.body` fires the `poems_au` trigger so `poems_fts` stays in
+  /// sync automatically. Existing passages for affected poems are replaced.
+  Future<void> mergeShardData({
+    required List<({String poemKey, String body})> poemBodies,
+    required List<
+      ({String poemKey, int startToken, int endToken, String searchText})
+    >
+    passages,
+  }) async {
+    if (poemBodies.isEmpty && passages.isEmpty) return;
+
+    await transaction(() async {
+      final affectedPoemIds = <int>{};
+      final keyToId = <String, int>{};
+
+      final keys = <String>{
+        for (final entry in poemBodies) entry.poemKey,
+        for (final entry in passages) entry.poemKey,
+      };
+      if (keys.isEmpty) return;
+
+      final keyList = keys.toList();
+      const chunkSize = 400;
+      for (var i = 0; i < keyList.length; i += chunkSize) {
+        final chunk = keyList.sublist(
+          i,
+          (i + chunkSize).clamp(0, keyList.length),
+        );
+        final rows = await customSelect(
+          'SELECT id, poem_key FROM poems '
+          'WHERE poem_key IN (SELECT value FROM json_each(?))',
+          variables: [Variable.withString(json.encode(chunk))],
+        ).get();
+        for (final row in rows) {
+          keyToId[row.read<String>('poem_key')] = row.read<int>('id');
+        }
+      }
+
+      for (final entry in poemBodies) {
+        final id = keyToId[entry.poemKey];
+        if (id == null) continue;
+        affectedPoemIds.add(id);
+        await customStatement(
+          'UPDATE poems SET body = ?, body_downloaded = 1 WHERE id = ?',
+          [entry.body, id],
+        );
+      }
+
+      for (final entry in passages) {
+        final id = keyToId[entry.poemKey];
+        if (id != null) affectedPoemIds.add(id);
+      }
+
+      if (affectedPoemIds.isNotEmpty) {
+        final idJson = json.encode(affectedPoemIds.toList());
+        await customStatement(
+          'INSERT INTO passages_fts (passages_fts, rowid, search_text) '
+          "SELECT 'delete', id, search_text FROM poem_passages "
+          'WHERE poem_id IN (SELECT value FROM json_each(?))',
+          [idJson],
+        );
+        await customStatement(
+          'DELETE FROM poem_passages '
+          'WHERE poem_id IN (SELECT value FROM json_each(?))',
+          [idJson],
+        );
+      }
+
+      final passageRows = <Map<String, dynamic>>[];
+      for (final entry in passages) {
+        final id = keyToId[entry.poemKey];
+        if (id == null) continue;
+        passageRows.add({
+          'poem_id': id,
+          'start_token': entry.startToken,
+          'end_token': entry.endToken,
+          'search_text': entry.searchText,
+        });
+      }
+
+      if (passageRows.isNotEmpty) {
+        await batchInsertPassages(passageRows);
+        await customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages '
+          'WHERE poem_id IN (SELECT value FROM json_each(?))',
+          [json.encode(affectedPoemIds.toList())],
+        );
+      }
+    });
   }
 }

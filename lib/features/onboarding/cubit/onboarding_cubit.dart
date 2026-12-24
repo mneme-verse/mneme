@@ -50,7 +50,10 @@ class OnboardingState {
     this.language,
     this.selectedLanguages = const <String>['ru'],
     this.installedLanguages = const <String>[],
+    this.fastStart = false,
+    this.deferSpeechModel = false,
     this.corpusPackBytes = const <String, int>{},
+    this.catalogPackBytes = const <String, int>{},
     this.resource,
     this.receivedBytes = 0,
     this.totalBytes = 0,
@@ -59,7 +62,10 @@ class OnboardingState {
 
   const OnboardingState.languageSelection({
     this.selectedLanguages = const <String>['ru'],
+    this.fastStart = false,
+    this.deferSpeechModel = false,
     this.corpusPackBytes = const <String, int>{},
+    this.catalogPackBytes = const <String, int>{},
   }) : phase = OnboardingPhase.languageSelection,
        language = null,
        installedLanguages = const <String>[],
@@ -72,7 +78,10 @@ class OnboardingState {
   final String? language;
   final List<String> selectedLanguages;
   final List<String> installedLanguages;
+  final bool fastStart;
+  final bool deferSpeechModel;
   final Map<String, int> corpusPackBytes;
+  final Map<String, int> catalogPackBytes;
   final OnboardingResource? resource;
   final int receivedBytes;
   final int totalBytes;
@@ -83,7 +92,10 @@ class OnboardingState {
     String? language,
     List<String>? selectedLanguages,
     List<String>? installedLanguages,
+    bool? fastStart,
+    bool? deferSpeechModel,
     Map<String, int>? corpusPackBytes,
+    Map<String, int>? catalogPackBytes,
     OnboardingResource? resource,
     int? receivedBytes,
     int? totalBytes,
@@ -94,7 +106,10 @@ class OnboardingState {
       language: language ?? this.language,
       selectedLanguages: selectedLanguages ?? this.selectedLanguages,
       installedLanguages: installedLanguages ?? this.installedLanguages,
+      fastStart: fastStart ?? this.fastStart,
+      deferSpeechModel: deferSpeechModel ?? this.deferSpeechModel,
       corpusPackBytes: corpusPackBytes ?? this.corpusPackBytes,
+      catalogPackBytes: catalogPackBytes ?? this.catalogPackBytes,
       resource: resource,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
@@ -111,16 +126,25 @@ const onboardingLanguages = ['ru', 'en'];
 /// corpus pack sizes.
 int estimateOnboardingDownloadMb({
   required List<String> languages,
+  bool fastStart = false,
+  bool deferSpeechModel = false,
   Map<String, int> corpusPackBytes = const <String, int>{},
+  Map<String, int> catalogPackBytes = const <String, int>{},
   bool isWeb = kIsWeb,
 }) {
   if (languages.isEmpty) return 0;
-  final corpusMb = languages.fold<int>(
-    0,
-    (sum, lang) =>
-        sum + estimatedCorpusPackMbFor(lang, corpusPackBytes: corpusPackBytes),
-  );
-  if (isWeb) return corpusMb;
+  final corpusMb = languages.fold<int>(0, (sum, lang) {
+    if (fastStart) {
+      final bytes =
+          catalogPackBytes[lang] ??
+          fallbackCatalogPackBytes[lang] ??
+          defaultFallbackCorpusPackBytes;
+      return sum + (bytes / (1024 * 1024)).round();
+    }
+    return sum +
+        estimatedCorpusPackMbFor(lang, corpusPackBytes: corpusPackBytes);
+  });
+  if (isWeb || deferSpeechModel) return corpusMb;
 
   final modelBytes = <String, int>{};
   for (final lang in languages) {
@@ -163,6 +187,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   final DeviceWakeLock _wakeLock;
   final BackgroundDownloadService _backgroundDownloadService;
   final bool isWeb;
+  bool _fastStartTouched = false;
   _OnboardingRun? _run;
 
   static const _notificationTitle = 'Mneme';
@@ -189,20 +214,45 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     emit(state.copyWith(selectedLanguages: List<String>.unmodifiable(current)));
   }
 
-  /// Fetches published corpus pack sizes from `manifest.json` so upfront
-  /// estimates reflect the actual release instead of static fallbacks.
+  /// Toggles Fast Start (install only the lightweight L0 catalog first).
+  void toggleFastStart({required bool value}) {
+    if (state.phase != OnboardingPhase.languageSelection) return;
+    _fastStartTouched = true;
+    emit(state.copyWith(fastStart: value));
+  }
+
+  /// Toggles deferring speech recognition model download until later.
+  void toggleDeferSpeechModel({required bool value}) {
+    if (state.phase != OnboardingPhase.languageSelection) return;
+    emit(state.copyWith(deferSpeechModel: value));
+  }
+
+  /// Fetches published corpus and catalog pack sizes from `manifest.json` so
+  /// upfront estimates reflect the actual release instead of static fallbacks.
   Future<void> loadCorpusSizes() async {
     try {
-      final packs = await _manifestClient.fetchAllPacks(retry: false);
+      final manifest = await _manifestClient.fetchManifest(retry: false);
       if (isClosed || state.phase != OnboardingPhase.languageSelection) {
         return;
       }
-      final sizes = <String, int>{
-        for (final entry in packs.entries) entry.key: entry.value.sizeBytes,
-      };
-      if (sizes.isEmpty) return;
+      final sizes = <String, int>{};
+      final catalogSizes = <String, int>{};
+      for (final entry in manifest.packs.entries) {
+        sizes[entry.key] = entry.value.sizeBytes;
+        final catalog = entry.value.modules?.catalog;
+        if (catalog != null) {
+          catalogSizes[entry.key] = catalog.sizeBytes;
+        }
+      }
+      if (sizes.isEmpty && catalogSizes.isEmpty) return;
       emit(
-        state.copyWith(corpusPackBytes: Map<String, int>.unmodifiable(sizes)),
+        state.copyWith(
+          corpusPackBytes: Map<String, int>.unmodifiable(sizes),
+          catalogPackBytes: Map<String, int>.unmodifiable(catalogSizes),
+          fastStart:
+              (!_fastStartTouched && catalogSizes.isNotEmpty) ||
+              state.fastStart,
+        ),
       );
     } on Object catch (_) {
       // Offline or unreachable manifest: keep per-language fallback sizes.
@@ -222,6 +272,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     ];
     if (normalized.isEmpty) return;
 
+    final fastStart = state.fastStart;
+    final deferSpeechModel = state.deferSpeechModel && !isWeb;
     final primaryLanguage = normalized.first;
     final modelsToInstall = <String, LockedResource>{};
     final perLangModelIds = <String, String>{};
@@ -229,14 +281,16 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     for (final lang in normalized) {
       final model = _modelFor(lang);
       perLangModelIds[lang] = isWeb ? speechModelIdForLanguage(lang) : model.id;
-      modelsToInstall[model.id] = model;
-      if (_speechModelOverride == null) {
-        final vad = requiredVadModelFor(model.id);
-        if (vad != null) {
-          modelsToInstall[vad.id] = vad;
+      if (!deferSpeechModel) {
+        modelsToInstall[model.id] = model;
+        if (_speechModelOverride == null) {
+          final vad = requiredVadModelFor(model.id);
+          if (vad != null) {
+            modelsToInstall[vad.id] = vad;
+          }
+        } else if (model.id == russianSpeechModelId) {
+          modelsToInstall[_vadModel.id] = _vadModel;
         }
-      } else if (model.id == russianSpeechModelId) {
-        modelsToInstall[_vadModel.id] = _vadModel;
       }
     }
 
@@ -294,7 +348,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         phase: OnboardingPhase.installing,
         language: primaryLanguage,
         selectedLanguages: List<String>.unmodifiable(normalized),
+        fastStart: fastStart,
+        deferSpeechModel: deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
+        catalogPackBytes: state.catalogPackBytes,
         resource: OnboardingResource.corpus,
       ),
     );
@@ -324,23 +381,33 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       String? lastCorpusVersion;
       for (final lang in normalized) {
         final pack = await _manifestClient.packFor(lang);
-        if (run.token.isCanceled) throw InstallCanceledException(pack.file);
+        final catalog = fastStart ? pack.modules?.catalog : null;
+        final targetFile = catalog?.file ?? pack.file;
+        final targetUrl = catalog != null
+            ? _manifestClient.resourceUrl(catalog.file)
+            : _manifestClient.packUrl(pack);
+        final targetSha = catalog?.sha256 ?? pack.sha256;
+        final targetSize = catalog?.sizeBytes ?? pack.sizeBytes;
+        if (run.token.isCanceled) throw InstallCanceledException(targetFile);
         lastCorpusVersion = pack.version;
         emit(
           state.copyWith(
             language: lang,
             resource: OnboardingResource.corpus,
             receivedBytes: 0,
-            totalBytes: pack.sizeBytes,
+            totalBytes: targetSize,
           ),
         );
         await _resources.installCorpusPack(
-          pack.file,
-          _manifestClient.packUrl(pack).toString(),
-          pack.sha256,
-          sizeBytes: pack.sizeBytes,
+          targetFile,
+          targetUrl.toString(),
+          targetSha,
+          sizeBytes: targetSize,
+          fallbackUrl: _manifestClient
+              .fallbackResourceUrl(targetFile)
+              ?.toString(),
         );
-        if (run.token.isCanceled) throw InstallCanceledException(pack.file);
+        if (run.token.isCanceled) throw InstallCanceledException(targetFile);
       }
 
       for (final entry in modelsToInstall.values) {
@@ -362,8 +429,11 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       if (lastCorpusVersion != null) {
         await prefs.setString('installed_corpus_version', lastCorpusVersion);
       }
-      await prefs.setString('installed_model_id', primaryModel.id);
-      await prefs.setString('installed_model_sha256', primaryModel.sha256);
+      await prefs.setBool('speech_model_deferred', deferSpeechModel);
+      if (!deferSpeechModel) {
+        await prefs.setString('installed_model_id', primaryModel.id);
+        await prefs.setString('installed_model_sha256', primaryModel.sha256);
+      }
       await prefs.setString(
         selectedSpeechModelPrefKey,
         perLangModelIds[primaryLanguage] ?? primaryModel.id,
@@ -418,6 +488,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     for (final lang in langs) {
       _resources
         ..cancel('$lang.db.gz')
+        ..cancel('$lang.catalog.db.gz')
         ..cancel(_modelFor(lang).id);
     }
     _resources.cancel(sileroVadModel.id);
@@ -429,7 +500,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     emit(
       OnboardingState.languageSelection(
         selectedLanguages: state.selectedLanguages,
+        fastStart: state.fastStart,
+        deferSpeechModel: state.deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
+        catalogPackBytes: state.catalogPackBytes,
       ),
     );
   }

@@ -21,6 +21,14 @@ class ReaderLoading extends ReaderState {
   const ReaderLoading();
 }
 
+/// Poem body shard is being downloaded on demand.
+class ReaderDownloading extends ReaderState {
+  const ReaderDownloading(this.poem);
+
+  /// Catalog metadata for the poem being downloaded.
+  final Poem poem;
+}
+
 /// Poem ready to display.
 class ReaderLoaded extends ReaderState {
   const ReaderLoaded(this.poem, {this.isInStudy = false});
@@ -64,32 +72,39 @@ class ReaderCubit extends Cubit<ReaderState> {
     if (state is ReaderLoading) return;
     _safeEmit(const ReaderLoading());
     try {
-      final poem = poemKey != null
+      var poem = poemKey != null
           ? await _poetry.getPoemByKey(poemKey, language: language)
           : await _poetry.getPoemById(poemId, language: language);
       if (poem == null) {
         _safeEmit(const ReaderMissing());
-      } else {
-        final study = _study;
-        final inStudy =
-            study != null && await study.isStudyingPoem(poem.poemKey);
-        if (study != null) {
-          try {
-            unawaited(
-              study
-                  .recordRecentPoem(
-                    poemKey: poem.poemKey,
-                    poemId: poem.id,
-                    title: poem.title,
-                    authorNames: poem.authorNames,
-                    language: poem.language,
-                  )
-                  .catchError((Object _) {}),
-            );
-          } on Object catch (_) {}
-        }
-        _safeEmit(ReaderLoaded(poem, isInStudy: inStudy));
+        return;
       }
+      if (!poem.bodyDownloaded && _poetry.shardLoader != null) {
+        _safeEmit(ReaderDownloading(poem));
+        final hydrated = await _poetry.ensurePoemBodyLoaded(
+          poem,
+          language: language,
+        );
+        if (hydrated != null) poem = hydrated;
+      }
+      final study = _study;
+      final inStudy = study != null && await study.isStudyingPoem(poem.poemKey);
+      if (study != null) {
+        try {
+          unawaited(
+            study
+                .recordRecentPoem(
+                  poemKey: poem.poemKey,
+                  poemId: poem.id,
+                  title: poem.title,
+                  authorNames: poem.authorNames,
+                  language: poem.language,
+                )
+                .catchError((Object _) {}),
+          );
+        } on Object catch (_) {}
+      }
+      _safeEmit(ReaderLoaded(poem, isInStudy: inStudy));
     } on Object catch (e) {
       _safeEmit(ReaderError(e.toString()));
     }
