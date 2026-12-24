@@ -56,6 +56,7 @@ class ManifestCorpusShardLoader implements CorpusShardLoader {
       manifestClient.resourceUrl(shard.file).toString(),
       shard.sha256,
       sizeBytes: shard.sizeBytes,
+      fallbackUrl: manifestClient.fallbackResourceUrl(shard.file)?.toString(),
     );
 
     final bytes = await resources.readGunzippedModuleBytes(shard.file);

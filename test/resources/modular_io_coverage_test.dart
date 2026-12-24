@@ -459,5 +459,124 @@ void main() {
         await third!.close();
       },
     );
+
+    test(
+      'CorpusManifestClient falls back to fallbackManifestUrl on error/non-200',
+      () async {
+        final primary = Uri.parse('https://r2.example.com/v1/manifest.json');
+        final fallback = Uri.parse('https://gh.example.com/v1/manifest.json');
+        final body = json.encode({
+          'ru': {
+            'file': 'ru.db.gz',
+            'size': 10,
+            'sha256': validSha,
+            'schema_version': 2,
+          },
+        });
+
+        // Non-200 on primary triggers fallback and switches active URL.
+        final non200Client = CorpusManifestClient(
+          manifestUrl: primary,
+          fallbackManifestUrl: fallback,
+          retryDelay: (_) => Duration.zero,
+          client: MockClient((request) async {
+            if (request.url == primary) return http.Response('missing', 404);
+            return http.Response(body, 200);
+          }),
+        );
+        final pack = await non200Client.packFor('ru');
+        expect(
+          non200Client.packUrl(pack).toString(),
+          'https://gh.example.com/v1/ru.db.gz',
+        );
+        expect(non200Client.fallbackResourceUrl('ru.db.gz'), isNull);
+
+        // Exception on primary triggers fallback.
+        final errorClient = CorpusManifestClient(
+          manifestUrl: primary,
+          fallbackManifestUrl: fallback,
+          retryDelay: (_) => Duration.zero,
+          client: MockClient((request) async {
+            if (request.url == primary) {
+              throw const SocketException('dns failure');
+            }
+            return http.Response(body, 200);
+          }),
+        );
+        final manifest = await errorClient.fetchManifest(retry: false);
+        expect(manifest.packs.containsKey('ru'), isTrue);
+        expect(
+          errorClient.resourceUrl('ru.vec.bin.gz').toString(),
+          'https://gh.example.com/v1/ru.vec.bin.gz',
+        );
+
+        // When primary succeeds, fallbackResourceUrl points to fallback host.
+        final okClient = CorpusManifestClient(
+          manifestUrl: primary,
+          fallbackManifestUrl: fallback,
+          client: MockClient((_) async => http.Response(body, 200)),
+        );
+        await okClient.fetchManifest(retry: false);
+        expect(
+          okClient.fallbackResourceUrl('ru.vec.bin.gz').toString(),
+          'https://gh.example.com/v1/ru.vec.bin.gz',
+        );
+      },
+    );
+
+    test(
+      'ResourceRepository falls back to fallbackUrl and skips on cancel',
+      () async {
+        final payload = Uint8List.fromList([7, 8, 9]);
+        final digest = sha256.convert(payload).toString();
+        final requested = <String>[];
+        late ResourceRepository repo;
+        var cancelOnPrimary = false;
+
+        repo = ResourceRepository(
+          modelDir: modelDir,
+          corpusDir: corpusDir,
+          client: MockClient((request) async {
+            requested.add(request.url.toString());
+            if (request.url.host == 'primary.example.com') {
+              if (cancelOnPrimary) {
+                repo.cancel('mod.bin');
+              }
+              return http.Response('not found', 404);
+            }
+            return http.Response.bytes(payload, 200);
+          }),
+        );
+        addTearDown(repo.dispose);
+
+        await repo.installModule(
+          'mod.bin',
+          'https://primary.example.com/mod.bin',
+          digest,
+          sizeBytes: payload.length,
+          fallbackUrl: 'https://fallback.example.com/mod.bin',
+        );
+        expect(requested, [
+          'https://primary.example.com/mod.bin',
+          'https://fallback.example.com/mod.bin',
+        ]);
+        expect(repo.isModulePresent('mod.bin'), isTrue);
+
+        await repo.uninstallModule('mod.bin');
+        requested.clear();
+        cancelOnPrimary = true;
+        await expectLater(
+          repo.installModule(
+            'mod.bin',
+            'https://primary.example.com/mod.bin',
+            digest,
+            sizeBytes: payload.length,
+            fallbackUrl: 'https://fallback.example.com/mod.bin',
+          ),
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(requested, ['https://primary.example.com/mod.bin']);
+      },
+    );
   });
 }

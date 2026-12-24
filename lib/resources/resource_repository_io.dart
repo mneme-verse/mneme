@@ -82,22 +82,22 @@ class ResourceRepository {
   Future<void> uninstallCorpusPack(String id) => _corpora.uninstall(id);
 
   /// Installs a modular resource (catalog, shard, FTS index, vector index, or
-  /// embedding model) with SHA-256 verification.
+  /// embedding model) with SHA-256 verification and optional [fallbackUrl].
   Future<File> installModule(
     String id,
     String url,
     String sha256, {
     int? sizeBytes,
     bool isModel = false,
+    String? fallbackUrl,
   }) {
-    return _install(
-      LockedResource(
-        id: id,
-        url: url,
-        sha256: sha256,
-        sizeBytes: sizeBytes ?? 0,
-      ),
-      isModel ? _models : _corpora,
+    return _installWithFallback(
+      id: id,
+      url: url,
+      fallbackUrl: fallbackUrl,
+      sha256: sha256,
+      sizeBytes: sizeBytes,
+      installer: isModel ? _models : _corpora,
     );
   }
 
@@ -144,16 +144,50 @@ class ResourceRepository {
     String url,
     String sha256, {
     int? sizeBytes,
+    String? fallbackUrl,
   }) {
-    return _install(
-      LockedResource(
-        id: id,
-        url: url,
-        sha256: sha256,
-        sizeBytes: sizeBytes ?? 0,
-      ),
-      _corpora,
+    return _installWithFallback(
+      id: id,
+      url: url,
+      fallbackUrl: fallbackUrl,
+      sha256: sha256,
+      sizeBytes: sizeBytes,
+      installer: _corpora,
     );
+  }
+
+  Future<File> _installWithFallback({
+    required String id,
+    required String url,
+    required String sha256,
+    required ResourceInstaller installer,
+    int? sizeBytes,
+    String? fallbackUrl,
+  }) async {
+    try {
+      return await _install(
+        LockedResource(
+          id: id,
+          url: url,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    } on InstallCanceledException {
+      rethrow;
+    } on Object {
+      if (fallbackUrl == null || fallbackUrl == url) rethrow;
+      return _install(
+        LockedResource(
+          id: id,
+          url: fallbackUrl,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    }
   }
 
   /// Cancels the in-flight install of [id], if any.

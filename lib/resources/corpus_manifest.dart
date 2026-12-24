@@ -179,16 +179,25 @@ class CorpusManifestClient {
   CorpusManifestClient({
     http.Client? client,
     Uri? manifestUrl,
+    this.fallbackManifestUrl,
     this.maxRetries = 3,
     this.retryDelay = defaultRetryDelay,
     this.requestTimeout = const Duration(seconds: 15),
   }) : _client = client ?? http.Client(),
        manifestUrl =
            manifestUrl ??
-           corpusReleaseBase(corpusReleaseTag).resolve('manifest.json');
+           corpusReleaseBase(corpusReleaseTag).resolve('manifest.json') {
+    _activeManifestUrl = this.manifestUrl;
+  }
 
   final http.Client _client;
   final Uri manifestUrl;
+
+  /// Optional secondary manifest URL (e.g. GitHub Releases) used when
+  /// [manifestUrl] (e.g. Cloudflare R2) is unreachable or fails.
+  final Uri? fallbackManifestUrl;
+
+  late Uri _activeManifestUrl;
 
   /// Maximum retries for transient network or 5xx/408/429 responses.
   final int maxRetries;
@@ -241,11 +250,19 @@ class CorpusManifestClient {
     return CorpusManifest(packs: packs, embeddingModel: embeddingModel);
   }
 
-  /// Download URL for [pack] inside the same release as the manifest.
-  Uri packUrl(CorpusPackInfo pack) => manifestUrl.resolve(pack.file);
+  /// Download URL for [pack] inside the active release directory.
+  Uri packUrl(CorpusPackInfo pack) => _activeManifestUrl.resolve(pack.file);
 
-  /// Download URL for any module [file] inside the same release directory.
-  Uri resourceUrl(String file) => manifestUrl.resolve(file);
+  /// Download URL for any module [file] inside the active release directory.
+  Uri resourceUrl(String file) => _activeManifestUrl.resolve(file);
+
+  /// Secondary download URL for [file] when [fallbackManifestUrl] is distinct
+  /// from the currently active manifest host.
+  Uri? fallbackResourceUrl(String file) {
+    final fallback = fallbackManifestUrl;
+    if (fallback == null || _activeManifestUrl == fallback) return null;
+    return fallback.resolve(file);
+  }
 
   Map<String, dynamic> _decodeManifest(http.Response response) {
     if (response.statusCode != 200) {
@@ -483,10 +500,28 @@ class CorpusManifestClient {
   }
 
   Future<http.Response> _fetchManifest({bool retry = true}) async {
+    final fallback = fallbackManifestUrl;
+    try {
+      final response = await _fetchFromUrl(manifestUrl, retry: retry);
+      if (response.statusCode == 200 || fallback == null) {
+        _activeManifestUrl = manifestUrl;
+        return response;
+      }
+    } on Object {
+      if (fallback == null) rethrow;
+    }
+    final fallbackResponse = await _fetchFromUrl(fallback, retry: retry);
+    if (fallbackResponse.statusCode == 200) {
+      _activeManifestUrl = fallback;
+    }
+    return fallbackResponse;
+  }
+
+  Future<http.Response> _fetchFromUrl(Uri url, {required bool retry}) async {
     final retryLimit = retry ? maxRetries : 0;
     for (var attempt = 0; ; attempt++) {
       try {
-        final response = await _client.get(manifestUrl).timeout(requestTimeout);
+        final response = await _client.get(url).timeout(requestTimeout);
         if (!_isTransientStatus(response.statusCode) || attempt >= retryLimit) {
           return response;
         }

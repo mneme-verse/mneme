@@ -272,6 +272,9 @@ class _AppState extends State<App> {
           widget.manifestClient.packUrl(pack).toString(),
           pack.sha256,
           sizeBytes: pack.sizeBytes,
+          fallbackUrl: widget.manifestClient
+              .fallbackResourceUrl(pack.file)
+              ?.toString(),
         );
       }
       if (!isWebSpeechGate && !speechDeferred && widget.speechModel == null) {

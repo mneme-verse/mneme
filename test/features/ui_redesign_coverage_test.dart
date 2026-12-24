@@ -174,6 +174,9 @@ class _AppTestHarness {
     ruSha = sha256.convert(ruBytes).toString();
     manifestClient = CorpusManifestClient(
       manifestUrl: Uri.parse('https://example.test/manifest.json'),
+      fallbackManifestUrl: Uri.parse(
+        'https://fallback.example.test/manifest.json',
+      ),
       client: MockClient((request) async {
         final path = request.url.path;
         if (path.endsWith('manifest.json')) {
@@ -219,6 +222,7 @@ class _AppTestHarness {
         any(),
         any(),
         sizeBytes: any(named: 'sizeBytes'),
+        fallbackUrl: any(named: 'fallbackUrl'),
       ),
     ).thenAnswer((inv) async {
       final file = inv.positionalArguments[0] as String;

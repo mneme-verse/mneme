@@ -627,29 +627,41 @@ class _OfflineModulesSection extends StatelessWidget {
     }
 
     final embInfo = manifest?.embeddingModel;
-    if (embInfo != null || state.embeddingModelInstalled) {
-      final id = embInfo?.file ?? 'emb-bekko-multi-256d-int8.bin.gz';
-      rows.add(
-        _ModuleRow(
-          key: const ValueKey('settings-module-embedding'),
-          title: l10n.embeddingModelTitle,
-          sizeBytes: embInfo?.sizeBytes,
-          isInstalled: state.embeddingModelInstalled,
-          isDownloading: state.activeModuleId == id,
-          isBusy: state.activeModuleId != null,
-          receivedBytes: state.moduleReceivedBytes,
-          totalBytes: state.moduleTotalBytes,
-          onInstall: embInfo == null
-              ? null
-              : () => unawaited(cubit.installEmbeddingModel()),
-          onRemove: () => unawaited(cubit.removeEmbeddingModel()),
-        ),
-      );
-    }
-
     for (final lang in activeLanguages) {
       final label = _langLabel(l10n, lang);
       final modules = manifest?.packs[lang]?.modules;
+      final vecInfo = modules?.vectors;
+      final vecInstalled = state.vectorsInstalledByLanguage[lang] ?? false;
+      final semanticInstalled = state.embeddingModelInstalled && vecInstalled;
+      final canInstallSemantic =
+          vecInfo != null && (embInfo != null || state.embeddingModelInstalled);
+      if (canInstallSemantic || vecInstalled || semanticInstalled) {
+        final sizeBytes =
+            (!semanticInstalled &&
+                !state.embeddingModelInstalled &&
+                vecInfo != null &&
+                embInfo != null)
+            ? vecInfo.sizeBytes + embInfo.sizeBytes
+            : vecInfo?.sizeBytes;
+        rows.add(
+          _ModuleRow(
+            key: ValueKey('settings-module-semantic-$lang'),
+            title: l10n.semanticSearchTitle(label),
+            description: l10n.semanticSearchDesc,
+            sizeBytes: sizeBytes,
+            isInstalled: semanticInstalled,
+            isDownloading: state.activeModuleId == 'semantic:$lang',
+            isBusy: state.activeModuleId != null,
+            receivedBytes: state.moduleReceivedBytes,
+            totalBytes: state.moduleTotalBytes,
+            onInstall: canInstallSemantic
+                ? () => unawaited(cubit.installSemanticSearch(lang))
+                : null,
+            onRemove: () => unawaited(cubit.removeSemanticSearch(lang)),
+          ),
+        );
+      }
+
       final ftsInfo = modules?.fts;
       final ftsInstalled = state.ftsInstalledByLanguage[lang] ?? false;
       if (ftsInfo != null || ftsInstalled) {
@@ -658,6 +670,7 @@ class _OfflineModulesSection extends StatelessWidget {
           _ModuleRow(
             key: ValueKey('settings-module-fts-$lang'),
             title: l10n.ftsIndexTitle(label),
+            description: l10n.ftsSearchDesc,
             sizeBytes: ftsInfo?.sizeBytes,
             isInstalled: ftsInstalled,
             isDownloading: state.activeModuleId == id,
@@ -671,32 +684,13 @@ class _OfflineModulesSection extends StatelessWidget {
           ),
         );
       }
-
-      final vecInfo = modules?.vectors;
-      final vecInstalled = state.vectorsInstalledByLanguage[lang] ?? false;
-      if (vecInfo != null || vecInstalled) {
-        final id = vecInfo?.file ?? '$lang.vec.bin.gz';
-        rows.add(
-          _ModuleRow(
-            key: ValueKey('settings-module-vec-$lang'),
-            title: l10n.vectorIndexTitle(label),
-            sizeBytes: vecInfo?.sizeBytes,
-            isInstalled: vecInstalled,
-            isDownloading: state.activeModuleId == id,
-            isBusy: state.activeModuleId != null,
-            receivedBytes: state.moduleReceivedBytes,
-            totalBytes: state.moduleTotalBytes,
-            onInstall: vecInfo == null
-                ? null
-                : () => unawaited(cubit.installVectorModule(lang)),
-            onRemove: () => unawaited(cubit.removeVectorModule(lang)),
-          ),
-        );
-      }
     }
 
-    if (rows.isEmpty) return const SizedBox.shrink();
+    if (rows.isEmpty && state.moduleError == null) {
+      return const SizedBox.shrink();
+    }
 
+    final scheme = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -707,17 +701,33 @@ class _OfflineModulesSection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var i = 0; i < rows.length; i++) ...[
-                if (i > 0) const Divider(height: 1),
-                rows[i],
-              ],
-            ],
+        if (state.moduleError != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Card(
+              key: const ValueKey('settings-module-error'),
+              color: scheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  '${l10n.moduleDownloadFailed}: ${state.moduleError}',
+                  style: TextStyle(color: scheme.onErrorContainer),
+                ),
+              ),
+            ),
           ),
-        ),
+        if (rows.isNotEmpty)
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var i = 0; i < rows.length; i++) ...[
+                  if (i > 0) const Divider(height: 1),
+                  rows[i],
+                ],
+              ],
+            ),
+          ),
         const SizedBox(height: 28),
       ],
     );
@@ -727,6 +737,7 @@ class _OfflineModulesSection extends StatelessWidget {
 class _ModuleRow extends StatelessWidget {
   const _ModuleRow({
     required this.title,
+    required this.description,
     required this.sizeBytes,
     required this.isInstalled,
     required this.isDownloading,
@@ -739,6 +750,7 @@ class _ModuleRow extends StatelessWidget {
   });
 
   final String title;
+  final String description;
   final int? sizeBytes;
   final bool isInstalled;
   final bool isDownloading;
@@ -769,9 +781,13 @@ class _ModuleRow extends StatelessWidget {
                   children: [
                     Text(title, style: theme.textTheme.titleSmall),
                     const SizedBox(height: 2),
+                    Text(description, style: theme.textTheme.bodySmall),
+                    const SizedBox(height: 2),
                     Text(
                       mbLabel ?? l10n.moduleInstalled,
-                      style: theme.textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),

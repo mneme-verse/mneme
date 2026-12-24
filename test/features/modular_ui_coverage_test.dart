@@ -109,12 +109,10 @@ void main() {
       cubit = _MockSettingsCubit();
       controller = StreamController<SettingsState>.broadcast();
       when(() => cubit.stream).thenAnswer((_) => controller.stream);
-      when(() => cubit.installEmbeddingModel()).thenAnswer((_) async {});
-      when(() => cubit.removeEmbeddingModel()).thenAnswer((_) async {});
+      when(() => cubit.installSemanticSearch(any())).thenAnswer((_) async {});
+      when(() => cubit.removeSemanticSearch(any())).thenAnswer((_) async {});
       when(() => cubit.installFtsModule(any())).thenAnswer((_) async {});
       when(() => cubit.removeFtsModule(any())).thenAnswer((_) async {});
-      when(() => cubit.installVectorModule(any())).thenAnswer((_) async {});
-      when(() => cubit.removeVectorModule(any())).thenAnswer((_) async {});
     });
 
     tearDown(() async {
@@ -140,7 +138,7 @@ void main() {
     }
 
     testWidgets(
-      'renders install buttons and triggers callbacks',
+      'renders unified semantic search install button, descriptions, and FTS',
       (tester) async {
         useTallViewport(tester);
         final manifest = CorpusManifest(
@@ -194,13 +192,23 @@ void main() {
           find.byKey(const ValueKey('settings-offline-poems-ru')),
           findsOne,
         );
+        expect(
+          find.text('Find poems by meaning, mood, or theme'),
+          findsOne,
+        );
+        expect(
+          find.text('Find exact words and quotes inside poem lines'),
+          findsOne,
+        );
+        // Combined size when shared model is not yet installed: 33 + 5 = 38 MB.
+        expect(find.text('38.0 MB'), findsOne);
 
-        final embInstall = find.descendant(
-          of: find.byKey(const ValueKey('settings-module-embedding')),
+        final semanticInstall = find.descendant(
+          of: find.byKey(const ValueKey('settings-module-semantic-ru')),
           matching: find.byType(FilledButton),
         );
-        await tester.tap(embInstall);
-        verify(() => cubit.installEmbeddingModel()).called(1);
+        await tester.tap(semanticInstall);
+        verify(() => cubit.installSemanticSearch('ru')).called(1);
 
         final ftsInstall = find.descendant(
           of: find.byKey(const ValueKey('settings-module-fts-ru')),
@@ -209,17 +217,25 @@ void main() {
         await tester.tap(ftsInstall);
         verify(() => cubit.installFtsModule('ru')).called(1);
 
-        final vecInstall = find.descendant(
-          of: find.byKey(const ValueKey('settings-module-vec-ru')),
-          matching: find.byType(FilledButton),
+        // When shared model is already installed (even if manifest omits it),
+        // row remains installable and shows only the language vector size.
+        final vecOnlyState = SettingsState(
+          language: 'ru',
+          languages: const ['ru'],
+          models: const [],
+          selectedModelId: 'm',
+          embeddingModelInstalled: true,
+          manifest: CorpusManifest(packs: manifest.packs),
         );
-        await tester.tap(vecInstall);
-        verify(() => cubit.installVectorModule('ru')).called(1);
+        when(() => cubit.state).thenReturn(vecOnlyState);
+        controller.add(vecOnlyState);
+        await tester.pump();
+        expect(find.text('5.0 MB'), findsOne);
       },
     );
 
     testWidgets(
-      'renders installed remove buttons and downloading progress',
+      'renders installed remove buttons, module error card, and progress',
       (tester) async {
         useTallViewport(tester);
         when(() => cubit.state).thenReturn(
@@ -231,18 +247,25 @@ void main() {
             embeddingModelInstalled: true,
             ftsInstalledByLanguage: {'en': true},
             vectorsInstalledByLanguage: {'en': true},
+            moduleError: 'DNS failure',
           ),
         );
 
         await tester.pumpWidget(buildSettings());
         await tester.pumpAndSettle();
 
-        final embRemove = find.descendant(
-          of: find.byKey(const ValueKey('settings-module-embedding')),
+        expect(
+          find.byKey(const ValueKey('settings-module-error')),
+          findsOne,
+        );
+        expect(find.textContaining('DNS failure'), findsOne);
+
+        final semanticRemove = find.descendant(
+          of: find.byKey(const ValueKey('settings-module-semantic-en')),
           matching: find.byType(TextButton),
         );
-        await tester.tap(embRemove);
-        verify(() => cubit.removeEmbeddingModel()).called(1);
+        await tester.tap(semanticRemove);
+        verify(() => cubit.removeSemanticSearch('en')).called(1);
 
         final ftsRemove = find.descendant(
           of: find.byKey(const ValueKey('settings-module-fts-en')),
@@ -250,13 +273,6 @@ void main() {
         );
         await tester.tap(ftsRemove);
         verify(() => cubit.removeFtsModule('en')).called(1);
-
-        final vecRemove = find.descendant(
-          of: find.byKey(const ValueKey('settings-module-vec-en')),
-          matching: find.byType(TextButton),
-        );
-        await tester.tap(vecRemove);
-        verify(() => cubit.removeVectorModule('en')).called(1);
 
         // Emit downloading state (determinate and indeterminate progress bars).
         const downloadingState = SettingsState(
@@ -281,10 +297,23 @@ void main() {
           models: [],
           selectedModelId: 'm',
           ftsInstalledByLanguage: {'en': true},
-          activeModuleId: 'en.fts.db.gz',
+          activeModuleId: 'semantic:en',
         );
         when(() => cubit.state).thenReturn(indeterminate);
         controller.add(indeterminate);
+        await tester.pump();
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+
+        const semanticDownloading = SettingsState(
+          language: 'en',
+          languages: ['en'],
+          models: [],
+          selectedModelId: 'm',
+          vectorsInstalledByLanguage: {'en': true},
+          activeModuleId: 'semantic:en',
+        );
+        when(() => cubit.state).thenReturn(semanticDownloading);
+        controller.add(semanticDownloading);
         await tester.pump();
         expect(find.byType(LinearProgressIndicator), findsOne);
       },
@@ -316,68 +345,87 @@ void main() {
         await tester.pumpWidget(buildSettings());
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('settings-module-embedding')),
+          find.byKey(const ValueKey('settings-module-semantic-en')),
           findsNothing,
         );
       },
     );
   });
 
-  group('SettingsCubit and AuthorCubit error paths', () {
-    test('SettingsCubit emits error when installModule throws', () async {
-      SharedPreferences.setMockInitialValues({});
-      final resources = _MockResourceRepository();
-      final manifestClient = _MockCorpusManifestClient();
-      final manifest = CorpusManifest(
-        packs: {
-          'en': CorpusPackInfo(
-            language: 'en',
-            file: 'en.db.gz',
+  group('SettingsCubit error paths', () {
+    test(
+      'SettingsCubit emits moduleError (not error) when installModule throws',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        final manifest = CorpusManifest(
+          packs: {
+            'en': CorpusPackInfo(
+              language: 'en',
+              file: 'en.db.gz',
+              sha256: validSha,
+              sizeBytes: 10,
+              version: '1.0+6',
+              schemaVersion: 3,
+              modules: CorpusModulesInfo(
+                vectors: CorpusVectorInfo(
+                  file: 'en.vec.bin.gz',
+                  sha256: validSha,
+                  sizeBytes: 10,
+                  modelId: defaultEmbeddingModelId,
+                  dims: 256,
+                ),
+              ),
+            ),
+          },
+          embeddingModel: EmbeddingModelInfo(
+            id: defaultEmbeddingModelId,
+            file: defaultEmbeddingModelId,
             sha256: validSha,
             sizeBytes: 10,
-            version: '1.0+6',
+            dims: 256,
           ),
-        },
-        embeddingModel: EmbeddingModelInfo(
-          id: defaultEmbeddingModelId,
-          file: defaultEmbeddingModelId,
-          sha256: validSha,
-          sizeBytes: 10,
-          dims: 256,
-        ),
-      );
-      when(() => resources.states).thenAnswer((_) => const Stream.empty());
-      when(() => resources.isModelPresent(any())).thenReturn(false);
-      when(
-        () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
-      ).thenReturn(false);
-      when(
-        () => manifestClient.fetchManifest(retry: any(named: 'retry')),
-      ).thenAnswer((_) async => manifest);
-      when(
-        () => manifestClient.resourceUrl(any()),
-      ).thenReturn(Uri.parse('https://example.com/$defaultEmbeddingModelId'));
-      when(
-        () => resources.installModule(
-          any(),
-          any(),
-          any(),
-          sizeBytes: any(named: 'sizeBytes'),
-          isModel: any(named: 'isModel'),
-        ),
-      ).thenThrow(StateError('boom'));
+        );
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
+        when(
+          () => manifestClient.fetchManifest(retry: any(named: 'retry')),
+        ).thenAnswer((_) async => manifest);
+        when(
+          () => manifestClient.resourceUrl(any()),
+        ).thenReturn(Uri.parse('https://example.com/$defaultEmbeddingModelId'));
+        when(
+          () => manifestClient.fallbackResourceUrl(any()),
+        ).thenReturn(null);
+        when(
+          () => resources.installModule(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenThrow(StateError('boom'));
 
-      final cubit = SettingsCubit(
-        language: 'en',
-        resources: resources,
-        manifestClient: manifestClient,
-      );
-      addTearDown(cubit.close);
-      await cubit.load();
-      await cubit.installEmbeddingModel();
-      expect(cubit.state.error, isA<StateError>());
-      expect(cubit.state.activeModuleId, isNull);
-    });
+        final cubit = SettingsCubit(
+          language: 'en',
+          resources: resources,
+          manifestClient: manifestClient,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+        await cubit.installSemanticSearch('en');
+        expect(cubit.state.moduleError, isA<StateError>());
+        expect(cubit.state.error, isNull);
+        expect(cubit.state.activeModuleId, isNull);
+      },
+    );
   });
 
   group(

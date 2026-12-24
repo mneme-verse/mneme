@@ -247,9 +247,16 @@ void main() {
       final embBytes = utf8.encode('emb');
       final ftsBytes = utf8.encode('fts');
       final vecBytes = utf8.encode('vec');
+      final vecEnBytes = utf8.encode('vec-en');
       final dbBytes = utf8.encode('db');
+      final requestedUrls = <String>[];
+      var failNext = false;
 
       final httpClient = MockClient((request) async {
+        requestedUrls.add(request.url.toString());
+        if (failNext) {
+          return http.Response('unavailable', 404);
+        }
         final name = request.url.pathSegments.last;
         if (name == 'manifest.json') {
           return http.Response(
@@ -282,6 +289,22 @@ void main() {
                   },
                 },
               },
+              'en': {
+                'file': 'en.db.gz',
+                'size': dbBytes.length,
+                'sha256': sha256.convert(dbBytes).toString(),
+                'version': corpusDataVersion,
+                'schema_version': 3,
+                'modules': {
+                  'vectors': {
+                    'file': 'en.vec.bin.gz',
+                    'size': vecEnBytes.length,
+                    'sha256': sha256.convert(vecEnBytes).toString(),
+                    'model_id': defaultEmbeddingModelId,
+                    'dims': 32,
+                  },
+                },
+              },
             }),
             200,
           );
@@ -294,6 +317,9 @@ void main() {
         }
         if (name == 'ru.vec.bin.gz') {
           return http.Response.bytes(vecBytes, 200);
+        }
+        if (name == 'en.vec.bin.gz') {
+          return http.Response.bytes(vecEnBytes, 200);
         }
         return http.Response('not found', 404);
       });
@@ -312,7 +338,7 @@ void main() {
 
       final cubit = SettingsCubit(
         language: 'ru',
-        languages: const ['ru'],
+        languages: const ['ru', 'en'],
         resources: resources,
         manifestClient: manifestClient,
         onFtsModuleChanged: (lang) async => ftsReloaded.add(lang),
@@ -324,25 +350,73 @@ void main() {
       expect(cubit.state.manifest?.embeddingModel?.dims, 32);
       expect(cubit.state.embeddingModelInstalled, isFalse);
 
-      await cubit.installEmbeddingModel();
+      // No-op when installing missing language manifest entry.
+      await cubit.installSemanticSearch('uk');
+      expect(cubit.state.activeModuleId, isNull);
+
+      final states = <SettingsState>[];
+      final sub = cubit.stream.listen(states.add);
+      addTearDown(sub.cancel);
+
+      // First language installs shared model + vectors together.
+      await cubit.installSemanticSearch('ru');
+      expect(cubit.state.embeddingModelInstalled, isTrue);
+      expect(cubit.state.vectorsInstalledByLanguage['ru'], isTrue);
+      expect(
+        states.any(
+          (s) =>
+              s.activeModuleId == 'semantic:ru' &&
+              s.moduleTotalBytes == embBytes.length + vecBytes.length,
+        ),
+        isTrue,
+      );
+      expect(
+        states.any(
+          (s) => s.moduleReceivedBytes == embBytes.length + vecBytes.length,
+        ),
+        isTrue,
+      );
+
+      // Second language skips already-installed shared model.
+      requestedUrls.clear();
+      await cubit.installSemanticSearch('en');
+      expect(cubit.state.vectorsInstalledByLanguage['en'], isTrue);
+      expect(
+        requestedUrls.any((u) => u.endsWith(defaultEmbeddingModelId)),
+        isFalse,
+      );
+
+      // Calling again when both model and vectors exist is a no-op.
+      requestedUrls.clear();
+      await cubit.installSemanticSearch('en');
+      expect(requestedUrls, isEmpty);
+
+      // Removing one language keeps the shared model for the other language.
+      await cubit.removeSemanticSearch('ru');
+      expect(cubit.state.vectorsInstalledByLanguage['ru'], isFalse);
       expect(cubit.state.embeddingModelInstalled, isTrue);
 
+      // Removing the last language removes the shared model automatically.
+      await cubit.removeSemanticSearch('en');
+      expect(cubit.state.vectorsInstalledByLanguage['en'], isFalse);
+      expect(cubit.state.embeddingModelInstalled, isFalse);
+
+      // Module download failure populates moduleError, not speech error.
+      failNext = true;
+      await cubit.installFtsModule('ru');
+      expect(cubit.state.moduleError, isNotNull);
+      expect(cubit.state.error, isNull);
+
+      // Successful FTS install clears moduleError.
+      failNext = false;
       await cubit.installFtsModule('ru');
       expect(cubit.state.ftsInstalledByLanguage['ru'], isTrue);
+      expect(cubit.state.moduleError, isNull);
       expect(ftsReloaded, ['ru']);
-
-      await cubit.installVectorModule('ru');
-      expect(cubit.state.vectorsInstalledByLanguage['ru'], isTrue);
-
-      await cubit.removeVectorModule('ru');
-      expect(cubit.state.vectorsInstalledByLanguage['ru'], isFalse);
 
       await cubit.removeFtsModule('ru');
       expect(cubit.state.ftsInstalledByLanguage['ru'], isFalse);
       expect(ftsReloaded, ['ru', 'ru']);
-
-      await cubit.removeEmbeddingModel();
-      expect(cubit.state.embeddingModelInstalled, isFalse);
     },
   );
 }

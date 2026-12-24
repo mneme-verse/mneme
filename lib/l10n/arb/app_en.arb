@@ -708,11 +708,20 @@
     "@offlineSearchAndModules": {
         "description": "Settings section heading for managing modular corpus, FTS, and vector search packs"
     },
-    "embeddingModelTitle": "Semantic search model",
-    "@embeddingModelTitle": {
-        "description": "Title for the shared multilingual embedding model row in Settings"
+    "semanticSearchTitle": "Semantic search ({language})",
+    "@semanticSearchTitle": {
+        "description": "Title for the unified semantic search module row (shared model + language vectors)",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
     },
-    "ftsIndexTitle": "Full-text search index ({language})",
+    "semanticSearchDesc": "Find poems by meaning, mood, or theme",
+    "@semanticSearchDesc": {
+        "description": "Subtitle describing semantic search in Settings"
+    },
+    "ftsIndexTitle": "Full-text search ({language})",
     "@ftsIndexTitle": {
         "description": "Title for a language L2 FTS index module row",
         "placeholders": {
@@ -721,22 +730,17 @@
             }
         }
     },
-    "vectorIndexTitle": "Semantic index ({language})",
-    "@vectorIndexTitle": {
-        "description": "Title for a language L4 vector index module row",
-        "placeholders": {
-            "language": {
-                "type": "String"
-            }
-        }
+    "ftsSearchDesc": "Find exact words and quotes inside poem lines",
+    "@ftsSearchDesc": {
+        "description": "Subtitle describing full-text search in Settings"
     },
     "moduleInstalled": "Installed",
     "@moduleInstalled": {
         "description": "Status chip label when an optional offline module is installed"
     },
-    "moduleNotInstalled": "Not installed",
-    "@moduleNotInstalled": {
-        "description": "Status chip label when an optional offline module is not installed"
+    "moduleDownloadFailed": "Download failed",
+    "@moduleDownloadFailed": {
+        "description": "Error heading shown in Offline Search & Modules when a module download fails"
     },
     "installModule": "Install",
     "@installModule": {

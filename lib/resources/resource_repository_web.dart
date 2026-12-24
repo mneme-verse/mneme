@@ -61,6 +61,7 @@ class ResourceRepository {
     String sha256, {
     int? sizeBytes,
     bool isModel = false,
+    String? fallbackUrl,
   }) async {
     final installer = isModel ? _models : _corpora;
     if (demoMode) {
@@ -123,6 +124,7 @@ class ResourceRepository {
     String url,
     String sha256, {
     int? sizeBytes,
+    String? fallbackUrl,
   }) async {
     if (demoMode) {
       _corpora.markReady(id, sha256);

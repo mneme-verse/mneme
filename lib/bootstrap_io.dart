@@ -49,8 +49,15 @@ Future<void> bootstrap() async {
     modelDir: Directory(p.join(supportDir.path, 'models')),
     corpusDir: Directory(p.join(supportDir.path, 'corpora')),
   );
+  final primaryManifest = resolveCorpusManifestUrl(isWeb: false);
+  final ghManifest = corpusReleaseBase(
+    corpusReleaseTag,
+  ).resolve('manifest.json');
   final manifestClient = CorpusManifestClient(
-    manifestUrl: resolveCorpusManifestUrl(isWeb: false),
+    manifestUrl: primaryManifest,
+    fallbackManifestUrl: primaryManifest?.host != ghManifest.host
+        ? ghManifest
+        : null,
   );
 
   runApp(

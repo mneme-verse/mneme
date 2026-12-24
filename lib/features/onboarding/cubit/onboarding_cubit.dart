@@ -429,6 +429,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
           targetUrl.toString(),
           targetSha,
           sizeBytes: targetSize,
+          fallbackUrl: _manifestClient
+              .fallbackResourceUrl(targetFile)
+              ?.toString(),
         );
         if (run.token.isCanceled) throw InstallCanceledException(targetFile);
       }

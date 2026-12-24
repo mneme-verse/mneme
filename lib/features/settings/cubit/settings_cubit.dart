@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
+    show onboardingLanguages;
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -77,6 +79,7 @@ class SettingsState {
     this.activeModuleId,
     this.moduleReceivedBytes = 0,
     this.moduleTotalBytes = 0,
+    this.moduleError,
   }) : languages = languages ?? const <String>[],
        modelsByLanguage =
            modelsByLanguage ?? const <String, List<SpeechModelOption>>{},
@@ -103,6 +106,7 @@ class SettingsState {
   final String? activeModuleId;
   final int moduleReceivedBytes;
   final int moduleTotalBytes;
+  final Object? moduleError;
 
   bool get isDownloading => downloadingModelId != null;
 
@@ -137,6 +141,8 @@ class SettingsState {
     bool clearActiveModule = false,
     int? moduleReceivedBytes,
     int? moduleTotalBytes,
+    Object? moduleError,
+    bool clearModuleError = false,
   }) {
     return SettingsState(
       language: language,
@@ -169,6 +175,7 @@ class SettingsState {
           : (activeModuleId ?? this.activeModuleId),
       moduleReceivedBytes: moduleReceivedBytes ?? this.moduleReceivedBytes,
       moduleTotalBytes: moduleTotalBytes ?? this.moduleTotalBytes,
+      moduleError: clearModuleError ? null : (moduleError ?? this.moduleError),
     );
   }
 }
@@ -407,43 +414,53 @@ class SettingsCubit extends Cubit<SettingsState> {
     }
   }
 
-  Future<void> _installModule({
-    required String id,
-    required String sha256,
-    required int sizeBytes,
-    required bool isModel,
+  Future<void> _installModuleBatch({
+    required String activeKey,
+    required List<({String id, String sha256, int sizeBytes, bool isModel})>
+    items,
     Future<void> Function()? afterInstalled,
   }) async {
     final manifestClient = _manifestClient;
-    if (manifestClient == null || state.activeModuleId != null) return;
+    if (manifestClient == null ||
+        state.activeModuleId != null ||
+        items.isEmpty) {
+      return;
+    }
+
+    final totalBytes = items.fold<int>(0, (sum, item) => sum + item.sizeBytes);
+    var completedBytes = 0;
 
     _moduleSubscription = _resources.states.listen((update) {
-      if (isClosed || state.activeModuleId != id) return;
+      if (isClosed || state.activeModuleId != activeKey) return;
       emit(
         state.copyWith(
-          moduleReceivedBytes: update.receivedBytes,
-          moduleTotalBytes: update.totalBytes,
+          moduleReceivedBytes: completedBytes + update.receivedBytes,
+          moduleTotalBytes: totalBytes,
         ),
       );
     });
 
     emit(
       state.copyWith(
-        activeModuleId: id,
+        activeModuleId: activeKey,
         moduleReceivedBytes: 0,
-        moduleTotalBytes: sizeBytes,
-        clearError: true,
+        moduleTotalBytes: totalBytes,
+        clearModuleError: true,
       ),
     );
 
     try {
-      await _resources.installModule(
-        id,
-        manifestClient.resourceUrl(id).toString(),
-        sha256,
-        sizeBytes: sizeBytes,
-        isModel: isModel,
-      );
+      for (final item in items) {
+        await _resources.installModule(
+          item.id,
+          manifestClient.resourceUrl(item.id).toString(),
+          item.sha256,
+          sizeBytes: item.sizeBytes,
+          isModel: item.isModel,
+          fallbackUrl: manifestClient.fallbackResourceUrl(item.id)?.toString(),
+        );
+        completedBytes += item.sizeBytes;
+      }
       if (afterInstalled != null) {
         await afterInstalled();
       }
@@ -456,7 +473,7 @@ class SettingsCubit extends Cubit<SettingsState> {
             clearActiveModule: true,
             moduleReceivedBytes: 0,
             moduleTotalBytes: 0,
-            clearError: true,
+            clearModuleError: true,
           ),
         );
       }
@@ -467,7 +484,7 @@ class SettingsCubit extends Cubit<SettingsState> {
             clearActiveModule: true,
             moduleReceivedBytes: 0,
             moduleTotalBytes: 0,
-            error: error,
+            moduleError: error,
           ),
         );
       }
@@ -477,34 +494,77 @@ class SettingsCubit extends Cubit<SettingsState> {
     }
   }
 
-  Future<void> installEmbeddingModel() async {
-    final info = state.manifest?.embeddingModel;
-    if (info == null) return;
-    await _installModule(
-      id: info.file,
-      sha256: info.sha256,
-      sizeBytes: info.sizeBytes,
-      isModel: true,
+  /// Installs the shared embedding model (when missing) and the vector index
+  /// for [language] as a single user-facing operation.
+  Future<void> installSemanticSearch(String language) async {
+    final embInfo = state.manifest?.embeddingModel;
+    final vecInfo = state.manifest?.packs[language]?.modules?.vectors;
+    final needModel = !_isEmbeddingModelInstalled();
+    final needVectors = !_resources.isModulePresent(
+      vectorIndexFileFor(language),
+    );
+    if ((needModel && embInfo == null) || (needVectors && vecInfo == null)) {
+      return;
+    }
+    final items = <({String id, String sha256, int sizeBytes, bool isModel})>[
+      if (needModel && embInfo != null)
+        (
+          id: embInfo.file,
+          sha256: embInfo.sha256,
+          sizeBytes: embInfo.sizeBytes,
+          isModel: true,
+        ),
+      if (needVectors && vecInfo != null)
+        (
+          id: vecInfo.file,
+          sha256: vecInfo.sha256,
+          sizeBytes: vecInfo.sizeBytes,
+          isModel: false,
+        ),
+    ];
+    await _installModuleBatch(
+      activeKey: 'semantic:$language',
+      items: items,
       afterInstalled: () async => _semanticSearch?.invalidate(),
     );
   }
 
-  Future<void> removeEmbeddingModel() async {
-    await _resources.uninstallModule(_embeddingModelId(), isModel: true);
+  /// Removes the vector index for [language] and automatically removes the
+  /// shared embedding model when no other language vector index remains.
+  Future<void> removeSemanticSearch(String language) async {
+    await _resources.uninstallModule(vectorIndexFileFor(language));
+    final knownLanguages = <String>{...onboardingLanguages, ..._languages};
+    final anyVectorsRemain = knownLanguages.any(
+      (lang) => _resources.isModulePresent(vectorIndexFileFor(lang)),
+    );
+    if (!anyVectorsRemain && _isEmbeddingModelInstalled()) {
+      await _resources.uninstallModule(_embeddingModelId(), isModel: true);
+    }
     _semanticSearch?.invalidate();
     if (!isClosed) {
-      emit(state.copyWith(embeddingModelInstalled: false));
+      emit(
+        state.copyWith(
+          embeddingModelInstalled: _isEmbeddingModelInstalled(),
+          vectorsInstalledByLanguage: _buildVectorPresence(),
+          clearModuleError: true,
+        ),
+      );
     }
   }
 
   Future<void> installFtsModule(String language) async {
     final info = state.manifest?.packs[language]?.modules?.fts;
     if (info == null) return;
-    await _installModule(
-      id: info.file,
-      sha256: info.sha256,
-      sizeBytes: info.sizeBytes,
-      isModel: false,
+    await _installModuleBatch(
+      activeKey: info.file,
+      items: [
+        (
+          id: info.file,
+          sha256: info.sha256,
+          sizeBytes: info.sizeBytes,
+          isModel: false,
+        ),
+      ],
       afterInstalled: () async => _onFtsModuleChanged?.call(language),
     );
   }
@@ -513,28 +573,12 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _resources.uninstallModule('$language.fts.db.gz');
     await _onFtsModuleChanged?.call(language);
     if (!isClosed) {
-      emit(state.copyWith(ftsInstalledByLanguage: _buildFtsPresence()));
-    }
-  }
-
-  Future<void> installVectorModule(String language) async {
-    final info = state.manifest?.packs[language]?.modules?.vectors;
-    if (info == null) return;
-    await _installModule(
-      id: info.file,
-      sha256: info.sha256,
-      sizeBytes: info.sizeBytes,
-      isModel: false,
-      afterInstalled: () async =>
-          _semanticSearch?.invalidate(language: language),
-    );
-  }
-
-  Future<void> removeVectorModule(String language) async {
-    await _resources.uninstallModule(vectorIndexFileFor(language));
-    _semanticSearch?.invalidate(language: language);
-    if (!isClosed) {
-      emit(state.copyWith(vectorsInstalledByLanguage: _buildVectorPresence()));
+      emit(
+        state.copyWith(
+          ftsInstalledByLanguage: _buildFtsPresence(),
+          clearModuleError: true,
+        ),
+      );
     }
   }
 
