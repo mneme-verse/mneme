@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
 
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
@@ -19,6 +20,7 @@ import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -700,6 +702,263 @@ void main() {
         expect(player.disposed, isTrue);
       },
     );
+
+    testWidgets(
+      'auto-transitions across two poems without stopping, resets ASR biasing, '
+      'persists both to StudyRepository, and shows expandable history',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await seedDatabase(db, language: 'en');
+        await db.customStatement(
+          'INSERT INTO poem_passages '
+          '(poem_id, start_token, end_token, search_text) '
+          "VALUES (1, 0, 5, 'once upon midnight dreary')",
+        );
+        await db.customStatement(
+          'INSERT INTO poem_passages '
+          '(poem_id, start_token, end_token, search_text) '
+          "VALUES (2, 0, 8, 'it was many and year ago')",
+        );
+        await db.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages',
+        );
+        final multiPoetry = PoetryRepository(db);
+        final studyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(studyDb.close);
+        final studyRepo = StudyRepository(studyDb);
+
+        final vocabCalls = <List<String>>[];
+        final driver = _RecordingVocabDriver(
+          onVocab: vocabCalls.add,
+          audio: audio,
+        );
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: multiPoetry),
+              RepositoryProvider<StudyRepository>.value(value: studyRepo),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(driver: driver),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+
+        // Recite Poem 1 ("The Raven").
+        await driver.onTranscript('Once upon a midnight dreary');
+        await tester.pumpAndSettle();
+        expect(find.text('The Raven'), findsOneWidget);
+        expect(vocabCalls.last, contains('midnight'));
+
+        // Start trailing into Poem 2 (2 words) -> clears biasing.
+        await driver.onTranscript('Once upon a midnight dreary It was');
+        await tester.pumpAndSettle();
+        expect(vocabCalls.last, isEmpty);
+
+        // 3+ words of Poem 2 ("Annabel Lee") -> auto-transitions.
+        await driver.onTranscript(
+          'Once upon a midnight dreary It was many and many a year ago',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Annabel Lee'), findsOneWidget);
+        expect(vocabCalls.last, contains('many'));
+        expect(
+          find.byKey(const ValueKey('recitation-completed-section')),
+          findsOneWidget,
+        );
+        expect(find.text('1 poem recited'), findsOneWidget);
+
+        // Expand completed Poem 1 card and check feedback + text.
+        final card = find.byKey(const ValueKey('completed-recitation-0'));
+        await tester.ensureVisible(card);
+        await tester.pumpAndSettle();
+        await tester.tap(card);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('midnight dreary'), findsOneWidget);
+
+        // Stop -> persists Poem 2 too and renders multi-poem saved banner.
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(await studyRepo.isStudyingPoem('poetree:en:raven'), isTrue);
+        expect(
+          await studyRepo.isStudyingPoem('poetree:en:annabel-lee'),
+          isTrue,
+        );
+        await tester.drag(find.byType(ListView), const Offset(0, 600));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('recitation-study-saved')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Saved 2 poems · 2 chunks mastered'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'manual Next poem commits poem 1, clears biasing, shows prompt, '
+      'and supports mistakes banner and responsive layouts',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await seedDatabase(db, language: 'en');
+        await db.customStatement(
+          'INSERT INTO poem_passages '
+          '(poem_id, start_token, end_token, search_text) '
+          "VALUES (1, 0, 5, 'once upon midnight dreary')",
+        );
+        await db.customStatement(
+          'INSERT INTO poem_passages '
+          '(poem_id, start_token, end_token, search_text) '
+          "VALUES (2, 0, 8, 'it was many and year ago')",
+        );
+        await db.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages',
+        );
+        final multiPoetry = PoetryRepository(db);
+        final studyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(studyDb.close);
+        final studyRepo = StudyRepository(studyDb);
+
+        final vocabCalls = <List<String>>[];
+        final driver = _RecordingVocabDriver(
+          onVocab: vocabCalls.add,
+          audio: audio,
+        );
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: multiPoetry),
+              RepositoryProvider<StudyRepository>.value(value: studyRepo),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+                child: RecitationPage(driver: driver),
+              ),
+            ),
+          ),
+        );
+
+        // Mobile narrow layout with 1.5x text scale.
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('recitation-next-poem')),
+          findsNothing,
+        );
+
+        // Recite Poem 1 with a substitution mistake for mistakes banner.
+        await driver.onTranscript('Once upon a banana dreary');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('recitation-next-poem')),
+          findsOneWidget,
+        );
+
+        // Tap manual "Next poem" while keeping recording active.
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+        expect(driver.isListening, isTrue);
+        expect(vocabCalls.last, isEmpty);
+        expect(
+          find.byKey(const ValueKey('recitation-next-poem-prompt')),
+          findsOneWidget,
+        );
+        expect(find.text('Listening for next poem…'), findsOneWidget);
+        expect(find.text('1 poem recited'), findsOneWidget);
+
+        // Recite Poem 2, then stop right after advancing to a 3rd poem slot.
+        await driver.onTranscript(
+          'Once upon a banana dreary It was many and many a year ago',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Annabel Lee'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('2 poems recited'), findsOneWidget);
+
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('recitation-next-poem-prompt')),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('Saved 2 poems · 1 chunks with mistakes'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+
+        // Switch to Desktop width (>= 840) to verify no layout overflow.
+        tester.view.physicalSize = const Size(1280, 800);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('hides Next poem button in targeted recitation mode', (
+      tester,
+    ) async {
+      final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
+      await tester.pumpWidget(
+        RepositoryProvider<PoetryRepository>.value(
+          value: poetry,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: RecitationPage(
+              driver: driver,
+              target: const RecitationTarget(
+                poemId: 1,
+                poemKey: 'poetree:en:raven',
+                poemTitle: 'The Raven',
+                poemBody: 'Once upon a midnight dreary',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pump();
+      await driver.onTranscript('Once upon a midnight dreary');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('recitation-next-poem')), findsNothing);
+    });
   });
 }
 

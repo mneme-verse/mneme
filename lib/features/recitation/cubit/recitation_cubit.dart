@@ -61,6 +61,21 @@ class RecitationTarget {
   final int? endToken;
 }
 
+/// A completed poem recitation retained during a continuous free session.
+class CompletedRecitation {
+  const CompletedRecitation({
+    required this.passage,
+    required this.feedback,
+    required this.extraWords,
+    required this.score,
+  });
+
+  final LocatedPassage passage;
+  final List<WordFeedback> feedback;
+  final int extraWords;
+  final double score;
+}
+
 /// Typed recitation state.
 class RecitationState {
   const RecitationState({
@@ -71,6 +86,8 @@ class RecitationState {
     this.extraWords = 0,
     this.score = 0,
     this.error,
+    this.completed = const [],
+    this.trailingAfterEnd = false,
   });
 
   const RecitationState.initial() : this(phase: RecitationPhase.idle);
@@ -95,6 +112,12 @@ class RecitationState {
   /// The last retrieval failure, if any. Location and hypothesis are kept.
   final Object? error;
 
+  /// Previously completed poems in the current continuous free session.
+  final List<CompletedRecitation> completed;
+
+  /// Whether unmatched words have started arriving after the end of [located].
+  final bool trailingAfterEnd;
+
   RecitationState copyWith({
     RecitationPhase? phase,
     String? hypothesis,
@@ -104,6 +127,8 @@ class RecitationState {
     int? extraWords,
     double? score,
     Object? error,
+    List<CompletedRecitation>? completed,
+    bool? trailingAfterEnd,
   }) {
     return RecitationState(
       phase: phase ?? this.phase,
@@ -113,6 +138,8 @@ class RecitationState {
       extraWords: extraWords ?? this.extraWords,
       score: score ?? this.score,
       error: error,
+      completed: completed ?? this.completed,
+      trailingAfterEnd: trailingAfterEnd ?? this.trailingAfterEnd,
     );
   }
 }
@@ -128,6 +155,12 @@ class RecitationCubit extends Cubit<RecitationState> {
     required this._poetryRepository,
     this._target,
   }) : super(const RecitationState.initial());
+
+  static const _midPoemSwitchMinWords = 4;
+  static const _midPoemSwitchMinScore = 0.6;
+  static const _maxProbeTokens = 12;
+  static const _anchorSize = 4;
+  static const _anchorDriftOffsets = [0, -1, 1, -2, 2, -3, 3, -4, 4];
 
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;
@@ -149,10 +182,30 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// Normalized poem bodies by poem id, kept for the session.
   final _normalizedBodies = <int, NormalizedText>{};
 
+  /// Start token index in the cumulative transcript for the current poem.
+  int _segmentStart = 0;
+
+  /// Up to 4 tokens immediately before [_segmentStart] for drift recovery.
+  List<String> _segmentPrefixAnchor = const [];
+
+  /// Up to 4 tokens starting at [_segmentStart] for drift recovery.
+  List<String> _segmentStartAnchor = const [];
+
+  /// Token keys from the latest full transcript seen in free mode.
+  List<String> _lastFullKeys = const [];
+
+  void _resetCursor() {
+    _segmentStart = 0;
+    _segmentPrefixAnchor = const [];
+    _segmentStartAnchor = const [];
+    _lastFullKeys = const [];
+  }
+
   /// Updates the focused practice target and resets the cubit to idle.
   void setTarget(RecitationTarget target) {
     _attempt++;
     _pendingText = null;
+    _resetCursor();
     _target = target;
     emit(const RecitationState.initial());
   }
@@ -161,6 +214,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   void start() {
     _attempt++;
     _pendingText = null;
+    _resetCursor();
     emit(const RecitationState(phase: RecitationPhase.listening));
   }
 
@@ -172,33 +226,72 @@ class RecitationCubit extends Cubit<RecitationState> {
     emit(state.copyWith(phase: RecitationPhase.idle));
   }
 
+  /// Commits the currently located poem and prepares for the next poem
+  /// without stopping the recording.
+  CompletedRecitation? nextPoem() {
+    final located = state.located;
+    if (isClosed ||
+        state.phase != RecitationPhase.listening ||
+        _target != null ||
+        located == null) {
+      return null;
+    }
+    _attempt++;
+    _pendingText = null;
+    final committed = CompletedRecitation(
+      passage: located,
+      feedback: state.feedback,
+      extraWords: state.extraWords,
+      score: state.score,
+    );
+    _segmentStart = _lastFullKeys.length;
+    _segmentPrefixAnchor = _sliceAnchor(
+      _lastFullKeys,
+      _segmentStart - _anchorSize,
+      _segmentStart,
+    );
+    _segmentStartAnchor = const [];
+    emit(
+      state.copyWith(
+        hypothesis: '',
+        clearLocated: true,
+        feedback: const [],
+        extraWords: 0,
+        score: 0,
+        trailingAfterEnd: false,
+        completed: List.unmodifiable([...state.completed, committed]),
+      ),
+    );
+    return committed;
+  }
+
   /// Scores one recognizer transcript, interim or final.
   Future<void> onTranscript(String text) async {
     if (isClosed || state.phase != RecitationPhase.listening) return;
 
-    final hypothesisKeys = normalizeRecitationText(
-      text,
-    ).tokens.map((token) => token.key).toList();
-    if (hypothesisKeys.isEmpty) {
-      _attempt++;
-      _pendingText = null;
-      emit(
-        state.copyWith(
-          hypothesis: text,
-          clearLocated: true,
-          feedback: const [],
-          extraWords: 0,
-          score: 0,
-        ),
-      );
-      return;
-    }
+    final fullNormalized = normalizeRecitationText(text);
+    final fullKeys = [for (final token in fullNormalized.tokens) token.key];
 
     final target = _target;
     if (target != null) {
+      if (fullKeys.isEmpty) {
+        _attempt++;
+        _pendingText = null;
+        emit(
+          state.copyWith(
+            hypothesis: text,
+            clearLocated: true,
+            feedback: const [],
+            extraWords: 0,
+            score: 0,
+            trailingAfterEnd: false,
+          ),
+        );
+        return;
+      }
       _attempt++;
       _pendingText = null;
-      final located = _alignTarget(target, hypothesisKeys);
+      final located = _alignTarget(target, fullKeys);
       emit(
         state.copyWith(
           hypothesis: text,
@@ -206,21 +299,44 @@ class RecitationCubit extends Cubit<RecitationState> {
           feedback: located.feedback,
           extraWords: located.extraWords,
           score: located.score,
+          trailingAfterEnd: false,
         ),
       );
       return;
     }
 
-    if (hypothesisKeys.length < 2) {
+    _lastFullKeys = fullKeys;
+    final segStart = _resolveSegmentStart(fullKeys);
+    final activeKeys = segStart == 0 ? fullKeys : fullKeys.sublist(segStart);
+    final activeText = _activeHypothesisText(fullNormalized, segStart);
+
+    if (activeKeys.isEmpty) {
       _attempt++;
       _pendingText = null;
       emit(
         state.copyWith(
-          hypothesis: text,
+          hypothesis: activeText,
           clearLocated: true,
           feedback: const [],
           extraWords: 0,
           score: 0,
+          trailingAfterEnd: false,
+        ),
+      );
+      return;
+    }
+
+    if (activeKeys.length < 2) {
+      _attempt++;
+      _pendingText = null;
+      emit(
+        state.copyWith(
+          hypothesis: activeText,
+          clearLocated: true,
+          feedback: const [],
+          extraWords: 0,
+          score: 0,
+          trailingAfterEnd: false,
         ),
       );
       return;
@@ -228,54 +344,184 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     if (_lookupInFlight) {
       _pendingText = text;
-      emit(state.copyWith(hypothesis: text));
+      emit(state.copyWith(hypothesis: activeText));
       await _lookupIdle?.future;
       return;
     }
 
     final currentLocated = state.located;
     if (currentLocated != null) {
-      final extended = _tryExtendLocated(currentLocated, hypothesisKeys);
+      final extended = _tryExtendLocated(currentLocated, activeKeys);
       if (extended != null) {
-        _attempt++;
-        _pendingText = null;
-        emit(
-          state.copyWith(
-            hypothesis: text,
-            located: extended.passage,
-            feedback: extended.feedback,
-            extraWords: extended.extraWords,
-            score: extended.score,
-          ),
-        );
-        return;
+        final tailStart = extended.lastMatchedHypIndex + 1;
+        final tailLength = activeKeys.length - tailStart;
+        final nearEnd = _isNearPoemEnd(extended);
+        final probeThreshold = nearEnd
+            ? minLocatedWords
+            : _midPoemSwitchMinWords;
+        if (tailLength < probeThreshold) {
+          _attempt++;
+          _pendingText = null;
+          emit(
+            state.copyWith(
+              hypothesis: activeText,
+              located: extended.passage,
+              feedback: extended.feedback,
+              extraWords: extended.extraWords,
+              score: extended.score,
+              trailingAfterEnd: nearEnd && tailLength > 0,
+            ),
+          );
+          return;
+        }
       }
     }
 
-    await _runLookupLoop(text, hypothesisKeys);
+    await _runLookupLoop(text);
   }
 
-  Future<void> _runLookupLoop(
-    String initialText,
-    List<String> initialKeys,
-  ) async {
+  Future<void> _runLookupLoop(String initialText) async {
     _lookupInFlight = true;
     final idle = Completer<void>();
     _lookupIdle = idle;
     var currentText = initialText;
-    var currentKeys = initialKeys;
     try {
       while (!isClosed && state.phase == RecitationPhase.listening) {
         final attempt = ++_attempt;
+        final fullNormalized = normalizeRecitationText(currentText);
+        final fullKeys = [for (final token in fullNormalized.tokens) token.key];
+        _lastFullKeys = fullKeys;
+        final segStart = _resolveSegmentStart(fullKeys);
+        final activeKeys = segStart == 0
+            ? fullKeys
+            : fullKeys.sublist(segStart);
+        final activeText = _activeHypothesisText(fullNormalized, segStart);
+
+        if (activeKeys.length < 2) {
+          emit(
+            state.copyWith(
+              hypothesis: activeText,
+              clearLocated: true,
+              feedback: const [],
+              extraWords: 0,
+              score: 0,
+              trailingAfterEnd: false,
+            ),
+          );
+          break;
+        }
+
+        final currentLocated = state.located;
+        if (currentLocated != null) {
+          final prefixMatch =
+              _tryExtendLocated(currentLocated, activeKeys) ??
+              _matchPrefixOfLocated(currentLocated, activeKeys);
+          if (prefixMatch != null) {
+            final tailStart = prefixMatch.lastMatchedHypIndex + 1;
+            final tailKeys = activeKeys.sublist(tailStart);
+            final nearEnd = _isNearPoemEnd(prefixMatch);
+            final probeThreshold = nearEnd
+                ? minLocatedWords
+                : _midPoemSwitchMinWords;
+            if (tailKeys.length < probeThreshold) {
+              emit(
+                state.copyWith(
+                  hypothesis: activeText,
+                  located: prefixMatch.passage,
+                  feedback: prefixMatch.feedback,
+                  extraWords: prefixMatch.extraWords,
+                  score: prefixMatch.score,
+                  trailingAfterEnd: nearEnd && tailKeys.isNotEmpty,
+                ),
+              );
+              break;
+            }
+
+            final probeWindows = tailKeys.length > _maxProbeTokens
+                ? [
+                    (
+                      offset: tailStart,
+                      keys: tailKeys.sublist(0, _maxProbeTokens),
+                    ),
+                    (
+                      offset: tailStart + tailKeys.length - _maxProbeTokens,
+                      keys: tailKeys.sublist(tailKeys.length - _maxProbeTokens),
+                    ),
+                  ]
+                : [(offset: tailStart, keys: tailKeys)];
+            var reprocessCurrent = false;
+            var transitioned = false;
+            var valid = true;
+            try {
+              for (final window in probeWindows) {
+                final candidates = await _poetryRepository
+                    .findCandidatePassages(window.keys);
+                if (isClosed ||
+                    attempt != _attempt ||
+                    state.phase != RecitationPhase.listening) {
+                  valid = false;
+                  break;
+                }
+                final next = _locateBest(candidates, window.keys);
+                if (_shouldTransition(
+                  current: currentLocated,
+                  next: next,
+                  nearEnd: nearEnd,
+                )) {
+                  transitioned = true;
+                  reprocessCurrent = _commitTransition(
+                    currentLocated: currentLocated,
+                    next: next!,
+                    fullNormalized: fullNormalized,
+                    fullKeys: fullKeys,
+                    segStart: segStart,
+                    activeKeys: activeKeys,
+                    tailStart: tailStart,
+                    probeOffset: window.offset,
+                  );
+                  break;
+                }
+              }
+              if (valid && !transitioned) {
+                emit(
+                  state.copyWith(
+                    hypothesis: _displayHypothesis(fullNormalized, segStart),
+                    located: prefixMatch.passage,
+                    feedback: prefixMatch.feedback,
+                    extraWords: prefixMatch.extraWords,
+                    score: prefixMatch.score,
+                    trailingAfterEnd: nearEnd && tailKeys.isNotEmpty,
+                  ),
+                );
+              }
+            } on Object catch (error) {
+              if (!isClosed &&
+                  attempt == _attempt &&
+                  state.phase == RecitationPhase.listening) {
+                emit(state.copyWith(hypothesis: activeText, error: error));
+              }
+            }
+            if (reprocessCurrent) continue;
+            final nextText = _pendingText;
+            if (nextText == null) break;
+            _pendingText = null;
+            currentText = nextText;
+            continue;
+          }
+        }
+
         try {
           final candidates = await _poetryRepository.findCandidatePassages(
-            currentKeys,
+            activeKeys,
           );
           if (!isClosed &&
               attempt == _attempt &&
               state.phase == RecitationPhase.listening) {
-            final located = _locateBest(candidates, currentKeys);
-            final displayHypothesis = _pendingText ?? currentText;
+            final located = _locateBest(candidates, activeKeys);
+            final displayHypothesis = _displayHypothesis(
+              fullNormalized,
+              segStart,
+            );
             if (located == null) {
               emit(
                 state.copyWith(
@@ -284,9 +530,17 @@ class RecitationCubit extends Cubit<RecitationState> {
                   feedback: const [],
                   extraWords: 0,
                   score: 0,
+                  trailingAfterEnd: false,
                 ),
               );
             } else {
+              if (segStart > 0 && _segmentStartAnchor.isEmpty) {
+                _segmentStartAnchor = _sliceAnchor(
+                  fullKeys,
+                  segStart,
+                  segStart + _anchorSize,
+                );
+              }
               emit(
                 state.copyWith(
                   hypothesis: displayHypothesis,
@@ -294,6 +548,7 @@ class RecitationCubit extends Cubit<RecitationState> {
                   feedback: located.feedback,
                   extraWords: located.extraWords,
                   score: located.score,
+                  trailingAfterEnd: false,
                 ),
               );
             }
@@ -302,16 +557,13 @@ class RecitationCubit extends Cubit<RecitationState> {
           if (!isClosed &&
               attempt == _attempt &&
               state.phase == RecitationPhase.listening) {
-            emit(state.copyWith(hypothesis: currentText, error: error));
+            emit(state.copyWith(hypothesis: activeText, error: error));
           }
         }
         final nextText = _pendingText;
         if (nextText == null) break;
         _pendingText = null;
         currentText = nextText;
-        currentKeys = normalizeRecitationText(
-          nextText,
-        ).tokens.map((token) => token.key).toList();
       }
     } finally {
       _lookupInFlight = false;
@@ -319,6 +571,216 @@ class RecitationCubit extends Cubit<RecitationState> {
       _lookupIdle = null;
       idle.complete();
     }
+  }
+
+  /// Finalizes [currentLocated], advances the transcript cursor to [next],
+  /// emits the transitioned state, and returns true if the remaining tail of
+  /// [fullKeys] warrants another transition check in the same loop.
+  bool _commitTransition({
+    required LocatedPassage currentLocated,
+    required _Located next,
+    required NormalizedText fullNormalized,
+    required List<String> fullKeys,
+    required int segStart,
+    required List<String> activeKeys,
+    required int tailStart,
+    required int probeOffset,
+  }) {
+    var nextStartInActive = probeOffset + next.firstMatchedHypIndex;
+    var nextPoemStart = next.passage.startToken;
+    final nextTokens = next.passage.normalizedText.tokens;
+    while (nextStartInActive > tailStart &&
+        nextPoemStart > 0 &&
+        activeKeys[nextStartInActive - 1] ==
+            nextTokens[nextPoemStart - 1].key) {
+      nextStartInActive--;
+      nextPoemStart--;
+    }
+
+    final poem1End = (nextStartInActive - tailStart <= 2)
+        ? nextStartInActive
+        : tailStart;
+    final poem1Total = currentLocated.normalizedText.tokens.length;
+    final poem1DesiredEnd = (currentLocated.startToken + poem1End).clamp(
+      currentLocated.endToken,
+      poem1Total,
+    );
+    final finalizedPoem1 = _alignSpan(
+      base: currentLocated,
+      start: currentLocated.startToken,
+      end: poem1DesiredEnd,
+      hypothesisKeys: activeKeys.sublist(0, poem1End),
+      passageId: 0,
+    );
+    final committed = CompletedRecitation(
+      passage: finalizedPoem1.passage,
+      feedback: finalizedPoem1.feedback,
+      extraWords: finalizedPoem1.extraWords,
+      score: finalizedPoem1.score,
+    );
+
+    _segmentStart = segStart + nextStartInActive;
+    _segmentPrefixAnchor = _sliceAnchor(
+      fullKeys,
+      _segmentStart - _anchorSize,
+      _segmentStart,
+    );
+    _segmentStartAnchor = _sliceAnchor(
+      fullKeys,
+      _segmentStart,
+      _segmentStart + _anchorSize,
+    );
+
+    final newActiveKeys = fullKeys.sublist(_segmentStart);
+    final nextTotal = nextTokens.length;
+    final nextDesiredEnd =
+        newActiveKeys.length > (next.passage.endToken - nextPoemStart)
+        ? (nextPoemStart + newActiveKeys.length + 32).clamp(
+            next.passage.endToken,
+            nextTotal,
+          )
+        : next.passage.endToken;
+    final cleanNext = _alignSpan(
+      base: next.passage,
+      start: nextPoemStart,
+      end: nextDesiredEnd,
+      hypothesisKeys: newActiveKeys,
+      passageId: next.passageId,
+    );
+    final nextTailLength =
+        newActiveKeys.length - (cleanNext.lastMatchedHypIndex + 1);
+    final nextNearEnd = _isNearPoemEnd(cleanNext);
+    final nextThreshold = nextNearEnd
+        ? minLocatedWords
+        : _midPoemSwitchMinWords;
+
+    emit(
+      state.copyWith(
+        hypothesis: _activeHypothesisText(fullNormalized, _segmentStart),
+        located: cleanNext.passage,
+        feedback: cleanNext.feedback,
+        extraWords: cleanNext.extraWords,
+        score: cleanNext.score,
+        completed: List.unmodifiable([...state.completed, committed]),
+        trailingAfterEnd: nextNearEnd && nextTailLength > 0,
+      ),
+    );
+    return nextTailLength >= nextThreshold;
+  }
+
+  String _displayHypothesis(NormalizedText currentNormalized, int segStart) {
+    final pending = _pendingText;
+    if (pending == null) {
+      return _activeHypothesisText(currentNormalized, segStart);
+    }
+    return _activeHypothesisText(normalizeRecitationText(pending), segStart);
+  }
+
+  int _resolveSegmentStart(List<String> fullKeys) {
+    if (_segmentStart == 0) return 0;
+    if (_segmentStartAnchor.isNotEmpty) {
+      for (final d in _anchorDriftOffsets) {
+        final pos = _segmentStart + d;
+        if (_matchesAt(fullKeys, pos, _segmentStartAnchor)) {
+          _segmentStart = pos;
+          return pos;
+        }
+      }
+    } else if (_segmentPrefixAnchor.isNotEmpty) {
+      for (final d in _anchorDriftOffsets) {
+        final pos = _segmentStart + d;
+        if (_matchesAt(
+          fullKeys,
+          pos - _segmentPrefixAnchor.length,
+          _segmentPrefixAnchor,
+        )) {
+          _segmentStart = pos;
+          return pos;
+        }
+      }
+    }
+    return _segmentStart = _segmentStart.clamp(0, fullKeys.length);
+  }
+
+  static List<String> _sliceAnchor(List<String> keys, int start, int end) {
+    final lo = start.clamp(0, keys.length);
+    final hi = end.clamp(lo, keys.length);
+    return lo == hi ? const [] : List.unmodifiable(keys.sublist(lo, hi));
+  }
+
+  static bool _matchesAt(
+    List<String> keys,
+    int start,
+    List<String> anchor,
+  ) {
+    if (start < 0 || start + anchor.length > keys.length) return false;
+    for (var i = 0; i < anchor.length; i++) {
+      if (keys[start + i] != anchor[i]) return false;
+    }
+    return true;
+  }
+
+  static String _activeHypothesisText(
+    NormalizedText fullNormalized,
+    int start,
+  ) {
+    if (start <= 0) return fullNormalized.original;
+    if (start >= fullNormalized.tokens.length) return '';
+    return fullNormalized.original.substring(
+      fullNormalized.tokens[start].start,
+    );
+  }
+
+  static bool _isNearPoemEnd(_Located located) {
+    var lastCorrect = -1;
+    for (final word in located.feedback) {
+      if (word.verdict == WordVerdict.correct &&
+          word.tokenIndex > lastCorrect) {
+        lastCorrect = word.tokenIndex;
+      }
+    }
+    return lastCorrect >= located.passage.normalizedText.tokens.length - 2;
+  }
+
+  static bool _shouldTransition({
+    required LocatedPassage current,
+    required _Located? next,
+    required bool nearEnd,
+  }) {
+    if (next == null || next.firstMatchedHypIndex < 0) return false;
+    if (next.poemId != current.poemId) {
+      if (nearEnd) return true;
+      return next.matchedWords >= _midPoemSwitchMinWords &&
+          next.score >= _midPoemSwitchMinScore;
+    }
+    return nearEnd && next.passage.startToken <= current.startToken + 2;
+  }
+
+  _Located? _matchPrefixOfLocated(
+    LocatedPassage current,
+    List<String> hypothesisKeys,
+  ) {
+    final total = current.normalizedText.tokens.length;
+    final start = current.startToken.clamp(0, total);
+    final maxPrefix = (total - start) + 8;
+    final prefixKeys = hypothesisKeys.length < maxPrefix
+        ? hypothesisKeys
+        : hypothesisKeys.sublist(0, maxPrefix);
+    final aligned = _alignSpan(
+      base: current,
+      start: start,
+      end: total,
+      hypothesisKeys: prefixKeys,
+      passageId: 0,
+    );
+    if (!isLocated(
+          matchedWords: aligned.matchedWords,
+          score: aligned.score,
+        ) ||
+        aligned.lastMatchedHypIndex < 0) {
+      return null;
+    }
+    return aligned;
   }
 
   /// Aligns [hypothesisKeys] directly against a fixed [RecitationTarget].
@@ -403,6 +865,8 @@ class RecitationCubit extends Cubit<RecitationState> {
       wrongWords: wrongWords,
       poemId: base.poemId,
       passageId: passageId,
+      firstMatchedHypIndex: alignment.firstMatchedHypothesisIndex,
+      lastMatchedHypIndex: alignment.lastMatchedHypothesisIndex,
     );
   }
 
@@ -511,6 +975,8 @@ class RecitationCubit extends Cubit<RecitationState> {
           wrongWords: wrongWords,
           poemId: candidate.poemId,
           passageId: candidate.passageId,
+          firstMatchedHypIndex: alignment.firstMatchedHypothesisIndex,
+          lastMatchedHypIndex: alignment.lastMatchedHypothesisIndex,
         );
       }
     }
@@ -572,6 +1038,8 @@ class _Located {
     required this.wrongWords,
     required this.poemId,
     required this.passageId,
+    required this.firstMatchedHypIndex,
+    required this.lastMatchedHypIndex,
   });
 
   final LocatedPassage passage;
@@ -582,4 +1050,6 @@ class _Located {
   final int wrongWords;
   final int poemId;
   final int passageId;
+  final int firstMatchedHypIndex;
+  final int lastMatchedHypIndex;
 }

@@ -35,13 +35,24 @@ typedef WordFeedback = ({
 
 /// Result of aligning one hypothesis against one expected token window.
 class AlignmentResult {
-  const AlignmentResult({required this.words, required this.extraWords});
+  const AlignmentResult({
+    required this.words,
+    required this.extraWords,
+    this.firstMatchedHypothesisIndex = -1,
+    this.lastMatchedHypothesisIndex = -1,
+  });
 
   /// One entry per expected token, in poem-token order.
   final List<WordFeedback> words;
 
   /// Hypothesis words consumed by no expected token (repetitions, restarts).
   final int extraWords;
+
+  /// First hypothesis token index matched as correct, or `-1` if none.
+  final int firstMatchedHypothesisIndex;
+
+  /// Last hypothesis token index matched as correct, or `-1` if none.
+  final int lastMatchedHypothesisIndex;
 
   /// Expected words the recognizer produced.
   int get matchedWords =>
@@ -96,11 +107,23 @@ AlignmentResult alignRecitation({
   final words = <WordFeedback>[];
   var extraWords = 0;
   var tokenIndex = 0;
+  var firstMatchedHyp = -1;
+  var lastMatchedHyp = -1;
   for (var i = 0; i < operations.length; i++) {
     final op = operations[i];
     switch (op.type) {
       case _OpType.match:
+        if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex;
+        lastMatchedHyp = op.hypothesisIndex;
+        words.add((
+          tokenIndex: tokenIndex,
+          verdict: WordVerdict.correct,
+          heard: null,
+        ));
+        tokenIndex++;
       case _OpType.split:
+        if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex - 1;
+        lastMatchedHyp = op.hypothesisIndex;
         words.add((
           tokenIndex: tokenIndex,
           verdict: WordVerdict.correct,
@@ -108,7 +131,23 @@ AlignmentResult alignRecitation({
         ));
         tokenIndex++;
       case _OpType.merge:
+        if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex;
+        lastMatchedHyp = op.hypothesisIndex;
+        words
+          ..add((
+            tokenIndex: tokenIndex,
+            verdict: WordVerdict.correct,
+            heard: null,
+          ))
+          ..add((
+            tokenIndex: tokenIndex + 1,
+            verdict: WordVerdict.correct,
+            heard: null,
+          ));
+        tokenIndex += 2;
       case _OpType.resegment:
+        if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex - 1;
+        lastMatchedHyp = op.hypothesisIndex;
         words
           ..add((
             tokenIndex: tokenIndex,
@@ -139,7 +178,12 @@ AlignmentResult alignRecitation({
         extraWords++;
     }
   }
-  return AlignmentResult(words: words, extraWords: extraWords);
+  return AlignmentResult(
+    words: words,
+    extraWords: extraWords,
+    firstMatchedHypothesisIndex: firstMatchedHyp,
+    lastMatchedHypothesisIndex: lastMatchedHyp,
+  );
 }
 
 /// Precision of [hypothesisKeys] against [expectedKeys]: matched words over
