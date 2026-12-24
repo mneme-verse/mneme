@@ -1,9 +1,59 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mneme/search/semantic_search_backend.dart';
 import 'package:mneme/search/semantic_search_service.dart';
 import 'package:mneme/search/static_embedder.dart';
 import 'package:mneme/search/vector_index.dart';
+
+class _FakeBackend implements SemanticSearchBackend {
+  final List<List<String>> warmUps = [];
+  final List<
+    ({
+      String query,
+      List<String> languages,
+      int limit,
+      int oversample,
+      Set<String>? allowed,
+    })
+  >
+  searches = [];
+  final List<String?> invalidations = [];
+  bool disposed = false;
+
+  @override
+  Future<void> warmUp(List<String> languages) async {
+    warmUps.add(languages);
+  }
+
+  @override
+  Future<List<VectorSearchHit>> search(
+    String query,
+    List<String> languages, {
+    required int limit,
+    required int oversample,
+    Set<String>? allowedPoemKeys,
+  }) async {
+    searches.add((
+      query: query,
+      languages: languages,
+      limit: limit,
+      oversample: oversample,
+      allowed: allowedPoemKeys,
+    ));
+    return const [VectorSearchHit(poemKey: 'en-backend', score: 0.99)];
+  }
+
+  @override
+  void invalidate({String? language}) {
+    invalidations.add(language);
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+  }
+}
 
 void main() {
   group('SemanticSearchService', () {
@@ -121,5 +171,63 @@ void main() {
       );
       expect(await service.search('love', ['en']), isEmpty);
     });
+
+    test(
+      'delegates warmUp, search, invalidate, and dispose to backend',
+      () async {
+        expect(
+          createPlatformSemanticSearchBackend(
+            embeddingModelId: defaultEmbeddingModelId,
+          ),
+          isNull,
+        );
+
+        final present = <String>{
+          defaultEmbeddingModelId,
+          vectorIndexFileFor('en'),
+        };
+        final backend = _FakeBackend();
+        var reads = 0;
+        final service = SemanticSearchService(
+          isModulePresent: present.contains,
+          readModuleBytes: (_) async {
+            reads++;
+            return null;
+          },
+          backend: backend,
+        );
+
+        await service.warmUp(const ['de']);
+        expect(backend.warmUps, isEmpty);
+
+        await service.warmUp(const ['en', 'de']);
+        expect(backend.warmUps, [
+          const ['en'],
+        ]);
+
+        final hits = await service.search(
+          'love',
+          const ['en', 'de'],
+          limit: 5,
+          allowedPoemKeys: const {'en-1', 'en-2'},
+        );
+        expect(hits.map((h) => h.poemKey).toList(), ['en-backend']);
+        expect(backend.searches.single.languages, const ['en']);
+        expect(backend.searches.single.oversample, 200);
+        expect(backend.searches.single.allowed, const {'en-1', 'en-2'});
+        expect(reads, 0);
+
+        service.invalidate(language: 'en');
+        expect(backend.invalidations, ['en']);
+
+        present.remove(defaultEmbeddingModelId);
+        await service.warmUp(const ['en']);
+        expect(backend.warmUps, hasLength(1));
+
+        service.dispose();
+        expect(backend.disposed, isTrue);
+        expect(backend.invalidations, ['en', null]);
+      },
+    );
   });
 }

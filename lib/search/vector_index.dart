@@ -318,6 +318,19 @@ class VectorIndex {
       );
     }
 
+    Uint8List? allowedMask;
+    if (allowedPoemKeys != null) {
+      allowedMask = Uint8List(_uniqueKeys.length);
+      var anyAllowed = false;
+      for (var u = 0; u < _uniqueKeys.length; u++) {
+        if (allowedPoemKeys.contains(_uniqueKeys[u])) {
+          allowedMask[u] = 1;
+          anyAllowed = true;
+        }
+      }
+      if (!anyAllowed) return const <VectorSearchHit>[];
+    }
+
     var sumSq = 0.0;
     for (var d = 0; d < dims; d++) {
       sumSq += queryVector[d] * queryVector[d];
@@ -341,8 +354,7 @@ class VectorIndex {
     var worstDist = -1;
 
     for (var i = 0; i < count; i++) {
-      if (allowedPoemKeys != null &&
-          !allowedPoemKeys.contains(_uniqueKeys[_poemKeyIndices[i]])) {
+      if (allowedMask != null && allowedMask[_poemKeyIndices[i]] == 0) {
         continue;
       }
       final base = i * _wordsPerVec;

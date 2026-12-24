@@ -51,11 +51,12 @@ class _Linear {
     required this.bias,
     required this.outDim,
     required this.inDim,
+    required bool useSimd,
   }) : inVecLen = inDim >> 2,
-       weights4 = Float32x4List.view(weights.buffer);
+       weights4 = useSimd ? Float32x4List.view(weights.buffer) : null;
 
   final Float32List weights;
-  final Float32x4List weights4;
+  final Float32x4List? weights4;
   final Float32List bias;
   final int outDim;
   final int inDim;
@@ -129,14 +130,19 @@ class BertEmbedder implements TextEmbedder {
     required this._embLnWeight,
     required this._embLnBias,
     required this._layers,
+    required this._useSimd,
   }) : _headDim = hiddenSize ~/ numHeads,
        _attnScale = 1.0 / math.sqrt(hiddenSize ~/ numHeads);
 
   /// Parses an `MNB1` binary payload into a ready-to-use [BertEmbedder].
   ///
+  /// When [useSimd] is omitted, `Float32x4` SIMD is enabled on native VM/AOT
+  /// targets and disabled on JS runtimes where `Float32x4` values are boxed.
+  ///
   /// Throws [FormatException] when the header, dimensions, or payload bounds
   /// are invalid.
-  factory BertEmbedder.fromBytes(Uint8List bytes) {
+  factory BertEmbedder.fromBytes(Uint8List bytes, {bool? useSimd}) {
+    final enableSimd = useSimd ?? !identical(0, 0.0);
     if (bytes.lengthInBytes < _headerBytes) {
       throw FormatException(
         'MNB1 payload too short: ${bytes.lengthInBytes} bytes',
@@ -272,6 +278,7 @@ class BertEmbedder implements TextEmbedder {
         bias: bias,
         outDim: outDim,
         inDim: inDim,
+        useSimd: enableSimd,
       );
     }
 
@@ -340,6 +347,7 @@ class BertEmbedder implements TextEmbedder {
       embLnWeight: embLnWeight,
       embLnBias: embLnBias,
       layers: layers,
+      useSimd: enableSimd,
     );
   }
 
@@ -368,6 +376,7 @@ class BertEmbedder implements TextEmbedder {
   final int unkTokenId;
   final String queryPrefix;
 
+  final bool _useSimd;
   final int _headDim;
   final double _attnScale;
   final Float32List _wordScales;
@@ -569,21 +578,21 @@ class BertEmbedder implements TextEmbedder {
     final scores = Float32List(seqLen);
 
     for (final layer in _layers) {
-      _linearSimd(x, seqLen, layer.q, q);
-      _linearSimd(x, seqLen, layer.k, k);
-      _linearSimd(x, seqLen, layer.v, v);
+      _linear(x, seqLen, layer.q, q);
+      _linear(x, seqLen, layer.k, k);
+      _linear(x, seqLen, layer.v, v);
       _selfAttention(q, k, v, seqLen, attnOut, scores);
-      _linearSimd(attnOut, seqLen, layer.o, proj);
+      _linear(attnOut, seqLen, layer.o, proj);
       for (var i = 0; i < x.length; i++) {
         x[i] += proj[i];
       }
       _layerNormInPlace(x, seqLen, h, layer.attnLnWeight, layer.attnLnBias);
 
-      _linearSimd(x, seqLen, layer.ffnUp, mid);
+      _linear(x, seqLen, layer.ffnUp, mid);
       for (var i = 0; i < mid.length; i++) {
         mid[i] = _gelu(mid[i]);
       }
-      _linearSimd(mid, seqLen, layer.ffnDown, proj);
+      _linear(mid, seqLen, layer.ffnDown, proj);
       for (var i = 0; i < x.length; i++) {
         x[i] += proj[i];
       }
@@ -622,9 +631,48 @@ class BertEmbedder implements TextEmbedder {
     return pooled;
   }
 
+  void _linear(Float32List x, int seqLen, _Linear linear, Float32List out) {
+    if (_useSimd) {
+      _linearSimd(x, seqLen, linear, out);
+    } else {
+      _linearScalar(x, seqLen, linear, out);
+    }
+  }
+
+  void _linearScalar(
+    Float32List x,
+    int seqLen,
+    _Linear linear,
+    Float32List out,
+  ) {
+    final w = linear.weights;
+    final inDim = linear.inDim;
+    final outDim = linear.outDim;
+    final bias = linear.bias;
+
+    for (var t = 0; t < seqLen; t++) {
+      final xBase = t * inDim;
+      final oBase = t * outDim;
+      for (var o = 0; o < outDim; o++) {
+        final wBase = o * inDim;
+        var s0 = 0.0;
+        var s1 = 0.0;
+        var s2 = 0.0;
+        var s3 = 0.0;
+        for (var i = 0; i < inDim; i += 4) {
+          s0 += x[xBase + i] * w[wBase + i];
+          s1 += x[xBase + i + 1] * w[wBase + i + 1];
+          s2 += x[xBase + i + 2] * w[wBase + i + 2];
+          s3 += x[xBase + i + 3] * w[wBase + i + 3];
+        }
+        out[oBase + o] = s0 + s1 + s2 + s3 + bias[o];
+      }
+    }
+  }
+
   void _linearSimd(Float32List x, int seqLen, _Linear linear, Float32List out) {
     final x4 = Float32x4List.view(x.buffer);
-    final w4 = linear.weights4;
+    final w4 = linear.weights4!;
     final vecLen = linear.inVecLen;
     final outDim = linear.outDim;
     final bias = linear.bias;

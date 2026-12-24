@@ -690,7 +690,10 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _installModuleBatch(
       activeKey: 'semantic:$language',
       items: items,
-      afterInstalled: () async => _semanticSearch?.invalidate(),
+      afterInstalled: () async {
+        _semanticSearch?.invalidate();
+        unawaited(_semanticSearch?.warmUp([language]));
+      },
     );
   }
 

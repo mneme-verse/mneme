@@ -307,6 +307,67 @@ void main() {
         ),
       ],
     );
+
+    test('skips corpus search when superseded after study lookup', () async {
+      final studyGate = Completer<List<StudyChunk>>();
+      final mockStudy = MockStudyRepository();
+      final mockRepo = MockPoetryRepository();
+      when(
+        () => mockStudy.studyChunks(limit: any(named: 'limit')),
+      ).thenAnswer((_) => studyGate.future);
+      when(mockStudy.studiedPoemKeys).thenAnswer((_) async => const <String>{});
+      when(
+        () => mockRepo.searchAuthors(any(), any()),
+      ).thenAnswer((_) async => const []);
+      when(
+        () => mockRepo.recognizeAuthorInQuery(any(), any()),
+      ).thenAnswer((_) async => null);
+      when(
+        () => mockRepo.searchPoems(any(), any()),
+      ).thenAnswer((_) async => const []);
+      when(() => mockRepo.isSemanticSearchReady(any())).thenReturn(false);
+
+      final cubit = SearchCubit(
+        mockRepo,
+        study: mockStudy,
+        debounce: Duration.zero,
+      );
+      addTearDown(cubit.close);
+
+      cubit
+        ..query('first', const ['en'], immediate: true)
+        ..query('', const ['en'], immediate: true);
+      studyGate.complete(const []);
+      await Future<void>.delayed(Duration.zero);
+
+      verifyNever(() => mockRepo.searchPoems(any(), any()));
+    });
+
+    test('skips poem search when superseded after author lookup', () async {
+      final authorGate = Completer<RecognizedAuthorQuery?>();
+      final mockRepo = MockPoetryRepository();
+      when(
+        () => mockRepo.searchAuthors(any(), any()),
+      ).thenAnswer((_) async => const []);
+      when(
+        () => mockRepo.recognizeAuthorInQuery(any(), any()),
+      ).thenAnswer((_) => authorGate.future);
+      when(
+        () => mockRepo.searchPoems(any(), any()),
+      ).thenAnswer((_) async => const []);
+      when(() => mockRepo.isSemanticSearchReady(any())).thenReturn(false);
+
+      final cubit = SearchCubit(mockRepo, debounce: Duration.zero);
+      addTearDown(cubit.close);
+
+      cubit
+        ..query('first query', const ['en'], immediate: true)
+        ..query('', const ['en'], immediate: true);
+      authorGate.complete(null);
+      await Future<void>.delayed(Duration.zero);
+
+      verifyNever(() => mockRepo.searchPoems(any(), any()));
+    });
   });
 
   group('emit-after-close safety', () {

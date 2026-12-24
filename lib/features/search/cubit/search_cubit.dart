@@ -227,6 +227,8 @@ class SearchCubit extends Cubit<SearchState> {
         }
       }
 
+      if (ticket != _request) return;
+
       var matchedAuthors = const <AuthorListItem>[];
       var corpusPoems = const <Poem>[];
       var semanticActive = false;
@@ -267,6 +269,7 @@ class SearchCubit extends Cubit<SearchState> {
             trimmed,
             effectiveLanguages,
           );
+          if (ticket != _request) return;
           if (recognized != null) {
             final recognizedName = recognized.author.author.name;
             matchedAuthors = [
