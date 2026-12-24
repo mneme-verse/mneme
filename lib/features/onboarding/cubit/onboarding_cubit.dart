@@ -198,6 +198,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   final DeviceWakeLock _wakeLock;
   final BackgroundDownloadService _backgroundDownloadService;
   final bool isWeb;
+  bool _fastStartTouched = false;
   _OnboardingRun? _run;
 
   static const _notificationTitle = 'Mneme';
@@ -239,6 +240,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   /// Toggles Fast Start (install only the lightweight L0 catalog first).
   void toggleFastStart({required bool value}) {
     if (state.phase != OnboardingPhase.languageSelection) return;
+    _fastStartTouched = true;
     emit(state.copyWith(fastStart: value));
   }
 
@@ -270,6 +272,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         state.copyWith(
           corpusPackBytes: Map<String, int>.unmodifiable(sizes),
           catalogPackBytes: Map<String, int>.unmodifiable(catalogSizes),
+          fastStart:
+              (!_fastStartTouched && catalogSizes.isNotEmpty) ||
+              state.fastStart,
         ),
       );
     } on Object catch (_) {

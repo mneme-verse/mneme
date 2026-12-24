@@ -9,6 +9,7 @@ import 'package:mneme/db/connection/flutter_connection.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -48,7 +49,9 @@ Future<void> bootstrap() async {
     modelDir: Directory(p.join(supportDir.path, 'models')),
     corpusDir: Directory(p.join(supportDir.path, 'corpora')),
   );
-  final manifestClient = CorpusManifestClient();
+  final manifestClient = CorpusManifestClient(
+    manifestUrl: resolveCorpusManifestUrl(isWeb: false),
+  );
 
   runApp(
     App(

@@ -204,10 +204,9 @@ void main() {
 
       await cubit.loadCorpusSizes();
       expect(cubit.state.catalogPackBytes['ru'], catalogBytes.length);
+      expect(cubit.state.fastStart, isTrue);
 
-      cubit
-        ..toggleFastStart(value: true)
-        ..toggleDeferSpeechModel(value: true);
+      cubit.toggleDeferSpeechModel(value: true);
 
       expect(
         estimateOnboardingDownloadMb(
@@ -227,6 +226,18 @@ void main() {
       expect(resources.isCorpusPackPresent('ru.db.gz'), isFalse);
       expect(prefs.getBool('speech_model_deferred'), isTrue);
       expect(requestedFiles, contains('ru.catalog.db.gz'));
+
+      // Explicit opt-out before loadCorpusSizes preserves fastStart: false.
+      final optedOut = OnboardingCubit(
+        resources: resources,
+        manifestClient: manifestClient,
+        prefs: prefs,
+        isWeb: false,
+      );
+      addTearDown(optedOut.close);
+      optedOut.toggleFastStart(value: false);
+      await optedOut.loadCorpusSizes();
+      expect(optedOut.state.fastStart, isFalse);
     },
   );
 
