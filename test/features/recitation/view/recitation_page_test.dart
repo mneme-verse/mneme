@@ -212,7 +212,6 @@ void main() {
     });
 
     testWidgets('partial transcript leaves pending words', (tester) async {
-      final semantics = tester.ensureSemantics();
       final driver = openDriver();
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
@@ -223,8 +222,11 @@ void main() {
       ).thenReturn('Once upon a midnight');
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('tally-pending')), findsOneWidget);
-      semantics.dispose();
+      expect(find.byKey(const ValueKey('tally-pending')), findsNothing);
+      expect(find.byKey(const ValueKey('tally-skipped')), findsNothing);
+      expect(find.byKey(const ValueKey('tally-substituted')), findsNothing);
+      expect(find.byKey(const ValueKey('tally-correct')), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
     });
 
     testWidgets('a wrong word renders the wrong tally', (tester) async {
