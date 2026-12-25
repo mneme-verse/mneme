@@ -31,6 +31,9 @@ const zenodoBaseUrl = 'https://zenodo.org/records/$zenodoRecordId/files';
 /// Object key for a cached PoeTree corpus archive in private R2 storage.
 String poetreeCacheKey(String lang) => 'poetree/$zenodoRecordId/$lang.zip';
 
+/// Object key for a cached Wikisource overlay archive in private R2 storage.
+String wikisourceCacheKey(String lang) => 'wikisource/latest/$lang.zip';
+
 const _filesPerHarvestIsolate = 500;
 const _dbInsertBatchSize = 2500;
 
@@ -510,6 +513,21 @@ class PoeTreeBuilder {
     Directory tempDir, {
     Future<void> Function(Duration)? waitForRetry,
   }) async {
+    await _downloadAndExtractPoeTree(
+      lang,
+      baseUrl,
+      tempDir,
+      waitForRetry: waitForRetry,
+    );
+    await _downloadAndExtractWikisourceOverlay(lang, tempDir);
+  }
+
+  Future<void> _downloadAndExtractPoeTree(
+    String lang,
+    String baseUrl,
+    Directory tempDir, {
+    Future<void> Function(Duration)? waitForRetry,
+  }) async {
     final langDir = Directory(path.join(tempDir.path, lang));
     final zipFile = File(path.join(tempDir.path, '$lang.zip'));
 
@@ -633,6 +651,73 @@ class PoeTreeBuilder {
         print('     ⚠️  [$lang] Error: $e ($attempt/$maxAttempts)...');
       }
       await (waitForRetry ?? Future.delayed)(Duration(seconds: 30 * attempt));
+    }
+  }
+
+  /// Overlays the cached Russian Wikisource archive (`wikisource/latest/ru.zip`)
+  /// into `<tempDir>/ru/` when present locally or in the private R2 cache.
+  ///
+  /// Missing archives or cache read errors are non-fatal so PoeTree-only builds
+  /// keep working offline and without Wikisource credentials.
+  Future<void> _downloadAndExtractWikisourceOverlay(
+    String lang,
+    Directory tempDir,
+  ) async {
+    if (lang != 'ru') return;
+    final langDir = Directory(path.join(tempDir.path, lang));
+    if (langDir.existsSync()) {
+      final hasWsJson = langDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any(
+            (f) =>
+                path.basename(f.path).startsWith('ws_') &&
+                f.path.endsWith('.json'),
+          );
+      if (hasWsJson) {
+        print('  ✓ [$lang] Using existing Wikisource overlay');
+        return;
+      }
+    }
+
+    final wsZip = File(path.join(tempDir.path, 'wikisource_$lang.zip'));
+    if (wsZip.existsSync()) {
+      print('  📦 [$lang] Extracting existing Wikisource overlay...');
+      try {
+        await zipExtractor(wsZip.path, tempDir.path);
+        print('     ✓ [$lang] Wikisource overlay extracted');
+        return;
+      } catch (e) {
+        print('     ⚠️  [$lang] Existing Wikisource overlay failed ($e)');
+        wsZip.deleteSync();
+      }
+    }
+
+    final cache = archiveCache;
+    if (cache == null) return;
+    final cacheKey = wikisourceCacheKey(lang);
+    print('  ☁️  [$lang] Checking Wikisource R2 cache ($cacheKey)...');
+    try {
+      final hit = await cache.download(cacheKey, wsZip);
+      if (!hit) {
+        print('     ℹ️  [$lang] No Wikisource overlay in R2 cache');
+        return;
+      }
+      print('     📦 [$lang] Extracting Wikisource overlay...');
+      try {
+        await zipExtractor(wsZip.path, tempDir.path);
+        print('     ✓ [$lang] Wikisource overlay restored from private R2');
+      } catch (e) {
+        print('     ⚠️  [$lang] Wikisource overlay extraction failed ($e)');
+        if (wsZip.existsSync()) {
+          wsZip.deleteSync();
+        }
+      }
+    } catch (e) {
+      print('     ⚠️  [$lang] Wikisource R2 cache read failed ($e)');
+      if (wsZip.existsSync()) {
+        wsZip.deleteSync();
+      }
     }
   }
 
@@ -1919,7 +2004,10 @@ Map<String, dynamic>? extractPoemData(
     final seenAltTitles = <String>{};
     void addAltTitle(Object? raw) {
       if (raw is! String) return;
-      final normalized = normalizePoemTypography(raw, langCode: langCode);
+      final normalized = normalizePoemTypography(
+        raw.trim(),
+        langCode: langCode,
+      );
       if (normalized.isNotEmpty && seenAltTitles.add(normalized)) {
         mergedAltTitles.add(normalized);
       }

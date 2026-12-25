@@ -650,6 +650,84 @@ void main() {
       },
     );
 
+    test(
+      'downloadAndExtractCorpus overlays cached Russian Wikisource archive',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('ru'): utf8.encode('poetree-ru-zip'),
+            wikisourceCacheKey('ru'): utf8.encode('wikisource-ru-zip'),
+          },
+        );
+        final extractedZips = <String>[];
+        final builder = PoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+          zipExtractor: (zipPath, outDir) async {
+            extractedZips.add(path.basename(zipPath));
+            final ruDir = Directory(path.join(outDir, 'ru'))
+              ..createSync(recursive: true);
+            if (path.basename(zipPath).startsWith('wikisource_')) {
+              File(path.join(ruDir.path, 'ws_1.json')).writeAsStringSync('{}');
+            } else {
+              File(path.join(ruDir.path, 'p_1.json')).writeAsStringSync('{}');
+            }
+          },
+        );
+
+        await builder.downloadAndExtractCorpus(
+          'ru',
+          'http://example.com',
+          tempDir,
+        );
+
+        expect(cache.downloadedKeys, [
+          poetreeCacheKey('ru'),
+          wikisourceCacheKey('ru'),
+        ]);
+        expect(extractedZips, ['ru.zip', 'wikisource_ru.zip']);
+        expect(
+          File(path.join(tempDir.path, 'ru', 'ws_1.json')).existsSync(),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus ignores missing Russian Wikisource overlay',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('ru'): utf8.encode('poetree-ru-zip'),
+          },
+        );
+        final extractedZips = <String>[];
+        final builder = PoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+          zipExtractor: (zipPath, outDir) async {
+            extractedZips.add(path.basename(zipPath));
+            Directory(path.join(outDir, 'ru')).createSync(recursive: true);
+            File(path.join(outDir, 'ru', 'p_1.json')).writeAsStringSync('{}');
+          },
+        );
+
+        await builder.downloadAndExtractCorpus(
+          'ru',
+          'http://example.com',
+          tempDir,
+        );
+
+        expect(cache.downloadedKeys, [
+          poetreeCacheKey('ru'),
+          wikisourceCacheKey('ru'),
+        ]);
+        expect(extractedZips, ['ru.zip']);
+      },
+    );
+
     test('builds database from json files', () async {
       // Setup
       final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);

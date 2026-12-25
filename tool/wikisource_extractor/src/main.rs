@@ -13,7 +13,7 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tar::Archive;
 
 mod dedup;
@@ -106,6 +106,75 @@ enum Commands {
         #[arg(long)]
         report: Option<PathBuf>,
     },
+
+    /// Stream a Wikimedia Enterprise snapshot chunk-by-chunk (peak disk < 1 GB) and extract poems.
+    ExtractEnterprise {
+        /// Snapshot identifier for the Wikimedia Enterprise Snapshot API.
+        #[arg(long, default_value = "ruwikisource_namespace_0")]
+        snapshot: String,
+
+        /// Wikimedia Enterprise username (or env WME_USERNAME).
+        #[arg(long, env = "WME_USERNAME")]
+        username: Option<String>,
+
+        /// Wikimedia Enterprise password (or env WME_PASSWORD).
+        #[arg(long, env = "WME_PASSWORD")]
+        password: Option<String>,
+
+        /// Wikimedia Enterprise JWT access token (or env WME_ACCESS_TOKEN).
+        #[arg(long, env = "WME_ACCESS_TOKEN")]
+        access_token: Option<String>,
+
+        /// Output directory for ws_<page_id>.json files.
+        #[arg(long)]
+        output_dir: PathBuf,
+
+        /// Optional path to PoeTree ru.zip or extracted .poetree/ru/ directory for deduplication.
+        #[arg(long)]
+        poetree_ru: Option<PathBuf>,
+
+        /// Public-domain cutoff for known author death year (inclusive).
+        #[arg(long, default_value_t = 1955)]
+        max_death_year: i32,
+
+        /// Fallback PD cutoff for poem year when author death year is unknown (inclusive).
+        #[arg(long, default_value_t = 1925)]
+        max_undated_poem_year: i32,
+
+        /// Include translated works (disabled by default due to separate translator copyrights).
+        #[arg(long)]
+        include_translations: bool,
+
+        /// Optional path to write a compact gzipped NDJSON slice of authors and poetry records.
+        #[arg(long)]
+        slice_out: Option<PathBuf>,
+
+        /// Optional path to write a JSON summary report.
+        #[arg(long)]
+        report: Option<PathBuf>,
+
+        /// Optional path to write snapshot metadata JSON (snapshot_date, date_modified, written).
+        #[arg(long)]
+        meta_out: Option<PathBuf>,
+
+        /// Temporary directory holding one chunk archive at a time.
+        #[arg(long, default_value = ".wikisource/tmp_chunks")]
+        temp_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SnapshotMetadata {
+    date_modified: String,
+    chunks: Vec<String>,
+}
+
+fn snapshot_date_from_modified(date_modified: &str) -> &str {
+    if date_modified.len() >= 10 {
+        &date_modified[..10]
+    } else {
+        date_modified
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -134,6 +203,33 @@ struct BatchResult {
     rejects: HashMap<RejectReason, usize>,
     slice_indices: Vec<usize>,
     total: usize,
+}
+
+fn print_and_write_report(stats: &ExtractReport, report: Option<&Path>) -> Result<()> {
+    println!(
+        "Done: {} records scanned ({} saved to slice), {} authors indexed, {} PD poems kept, {} editions collapsed, {} matched PoeTree, {} written ({:.1}% with stanzas, {:.1}% with year).",
+        stats.total_records,
+        stats.slice_records,
+        stats.authors_indexed,
+        stats.pd_kept,
+        stats.collapsed_editions,
+        stats.dropped_in_poetree,
+        stats.written,
+        stats.stanza_rate_pct,
+        stats.year_rate_pct,
+    );
+    if let Some(report_path) = report {
+        if let Some(parent) = report_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(stats)?;
+        fs::write(report_path, json)
+            .with_context(|| format!("Failed to write report {}", report_path.display()))?;
+        println!("Report written to {}", report_path.display());
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -176,32 +272,246 @@ fn main() -> Result<()> {
                 slice_out.as_deref(),
                 &cfg,
             )?;
-            println!(
-                "Done: {} records scanned ({} saved to slice), {} authors indexed, {} PD poems kept, {} editions collapsed, {} matched PoeTree, {} written ({:.1}% with stanzas, {:.1}% with year).",
-                stats.total_records,
-                stats.slice_records,
-                stats.authors_indexed,
-                stats.pd_kept,
-                stats.collapsed_editions,
-                stats.dropped_in_poetree,
-                stats.written,
-                stats.stanza_rate_pct,
-                stats.year_rate_pct,
-            );
-            if let Some(report_path) = report {
-                if let Some(parent) = report_path.parent()
+            print_and_write_report(&stats, report.as_deref())
+        }
+        Commands::ExtractEnterprise {
+            snapshot,
+            username,
+            password,
+            access_token,
+            output_dir,
+            poetree_ru,
+            max_death_year,
+            max_undated_poem_year,
+            include_translations,
+            slice_out,
+            report,
+            meta_out,
+            temp_dir,
+        } => {
+            let cfg = FilterConfig {
+                max_death_year,
+                max_undated_poem_year,
+                include_translations,
+            };
+            let token = resolve_enterprise_token(
+                username.as_deref(),
+                password.as_deref(),
+                access_token.as_deref(),
+            )?;
+            let (stats, meta) = cmd_extract_enterprise(
+                &snapshot,
+                &token,
+                &output_dir,
+                poetree_ru.as_deref(),
+                slice_out.as_deref(),
+                &temp_dir,
+                &cfg,
+            )?;
+            print_and_write_report(&stats, report.as_deref())?;
+            if let Some(meta_path) = meta_out {
+                if let Some(parent) = meta_path.parent()
                     && !parent.as_os_str().is_empty()
                 {
                     fs::create_dir_all(parent)?;
                 }
-                let json = serde_json::to_string_pretty(&stats)?;
-                fs::write(&report_path, json)
-                    .with_context(|| format!("Failed to write report {}", report_path.display()))?;
-                println!("Report written to {}", report_path.display());
+                let meta_json = serde_json::json!({
+                    "snapshot": snapshot,
+                    "snapshot_date": snapshot_date_from_modified(&meta.date_modified),
+                    "date_modified": meta.date_modified,
+                    "written": stats.written,
+                    "poetree_poems_indexed": stats.poetree_poems_indexed,
+                    "chunks_count": meta.chunks.len(),
+                });
+                fs::write(&meta_path, serde_json::to_string_pretty(&meta_json)?)
+                    .with_context(|| format!("Failed to write meta {}", meta_path.display()))?;
+                println!("Metadata written to {}", meta_path.display());
             }
             Ok(())
         }
     }
+}
+
+fn resolve_enterprise_token(
+    username: Option<&str>,
+    password: Option<&str>,
+    access_token: Option<&str>,
+) -> Result<String> {
+    if let Some(tok) = access_token.filter(|t| !t.trim().is_empty()) {
+        return Ok(tok.trim().to_string());
+    }
+    let user = username
+        .filter(|u| !u.trim().is_empty())
+        .context("Missing Wikimedia Enterprise credentials: pass --access-token / WME_ACCESS_TOKEN or --username + --password (or use --archive)")?;
+    let pass = password
+        .filter(|p| !p.is_empty())
+        .context("Missing Wikimedia Enterprise password: pass --password / WME_PASSWORD")?;
+    login_enterprise(user, pass)
+}
+
+fn fetch_snapshot_metadata(snapshot: &str, token: &str) -> Result<SnapshotMetadata> {
+    let url = format!("{WME_SNAPSHOT_BASE_URL}/{snapshot}");
+    let mut child = Command::new("curl")
+        .args(["-fsSL", "-K", "-", &url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Failed to spawn curl for snapshot metadata")?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "header = \"Authorization: Bearer {token}\"")
+            .context("Failed to pass Authorization header to curl")?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .context("Failed reading snapshot metadata response")?;
+    if !out.status.success() {
+        bail!(
+            "Failed fetching snapshot metadata for '{snapshot}' (exit: {})",
+            out.status
+        );
+    }
+
+    serde_json::from_slice(&out.stdout).context("Invalid JSON in snapshot metadata response")
+}
+
+fn download_enterprise_url(url: &str, token: &str, part_path: &Path) -> Result<()> {
+    // Pass Authorization header via curl config on stdin so the token never appears in argv.
+    let mut child = Command::new("curl")
+        .args(["-fL", "-C", "-", "-sS", "-K", "-", "-o"])
+        .arg(part_path)
+        .arg(url)
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("Failed to spawn curl")?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "header = \"Authorization: Bearer {token}\"")
+            .context("Failed to pass Authorization header to curl")?;
+    }
+
+    let status = child.wait().context("Failed waiting for curl")?;
+    if !status.success() {
+        bail!("curl failed for {url} (exit: {status})");
+    }
+    Ok(())
+}
+
+fn open_slice_writer(slice_out: Option<&Path>) -> Result<Option<BufWriter<GzEncoder<File>>>> {
+    let Some(slice_path) = slice_out else {
+        return Ok(None);
+    };
+    if let Some(parent) = slice_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create slice parent dir {}", parent.display()))?;
+    }
+    let f = File::create(slice_path)
+        .with_context(|| format!("Failed to create slice file {}", slice_path.display()))?;
+    Ok(Some(BufWriter::with_capacity(
+        1024 * 1024,
+        GzEncoder::new(f, Compression::fast()),
+    )))
+}
+
+fn cmd_extract_enterprise(
+    snapshot: &str,
+    token: &str,
+    output_dir: &Path,
+    poetree_ru: Option<&Path>,
+    slice_out: Option<&Path>,
+    temp_dir: &Path,
+    cfg: &FilterConfig,
+) -> Result<(ExtractReport, SnapshotMetadata)> {
+    let meta = fetch_snapshot_metadata(snapshot, token)?;
+    if meta.chunks.is_empty() {
+        bail!("Snapshot '{snapshot}' returned zero chunks");
+    }
+    eprintln!(
+        "Snapshot '{snapshot}' modified {} ({} chunks)",
+        meta.date_modified,
+        meta.chunks.len()
+    );
+
+    fs::create_dir_all(temp_dir)
+        .with_context(|| format!("Failed to create temp dir {}", temp_dir.display()))?;
+    let mut slice_writer = open_slice_writer(slice_out)?;
+    let mut slice_records = 0usize;
+    let mut state = FileExtractState::default();
+    let total_chunks = meta.chunks.len();
+
+    for (idx, chunk_id) in meta.chunks.iter().enumerate() {
+        let chunk_url = format!("{WME_SNAPSHOT_BASE_URL}/{snapshot}/chunks/{chunk_id}/download");
+        let chunk_path = temp_dir.join(format!("{chunk_id}.tar.gz"));
+        eprintln!(
+            "[chunk {}/{}] Downloading {}...",
+            idx + 1,
+            total_chunks,
+            chunk_id
+        );
+
+        let mut last_err = None;
+        for attempt in 1..=3 {
+            match download_enterprise_url(&chunk_url, token, &chunk_path) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(err) => {
+                    eprintln!("  retry {attempt}/3 for {chunk_id}: {err}");
+                    last_err = Some(err);
+                    std::thread::sleep(Duration::from_secs(3 * attempt));
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            let _ = fs::remove_file(&chunk_path);
+            return Err(err);
+        }
+
+        let chunk_bytes = fs::metadata(&chunk_path).map(|m| m.len()).unwrap_or(0);
+        let progress = ProgressTracker::new(chunk_bytes, false);
+        let mut handle_batch = |batch: Vec<String>| -> Result<()> {
+            let res = process_batch(&batch, cfg);
+            progress.add_records(res.total, res.poems.len());
+            if let Some(writer) = slice_writer.as_mut() {
+                for sidx in &res.slice_indices {
+                    let raw = &batch[*sidx];
+                    writer.write_all(raw.as_bytes())?;
+                    if !raw.ends_with('\n') {
+                        writer.write_all(b"\n")?;
+                    }
+                    slice_records += 1;
+                }
+            }
+            state.merge_batch(res);
+            Ok(())
+        };
+
+        let parse_res = read_input_file_pipelined(&chunk_path, &progress, &mut handle_batch);
+        let _ = fs::remove_file(&chunk_path);
+        parse_res?;
+        eprintln!(
+            "[chunk {}/{}] Done: {} total records, {} candidates so far",
+            idx + 1,
+            total_chunks,
+            state.total_records,
+            state.candidates.len()
+        );
+    }
+
+    if let Some(writer) = slice_writer.take() {
+        let gz = writer
+            .into_inner()
+            .context("Failed flushing compact slice buffer")?;
+        gz.finish().context("Failed finishing compact slice gzip")?;
+    }
+    let _ = fs::remove_dir(temp_dir);
+
+    let stats = finalize_extraction(state, slice_records, output_dir, poetree_ru, cfg)?;
+    Ok((stats, meta))
 }
 
 fn cmd_download(
@@ -245,43 +555,13 @@ fn cmd_download(
         return Ok(());
     }
 
-    let token = if let Some(tok) = access_token.filter(|t| !t.trim().is_empty()) {
-        tok.trim().to_string()
-    } else {
-        let user = username
-            .filter(|u| !u.trim().is_empty())
-            .context("Missing Wikimedia Enterprise credentials: pass --access-token / WME_ACCESS_TOKEN or --username + --password (or use --archive)")?;
-        let pass = password
-            .filter(|p| !p.is_empty())
-            .context("Missing Wikimedia Enterprise password: pass --password / WME_PASSWORD")?;
-        login_enterprise(user, pass)?
-    };
-
+    let token = resolve_enterprise_token(username, password, access_token)?;
     let url = format!("{WME_SNAPSHOT_BASE_URL}/{snapshot}/download");
     println!(
         "Downloading Enterprise snapshot '{snapshot}' to {}...",
         output.display()
     );
-
-    // Pass Authorization header via curl config on stdin so the token never appears in argv.
-    let mut child = Command::new("curl")
-        .args(["-fL", "-C", "-", "--progress-bar", "-K", "-", "-o"])
-        .arg(&part_path)
-        .arg(&url)
-        .stdin(Stdio::piped())
-        .spawn()
-        .context("Failed to spawn curl")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        writeln!(stdin, "header = \"Authorization: Bearer {token}\"")
-            .context("Failed to pass Authorization header to curl")?;
-    }
-
-    let status = child.wait().context("Failed waiting for curl")?;
-    if !status.success() {
-        bail!("curl failed while downloading snapshot '{snapshot}' (exit: {status})");
-    }
-
+    download_enterprise_url(&url, &token, &part_path)?;
     fs::rename(&part_path, output)?;
     println!("Saved snapshot to {}", output.display());
     Ok(())
@@ -662,25 +942,7 @@ fn run_extract(
             state.merge_from(local);
         }
     } else {
-        let mut slice_writer: Option<BufWriter<GzEncoder<File>>> = if let Some(slice_path) =
-            slice_out
-        {
-            if let Some(parent) = slice_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                fs::create_dir_all(parent).with_context(|| {
-                    format!("Failed to create slice parent dir {}", parent.display())
-                })?;
-            }
-            let f = File::create(slice_path)
-                .with_context(|| format!("Failed to create slice file {}", slice_path.display()))?;
-            Some(BufWriter::with_capacity(
-                1024 * 1024,
-                GzEncoder::new(f, Compression::fast()),
-            ))
-        } else {
-            None
-        };
+        let mut slice_writer = open_slice_writer(slice_out)?;
 
         let mut handle_batch = |batch: Vec<String>| -> Result<()> {
             let res = process_batch(&batch, cfg);
@@ -713,7 +975,16 @@ fn run_extract(
     }
 
     progress.finish();
+    finalize_extraction(state, slice_records, output_dir, poetree_ru, cfg)
+}
 
+fn finalize_extraction(
+    state: FileExtractState,
+    slice_records: usize,
+    output_dir: &Path,
+    poetree_ru: Option<&Path>,
+    cfg: &FilterConfig,
+) -> Result<ExtractReport> {
     let FileExtractState {
         mut authors,
         candidates,
@@ -1694,6 +1965,26 @@ mod tests {
         assert!(out_dir.join("ws_22.json").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_snapshot_metadata_and_date() {
+        let raw = r#"{
+            "identifier": "ruwikisource_namespace_0",
+            "date_modified": "2026-12-01T01:34:29.846846807Z",
+            "chunks": [
+                "ruwikisource_namespace_0_chunk_0",
+                "ruwikisource_namespace_0_chunk_1"
+            ]
+        }"#;
+        let meta: SnapshotMetadata = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            snapshot_date_from_modified(&meta.date_modified),
+            "2026-12-01"
+        );
+        assert_eq!(meta.chunks.len(), 2);
+        assert_eq!(meta.chunks[0], "ruwikisource_namespace_0_chunk_0");
+        assert_eq!(snapshot_date_from_modified("2026-12"), "2026-12");
     }
 
     #[test]
