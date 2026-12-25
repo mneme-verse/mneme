@@ -393,6 +393,104 @@ void main() {
           isNull,
         );
         expect(manifestFetches, 2);
+
+        // openShardForPoem returns priorityBody and cleanupRawCache deletes gz.
+        final handle = await loader.openShardForPoem(
+          language: 'en',
+          shardId: 'a1',
+          priorityPoemKey: 'en:1',
+        );
+        expect(handle, isNotNull);
+        expect(handle!.priorityBody, 'Loaded from shard');
+        expect(repo.isModulePresent('en.shard.a1.db.gz'), isTrue);
+        final payload = await handle.readRemaining();
+        expect(payload.poemBodies.single.body, 'Loaded from shard');
+        await handle.dispose();
+        await handle.cleanupRawCache();
+        expect(repo.isModulePresent('en.shard.a1.db.gz'), isFalse);
+
+        await repo.installModule(
+          'en.shard.a1.db.gz',
+          'https://example.com/en.shard.a1.db.gz',
+          shardSha,
+          sizeBytes: gzShard.length,
+        );
+        await loader.cleanupShardCache(language: 'en', shardId: 'a1');
+        expect(repo.isModulePresent('en.shard.a1.db.gz'), isFalse);
+        await loader.cleanupShardCache(language: 'en', shardId: 'missing');
+      },
+    );
+
+    test(
+      'ManifestCorpusShardLoader refreshes cached manifest when shard missing',
+      () async {
+        final rawShard = _buildShardDbBytes(
+          poemKey: 'en:1',
+          body: 'Loaded from shard',
+        );
+        final gzShard = Uint8List.fromList(GZipCodec().encode(rawShard));
+        final shardSha = sha256.convert(gzShard).toString();
+        final validSha = 'a' * 64;
+        final cacheStore = <String, String>{};
+        final cache = _InMemoryManifestCache(cacheStore);
+        var fetches = 0;
+
+        CorpusManifestClient buildClient() {
+          return CorpusManifestClient(
+            manifestUrl: Uri.parse('https://example.com/manifest.json'),
+            manifestCache: cache,
+            client: MockClient((_) async {
+              fetches++;
+              final shards = fetches == 1
+                  ? <String, Object>{}
+                  : {
+                      'a1': {
+                        'file': 'en.shard.a1.db.gz',
+                        'size': gzShard.length,
+                        'sha256': shardSha,
+                      },
+                    };
+              return http.Response(
+                json.encode({
+                  'en': {
+                    'file': 'en.catalog.db.gz',
+                    'size': 10,
+                    'sha256': validSha,
+                    'schema_version': 5,
+                    'modules': {
+                      'catalog': {
+                        'file': 'en.catalog.db.gz',
+                        'size': 10,
+                        'sha256': validSha,
+                      },
+                      'shards': shards,
+                    },
+                  },
+                }),
+                200,
+              );
+            }),
+          );
+        }
+
+        // Prime persistent cache without shard 'a1'.
+        await buildClient().fetchManifest();
+        expect(fetches, 1);
+
+        final repo = ResourceRepository(
+          modelDir: modelDir,
+          corpusDir: corpusDir,
+          client: MockClient((_) async => http.Response.bytes(gzShard, 200)),
+        );
+        final loader = ManifestCorpusShardLoader(
+          manifestClient: buildClient(),
+          resources: repo,
+        );
+
+        // Miss on disk-cached manifest triggers one live refresh and succeeds.
+        final payload = await loader.loadShard(language: 'en', shardId: 'a1');
+        expect(fetches, 2);
+        expect(payload?.poemBodies.single.body, 'Loaded from shard');
       },
     );
 
@@ -579,4 +677,18 @@ void main() {
       },
     );
   });
+}
+
+class _InMemoryManifestCache implements CorpusManifestCache {
+  _InMemoryManifestCache(this.store);
+
+  final Map<String, String> store;
+
+  @override
+  Future<String?> read(String key) async => store[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    store[key] = value;
+  }
 }

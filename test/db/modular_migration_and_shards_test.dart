@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -27,6 +28,64 @@ class _FakeShardLoader implements CorpusShardLoader {
     final key = '$language/$shardId';
     requested.add(key);
     return shards[key];
+  }
+}
+
+class _FakeProgressiveShardLoader implements ProgressiveShardLoader {
+  _FakeProgressiveShardLoader(
+    this.shards, {
+    this.readGate,
+  });
+
+  final Map<String, ShardPayload> shards;
+  final Completer<void>? readGate;
+  final List<String> cleaned = [];
+
+  @override
+  Future<ShardPayload?> loadShard({
+    required String language,
+    required String shardId,
+  }) async => shards['$language/$shardId'];
+
+  @override
+  Future<FastShardHandle?> openShardForPoem({
+    required String language,
+    required String shardId,
+    required String priorityPoemKey,
+    bool includePassages = true,
+  }) async {
+    final key = '$language/$shardId';
+    final payload = shards[key];
+    if (payload == null) return null;
+    String? priorityBody;
+    for (final entry in payload.poemBodies) {
+      if (entry.poemKey == priorityPoemKey) {
+        priorityBody = entry.body;
+        break;
+      }
+    }
+    return FastShardHandle(
+      priorityBody: priorityBody,
+      readRemaining: () async {
+        if (readGate != null) await readGate!.future;
+        return ShardPayload(
+          poemBodies: payload.poemBodies,
+          passages: includePassages ? payload.passages : const [],
+        );
+      },
+      cleanupRawCache: () async {
+        cleaned.add(key);
+      },
+      dispose: () async {},
+    );
+  }
+
+  @override
+  Future<void> cleanupShardCache({
+    required String language,
+    required String shardId,
+  }) async {
+    cleaned.add('$language/$shardId');
   }
 }
 
@@ -639,5 +698,562 @@ void main() {
         expect(ftsHits.map((p) => p.poemKey).toList(), ['en:1', 'en:2']);
       },
     );
+
+    test(
+      'mergeShardData batches and chunks updates while keeping FTS5 consistent',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertPoems([
+          for (var i = 1; i <= 95; i++)
+            {
+              'id': i,
+              'title': 'Poem $i',
+              'author_names': 'Yesenin',
+              'body': '',
+              'year': 1920,
+              'alt_titles': null,
+              'poemKey': 'ru:$i',
+              'language': 'ru',
+              'contentHash': 'a' * 64,
+              'shard_id': 'a75',
+              'body_downloaded': 0,
+            },
+        ]);
+
+        final committedChunks = <int>[];
+        await db.mergeShardData(
+          poemBodies: [
+            for (var i = 1; i <= 95; i++)
+              (poemKey: 'ru:$i', body: 'Береза слово$i под окном'),
+          ],
+          passages: [
+            for (var i = 1; i <= 95; i++)
+              (
+                poemKey: 'ru:$i',
+                startToken: 0,
+                endToken: 4,
+                searchText: 'береза слово$i под окном',
+              ),
+          ],
+          chunkSize: 30,
+          chunkPause: const Duration(milliseconds: 1),
+          onBodiesChunkCommitted: (keys) => committedChunks.add(keys.length),
+        );
+
+        expect(committedChunks, [30, 30, 30, 5]);
+        final downloaded = await db
+            .customSelect(
+              'SELECT COUNT(*) AS cnt FROM poems WHERE body_downloaded = 1',
+            )
+            .getSingle();
+        expect(downloaded.read<int>('cnt'), 95);
+
+        final ftsHits = await db
+            .customSelect(
+              "SELECT rowid FROM poems_fts WHERE poems_fts MATCH 'слово95*'",
+            )
+            .get();
+        expect(ftsHits.single.read<int>('rowid'), 95);
+
+        final passageHits = await db
+            .customSelect(
+              'SELECT rowid FROM passages_fts '
+              "WHERE passages_fts MATCH 'слово42'",
+            )
+            .get();
+        expect(passageHits, hasLength(1));
+
+        // Verify external-content FTS5 index integrity.
+        await db.customStatement(
+          "INSERT INTO poems_fts(poems_fts) VALUES('integrity-check')",
+        );
+      },
+    );
+
+    test(
+      'mergeShardData skips passages when includePassages is false',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Birch',
+            'author_names': 'Yesenin',
+            'body': '',
+            'year': 1913,
+            'alt_titles': null,
+            'poemKey': 'ru:1',
+            'language': 'ru',
+            'contentHash': 'a' * 64,
+            'shard_id': 'a75',
+            'body_downloaded': 0,
+          },
+        ]);
+
+        await db.mergeShardData(
+          poemBodies: const [(poemKey: 'ru:1', body: 'Белая береза')],
+          passages: const [
+            (
+              poemKey: 'ru:1',
+              startToken: 0,
+              endToken: 2,
+              searchText: 'белая береза',
+            ),
+          ],
+          includePassages: false,
+        );
+
+        final poem = (await db.select(db.poems).get()).single;
+        expect(poem.body, 'Белая береза');
+        expect(poem.bodyDownloaded, isTrue);
+        expect(await db.select(db.poemPassages).get(), isEmpty);
+        final ftsHits = await db
+            .customSelect(
+              "SELECT rowid FROM poems_fts WHERE poems_fts MATCH 'берез*'",
+            )
+            .get();
+        expect(ftsHits, hasLength(1));
+      },
+    );
+
+    test(
+      'PoetryRepository serves priority body before background merge finishes '
+      'and cleans up raw shard cache afterward',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertAuthors([
+          {'id': 75, 'name': 'Yesenin', 'poem_count': 2},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'First',
+            'author_names': 'Yesenin',
+            'body': '',
+            'year': 1913,
+            'alt_titles': null,
+            'poemKey': 'ru:1',
+            'language': 'ru',
+            'contentHash': 'a' * 64,
+            'shard_id': 'a75',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 2,
+            'title': 'Second',
+            'author_names': 'Yesenin',
+            'body': '',
+            'year': 1914,
+            'alt_titles': null,
+            'poemKey': 'ru:2',
+            'language': 'ru',
+            'contentHash': 'b' * 64,
+            'shard_id': 'a75',
+            'body_downloaded': 0,
+          },
+        ]);
+        await db.batchInsertPoemAuthors([
+          {'poem_id': 1, 'author_id': 75},
+          {'poem_id': 2, 'author_id': 75},
+        ]);
+
+        final gate = Completer<void>();
+        final loader = _FakeProgressiveShardLoader(
+          const {
+            'ru/a75': ShardPayload(
+              poemBodies: [
+                (poemKey: 'ru:1', body: 'First body'),
+                (poemKey: 'ru:2', body: 'Second body'),
+              ],
+              passages: [
+                (
+                  poemKey: 'ru:1',
+                  startToken: 0,
+                  endToken: 2,
+                  searchText: 'first body',
+                ),
+              ],
+            ),
+          },
+          readGate: gate,
+        );
+        final repo = PoetryRepository(
+          db,
+          shardLoader: loader,
+        );
+
+        final firstCatalog = (await repo.getPoemByKey('ru:1', language: 'ru'))!;
+        final loadedFirst = await repo.ensurePoemBodyLoaded(
+          firstCatalog,
+          language: 'ru',
+        );
+        expect(loadedFirst?.body, 'First body');
+        expect(loadedFirst?.bodyDownloaded, isTrue);
+
+        // Before background merge completes, raw cache is not cleaned yet,
+        // DB row is still empty, and overlay reports accurate stats.
+        expect(loader.cleaned, isEmpty);
+        final rawRowBefore = await (db.select(
+          db.poems,
+        )..where((t) => t.id.equals(1))).getSingle();
+        expect(rawRowBefore.bodyDownloaded, isFalse);
+        expect(await repo.downloadStats(language: 'ru'), (
+          downloaded: 1,
+          total: 2,
+        ));
+        expect(await repo.authorDownloadStats('Yesenin', language: 'ru'), (
+          downloaded: 1,
+          total: 2,
+        ));
+
+        // Opening the second poem waits for overlay only, then completes.
+        final secondCatalog = (await repo.getPoemByKey(
+          'ru:2',
+          language: 'ru',
+        ))!;
+        final secondFuture = repo.ensurePoemBodyLoaded(
+          secondCatalog,
+          language: 'ru',
+        );
+        gate.complete();
+        final loadedSecond = await secondFuture;
+        expect(loadedSecond?.body, 'Second body');
+        expect(loadedSecond?.bodyDownloaded, isTrue);
+
+        // After background merge commits, both rows are persisted and raw
+        // shard cache is cleaned up.
+        await repo.waitForPendingShardMerges();
+        final rows = await db.select(db.poems).get();
+        expect(rows.every((r) => r.bodyDownloaded), isTrue);
+        expect(rows.firstWhere((r) => r.id == 1).body, 'First body');
+        expect(rows.firstWhere((r) => r.id == 2).body, 'Second body');
+        expect(loader.cleaned, ['ru/a75']);
+        expect(await repo.downloadStats(language: 'ru'), (
+          downloaded: 2,
+          total: 2,
+        ));
+      },
+    );
+
+    test(
+      'PoetryRepository covers overlay edge cases, error handling, and '
+      'progressive author cleanup',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertAuthors([
+          {'id': 1, 'name': 'Poet', 'poem_count': 4},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'P1',
+            'author_names': 'Poet',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:1',
+            'language': 'ru',
+            'contentHash': 'a' * 64,
+            'shard_id': 's1',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 2,
+            'title': 'P2',
+            'author_names': 'Poet',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:2',
+            'language': 'ru',
+            'contentHash': 'b' * 64,
+            'shard_id': 's2',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 3,
+            'title': 'P3',
+            'author_names': 'Poet',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:3',
+            'language':
+                'fr', // intentionally not in _databases -> languageOfPoem
+            'contentHash': 'c' * 64,
+            'shard_id': 's3',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 4,
+            'title': 'P4',
+            'author_names': 'Poet',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:4',
+            'language': 'ru',
+            'contentHash': 'd' * 64,
+            'shard_id': 's4',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 5,
+            'title': 'P5',
+            'author_names': 'Other',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:5',
+            'language': 'ru',
+            'contentHash': 'e' * 64,
+            'shard_id': 's5',
+            'body_downloaded': 0,
+          },
+          {
+            'id': 6,
+            'title': 'P6',
+            'author_names': 'Other',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:6',
+            'language': 'ru',
+            'contentHash': 'f' * 64,
+            'shard_id': 's6',
+            'body_downloaded': 0,
+          },
+        ]);
+        await db.batchInsertPoemAuthors([
+          {'poem_id': 1, 'author_id': 1},
+          {'poem_id': 2, 'author_id': 1},
+          {'poem_id': 3, 'author_id': 1},
+          {'poem_id': 4, 'author_id': 1},
+        ]);
+
+        // 1. Progressive loader with empty payload, throwing readRemaining,
+        //    missing priority key, and concurrent openShardForPoem race.
+        final s1Gate = Completer<void>();
+        final s6ReadGate = Completer<void>();
+        final s6SecondOpenStarted = Completer<void>();
+        final s6ReleaseSecondOpen = Completer<void>();
+        var s6OpenCalls = 0;
+        final cleaned = <String>[];
+        final progressive = _CallbackProgressiveLoader(
+          onOpen: (lang, shardId, priorityKey) async {
+            if (shardId == 's1') {
+              return FastShardHandle(
+                priorityBody: 'Body 1',
+                readRemaining: () async {
+                  await s1Gate.future;
+                  return const ShardPayload(
+                    poemBodies: [(poemKey: 'ru:1', body: 'Body 1')],
+                    passages: [],
+                  );
+                },
+                cleanupRawCache: () async => cleaned.add('$lang/$shardId'),
+                dispose: () async {},
+              );
+            }
+            if (shardId == 's2') {
+              return FastShardHandle(
+                priorityBody: null, // forces fallback wait & DB read
+                readRemaining: () async => const ShardPayload(
+                  poemBodies: [],
+                  passages: [],
+                ),
+                cleanupRawCache: () async => cleaned.add('$lang/$shardId'),
+                dispose: () async {},
+              );
+            }
+            if (shardId == 's3') {
+              return FastShardHandle(
+                priorityBody: 'Body 3',
+                readRemaining: () async => throw StateError('read boom'),
+                cleanupRawCache: () async {},
+                dispose: () async {},
+              );
+            }
+            if (shardId == 's6') {
+              s6OpenCalls++;
+              if (s6OpenCalls == 2) {
+                s6SecondOpenStarted.complete();
+                await s6ReleaseSecondOpen.future;
+              }
+              return FastShardHandle(
+                priorityBody: null,
+                readRemaining: () async {
+                  await s6ReadGate.future;
+                  return const ShardPayload(
+                    poemBodies: [(poemKey: 'ru:6', body: 'Body 6')],
+                    passages: [],
+                  );
+                },
+                cleanupRawCache: () async => cleaned.add('$lang/$shardId'),
+                dispose: () async {},
+              );
+            }
+            return null;
+          },
+          onLoad: (lang, shardId) async => const ShardPayload(
+            poemBodies: [(poemKey: 'ru:4', body: 'Body 4')],
+            passages: [],
+          ),
+          onCleanup: (lang, shardId) async => cleaned.add('$lang/$shardId'),
+        );
+
+        final repo = PoetryRepository(db, shardLoader: progressive);
+
+        // Cached body + awaitMerge while s1 merge is still gated.
+        final p1 = (await repo.getPoemByKey('ru:1', language: 'ru'))!;
+        final firstRes = await repo.ensurePoemBodyLoaded(p1, language: 'ru');
+        expect(firstRes?.body, 'Body 1');
+
+        final cachedAwait = repo.ensurePoemBodyLoaded(
+          p1,
+          language: 'ru',
+          awaitMerge: true,
+        );
+        // downloadAuthorPoems awaits in-flight merge for s1 and cleans up s4.
+        final authorDl = repo.downloadAuthorPoems('Poet', language: 'ru');
+        s1Gate.complete();
+        expect((await cachedAwait)?.body, 'Body 1');
+        await authorDl;
+        expect(cleaned, contains('ru/s4'));
+
+        // Missing priorityBody + empty payload returns poem cleanly.
+        final p2 = (await repo.getPoemByKey('ru:2', language: 'ru'))!;
+        expect(await repo.ensurePoemBodyLoaded(p2, language: 'ru'), isNotNull);
+
+        // Concurrent openShardForPoem race hits existingOverlay branch and
+        // _resolveAfterOverlay with awaitMerge: true.
+        final p6 = (await repo.getPoemByKey('ru:6', language: 'ru'))!;
+        final p6First = repo.ensurePoemBodyLoaded(p6, language: 'ru');
+        final p6Second = repo.ensurePoemBodyLoaded(
+          p6,
+          language: 'ru',
+          awaitMerge: true,
+        );
+        await Future<void>.delayed(Duration.zero);
+        s6ReadGate.complete();
+        if (!s6ReleaseSecondOpen.isCompleted) s6ReleaseSecondOpen.complete();
+        final p6Results = await Future.wait([p6First, p6Second]);
+        expect(p6Results[0]?.body, 'Body 6');
+        expect(p6Results[1]?.body, 'Body 6');
+
+        // Poem whose language isn't in _databases falls back to languageOfPoem
+        // and covers readPayload throwing StateError.
+        final p3 = (await repo.getPoemByKey('ru:3', language: 'ru'))!;
+        final p3Loaded = await repo.ensurePoemBodyLoaded(p3);
+        expect(p3Loaded?.body, 'Body 3');
+        await repo.waitForPendingShardMerges();
+
+        // Non-progressive loader where requested poemKey is missing from shard.
+        final plainRepo = PoetryRepository(
+          db,
+          shardLoader: _FakeShardLoader(const {
+            'ru/s5': ShardPayload(
+              poemBodies: [(poemKey: 'ru:other', body: 'Other')],
+              passages: [],
+            ),
+          }),
+        );
+        final p5 = (await plainRepo.getPoemByKey('ru:5', language: 'ru'))!;
+        expect(
+          await plainRepo.ensurePoemBodyLoaded(p5, language: 'ru'),
+          isNotNull,
+        );
+        await plainRepo.waitForPendingShardMerges();
+
+        // _resolveAfterOverlay fallback when overlay completes without the key.
+        await db.batchInsertPoems([
+          {
+            'id': 7,
+            'title': 'P7',
+            'author_names': 'Other',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'ru:7',
+            'language': 'ru',
+            'contentHash': '0' * 64,
+            'shard_id': 's7',
+            'body_downloaded': 0,
+          },
+        ]);
+        final s7Gate = Completer<void>();
+        final s7Repo = PoetryRepository(
+          db,
+          shardLoader: _CallbackProgressiveLoader(
+            onOpen: (lang, shardId, priorityKey) async => FastShardHandle(
+              priorityBody: null,
+              readRemaining: () async {
+                await s7Gate.future;
+                return const ShardPayload(
+                  poemBodies: [(poemKey: 'ru:other7', body: 'Other 7')],
+                  passages: [],
+                );
+              },
+              cleanupRawCache: () async {},
+              dispose: () async {},
+            ),
+            onLoad: (lang, shardId) async => null,
+            onCleanup: (lang, shardId) async {},
+          ),
+        );
+        final p7 = (await s7Repo.getPoemByKey('ru:7', language: 'ru'))!;
+        final p7First = s7Repo.ensurePoemBodyLoaded(p7, language: 'ru');
+        await Future<void>.delayed(Duration.zero);
+        final p7Second = s7Repo.ensurePoemBodyLoaded(p7, language: 'ru');
+        s7Gate.complete();
+        expect(await Future.wait([p7First, p7Second]), hasLength(2));
+        await s7Repo.waitForPendingShardMerges();
+      },
+    );
   });
+}
+
+class _CallbackProgressiveLoader implements ProgressiveShardLoader {
+  _CallbackProgressiveLoader({
+    required this.onOpen,
+    required this.onLoad,
+    required this.onCleanup,
+  });
+
+  final Future<FastShardHandle?> Function(
+    String language,
+    String shardId,
+    String priorityPoemKey,
+  )
+  onOpen;
+  final Future<ShardPayload?> Function(String language, String shardId) onLoad;
+  final Future<void> Function(String language, String shardId) onCleanup;
+
+  @override
+  Future<FastShardHandle?> openShardForPoem({
+    required String language,
+    required String shardId,
+    required String priorityPoemKey,
+    bool includePassages = true,
+  }) => onOpen(language, shardId, priorityPoemKey);
+
+  @override
+  Future<ShardPayload?> loadShard({
+    required String language,
+    required String shardId,
+  }) => onLoad(language, shardId);
+
+  @override
+  Future<void> cleanupShardCache({
+    required String language,
+    required String shardId,
+  }) => onCleanup(language, shardId);
 }

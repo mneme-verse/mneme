@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   const sha =
@@ -370,5 +371,114 @@ void main() {
         );
       },
     );
+
+    test(
+      'fetchManifestPreferCache reuses persisted manifest and validates '
+      'version and url',
+      () async {
+        final store = <String, String>{};
+        final cache = _MemoryManifestCache(store);
+        final manifestUrl = Uri.parse('https://example.com/data/manifest.json');
+        final hash = 'e' * 64;
+        var networkCalls = 0;
+
+        CorpusManifestClient buildClient({Uri? url}) {
+          return CorpusManifestClient(
+            manifestUrl: url ?? manifestUrl,
+            manifestCache: cache,
+            client: MockClient((_) async {
+              networkCalls++;
+              return http.Response(
+                jsonEncode({
+                  'ru': {
+                    'file': 'ru.catalog.db.gz',
+                    'sha256': hash,
+                    'size': 2048,
+                    'version': corpusDataVersion,
+                    'schema_version': 5,
+                    'modules': {
+                      'catalog': {
+                        'file': 'ru.catalog.db.gz',
+                        'sha256': hash,
+                        'size': 2048,
+                      },
+                      'shards': {
+                        'a75': {
+                          'file': 'ru.shard.a75.db.gz',
+                          'sha256': hash,
+                          'size': 512,
+                        },
+                      },
+                    },
+                  },
+                }),
+                200,
+              );
+            }),
+          );
+        }
+
+        // First client populates persistent cache via a real fetch.
+        final first = buildClient();
+        await first.fetchManifest();
+        expect(networkCalls, 1);
+        expect(first.lastManifestFromCache, isFalse);
+
+        // Fresh client reads from persistent cache with 0 HTTP requests.
+        final second = buildClient();
+        final cached = await second.fetchManifestPreferCache();
+        expect(networkCalls, 1);
+        expect(second.lastManifestFromCache, isTrue);
+        expect(cached.packs['ru']?.modules?.shards.containsKey('a75'), isTrue);
+
+        // Different manifest URL ignores cached entry.
+        final otherUrl = buildClient(
+          url: Uri.parse('https://other.example.com/manifest.json'),
+        );
+        await otherUrl.fetchManifestPreferCache();
+        expect(networkCalls, 2);
+        expect(otherUrl.lastManifestFromCache, isFalse);
+
+        // Version mismatch ignores cached entry.
+        final key = store.keys.single;
+        final envelope = jsonDecode(store[key]!) as Map<String, dynamic>;
+        envelope['version'] = '0.0+0';
+        store[key] = jsonEncode(envelope);
+        final stale = buildClient();
+        await stale.fetchManifestPreferCache();
+        expect(networkCalls, 3);
+        expect(stale.lastManifestFromCache, isFalse);
+
+        // Corrupt entry falls back cleanly to network.
+        store[key] = '{not valid json';
+        final corrupt = buildClient();
+        await corrupt.fetchManifestPreferCache();
+        expect(networkCalls, 4);
+        expect(corrupt.lastManifestFromCache, isFalse);
+      },
+    );
+
+    test('SharedPreferencesManifestCache reads and writes values', () async {
+      SharedPreferences.setMockInitialValues({});
+      // ignore: prefer_const_constructors -- cover runtime constructor
+      final cache = SharedPreferencesManifestCache();
+      expect(await cache.read('k'), isNull);
+      await cache.write('k', '{"ok":true}');
+      expect(await cache.read('k'), '{"ok":true}');
+    });
   });
+}
+
+class _MemoryManifestCache implements CorpusManifestCache {
+  _MemoryManifestCache(this.store);
+
+  final Map<String, String> store;
+
+  @override
+  Future<String?> read(String key) async => store[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    store[key] = value;
+  }
 }

@@ -2,9 +2,44 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 export 'package:mneme/search/semantic_search_service.dart'
     show defaultEmbeddingModelId;
+
+/// Persistent key-value storage backing [CorpusManifestClient]'s optional
+/// manifest cache.
+abstract class CorpusManifestCache {
+  Future<String?> read(String key);
+
+  Future<void> write(String key, String value);
+}
+
+/// [CorpusManifestCache] backed by [SharedPreferences]. Storage errors are
+/// ignored so restricted browser modes never break manifest loading.
+class SharedPreferencesManifestCache implements CorpusManifestCache {
+  const SharedPreferencesManifestCache();
+
+  @override
+  Future<String?> read(String key) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(key);
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, value);
+    } on Object {
+      // Ignore storage quota or platform channel failures.
+    }
+  }
+}
 
 /// Base URL of the published corpus release. The trailing slash keeps
 /// [Uri.resolve] inside the tag directory instead of replacing it.
@@ -180,6 +215,7 @@ class CorpusManifestClient {
     http.Client? client,
     Uri? manifestUrl,
     this.fallbackManifestUrl,
+    this.manifestCache,
     this.maxRetries = 3,
     this.retryDelay = defaultRetryDelay,
     this.requestTimeout = const Duration(seconds: 15),
@@ -190,6 +226,8 @@ class CorpusManifestClient {
     _activeManifestUrl = this.manifestUrl;
   }
 
+  static const _cacheStorageKey = 'corpus_manifest_cache_v1';
+
   final http.Client _client;
   final Uri manifestUrl;
 
@@ -197,7 +235,23 @@ class CorpusManifestClient {
   /// [manifestUrl] (e.g. Cloudflare R2) is unreachable or fails.
   final Uri? fallbackManifestUrl;
 
+  /// Optional persistent cache populated after live HTTP 200 manifest fetches.
+  final CorpusManifestCache? manifestCache;
+
   late Uri _activeManifestUrl;
+  CorpusManifest? _cachedManifest;
+  bool _lastManifestFromCache = false;
+
+  /// Whether the most recently returned manifest was loaded from
+  /// [manifestCache] instead of a live network fetch.
+  bool get lastManifestFromCache => _lastManifestFromCache;
+
+  /// Clears any in-memory cached manifest so the next fetch reads from cache
+  /// or network again.
+  void invalidateCache() {
+    _cachedManifest = null;
+    _lastManifestFromCache = false;
+  }
 
   /// Maximum retries for transient network or 5xx/408/429 responses.
   final int maxRetries;
@@ -217,8 +271,14 @@ class CorpusManifestClient {
   /// Throws [CorpusManifestException] for missing entries or entries that
   /// violate the schema-two/three contract.
   Future<CorpusPackInfo> packFor(String language) async {
-    final manifest = _decodeManifest(await _fetchManifest());
-    return _parsePack(language, manifest[language]);
+    final response = await _fetchManifest();
+    final body = utf8.decode(response.bodyBytes);
+    final raw = _decodeManifest(response, decodedBody: body);
+    final pack = _parsePack(language, raw[language]);
+    _cachedManifest = _parseManifestMap(raw);
+    _lastManifestFromCache = false;
+    await _persistRawManifest(body);
+    return pack;
   }
 
   /// Fetches and validates all schema-two/three packs in `manifest.json`.
@@ -230,24 +290,36 @@ class CorpusManifestClient {
     return manifest.packs;
   }
 
-  /// Fetches and validates the full manifest, including optional
-  /// `embedding_model` metadata.
+  /// Fetches and validates the full manifest from the network, including
+  /// optional `embedding_model` metadata, and updates caches on success.
   Future<CorpusManifest> fetchManifest({bool retry = true}) async {
-    final raw = _decodeManifest(await _fetchManifest(retry: retry));
-    final packs = <String, CorpusPackInfo>{};
-    EmbeddingModelInfo? embeddingModel;
-    for (final entry in raw.entries) {
-      if (entry.key == 'embedding_model') {
-        embeddingModel = _tryParseEmbeddingModel(entry.value);
-        continue;
-      }
-      try {
-        packs[entry.key] = _parsePack(entry.key, entry.value);
-      } on CorpusManifestException {
-        // Skip metadata or entries for other schema versions.
+    final response = await _fetchManifest(retry: retry);
+    final body = utf8.decode(response.bodyBytes);
+    final raw = _decodeManifest(response, decodedBody: body);
+    final parsed = _parseManifestMap(raw);
+    _cachedManifest = parsed;
+    _lastManifestFromCache = false;
+    await _persistRawManifest(body);
+    return parsed;
+  }
+
+  /// Returns a cached manifest when available (memory first, then
+  /// [manifestCache] matching [corpusDataVersion] and [manifestUrl]), falling
+  /// back to a live [fetchManifest] call on miss or corrupt cache entry.
+  Future<CorpusManifest> fetchManifestPreferCache({bool retry = true}) async {
+    final inMemory = _cachedManifest;
+    if (inMemory != null) return inMemory;
+
+    final cache = manifestCache;
+    if (cache != null) {
+      final cached = await _readCachedManifest(cache);
+      if (cached != null) {
+        _cachedManifest = cached;
+        _lastManifestFromCache = true;
+        return cached;
       }
     }
-    return CorpusManifest(packs: packs, embeddingModel: embeddingModel);
+    return fetchManifest(retry: retry);
   }
 
   /// Download URL for [pack] inside the active release directory.
@@ -264,16 +336,72 @@ class CorpusManifestClient {
     return fallback.resolve(file);
   }
 
-  Map<String, dynamic> _decodeManifest(http.Response response) {
+  Future<void> _persistRawManifest(String body) async {
+    final cache = manifestCache;
+    if (cache == null) return;
+    final envelope = json.encode({
+      'version': corpusDataVersion,
+      'manifestUrl': manifestUrl.toString(),
+      'activeManifestUrl': _activeManifestUrl.toString(),
+      'body': body,
+    });
+    await cache.write(_cacheStorageKey, envelope);
+  }
+
+  Future<CorpusManifest?> _readCachedManifest(CorpusManifestCache cache) async {
+    try {
+      final envelopeRaw = await cache.read(_cacheStorageKey);
+      if (envelopeRaw == null || envelopeRaw.isEmpty) return null;
+      final envelope = json.decode(envelopeRaw);
+      if (envelope is! Map<String, dynamic>) return null;
+      if (envelope['version'] != corpusDataVersion) return null;
+      if (envelope['manifestUrl'] != manifestUrl.toString()) return null;
+      final body = envelope['body'];
+      if (body is! String || body.isEmpty) return null;
+      final activeRaw = envelope['activeManifestUrl'];
+      if (activeRaw is String && activeRaw.isNotEmpty) {
+        _activeManifestUrl = Uri.parse(activeRaw);
+      }
+      final raw = _decodeManifestBody(body);
+      return _parseManifestMap(raw);
+    } on Object {
+      return null;
+    }
+  }
+
+  CorpusManifest _parseManifestMap(Map<String, dynamic> raw) {
+    final packs = <String, CorpusPackInfo>{};
+    EmbeddingModelInfo? embeddingModel;
+    for (final entry in raw.entries) {
+      if (entry.key == 'embedding_model') {
+        embeddingModel = _tryParseEmbeddingModel(entry.value);
+        continue;
+      }
+      try {
+        packs[entry.key] = _parsePack(entry.key, entry.value);
+      } on CorpusManifestException {
+        // Skip metadata or entries for other schema versions.
+      }
+    }
+    return CorpusManifest(packs: packs, embeddingModel: embeddingModel);
+  }
+
+  Map<String, dynamic> _decodeManifest(
+    http.Response response, {
+    String? decodedBody,
+  }) {
     if (response.statusCode != 200) {
       throw CorpusManifestException(
         'manifest fetch failed: HTTP ${response.statusCode}',
       );
     }
+    return _decodeManifestBody(decodedBody ?? utf8.decode(response.bodyBytes));
+  }
 
+  Map<String, dynamic> _decodeManifestBody(String body) {
     final Object? decoded;
     try {
-      decoded = json.decode(utf8.decode(response.bodyBytes));
+      decoded = json.decode(body);
     } on FormatException catch (error) {
       throw CorpusManifestException('manifest is not JSON: $error');
     }

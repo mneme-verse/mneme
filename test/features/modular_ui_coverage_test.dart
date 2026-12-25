@@ -538,10 +538,20 @@ void main() {
     () {
       testWidgets('ReaderPage renders ReaderDownloading state', (tester) async {
         final cubit = _MockReaderCubit();
-        when(() => cubit.stream).thenAnswer((_) => const Stream.empty());
-        when(() => cubit.state).thenReturn(
-          ReaderDownloading(_samplePoem(title: 'Loading Verse')),
+        final poem = Poem(
+          id: 1,
+          title: 'Loading Verse',
+          authorNames: 'Sergei Yesenin',
+          body: '',
+          year: '1913',
+          poemKey: 'ru:1',
+          language: 'ru',
+          contentHash: 'a' * 64,
+          bodyDownloaded: false,
+          firstLine: 'White birch beneath my window',
         );
+        when(() => cubit.stream).thenAnswer((_) => const Stream.empty());
+        when(() => cubit.state).thenReturn(ReaderDownloading(poem));
 
         await tester.pumpWidget(
           BlocProvider<ReaderCubit>.value(
@@ -551,6 +561,10 @@ void main() {
         );
         await tester.pump();
         expect(find.text('Loading Verse'), findsOne);
+        expect(find.text('Sergei Yesenin'), findsOne);
+        expect(find.text('1913'), findsOne);
+        expect(find.text('White birch beneath my window'), findsOne);
+        expect(find.text('Downloading poem text…'), findsOne);
       });
 
       testWidgets(

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
@@ -69,6 +72,33 @@ class PoetryRepository {
   final Map<String, List<_IndexedAuthor>> _indexedAuthorsCache =
       <String, List<_IndexedAuthor>>{};
   final Map<FtsDatabase, bool> _ftsHasFirstLineCache = <FtsDatabase, bool>{};
+
+  // In-memory overlay of poem bodies already read from a shard while its
+  // chunked background SQLite merge is still running.
+  final Map<String, String> _pendingShardBodies = <String, String>{};
+  final Map<String, Future<void>> _pendingOverlayReady =
+      <String, Future<void>>{};
+  final Map<String, Future<void>> _pendingShardMerges =
+      <String, Future<void>>{};
+  Future<void> _mergeQueue = Future<void>.value();
+
+  static const _backgroundMergeChunkSize = 40;
+  static const _backgroundMergePause = Duration(milliseconds: 16);
+  static const _authorDownloadPause = Duration(milliseconds: 8);
+
+  Poem _applyPendingBody(Poem poem) {
+    if (poem.bodyDownloaded) return poem;
+    final pending = _pendingShardBodies[poem.poemKey];
+    if (pending == null) return poem;
+    return poem.copyWith(body: pending, bodyDownloaded: true);
+  }
+
+  /// Waits for any in-flight background shard merges to finish committing.
+  Future<void> waitForPendingShardMerges() async {
+    while (_pendingShardMerges.isNotEmpty) {
+      await Future.wait(_pendingShardMerges.values.toList());
+    }
+  }
 
   static final RegExp _edgePunctPattern = RegExp(
     r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
@@ -327,7 +357,7 @@ class PoetryRepository {
         db.poems,
       )..where((t) => t.poemKey.isIn(keys))).get();
       for (final poem in rows) {
-        result.putIfAbsent(poem.poemKey, () => poem);
+        result.putIfAbsent(poem.poemKey, () => _applyPendingBody(poem));
       }
     }
     return result;
@@ -350,7 +380,10 @@ class PoetryRepository {
     required int offset,
   }) async {
     if (trimmedQuery.isEmpty) {
-      return (db.select(db.poems)..limit(limit, offset: offset)).get();
+      final rows = await (db.select(
+        db.poems,
+      )..limit(limit, offset: offset)).get();
+      return [for (final row in rows) _applyPendingBody(row)];
     }
     final searchTerm = _prefixTerm(trimmedQuery);
     if (searchTerm.isEmpty) return const <Poem>[];
@@ -402,7 +435,9 @@ class PoetryRepository {
         .customSelect(sql, variables: variables, readsFrom: {db.poems})
         .get();
 
-    return rows.map((row) => db.poems.map(row.data)).toList();
+    return rows
+        .map((row) => _applyPendingBody(db.poems.map(row.data)))
+        .toList();
   }
 
   /// Get a random poem from the active languages.
@@ -1120,31 +1155,230 @@ class PoetryRepository {
     ];
   }
 
-  /// Ensures [poem]'s body and recitation passages are downloaded and merged
-  /// when running on an L0 catalog database.
-  Future<Poem?> ensurePoemBodyLoaded(Poem poem, {String? language}) async {
+  /// Ensures [poem]'s body and recitation passages are available immediately
+  /// (using an in-memory overlay when backed by a shard) while merging the full
+  /// shard into SQLite in chunked background transactions.
+  ///
+  /// Set [awaitMerge] to `true` when callers require the rows to be committed
+  /// to SQLite before returning.
+  Future<Poem?> ensurePoemBodyLoaded(
+    Poem poem, {
+    String? language,
+    bool awaitMerge = false,
+  }) async {
     if (poem.bodyDownloaded) return poem;
     final loader = shardLoader;
     final shardId = poem.shardId;
     if (loader == null || shardId == null || shardId.isEmpty) return poem;
 
-    final lang = language ?? await languageOfPoem(poem);
+    final lang =
+        language ??
+        (_databases.containsKey(poem.language)
+            ? poem.language
+            : await languageOfPoem(poem));
     final db = _databases[lang];
     if (db == null) return poem;
+
+    final mergeKey = '$lang/$shardId';
+    final cachedBody = _pendingShardBodies[poem.poemKey];
+    if (cachedBody != null) {
+      if (awaitMerge) {
+        await _pendingShardMerges[mergeKey];
+      }
+      return poem.copyWith(body: cachedBody, bodyDownloaded: true);
+    }
+
+    final pendingOverlay = _pendingOverlayReady[mergeKey];
+    if (pendingOverlay != null) {
+      return _resolveAfterOverlay(
+        poem,
+        lang: lang,
+        mergeKey: mergeKey,
+        overlayReady: pendingOverlay,
+        awaitMerge: awaitMerge,
+      );
+    }
+
+    final includePassages = !_ftsDatabases.containsKey(lang);
+
+    if (loader is ProgressiveShardLoader) {
+      final handle = await loader.openShardForPoem(
+        language: lang,
+        shardId: shardId,
+        priorityPoemKey: poem.poemKey,
+        includePassages: includePassages,
+      );
+      if (handle == null) return poem;
+
+      final existingOverlay = _pendingOverlayReady[mergeKey];
+      if (existingOverlay != null) {
+        await handle.dispose();
+        return _resolveAfterOverlay(
+          poem,
+          lang: lang,
+          mergeKey: mergeKey,
+          overlayReady: existingOverlay,
+          awaitMerge: awaitMerge,
+        );
+      }
+
+      final priorityBody = handle.priorityBody;
+      if (priorityBody != null) {
+        _pendingShardBodies[poem.poemKey] = priorityBody;
+      }
+      final mergeFuture = _scheduleBackgroundShardMerge(
+        mergeKey: mergeKey,
+        db: db,
+        includePassages: includePassages,
+        readPayload: handle.readRemaining,
+        onMerged: handle.cleanupRawCache,
+        onDispose: handle.dispose,
+      );
+      if (awaitMerge) {
+        await mergeFuture;
+      }
+      if (priorityBody != null) {
+        return poem.copyWith(body: priorityBody, bodyDownloaded: true);
+      }
+      await mergeFuture;
+      return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+    }
 
     final payload = await loader.loadShard(language: lang, shardId: shardId);
     if (payload == null || payload.isEmpty) return poem;
 
-    await db.mergeShardData(
-      poemBodies: payload.poemBodies,
-      passages: payload.passages,
+    String? matchedBody;
+    for (final entry in payload.poemBodies) {
+      _pendingShardBodies[entry.poemKey] = entry.body;
+      if (entry.poemKey == poem.poemKey) {
+        matchedBody = entry.body;
+      }
+    }
+    final mergeFuture = _scheduleBackgroundShardMerge(
+      mergeKey: mergeKey,
+      db: db,
+      includePassages: includePassages,
+      readPayload: () async => payload,
+      overlayAlreadyPopulated: true,
     );
+    if (awaitMerge) {
+      await mergeFuture;
+    }
+    if (matchedBody != null) {
+      return poem.copyWith(body: matchedBody, bodyDownloaded: true);
+    }
+    await mergeFuture;
     return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+  }
+
+  Future<Poem> _resolveAfterOverlay(
+    Poem poem, {
+    required String lang,
+    required String mergeKey,
+    required Future<void> overlayReady,
+    required bool awaitMerge,
+  }) async {
+    await overlayReady;
+    final overlayBody = _pendingShardBodies[poem.poemKey];
+    if (overlayBody != null) {
+      if (awaitMerge) {
+        await _pendingShardMerges[mergeKey];
+      }
+      return poem.copyWith(body: overlayBody, bodyDownloaded: true);
+    }
+    await _pendingShardMerges[mergeKey];
+    return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+  }
+
+  Future<void> _scheduleBackgroundShardMerge({
+    required String mergeKey,
+    required AppDatabase db,
+    required bool includePassages,
+    required Future<ShardPayload> Function() readPayload,
+    Future<void> Function()? onMerged,
+    Future<void> Function()? onDispose,
+    bool overlayAlreadyPopulated = false,
+  }) {
+    final existing = _pendingShardMerges[mergeKey];
+    if (existing != null) return existing;
+
+    final overlayCompleter = Completer<void>();
+    _pendingOverlayReady[mergeKey] = overlayCompleter.future;
+
+    late final Future<void> mergeFuture;
+    mergeFuture = () async {
+      ShardPayload payload;
+      try {
+        payload = await readPayload();
+        if (!overlayAlreadyPopulated) {
+          for (final entry in payload.poemBodies) {
+            _pendingShardBodies[entry.poemKey] = entry.body;
+          }
+        }
+      } on Object {
+        await onDispose?.call();
+        if (!overlayCompleter.isCompleted) {
+          overlayCompleter.complete();
+        }
+        return;
+      } finally {
+        if (!overlayCompleter.isCompleted) {
+          overlayCompleter.complete();
+        }
+      }
+
+      if (payload.isEmpty) {
+        await onDispose?.call();
+        return;
+      }
+
+      final dbTask = _mergeQueue.then((_) async {
+        try {
+          await db.mergeShardData(
+            poemBodies: payload.poemBodies,
+            passages: includePassages ? payload.passages : const [],
+            chunkSize: _backgroundMergeChunkSize,
+            chunkPause: _backgroundMergePause,
+            includePassages: includePassages,
+            onBodiesChunkCommitted: (persistedKeys) {
+              persistedKeys.forEach(_pendingShardBodies.remove);
+            },
+          );
+          if (onMerged != null) {
+            try {
+              await onMerged();
+            } on Object {
+              // Cache cleanup is best-effort after commit succeeds.
+            }
+          }
+        } on Object {
+          // Database may close during teardown or language switch.
+        }
+      });
+      _mergeQueue = dbTask;
+      await dbTask;
+    }();
+
+    _pendingShardMerges[mergeKey] = mergeFuture;
+    unawaited(
+      mergeFuture.whenComplete(() {
+        if (identical(_pendingShardMerges[mergeKey], mergeFuture)) {
+          unawaited(_pendingShardMerges.remove(mergeKey));
+        }
+        if (identical(
+          _pendingOverlayReady[mergeKey],
+          overlayCompleter.future,
+        )) {
+          unawaited(_pendingOverlayReady.remove(mergeKey));
+        }
+      }),
+    );
+    return mergeFuture;
   }
 
   /// Downloads and merges all missing shards for [authorName].
   ///
-  /// Returns the number of shards merged.
+  /// Returns the number of newly downloaded shards merged.
   Future<int> downloadAuthorPoems(
     String authorName, {
     String? language,
@@ -1153,12 +1387,25 @@ class PoetryRepository {
     final loader = shardLoader;
     if (loader == null) return 0;
 
-    final poems = await getPoemsByAuthor(authorName, language: language);
+    var poems = await getPoemsByAuthor(authorName, language: language);
     final lang =
         language ??
         (poems.isEmpty ? _defaultLanguage : await languageOfPoem(poems.first));
     final db = _databases[lang];
     if (db == null) return 0;
+
+    final authorShardIds = <String>{
+      for (final poem in poems)
+        if (poem.shardId != null && poem.shardId!.isNotEmpty) poem.shardId!,
+    };
+    final inFlight = <Future<void>>[
+      for (final shardId in authorShardIds)
+        ?_pendingShardMerges['$lang/$shardId'],
+    ];
+    if (inFlight.isNotEmpty) {
+      await Future.wait(inFlight);
+      poems = await getPoemsByAuthor(authorName, language: language);
+    }
 
     final neededShards = <String>{
       for (final poem in poems)
@@ -1168,14 +1415,39 @@ class PoetryRepository {
           poem.shardId!,
     }.toList()..sort();
 
+    final includePassages = !_ftsDatabases.containsKey(lang);
     var completed = 0;
     for (final shardId in neededShards) {
-      final payload = await loader.loadShard(language: lang, shardId: shardId);
-      if (payload != null && !payload.isEmpty) {
-        await db.mergeShardData(
-          poemBodies: payload.poemBodies,
-          passages: payload.passages,
+      final pending = _pendingShardMerges['$lang/$shardId'];
+      if (pending != null) {
+        await pending;
+      } else {
+        final payload = await loader.loadShard(
+          language: lang,
+          shardId: shardId,
         );
+        if (payload != null && !payload.isEmpty) {
+          await db.mergeShardData(
+            poemBodies: payload.poemBodies,
+            passages: includePassages ? payload.passages : const [],
+            chunkSize: _backgroundMergeChunkSize,
+            chunkPause: _authorDownloadPause,
+            includePassages: includePassages,
+            onBodiesChunkCommitted: (persistedKeys) {
+              persistedKeys.forEach(_pendingShardBodies.remove);
+            },
+          );
+          if (loader is ProgressiveShardLoader) {
+            try {
+              await loader.cleanupShardCache(
+                language: lang,
+                shardId: shardId,
+              );
+            } on Object {
+              // Best-effort raw cache cleanup after successful merge.
+            }
+          }
+        }
       }
       completed++;
       onProgress?.call(completed, neededShards.length);
@@ -1194,6 +1466,9 @@ class PoetryRepository {
     );
     var downloaded = 0;
     var total = 0;
+    final pendingKeysJson = _pendingShardBodies.isEmpty
+        ? null
+        : json.encode(_pendingShardBodies.keys.toList());
     for (final entry in entries) {
       final row = await entry.value
           .customSelect(
@@ -1206,6 +1481,19 @@ class PoetryRepository {
           .getSingle();
       downloaded += row.read<int>('downloaded');
       total += row.read<int>('total');
+
+      if (pendingKeysJson != null) {
+        final pendingRow = await entry.value
+            .customSelect(
+              'SELECT COUNT(*) AS pending FROM poems '
+              'WHERE body_downloaded = 0 '
+              'AND poem_key IN (SELECT value FROM json_each(?))',
+              variables: [Variable.withString(pendingKeysJson)],
+              readsFrom: {entry.value.poems},
+            )
+            .getSingle();
+        downloaded += pendingRow.read<int>('pending');
+      }
     }
     return (downloaded: downloaded, total: total);
   }
@@ -1243,7 +1531,7 @@ class PoetryRepository {
       final poem = await (db.select(
         db.poems,
       )..where((t) => t.id.equals(id))).getSingleOrNull();
-      if (poem != null) return poem;
+      if (poem != null) return _applyPendingBody(poem);
     }
     return null;
   }
@@ -1267,7 +1555,7 @@ class PoetryRepository {
       final poem = await (db.select(
         db.poems,
       )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
-      if (poem != null) return poem;
+      if (poem != null) return _applyPendingBody(poem);
     }
     return null;
   }
@@ -1298,7 +1586,7 @@ class PoetryRepository {
       }
       query.limit(1);
       final poem = await query.getSingleOrNull();
-      if (poem != null) return poem;
+      if (poem != null) return _applyPendingBody(poem);
     }
     return null;
   }
@@ -1362,7 +1650,9 @@ class PoetryRepository {
         innerJoin(db.authors, db.authors.id.equalsExp(db.poemAuthors.authorId)),
         innerJoin(db.poems, db.poems.id.equalsExp(db.poemAuthors.poemId)),
       ])..where(db.authors.name.equals(authorName))).get();
-      result.addAll(rows.map((row) => row.readTable(db.poems)));
+      result.addAll(
+        rows.map((row) => _applyPendingBody(row.readTable(db.poems))),
+      );
     }
     return result;
   }

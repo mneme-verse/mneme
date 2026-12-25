@@ -101,6 +101,69 @@ class ResourceRepository {
     return readCachedResourceBytes(isModel ? 'models' : 'corpora', id);
   }
 
+  /// Downloads (if absent/mismatched), verifies SHA-256, stores in Cache
+  /// Storage, and returns gunzipped bytes in a single pass.
+  Future<Uint8List?> installAndReadGunzippedModuleBytes(
+    String id,
+    String url,
+    String sha256, {
+    int? sizeBytes,
+    bool isModel = false,
+    String? fallbackUrl,
+  }) async {
+    if (demoMode) return null;
+    final installer = isModel ? _models : _corpora;
+    final token = InstallCancelToken();
+    _cancelTokens[id] = token;
+    _emit(
+      ResourceState.notInstalled(id).copyWith(
+        phase: ResourcePhase.downloading,
+        totalBytes: sizeBytes ?? 0,
+      ),
+    );
+    try {
+      final bytes = await installer.installAndReadGunzipped(
+        id,
+        Uri.parse(url),
+        sha256,
+        expectedSize: (sizeBytes ?? 0) > 0 ? sizeBytes : null,
+        cancelToken: token,
+        onProgress: (progress) {
+          _emit(
+            ResourceState(
+              id: id,
+              phase: ResourcePhase.downloading,
+              receivedBytes: progress.receivedBytes,
+              totalBytes: progress.totalBytes,
+            ),
+          );
+        },
+      );
+      _emit(
+        ResourceState(
+          id: id,
+          phase: ResourcePhase.installed,
+          receivedBytes: sizeBytes ?? 0,
+          totalBytes: sizeBytes ?? 0,
+        ),
+      );
+      return bytes;
+    } on InstallCanceledException {
+      _emit(ResourceState.notInstalled(id));
+      rethrow;
+    } catch (error) {
+      _emit(
+        ResourceState.notInstalled(id).copyWith(
+          phase: ResourcePhase.failed,
+          error: error,
+        ),
+      );
+      rethrow;
+    } finally {
+      _cancelTokens.remove(id);
+    }
+  }
+
   Future<ResourceHandle> installSpeechModel(LockedResource model) async {
     // Web uses sherpa-onnx WASM streaming models loaded lazily inside the
     // recitation Web Worker rather than the 750 MB native GGUF file.

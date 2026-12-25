@@ -79,6 +79,10 @@ class ReaderCubit extends Cubit<ReaderState> {
         _safeEmit(const ReaderMissing());
         return;
       }
+      final study = _study;
+      final inStudyFuture = study != null
+          ? study.isStudyingPoem(poem.poemKey)
+          : Future<bool>.value(false);
       if (!poem.bodyDownloaded && _poetry.shardLoader != null) {
         _safeEmit(ReaderDownloading(poem));
         final hydrated = await _poetry.ensurePoemBodyLoaded(
@@ -87,8 +91,7 @@ class ReaderCubit extends Cubit<ReaderState> {
         );
         if (hydrated != null) poem = hydrated;
       }
-      final study = _study;
-      final inStudy = study != null && await study.isStudyingPoem(poem.poemKey);
+      final inStudy = await inStudyFuture;
       if (study != null) {
         try {
           unawaited(

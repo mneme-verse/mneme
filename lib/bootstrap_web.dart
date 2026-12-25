@@ -52,7 +52,10 @@ Future<void> bootstrap() async {
           client: _DemoManifestClient(),
           manifestUrl: Uri.parse('https://demo.mneme.local/manifest.json'),
         )
-      : CorpusManifestClient(manifestUrl: manifestUrl);
+      : CorpusManifestClient(
+          manifestUrl: manifestUrl,
+          manifestCache: const SharedPreferencesManifestCache(),
+        );
 
   runApp(
     App(

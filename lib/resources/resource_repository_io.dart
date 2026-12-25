@@ -126,6 +126,27 @@ class ResourceRepository {
     return bytes;
   }
 
+  /// Installs module [id] (if absent/mismatched) and returns its gunzipped
+  /// bytes.
+  Future<Uint8List?> installAndReadGunzippedModuleBytes(
+    String id,
+    String url,
+    String sha256, {
+    int? sizeBytes,
+    bool isModel = false,
+    String? fallbackUrl,
+  }) async {
+    await installModule(
+      id,
+      url,
+      sha256,
+      sizeBytes: sizeBytes,
+      isModel: isModel,
+      fallbackUrl: fallbackUrl,
+    );
+    return readGunzippedModuleBytes(id, isModel: isModel);
+  }
+
   /// Starts installing [model] (no-op when already installed).
   ///
   /// Progress and errors surface through [states]; the returned future
