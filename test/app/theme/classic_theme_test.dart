@@ -76,23 +76,47 @@ void main() {
       expect(dark.extension<MnemeBrandTheme>(), MnemeBrandTheme.classicDark);
       expect(light.extension<MnemeTypography>()?.poemFontSize, 20);
       expect(dark.extension<MnemeTypography>()?.poemFontSize, 22);
+      expect(
+        light.extension<MnemeTypography>()?.poemFontFamily,
+        mnemeClassicPoemFontFamily,
+      );
+      expect(
+        dark.extension<MnemeTypography>()?.poemFontFamily,
+        mnemeClassicPoemFontFamily,
+      );
+      expect(
+        light.extension<MnemeTypography>()?.poemFontFamilyFallback,
+        mnemeClassicFontFallback,
+      );
 
-      // Headings use serif stack; body and label remain sans-serif.
-      expect(light.textTheme.displayLarge?.fontFamily, mnemeSerifFontFamily);
-      expect(light.textTheme.headlineSmall?.fontFamily, mnemeSerifFontFamily);
-      expect(light.textTheme.titleLarge?.fontFamily, mnemeSerifFontFamily);
-      expect(light.textTheme.titleSmall?.fontFamily, mnemeSerifFontFamily);
+      // Headings use bundled Cormorant Garamond; body and label remain sans.
+      expect(
+        light.textTheme.displayLarge?.fontFamily,
+        mnemeClassicHeadingFontFamily,
+      );
+      expect(
+        light.textTheme.headlineSmall?.fontFamily,
+        mnemeClassicHeadingFontFamily,
+      );
+      expect(
+        light.textTheme.titleLarge?.fontFamily,
+        mnemeClassicHeadingFontFamily,
+      );
+      expect(
+        light.textTheme.titleSmall?.fontFamily,
+        mnemeClassicHeadingFontFamily,
+      );
       expect(
         light.textTheme.titleLarge?.fontFamilyFallback,
-        mnemeSerifFontFallback,
+        mnemeClassicFontFallback,
       );
       expect(
         light.textTheme.bodyMedium?.fontFamily,
-        isNot(mnemeSerifFontFamily),
+        isNot(mnemeClassicHeadingFontFamily),
       );
       expect(
         light.textTheme.labelLarge?.fontFamily,
-        isNot(mnemeSerifFontFamily),
+        isNot(mnemeClassicHeadingFontFamily),
       );
 
       // Bookish rounded geometry.
@@ -108,6 +132,72 @@ void main() {
         (light.dialogTheme.shape! as RoundedRectangleBorder).borderRadius,
         BorderRadius.circular(10),
       );
+    });
+
+    test('MnemeTypography copyWith and lerp handle font families', () {
+      const modern = MnemeTypography();
+      const classic = MnemeTypography(
+        poemFontSize: 22,
+        poemFontFamily: mnemeClassicPoemFontFamily,
+        poemFontFamilyFallback: mnemeClassicFontFallback,
+      );
+
+      final copied = modern.copyWith(
+        poemFontSize: 20,
+        poemFontFamily: mnemeClassicPoemFontFamily,
+        poemFontFamilyFallback: mnemeClassicFontFallback,
+      );
+      expect(copied.poemFontSize, 20);
+      expect(copied.poemFontFamily, mnemeClassicPoemFontFamily);
+      expect(copied.poemFontFamilyFallback, mnemeClassicFontFallback);
+
+      final unchanged = modern.copyWith();
+      expect(unchanged.poemFontSize, modern.poemFontSize);
+      expect(unchanged.poemFontFamily, modern.poemFontFamily);
+      expect(unchanged.poemFontFamilyFallback, modern.poemFontFamilyFallback);
+
+      final low = modern.lerp(classic, 0.25);
+      final high = modern.lerp(classic, 0.75);
+      expect(low.poemFontFamily, mnemeSerifFontFamily);
+      expect(low.poemFontFamilyFallback, mnemeSerifFontFallback);
+      expect(high.poemFontFamily, mnemeClassicPoemFontFamily);
+      expect(high.poemFontFamilyFallback, mnemeClassicFontFallback);
+      expect(modern.lerp(null, 0.5), same(modern));
+    });
+
+    testWidgets('MnemeTypography.poemStyle resolves per theme style', (
+      tester,
+    ) async {
+      late TextStyle modernStyle;
+      late TextStyle classicStyle;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: MnemeTheme.light(),
+          home: Builder(
+            builder: (context) {
+              modernStyle = MnemeTypography.poemStyle(context);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: MnemeTheme.light(style: MnemeThemeStyle.classic),
+          home: Builder(
+            builder: (context) {
+              classicStyle = MnemeTypography.poemStyle(context);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(modernStyle.fontFamily, mnemeSerifFontFamily);
+      expect(classicStyle.fontFamily, mnemeClassicPoemFontFamily);
+      expect(classicStyle.fontFamilyFallback, mnemeClassicFontFallback);
     });
 
     test('MnemeBrandTheme copyWith, lerp, and fallback', () {

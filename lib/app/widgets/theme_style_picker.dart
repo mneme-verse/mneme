@@ -111,11 +111,14 @@ class _ThemeStyleCard extends StatelessWidget {
                       Text(
                         'Aa',
                         style: TextStyle(
-                          fontFamily: isClassic ? mnemeSerifFontFamily : null,
-                          fontFamilyFallback: isClassic
-                              ? mnemeSerifFontFallback
+                          fontFamily: isClassic
+                              ? mnemeClassicHeadingFontFamily
                               : null,
-                          fontSize: 16,
+                          fontFamilyFallback: isClassic
+                              ? mnemeClassicFontFallback
+                              : null,
+                          fontSize: isClassic ? 19 : 16,
+                          height: 1,
                           fontWeight: FontWeight.w700,
                           color: previewScheme.onSurface,
                         ),

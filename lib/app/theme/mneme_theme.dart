@@ -16,6 +16,18 @@ const List<String> mnemeSerifFontFallback = <String>[
   'serif',
 ];
 
+/// Display/heading serif font bundled for the Classic theme.
+const String mnemeClassicHeadingFontFamily = 'CormorantGaramond';
+
+/// Literary body serif font bundled for poem verses in the Classic theme.
+const String mnemeClassicPoemFontFamily = 'EBGaramond';
+
+/// Fallback stack for Classic bundled serif fonts.
+const List<String> mnemeClassicFontFallback = <String>[
+  mnemeSerifFontFamily,
+  ...mnemeSerifFontFallback,
+];
+
 /// Visual style orthogonal to [ThemeMode] brightness.
 enum MnemeThemeStyle {
   /// Default Material 3 Deep Ink Indigo styling.
@@ -236,7 +248,11 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
 /// Configurable serif typography settings for poem reading and recitation.
 @immutable
 class MnemeTypography extends ThemeExtension<MnemeTypography> {
-  const MnemeTypography({this.poemFontSize = defaultPoemFontSize});
+  const MnemeTypography({
+    this.poemFontSize = defaultPoemFontSize,
+    this.poemFontFamily = mnemeSerifFontFamily,
+    this.poemFontFamilyFallback = mnemeSerifFontFallback,
+  });
 
   /// Default reading size in logical pixels.
   static const double defaultPoemFontSize = 18;
@@ -249,6 +265,12 @@ class MnemeTypography extends ThemeExtension<MnemeTypography> {
 
   /// Preferred poem font size configured by the user.
   final double poemFontSize;
+
+  /// Serif font family used for poem verses.
+  final String poemFontFamily;
+
+  /// Fallback serif font stack used when [poemFontFamily] lacks a glyph.
+  final List<String> poemFontFamilyFallback;
 
   /// Returns the [MnemeTypography] extension attached to [context].
   // ignore: prefer_constructors_over_static_methods -- ThemeExtension.of convention
@@ -263,8 +285,8 @@ class MnemeTypography extends ThemeExtension<MnemeTypography> {
     final typography = of(context);
     final resolvedSize = fontSize ?? typography.poemFontSize;
     return TextStyle(
-      fontFamily: mnemeSerifFontFamily,
-      fontFamilyFallback: mnemeSerifFontFallback,
+      fontFamily: typography.poemFontFamily,
+      fontFamilyFallback: typography.poemFontFamilyFallback,
       fontSize: resolvedSize,
       height: 1.65,
       color: theme.colorScheme.onSurface,
@@ -272,8 +294,17 @@ class MnemeTypography extends ThemeExtension<MnemeTypography> {
   }
 
   @override
-  MnemeTypography copyWith({double? poemFontSize}) {
-    return MnemeTypography(poemFontSize: poemFontSize ?? this.poemFontSize);
+  MnemeTypography copyWith({
+    double? poemFontSize,
+    String? poemFontFamily,
+    List<String>? poemFontFamilyFallback,
+  }) {
+    return MnemeTypography(
+      poemFontSize: poemFontSize ?? this.poemFontSize,
+      poemFontFamily: poemFontFamily ?? this.poemFontFamily,
+      poemFontFamilyFallback:
+          poemFontFamilyFallback ?? this.poemFontFamilyFallback,
+    );
   }
 
   @override
@@ -281,6 +312,10 @@ class MnemeTypography extends ThemeExtension<MnemeTypography> {
     if (other is! MnemeTypography) return this;
     return MnemeTypography(
       poemFontSize: lerpDouble(poemFontSize, other.poemFontSize, t)!,
+      poemFontFamily: t < 0.5 ? poemFontFamily : other.poemFontFamily,
+      poemFontFamilyFallback: t < 0.5
+          ? poemFontFamilyFallback
+          : other.poemFontFamilyFallback,
     );
   }
 }
@@ -391,9 +426,14 @@ abstract final class MnemeTheme {
     MnemeThemeStyle style = MnemeThemeStyle.modern,
   }) => _build(Brightness.dark, poemFontSize: poemFontSize, style: style);
 
-  static TextStyle? _serif(TextStyle? style) => style?.copyWith(
-    fontFamily: mnemeSerifFontFamily,
-    fontFamilyFallback: mnemeSerifFontFallback,
+  static TextStyle _classicHeading(
+    TextStyle style, {
+    required double fontSize,
+  }) => style.copyWith(
+    fontFamily: mnemeClassicHeadingFontFamily,
+    fontFamilyFallback: mnemeClassicFontFallback,
+    fontSize: fontSize,
+    fontWeight: FontWeight.w600,
   );
 
   static TextTheme _classicTextTheme(
@@ -405,16 +445,18 @@ abstract final class MnemeTheme {
       brightness: brightness,
       colorScheme: colorScheme,
     ).textTheme;
+    // Material 3 unlocalized TextTheme leaves fontSize null; add optical +2
+    // (+1 for titleSmall) to the M3 scale for Cormorant Garamond's x-height.
     return base.copyWith(
-      displayLarge: _serif(base.displayLarge),
-      displayMedium: _serif(base.displayMedium),
-      displaySmall: _serif(base.displaySmall),
-      headlineLarge: _serif(base.headlineLarge),
-      headlineMedium: _serif(base.headlineMedium),
-      headlineSmall: _serif(base.headlineSmall),
-      titleLarge: _serif(base.titleLarge),
-      titleMedium: _serif(base.titleMedium),
-      titleSmall: _serif(base.titleSmall),
+      displayLarge: _classicHeading(base.displayLarge!, fontSize: 59),
+      displayMedium: _classicHeading(base.displayMedium!, fontSize: 47),
+      displaySmall: _classicHeading(base.displaySmall!, fontSize: 38),
+      headlineLarge: _classicHeading(base.headlineLarge!, fontSize: 34),
+      headlineMedium: _classicHeading(base.headlineMedium!, fontSize: 30),
+      headlineSmall: _classicHeading(base.headlineSmall!, fontSize: 26),
+      titleLarge: _classicHeading(base.titleLarge!, fontSize: 24),
+      titleMedium: _classicHeading(base.titleMedium!, fontSize: 18),
+      titleSmall: _classicHeading(base.titleSmall!, fontSize: 15),
     );
   }
 
@@ -514,7 +556,11 @@ abstract final class MnemeTheme {
         ),
         extensions: <ThemeExtension<dynamic>>[
           semantics,
-          MnemeTypography(poemFontSize: poemFontSize),
+          MnemeTypography(
+            poemFontSize: poemFontSize,
+            poemFontFamily: mnemeClassicPoemFontFamily,
+            poemFontFamilyFallback: mnemeClassicFontFallback,
+          ),
           brand,
         ],
       );
