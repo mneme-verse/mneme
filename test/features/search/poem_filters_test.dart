@@ -12,6 +12,7 @@ Poem _poem({
   String author = 'Author',
   String? year,
   String lang = 'ru',
+  int? popularity,
 }) {
   return Poem(
     id: id,
@@ -23,6 +24,7 @@ Poem _poem({
     language: lang,
     contentHash: 'a' * 64,
     bodyDownloaded: true,
+    popularity: popularity,
   );
 }
 
@@ -206,7 +208,13 @@ void main() {
       final alpha2 = _poem(id: 2, key: 'en:alpha2', title: 'Alpha 2');
       final user10 = _poem(id: 3, key: 'user:10', title: 'Zebra 10');
       final user2 = _poem(id: 4, key: 'user:2', title: 'Zebra 2');
-      final poems = [alpha, user10, alpha2, user2];
+      final popular = _poem(
+        id: 5,
+        key: 'en:pop',
+        title: 'Zeta Poem',
+        popularity: 500,
+      );
+      final poems = [alpha, user10, popular, alpha2, user2];
 
       expect(
         sortPoems(
@@ -214,7 +222,7 @@ void main() {
           PoemSortOrder.defaultOrder,
           defaultBrowse: true,
         ).map((p) => p.poemKey),
-        ['user:2', 'user:10', 'en:alpha2', 'en:alpha'],
+        ['user:2', 'user:10', 'en:pop', 'en:alpha2', 'en:alpha'],
       );
 
       final entries = [
@@ -224,6 +232,7 @@ void main() {
             title: p.title,
             year: p.year,
             language: p.language,
+            popularity: p.popularity ?? 0,
           ),
       ];
       expect(
@@ -232,7 +241,7 @@ void main() {
           PoemSortOrder.defaultOrder,
           defaultBrowse: true,
         ).map((e) => e.poemKey),
-        ['user:2', 'user:10', 'en:alpha2', 'en:alpha'],
+        ['user:2', 'user:10', 'en:pop', 'en:alpha2', 'en:alpha'],
       );
     });
 

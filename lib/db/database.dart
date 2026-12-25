@@ -10,8 +10,10 @@ const minMigratableCorpusSchemaVersion = 2;
 
 /// Corpus schema version. v3 adds `shard_id` and `body_downloaded` to `poems`
 /// so catalog packs can be installed first and shards merged progressively.
-/// Upgrading from v2 runs a non-destructive `ALTER TABLE`.
-const corpusSchemaVersion = 3;
+/// v4 adds nullable `popularity` to `poems` and `authors` for offline
+/// Wikimedia pageview popularity ranking.
+/// Upgrading from v2/v3 runs non-destructive `ALTER TABLE` statements.
+const corpusSchemaVersion = 4;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {
@@ -56,6 +58,14 @@ class AppDatabase extends _$AppDatabase {
           );
           await customStatement(
             'CREATE INDEX IF NOT EXISTS poems_shard_id_idx ON poems (shard_id)',
+          );
+        }
+        if (from < 4) {
+          await customStatement(
+            'ALTER TABLE poems ADD COLUMN popularity INTEGER',
+          );
+          await customStatement(
+            'ALTER TABLE authors ADD COLUMN popularity INTEGER',
           );
         }
       },
@@ -123,7 +133,7 @@ class AppDatabase extends _$AppDatabase {
       r'''
       INSERT INTO poems (
         id, title, author_names, body, year, alt_titles, poem_key, language,
-        content_hash, shard_id, body_downloaded
+        content_hash, shard_id, body_downloaded, popularity
       )
       SELECT
         json_extract(value, '$.id'),
@@ -136,7 +146,8 @@ class AppDatabase extends _$AppDatabase {
         json_extract(value, '$.language'),
         json_extract(value, '$.contentHash'),
         json_extract(value, '$.shard_id'),
-        COALESCE(json_extract(value, '$.body_downloaded'), 1)
+        COALESCE(json_extract(value, '$.body_downloaded'), 1),
+        json_extract(value, '$.popularity')
       FROM json_each(?)
       ''',
       [jsonString],
@@ -151,11 +162,12 @@ class AppDatabase extends _$AppDatabase {
 
     await customStatement(
       r'''
-      INSERT INTO authors (id, name, poem_count)
+      INSERT INTO authors (id, name, poem_count, popularity)
       SELECT
         json_extract(value, '$.id'),
         json_extract(value, '$.name'),
-        json_extract(value, '$.poem_count')
+        json_extract(value, '$.poem_count'),
+        json_extract(value, '$.popularity')
       FROM json_each(?)
       ''',
       [jsonString],

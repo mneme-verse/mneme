@@ -291,7 +291,7 @@ class CorpusManifestClient {
     }
 
     final schemaVersion = entry['schema_version'];
-    if (schemaVersion != 2 && schemaVersion != 3) {
+    if (schemaVersion != 2 && schemaVersion != 3 && schemaVersion != 4) {
       throw CorpusManifestException(
         'unsupported schema_version $schemaVersion for "$language"',
       );

@@ -849,8 +849,16 @@ void main() {
     test(
       'buildModularArtifacts generates catalog, shards, fts, and v3 manifest',
       () async {
+        final popDir = Directory(path.join(tempDir.path, 'pop'))..createSync();
+        File(path.join(popDir.path, 'en.json')).writeAsStringSync(
+          jsonEncode({
+            'authors': {'Sailor': 4200},
+            'poems': {'poetree:en:m1': 1234},
+          }),
+        );
         final builder = PoeTreeBuilder(
           dbOutputDir: tempDir.path,
+          popularityDir: popDir.path,
           compressor: (filePath) async {
             final src = File(filePath);
             File(path.setExtension(filePath, '.db.gz'))
@@ -902,8 +910,12 @@ void main() {
         );
         addTearDown(catalogDb.close);
         final before = (await catalogDb.select(catalogDb.poems).get()).single;
+        final catalogAuthor =
+            (await catalogDb.select(catalogDb.authors).get()).single;
         expect(before.bodyDownloaded, isFalse);
         expect(before.body, isEmpty);
+        expect(before.popularity, 1234);
+        expect(catalogAuthor.popularity, 4200);
 
         final shardEntry = shards.values.first as Map<String, dynamic>;
         final shardGz = File(

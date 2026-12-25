@@ -307,6 +307,7 @@ List<T> _sortByMetadata<T>(
   required String Function(T item) keyOf,
   required String Function(T item) titleOf,
   required String? Function(T item) yearOf,
+  required int Function(T item) popularityOf,
   Map<String, double> progressByKey = const <String, double>{},
   bool defaultBrowse = false,
 }) {
@@ -321,6 +322,8 @@ List<T> _sortByMetadata<T>(
         final aUser = isUserPoemKey(keyOf(a));
         final bUser = isUserPoemKey(keyOf(b));
         if (aUser != bUser) return aUser ? -1 : 1;
+        final popCmp = popularityOf(b).compareTo(popularityOf(a));
+        if (popCmp != 0) return popCmp;
         return compareNatural(titleOf(a), titleOf(b));
       });
     case PoemSortOrder.titleAsc:
@@ -353,8 +356,8 @@ List<T> _sortByMetadata<T>(
 /// Returns a new list of [poems] ordered according to [sort].
 ///
 /// When [defaultBrowse] is `true` and [sort] is [PoemSortOrder.defaultOrder],
-/// user-imported poems come first and both user and library poems are ordered
-/// naturally by title.
+/// user-imported poems come first, then library poems ordered by popularity
+/// descending, and ties break naturally by title.
 List<Poem> sortPoems(
   List<Poem> poems,
   PoemSortOrder sort, {
@@ -366,6 +369,7 @@ List<Poem> sortPoems(
   keyOf: (poem) => poem.poemKey,
   titleOf: (poem) => poem.title,
   yearOf: (poem) => poem.year,
+  popularityOf: (poem) => poem.popularity ?? 0,
   progressByKey: progressByKey,
   defaultBrowse: defaultBrowse,
 );
@@ -373,8 +377,8 @@ List<Poem> sortPoems(
 /// Returns a new list of lightweight [entries] ordered according to [sort].
 ///
 /// When [defaultBrowse] is `true` and [sort] is [PoemSortOrder.defaultOrder],
-/// user-imported poems come first and both user and library poems are ordered
-/// naturally by title.
+/// user-imported poems come first, then library poems ordered by popularity
+/// descending, and ties break naturally by title.
 List<PoemSortEntry> sortPoemEntries(
   List<PoemSortEntry> entries,
   PoemSortOrder sort, {
@@ -386,6 +390,7 @@ List<PoemSortEntry> sortPoemEntries(
   keyOf: (entry) => entry.poemKey,
   titleOf: (entry) => entry.title,
   yearOf: (entry) => entry.year,
+  popularityOf: (entry) => entry.popularity,
   progressByKey: progressByKey,
   defaultBrowse: defaultBrowse,
 );

@@ -658,4 +658,126 @@ void main() {
     final author10Y = tester.getTopLeft(find.text('Author 10')).dy;
     expect(author2Y, lessThan(author10Y));
   });
+
+  test('popularity ranks poems in default browse and authors across '
+      'single and multiple languages', () async {
+    final enDb = AppDatabase(NativeDatabase.memory());
+    final ruDb = AppDatabase(NativeDatabase.memory());
+    final studyDb = StudyDatabase(NativeDatabase.memory());
+    addTearDown(enDb.close);
+    addTearDown(ruDb.close);
+    addTearDown(studyDb.close);
+
+    await enDb.batchInsertAuthors([
+      {'id': 1, 'name': 'Prolific En', 'poem_count': 50, 'popularity': 10},
+      {'id': 2, 'name': 'Famous En', 'poem_count': 5, 'popularity': 900},
+      {'id': 3, 'name': 'Tied Low En', 'poem_count': 2, 'popularity': 10},
+    ]);
+    await ruDb.batchInsertAuthors([
+      {'id': 1, 'name': 'Famous Ru', 'poem_count': 10, 'popularity': 500},
+      {'id': 2, 'name': 'Tied High Ru', 'poem_count': 100, 'popularity': 10},
+    ]);
+    await enDb.batchInsertPoems([
+      {
+        'id': 1,
+        'title': 'Alpha Poem',
+        'author_names': 'Prolific En',
+        'body': 'a',
+        'year': '1800',
+        'alt_titles': null,
+        'poemKey': 'en:alpha',
+        'language': 'en',
+        'contentHash': '1'.padLeft(64, '0'),
+        'popularity': null,
+      },
+      {
+        'id': 2,
+        'title': 'Zeta Famous',
+        'author_names': 'Famous En',
+        'body': 'b',
+        'year': '1850',
+        'alt_titles': null,
+        'poemKey': 'en:zeta',
+        'language': 'en',
+        'contentHash': '2'.padLeft(64, '0'),
+        'popularity': 1200,
+      },
+    ]);
+    await ruDb.batchInsertPoems([
+      {
+        'id': 1,
+        'title': 'Бета',
+        'author_names': 'Famous Ru',
+        'body': 'в',
+        'year': '1830',
+        'alt_titles': null,
+        'poemKey': 'ru:beta',
+        'language': 'ru',
+        'contentHash': '3'.padLeft(64, '0'),
+        'popularity': 400,
+      },
+    ]);
+
+    final repo = PoetryRepository.multi(
+      {'en': enDb, 'ru': ruDb},
+      userPoemsDb: studyDb,
+    );
+    final study = StudyRepository(studyDb);
+    final userPoem = await study.createUserPoem(
+      title: 'Zzz User',
+      authorNames: 'Me',
+      body: 'mine',
+      language: 'en',
+      addToStudy: false,
+    );
+
+    final sortEntries = await repo.getPoemSortEntries(const ['en', 'ru']);
+    expect(
+      sortEntries.firstWhere((e) => e.poemKey == 'en:zeta').popularity,
+      1200,
+    );
+    expect(
+      sortEntries.firstWhere((e) => e.poemKey == 'en:alpha').popularity,
+      0,
+    );
+    expect(
+      sortEntries.firstWhere((e) => e.poemKey == userPoem.poemKey).popularity,
+      0,
+    );
+
+    // Single-language authors: Famous En (900) before Prolific En (10, 50).
+    final enAuthors = await repo.getAuthorItems(languages: const ['en']);
+    expect(enAuthors.map((a) => a.author.name), [
+      'Famous En',
+      'Prolific En',
+      'Tied Low En',
+    ]);
+
+    // Multi-language authors: popularity desc, then poemCount desc tie-break.
+    final allAuthors = await repo.getAllAuthorItems(const ['en', 'ru']);
+    expect(allAuthors.map((a) => a.author.name), [
+      'Famous En',
+      'Famous Ru',
+      'Tied High Ru',
+      'Prolific En',
+      'Tied Low En',
+      'Me',
+    ]);
+
+    final cubit = SearchCubit(repo, study: study, debounce: Duration.zero);
+    addTearDown(cubit.close);
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en', 'ru'],
+      filters: const PoemFilterState(status: PoemStatusFilter.all),
+      immediate: true,
+    );
+    final loaded = await _waitLoaded(cubit);
+    expect(loaded.poems.map((p) => p.poemKey), [
+      userPoem.poemKey,
+      'en:zeta',
+      'ru:beta',
+      'en:alpha',
+    ]);
+  });
 }

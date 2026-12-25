@@ -14,6 +14,7 @@ class Poems extends Table {
   TextColumn get shardId => text().nullable()();
   BoolColumn get bodyDownloaded =>
       boolean().withDefault(const Constant(true))();
+  IntColumn get popularity => integer().nullable()();
 
   @override
   List<Set<Column>> get uniqueKeys => [
@@ -36,6 +37,7 @@ class Authors extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get name => text()();
   IntColumn get poemCount => integer()();
+  IntColumn get popularity => integer().nullable()();
 }
 
 class PoemAuthors extends Table {

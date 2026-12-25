@@ -328,5 +328,26 @@ void main() {
         throwsA(isA<CorpusManifestException>()),
       );
     });
+
+    test('accepts schema_version 4 manifest entries', () async {
+      final hash = 'b' * 64;
+      final client = clientFor({
+        'ru': {
+          'file': 'ru.catalog.db.gz',
+          'sha256': hash,
+          'size': 2048,
+          'schema_version': 4,
+          'modules': {
+            'catalog': {
+              'file': 'ru.catalog.db.gz',
+              'sha256': hash,
+              'size': 2048,
+            },
+          },
+        },
+      });
+      final pack = await client.packFor('ru');
+      expect(pack.schemaVersion, 4);
+    });
   });
 }

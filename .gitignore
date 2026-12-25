@@ -132,3 +132,6 @@ assets/database/
 
 # PoeTree corpus files
 .poetree/
+
+# Wikimedia pageviews dumps
+.wikimedia_dumps/
