@@ -200,9 +200,11 @@ void main() {
           ),
         ),
       );
-      expect(find.text('Corpus ~109 MB'), findsOneWidget);
-      expect(find.text('Corpus ~142 MB'), findsOneWidget);
-      expect(find.text('Estimated download: ~109 MB'), findsOneWidget);
+      final ruMb = (fallbackCorpusPackBytes['ru']! / (1024 * 1024)).round();
+      final enMb = (fallbackCorpusPackBytes['en']! / (1024 * 1024)).round();
+      expect(find.text('Corpus ~$ruMb MB'), findsOneWidget);
+      expect(find.text('Corpus ~$enMb MB'), findsOneWidget);
+      expect(find.text('Estimated download: ~$ruMb MB'), findsOneWidget);
 
       const liveState = OnboardingState.languageSelection(
         selectedLanguages: ['ru', 'en'],

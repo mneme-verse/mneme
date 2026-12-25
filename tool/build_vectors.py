@@ -744,7 +744,7 @@ def _update_manifest(
         entry = manifest.get(lang)
         if not isinstance(entry, dict):
             continue
-        entry["schema_version"] = 3
+        entry["schema_version"] = max(int(entry.get("schema_version") or 3), 3)
         modules = entry.setdefault("modules", {})
         if isinstance(modules, dict):
             modules["vectors"] = vinfo

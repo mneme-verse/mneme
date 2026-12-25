@@ -8,10 +8,11 @@ part 'database.g.dart';
 /// Minimum schema version that can migrate in place without deleting the file.
 const minMigratableCorpusSchemaVersion = 2;
 
-/// Corpus schema version. v3 adds `shard_id` and `body_downloaded` to `poems`
-/// so catalog packs can be installed first and shards merged progressively.
-/// Upgrading from v2 runs a non-destructive `ALTER TABLE`.
-const corpusSchemaVersion = 3;
+/// Corpus schema version. v4 adds nullable `first_line` to `poems` and
+/// indexes it in `poems_fts` so L0 catalogs can display and search opening
+/// lines without downloading poem bodies. Upgrading from v3 runs a
+/// non-destructive `ALTER TABLE` and rebuilds `poems_fts`.
+const corpusSchemaVersion = 4;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {
@@ -58,6 +59,21 @@ class AppDatabase extends _$AppDatabase {
             'CREATE INDEX IF NOT EXISTS poems_shard_id_idx ON poems (shard_id)',
           );
         }
+        if (from < 4) {
+          await customStatement('ALTER TABLE poems ADD COLUMN first_line TEXT');
+          await customStatement('DROP TRIGGER IF EXISTS poems_ai');
+          await customStatement('DROP TRIGGER IF EXISTS poems_ad');
+          await customStatement('DROP TRIGGER IF EXISTS poems_au');
+          await customStatement('DROP TABLE IF EXISTS poems_fts');
+          await customStatement(
+            // ignore: lines_longer_than_80_chars // SQL statement
+            "CREATE VIRTUAL TABLE poems_fts USING fts5(title, author_names, body, alt_titles, first_line, content='poems', content_rowid='id', prefix='2 3', tokenize='unicode61 remove_diacritics 2')",
+          );
+          await customStatement(
+            "INSERT INTO poems_fts(poems_fts) VALUES('rebuild')",
+          );
+          await createFtsTriggers();
+        }
       },
     );
   }
@@ -68,7 +84,7 @@ class AppDatabase extends _$AppDatabase {
     // queries and full diacritic folding across all PoeTree languages.
     await customStatement(
       // ignore: lines_longer_than_80_chars // SQL statement
-      "CREATE VIRTUAL TABLE poems_fts USING fts5(title, author_names, body, alt_titles, content='poems', content_rowid='id', prefix='2 3', tokenize='unicode61 remove_diacritics 2')",
+      "CREATE VIRTUAL TABLE poems_fts USING fts5(title, author_names, body, alt_titles, first_line, content='poems', content_rowid='id', prefix='2 3', tokenize='unicode61 remove_diacritics 2')",
     );
 
     await customStatement(
@@ -93,22 +109,22 @@ class AppDatabase extends _$AppDatabase {
     // Trigger for INSERT operations
     await customStatement('''
       CREATE TRIGGER poems_ai AFTER INSERT ON poems BEGIN
-        INSERT INTO poems_fts (rowid, title, author_names, body, alt_titles) VALUES (new.id, new.title, new.author_names, new.body, new.alt_titles);
+        INSERT INTO poems_fts (rowid, title, author_names, body, alt_titles, first_line) VALUES (new.id, new.title, new.author_names, new.body, new.alt_titles, new.first_line);
       END;
     ''');
 
     // Trigger for DELETE operations
     await customStatement('''
       CREATE TRIGGER poems_ad AFTER DELETE ON poems BEGIN
-        INSERT INTO poems_fts (poems_fts, rowid, title, author_names, body, alt_titles) VALUES ('delete', old.id, old.title, old.author_names, old.body, old.alt_titles);
+        INSERT INTO poems_fts (poems_fts, rowid, title, author_names, body, alt_titles, first_line) VALUES ('delete', old.id, old.title, old.author_names, old.body, old.alt_titles, old.first_line);
       END;
     ''');
 
     // Trigger for UPDATE operations
     await customStatement('''
       CREATE TRIGGER poems_au AFTER UPDATE ON poems BEGIN
-        INSERT INTO poems_fts (poems_fts, rowid, title, author_names, body, alt_titles) VALUES ('delete', old.id, old.title, old.author_names, old.body, old.alt_titles);
-        INSERT INTO poems_fts (rowid, title, author_names, body, alt_titles) VALUES (new.id, new.title, new.author_names, new.body, new.alt_titles);
+        INSERT INTO poems_fts (poems_fts, rowid, title, author_names, body, alt_titles, first_line) VALUES ('delete', old.id, old.title, old.author_names, old.body, old.alt_titles, old.first_line);
+        INSERT INTO poems_fts (rowid, title, author_names, body, alt_titles, first_line) VALUES (new.id, new.title, new.author_names, new.body, new.alt_titles, new.first_line);
       END;
     ''');
   }
@@ -123,7 +139,7 @@ class AppDatabase extends _$AppDatabase {
       r'''
       INSERT INTO poems (
         id, title, author_names, body, year, alt_titles, poem_key, language,
-        content_hash, shard_id, body_downloaded
+        content_hash, shard_id, body_downloaded, first_line
       )
       SELECT
         json_extract(value, '$.id'),
@@ -136,7 +152,8 @@ class AppDatabase extends _$AppDatabase {
         json_extract(value, '$.language'),
         json_extract(value, '$.contentHash'),
         json_extract(value, '$.shard_id'),
-        COALESCE(json_extract(value, '$.body_downloaded'), 1)
+        COALESCE(json_extract(value, '$.body_downloaded'), 1),
+        json_extract(value, '$.first_line')
       FROM json_each(?)
       ''',
       [jsonString],

@@ -328,5 +328,42 @@ void main() {
         throwsA(isA<CorpusManifestException>()),
       );
     });
+
+    test('accepts schema_version 4 and rejects schema_version 5', () async {
+      final hash = 'd' * 64;
+      final v4Client = clientFor({
+        'ru': {
+          'file': 'ru.catalog.db.gz',
+          'sha256': hash,
+          'size': 2048,
+          'version': corpusDataVersion,
+          'schema_version': 4,
+          'modules': {
+            'catalog': {
+              'file': 'ru.catalog.db.gz',
+              'sha256': hash,
+              'size': 2048,
+            },
+          },
+        },
+      });
+      final pack = await v4Client.packFor('ru');
+      expect(pack.schemaVersion, 4);
+      expect(pack.isModular, isTrue);
+
+      final v5Client = clientFor({
+        'ru': {
+          'file': 'ru.db.gz',
+          'sha256': hash,
+          'size': 2048,
+          'version': corpusDataVersion,
+          'schema_version': 5,
+        },
+      });
+      await expectLater(
+        v5Client.packFor('ru'),
+        throwsA(isA<CorpusManifestException>()),
+      );
+    });
   });
 }
