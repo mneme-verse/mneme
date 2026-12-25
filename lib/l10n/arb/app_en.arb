@@ -1154,6 +1154,10 @@
     "@filterStatusInStudy": {
         "description": "Status filter option showing enrolled study poems"
     },
+    "filterStatusNotStarted": "Not started",
+    "@filterStatusNotStarted": {
+        "description": "Status filter option showing poems not yet enrolled in study"
+    },
     "filterAuthor": "Author",
     "@filterAuthor": {
         "description": "Label for the author filter chip"

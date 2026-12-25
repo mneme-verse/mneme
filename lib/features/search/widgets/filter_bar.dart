@@ -200,6 +200,11 @@ class GitHubFilterBar extends StatelessWidget {
           keySuffix: 'status-inStudy',
         ),
         (
+          value: PoemStatusFilter.notStarted,
+          label: l10n.filterStatusNotStarted,
+          keySuffix: 'status-notStarted',
+        ),
+        (
           value: PoemStatusFilter.due,
           label: l10n.studyTabDue,
           keySuffix: 'status-due',
@@ -334,6 +339,7 @@ class GitHubFilterBar extends StatelessWidget {
     return switch (status) {
       PoemStatusFilter.all => l10n.filterStatusAll,
       PoemStatusFilter.inStudy => l10n.filterStatusInStudy,
+      PoemStatusFilter.notStarted => l10n.filterStatusNotStarted,
       PoemStatusFilter.due => l10n.studyTabDue,
       PoemStatusFilter.mistakes => l10n.studyTabMistakes,
       PoemStatusFilter.unlearned => l10n.studyTabUnlearned,

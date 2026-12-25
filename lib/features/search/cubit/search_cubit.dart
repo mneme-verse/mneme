@@ -330,7 +330,9 @@ class SearchCubit extends Cubit<SearchState> {
         }
 
         final needsChunks =
-            filters.status.isChunkQueue || normalizedQuery.isNotEmpty;
+            filters.status.isChunkQueue ||
+            (normalizedQuery.isNotEmpty &&
+                filters.status != PoemStatusFilter.notStarted);
         if (needsChunks) {
           Future<List<StudyChunk>> fetchChunks() => switch (filters.status) {
             PoemStatusFilter.due => studyRepo.studyChunks(
@@ -346,7 +348,8 @@ class SearchCubit extends Cubit<SearchState> {
               limit: 1000,
             ),
             PoemStatusFilter.all ||
-            PoemStatusFilter.inStudy => Future.value(allChunks),
+            PoemStatusFilter.inStudy ||
+            PoemStatusFilter.notStarted => Future.value(allChunks),
           };
           var chunkRows = await fetchChunks();
 
@@ -479,7 +482,13 @@ class SearchCubit extends Cubit<SearchState> {
           progressByKey: studyProgressByKey,
         );
       } else {
-        final fetchLimit = poemLimit + 1;
+        final extraForNotStarted = filters.status == PoemStatusFilter.notStarted
+            ? studiedKeys.length
+            : 0;
+        final fetchLimit = poemLimit + 1 + extraForNotStarted;
+        bool matchesStatus(Poem poem) =>
+            filters.status != PoemStatusFilter.notStarted ||
+            !studiedKeys.contains(poem.poemKey);
         List<Poem> fetched;
         if (filters.source == PoemSourceFilter.my) {
           final raw = await _poetry.searchPoems(
@@ -490,8 +499,9 @@ class SearchCubit extends Cubit<SearchState> {
           );
           fetched = [
             for (final poem in raw)
-              if (normalizedAuthor == null ||
-                  _matchesAuthor(poem, normalizedAuthor))
+              if ((normalizedAuthor == null ||
+                      _matchesAuthor(poem, normalizedAuthor)) &&
+                  matchesStatus(poem))
                 poem,
           ];
         } else if (filters.author != null) {
@@ -504,7 +514,8 @@ class SearchCubit extends Cubit<SearchState> {
               for (final poem in byAuthor)
                 if ((effectiveLanguages.isEmpty ||
                         effectiveLanguages.contains(poem.language)) &&
-                    _matchesSource(poem.poemKey, filters.source))
+                    _matchesSource(poem.poemKey, filters.source) &&
+                    matchesStatus(poem))
                   poem,
             ];
           } else {
@@ -517,7 +528,9 @@ class SearchCubit extends Cubit<SearchState> {
             semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
             fetched = [
               for (final poem in raw)
-                if (_matchesSource(poem.poemKey, filters.source)) poem,
+                if (_matchesSource(poem.poemKey, filters.source) &&
+                    matchesStatus(poem))
+                  poem,
             ];
           }
         } else if (trimmed.isNotEmpty) {
@@ -554,7 +567,9 @@ class SearchCubit extends Cubit<SearchState> {
           semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
           fetched = [
             for (final poem in raw)
-              if (_matchesSource(poem.poemKey, filters.source)) poem,
+              if (_matchesSource(poem.poemKey, filters.source) &&
+                  matchesStatus(poem))
+                poem,
           ];
         } else {
           final rawLimit = filters.source == PoemSourceFilter.library
@@ -567,7 +582,9 @@ class SearchCubit extends Cubit<SearchState> {
           );
           fetched = [
             for (final poem in raw)
-              if (_matchesSource(poem.poemKey, filters.source)) poem,
+              if (_matchesSource(poem.poemKey, filters.source) &&
+                  matchesStatus(poem))
+                poem,
           ];
         }
 

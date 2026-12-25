@@ -12,6 +12,9 @@ enum PoemStatusFilter {
   /// Only poems enrolled in spaced repetition study.
   inStudy,
 
+  /// Only poems not yet enrolled in spaced repetition study.
+  notStarted,
+
   /// Chunks and whole poems currently due for FSRS review.
   due,
 

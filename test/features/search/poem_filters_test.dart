@@ -67,7 +67,14 @@ void main() {
       expect(PoemStatusFilter.unlearned.isChunkQueue, isTrue);
       expect(PoemStatusFilter.all.isChunkQueue, isFalse);
       expect(PoemStatusFilter.inStudy.isChunkQueue, isFalse);
+      expect(PoemStatusFilter.notStarted.isChunkQueue, isFalse);
       expect(defaults.restrictsLibrary, isTrue);
+      expect(
+        const PoemFilterState(
+          status: PoemStatusFilter.notStarted,
+        ).restrictsLibrary,
+        isTrue,
+      );
       expect(defaults.isModifiedFrom(defaults), isFalse);
 
       final all = defaults.copyWith(status: PoemStatusFilter.all);
