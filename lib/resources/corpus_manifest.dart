@@ -28,15 +28,15 @@ const corpusReleaseTag = 'data-v$corpusDataVersion';
 /// Fallback compressed pack sizes in bytes for [corpusDataVersion], used for
 /// upfront download estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCorpusPackBytes = {
-  'ru': 114134356,
-  'en': 149180066,
+  'ru': 137655387,
+  'en': 188663423,
 };
 
 /// Fallback compressed L0 catalog pack sizes in bytes for upfront Fast Start
 /// estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCatalogPackBytes = {
-  'ru': 9120000,
-  'en': 8080000,
+  'ru': 9052642,
+  'en': 8024472,
 };
 
 /// Fallback compressed pack size in bytes for languages not listed in

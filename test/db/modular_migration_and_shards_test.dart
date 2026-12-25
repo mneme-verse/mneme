@@ -382,11 +382,12 @@ void main() {
       },
     );
 
-    test('migrates v3 database non-destructively to v4 and rebuilds FTS',
-        () async {
-      final file = File(p.join(tempDir.path, 'ru_v3.db'));
-      sqlite3.open(file.path)
-        ..execute('''
+    test(
+      'migrates v3 database non-destructively to v4 and rebuilds FTS',
+      () async {
+        final file = File(p.join(tempDir.path, 'ru_v3.db'));
+        sqlite3.open(file.path)
+          ..execute('''
           CREATE TABLE poems (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
@@ -401,27 +402,27 @@ void main() {
             body_downloaded INTEGER NOT NULL DEFAULT 1
           )
         ''')
-        ..execute('''
+          ..execute('''
           CREATE TABLE authors (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             poem_count INTEGER NOT NULL DEFAULT 0
           )
         ''')
-        ..execute('''
+          ..execute('''
           CREATE TABLE poem_authors (
             poem_id INTEGER NOT NULL,
             author_id INTEGER NOT NULL,
             PRIMARY KEY (poem_id, author_id)
           )
         ''')
-        ..execute('''
+          ..execute('''
           CREATE TABLE metadata (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
           )
         ''')
-        ..execute('''
+          ..execute('''
           CREATE TABLE poem_passages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             poem_id INTEGER NOT NULL,
@@ -430,44 +431,46 @@ void main() {
             search_text TEXT NOT NULL
           )
         ''')
-        ..execute(
-          'CREATE VIRTUAL TABLE poems_fts USING fts5( '
-          'title, author_names, body, alt_titles, '
-          "content='poems', content_rowid='id', prefix='2 3', "
-          "tokenize='unicode61 remove_diacritics 2')",
-        )
-        ..execute(
-          'INSERT INTO poems (title, author_names, body, poem_key, language, '
-          "content_hash, body_downloaded) VALUES ('Winter', 'Pushkin', "
-          "'Frost and sun', 'ru:1', 'ru', '${'a' * 64}', 1)",
-        )
-        ..execute('PRAGMA user_version = 3')
-        ..close();
+          ..execute(
+            'CREATE VIRTUAL TABLE poems_fts USING fts5( '
+            'title, author_names, body, alt_titles, '
+            "content='poems', content_rowid='id', prefix='2 3', "
+            "tokenize='unicode61 remove_diacritics 2')",
+          )
+          ..execute(
+            'INSERT INTO poems (title, author_names, body, poem_key, language, '
+            "content_hash, body_downloaded) VALUES ('Winter', 'Pushkin', "
+            "'Frost and sun', 'ru:1', 'ru', '${'a' * 64}', 1)",
+          )
+          ..execute('PRAGMA user_version = 3')
+          ..close();
 
-      final db = AppDatabase(NativeDatabase(file));
-      addTearDown(db.close);
+        final db = AppDatabase(NativeDatabase(file));
+        addTearDown(db.close);
 
-      final poems = await db.select(db.poems).get();
-      expect(poems, hasLength(1));
-      expect(poems.single.poemKey, 'ru:1');
-      expect(poems.single.firstLine, isNull);
+        final poems = await db.select(db.poems).get();
+        expect(poems, hasLength(1));
+        expect(poems.single.poemKey, 'ru:1');
+        expect(poems.single.firstLine, isNull);
 
-      final version = (await db.customSelect('PRAGMA user_version').getSingle())
-          .read<int>('user_version');
-      expect(version, corpusSchemaVersion);
+        final version =
+            (await db.customSelect('PRAGMA user_version').getSingle())
+                .read<int>('user_version');
+        expect(version, corpusSchemaVersion);
 
-      final ftsCols = await db
-          .customSelect('PRAGMA table_info(poems_fts)')
-          .get();
-      expect(
-        ftsCols.map((r) => r.read<String>('name')),
-        contains('first_line'),
-      );
+        final ftsCols = await db
+            .customSelect('PRAGMA table_info(poems_fts)')
+            .get();
+        expect(
+          ftsCols.map((r) => r.read<String>('name')),
+          contains('first_line'),
+        );
 
-      final repo = PoetryRepository(db);
-      final hits = await repo.searchPoems('frost', ['ru']);
-      expect(hits.single.poemKey, 'ru:1');
-    });
+        final repo = PoetryRepository(db);
+        final hits = await repo.searchPoems('frost', ['ru']);
+        expect(hits.single.poemKey, 'ru:1');
+      },
+    );
 
     test(
       'PoetryRepository indexes first_line in L0 catalog and supports v4 5-col '
