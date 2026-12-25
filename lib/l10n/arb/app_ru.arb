@@ -284,5 +284,13 @@
     "dataSourcesPoeTree": "Корпус PoeTree (Plecháč et al., 2025) — CC BY-SA 4.0 · https://doi.org/10.5281/zenodo.17414036",
     "dataSourcesRussianWikisource": "Участники Русской Викитеки — CC BY-SA 4.0 / Общественное достояние · https://ru.wikisource.org (через Wikimedia Enterprise)",
     "dataSourcesLicenseNote": "Тексты адаптированы и проиндексированы для офлайн-изучения. Лицензия: https://creativecommons.org/licenses/by-sa/4.0/",
-    "dataSourcesAffiliationNote": "Mneme — независимый проект, не связанный с Wikimedia Foundation или командой PoeTree и не одобренный ими."
+    "dataSourcesAffiliationNote": "Mneme — независимый проект, не связанный с Wikimedia Foundation или командой PoeTree и не одобренный ими.",
+    "voiceSearchTooltip": "Голосовой поиск или декламация",
+    "voiceSearchListening": "Слушаю… Скажите запрос или начните читать",
+    "voiceSearchCancel": "Отмена",
+    "voiceSearchCheckPoem": "Проверять «{title}»",
+    "backToSearchResults": "К результатам поиска",
+    "downloadSpeechModelTitle": "Скачать голосовую модель?",
+    "downloadSpeechModelBody": "Голосовой поиск и декламация работают полностью офлайн. Нужно скачать модель {modelName} (~{sizeMb} МБ).",
+    "downloadSpeechModelAction": "Скачать"
 }

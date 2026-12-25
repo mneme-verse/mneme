@@ -13,7 +13,6 @@ import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
@@ -807,14 +806,12 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('author-back-button')));
     await tester.pumpAndSettle();
 
-    // Open desktop Recite button.
-    await tester.tap(find.byKey(const ValueKey('home-recite-button')));
+    // Open desktop voice search dock and cancel.
+    await tester.tap(find.byKey(const ValueKey('home-voice-search-button')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byType(RecitationPage), findsOneWidget);
-    await tester.pageBack();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
     await tester.pumpAndSettle();
 
     // Search unmatched query -> empty Passages & Authors tabs -> clearQuery.

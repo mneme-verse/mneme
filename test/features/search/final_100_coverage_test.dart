@@ -61,17 +61,23 @@ class _FakeDriver implements RecitationDriver {
   @override
   RecordedAudio? get lastRecording => null;
 
+  bool _listening = false;
+
   @override
-  bool get isListening => false;
+  bool get isListening => _listening;
 
   @override
   bool get isPreparing => false;
 
   @override
-  Future<void> start() async {}
+  Future<void> start() async {
+    _listening = true;
+  }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    _listening = false;
+  }
 
   @override
   void setVocabulary(List<String> vocabulary) {}
@@ -469,13 +475,43 @@ void main() {
     // 3) Desktop HomePage: right ChunkReviewPage author tap, co-author push,
     //    AuthorView onSelectChunks, RecitationPage onAuthorTap, and
     //    PoemListTile onAuthorTap.
+    await s.db.batchInsertPoems([
+      {
+        'id': 99,
+        'title': 'Long Voice Poem',
+        'author_names': 'Bob Bard',
+        'body': 'One two three four five six seven eight nine',
+        'year': '1900',
+        'alt_titles': null,
+        'poemKey': 'en:long-voice',
+        'language': 'en',
+        'contentHash': '99'.padLeft(64, '0'),
+      },
+    ]);
+    await s.db.customStatement(
+      'INSERT INTO poem_passages (id, poem_id, start_token, end_token, '
+      'search_text) VALUES (99, 99, 0, 9, ?)',
+      ['one two three four five six seven eight nine'],
+    );
+    await s.db.customStatement(
+      'INSERT INTO passages_fts (rowid, search_text) VALUES (99, ?)',
+      ['one two three four five six seven eight nine'],
+    );
     await tester.binding.setSurfaceSize(const Size(1200, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    _FakeDriver? voiceDriver;
     await tester.pumpWidget(
       KeyedSubtree(
         key: const ValueKey('home-desktop-remaining'),
         child: _wrap(
-          const HomePage(language: 'en', languages: ['en']),
+          HomePage(
+            language: 'en',
+            languages: const ['en'],
+            voiceDriverFactory: ({required language, modelId}) {
+              voiceDriver = _FakeDriver();
+              return voiceDriver!;
+            },
+          ),
           poetry: s.poetry,
           study: s.study,
           resources: s.resources,
@@ -510,12 +546,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ChunkReviewPage), findsOneWidget);
 
-    // Back to Home -> open RecitationPage -> invoke onAuthorTap (348-350).
+    // Back to Home -> voice search escalates to RecitationPage -> onAuthorTap.
     await tester.tap(find.byKey(const ValueKey('author-back-button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('home-recite-button')));
+    await tester.tap(find.byKey(const ValueKey('home-voice-search-button')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 250));
+    await voiceDriver!.onTranscript(
+      'One two three four five six seven eight',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     final rec = tester.widget<RecitationPage>(find.byType(RecitationPage));
     rec.onAuthorTap!('Bob Bard');
     await tester.pump();

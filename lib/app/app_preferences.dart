@@ -32,6 +32,7 @@ class AppPreferencesState {
     this.themeStyle = MnemeThemeStyle.modern,
     this.poemFontSize = MnemeTypography.defaultPoemFontSize,
     this.appLanguage = AppLanguage.system,
+    this.lastVoiceLanguage,
   });
 
   /// Selected Material theme mode.
@@ -46,17 +47,22 @@ class AppPreferencesState {
   /// Selected UI language mode (`system` follows device locale).
   final AppLanguage appLanguage;
 
+  /// Last language selected for voice search / recitation.
+  final String? lastVoiceLanguage;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
     double? poemFontSize,
     AppLanguage? appLanguage,
+    String? lastVoiceLanguage,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
       themeStyle: themeStyle ?? this.themeStyle,
       poemFontSize: poemFontSize ?? this.poemFontSize,
       appLanguage: appLanguage ?? this.appLanguage,
+      lastVoiceLanguage: lastVoiceLanguage ?? this.lastVoiceLanguage,
     );
   }
 
@@ -67,16 +73,22 @@ class AppPreferencesState {
             other.themeMode == themeMode &&
             other.themeStyle == themeStyle &&
             other.poemFontSize == poemFontSize &&
-            other.appLanguage == appLanguage;
+            other.appLanguage == appLanguage &&
+            other.lastVoiceLanguage == lastVoiceLanguage;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(themeMode, themeStyle, poemFontSize, appLanguage);
+  int get hashCode => Object.hash(
+    themeMode,
+    themeStyle,
+    poemFontSize,
+    appLanguage,
+    lastVoiceLanguage,
+  );
 }
 
 /// Manages persisted appearance and locale settings (`theme_mode`,
-/// `theme_style`, `poem_font_size`, `app_locale`).
+/// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({Future<SharedPreferences>? prefs})
     : _prefsFuture = prefs ?? SharedPreferences.getInstance(),
@@ -94,6 +106,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   /// SharedPreferences key for UI language override (`system`, `en`, `ru`).
   static const String appLanguageKey = 'app_locale';
 
+  /// SharedPreferences key for last voice search / recitation language.
+  static const String lastVoiceLanguageKey = 'last_voice_language';
+
   final Future<SharedPreferences> _prefsFuture;
 
   /// Loads persisted preferences from storage.
@@ -103,6 +118,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     final rawStyle = prefs.getString(themeStyleKey);
     final rawSize = prefs.getDouble(poemFontSizeKey);
     final rawLocale = prefs.getString(appLanguageKey);
+    final rawVoiceLang = prefs.getString(lastVoiceLanguageKey);
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -127,6 +143,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         themeStyle: style,
         poemFontSize: fontSize,
         appLanguage: appLanguage,
+        lastVoiceLanguage: (rawVoiceLang == null || rawVoiceLang.isEmpty)
+            ? null
+            : rawVoiceLang,
       ),
     );
   }
@@ -175,5 +194,14 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
       AppLanguage.system => 'system',
     };
     unawaited(prefs.setString(appLanguageKey, raw));
+  }
+
+  /// Updates and persists `lastVoiceLanguage`.
+  Future<void> setLastVoiceLanguage(String language) async {
+    final trimmed = language.trim();
+    if (trimmed.isEmpty) return;
+    emit(state.copyWith(lastVoiceLanguage: trimmed));
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setString(lastVoiceLanguageKey, trimmed));
   }
 }

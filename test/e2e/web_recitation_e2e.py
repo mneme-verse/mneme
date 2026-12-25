@@ -773,15 +773,12 @@ def run_e2e(
             wait_for_text(page, "Due", timeout_s=10)
             print("  PASS: Settings route and state persisted across reload")
 
-            # 3) Main-screen free recitation (HomePage -> Recite header button)
-            print("Step 3: Main-screen free recitation with real sherpa-onnx WASM & FTS5 lookup")
-            click_semantic(page, "Recite", role="button")
+            # 3) Main-screen voice search -> auto-escalate to recitation
+            print("Step 3: Main-screen voice search with real sherpa-onnx WASM & FTS5 lookup")
+            click_semantic(page, "Voice search or recite", role="button")
             labels_on_open = all_labels(page)
             assert not any("Ready to recite" in s for s in labels_on_open), (
                 "Interstitial 'Ready to recite' screen should be skipped!"
-            )
-            assert not any("The Raven" in s for s in labels_on_open), (
-                "Main-screen Recite should start without a pre-selected target poem!"
             )
 
             # Observe downloading/loading progress bar before Listening… starts.
@@ -980,7 +977,7 @@ def run_e2e(
             enable_semantics(long_page)
             complete_english_onboarding(long_page)
 
-            click_semantic(long_page, "Recite", role="button")
+            click_semantic(long_page, "Voice search or recite", role="button")
             wait_for_text(long_page, "Listening", timeout_s=120)
 
             max_correct = 0
