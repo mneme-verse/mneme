@@ -405,8 +405,19 @@ void main() {
         expect(repo.isModulePresent('en.shard.a1.db.gz'), isTrue);
         final payload = await handle.readRemaining();
         expect(payload.poemBodies.single.body, 'Loaded from shard');
+        await handle.dispose();
         await handle.cleanupRawCache();
         expect(repo.isModulePresent('en.shard.a1.db.gz'), isFalse);
+
+        await repo.installModule(
+          'en.shard.a1.db.gz',
+          'https://example.com/en.shard.a1.db.gz',
+          shardSha,
+          sizeBytes: gzShard.length,
+        );
+        await loader.cleanupShardCache(language: 'en', shardId: 'a1');
+        expect(repo.isModulePresent('en.shard.a1.db.gz'), isFalse);
+        await loader.cleanupShardCache(language: 'en', shardId: 'missing');
       },
     );
 

@@ -1190,16 +1190,13 @@ class PoetryRepository {
 
     final pendingOverlay = _pendingOverlayReady[mergeKey];
     if (pendingOverlay != null) {
-      await pendingOverlay;
-      final overlayBody = _pendingShardBodies[poem.poemKey];
-      if (overlayBody != null) {
-        if (awaitMerge) {
-          await _pendingShardMerges[mergeKey];
-        }
-        return poem.copyWith(body: overlayBody, bodyDownloaded: true);
-      }
-      await _pendingShardMerges[mergeKey];
-      return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+      return _resolveAfterOverlay(
+        poem,
+        lang: lang,
+        mergeKey: mergeKey,
+        overlayReady: pendingOverlay,
+        awaitMerge: awaitMerge,
+      );
     }
 
     final includePassages = !_ftsDatabases.containsKey(lang);
@@ -1216,16 +1213,13 @@ class PoetryRepository {
       final existingOverlay = _pendingOverlayReady[mergeKey];
       if (existingOverlay != null) {
         await handle.dispose();
-        await existingOverlay;
-        final overlayBody = _pendingShardBodies[poem.poemKey];
-        if (overlayBody != null) {
-          if (awaitMerge) {
-            await _pendingShardMerges[mergeKey];
-          }
-          return poem.copyWith(body: overlayBody, bodyDownloaded: true);
-        }
-        await _pendingShardMerges[mergeKey];
-        return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+        return _resolveAfterOverlay(
+          poem,
+          lang: lang,
+          mergeKey: mergeKey,
+          overlayReady: existingOverlay,
+          awaitMerge: awaitMerge,
+        );
       }
 
       final priorityBody = handle.priorityBody;
@@ -1274,6 +1268,25 @@ class PoetryRepository {
       return poem.copyWith(body: matchedBody, bodyDownloaded: true);
     }
     await mergeFuture;
+    return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
+  }
+
+  Future<Poem> _resolveAfterOverlay(
+    Poem poem, {
+    required String lang,
+    required String mergeKey,
+    required Future<void> overlayReady,
+    required bool awaitMerge,
+  }) async {
+    await overlayReady;
+    final overlayBody = _pendingShardBodies[poem.poemKey];
+    if (overlayBody != null) {
+      if (awaitMerge) {
+        await _pendingShardMerges[mergeKey];
+      }
+      return poem.copyWith(body: overlayBody, bodyDownloaded: true);
+    }
+    await _pendingShardMerges[mergeKey];
     return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
   }
 

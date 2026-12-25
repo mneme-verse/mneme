@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   const sha =
@@ -456,6 +457,14 @@ void main() {
         expect(corrupt.lastManifestFromCache, isFalse);
       },
     );
+
+    test('SharedPreferencesManifestCache reads and writes values', () async {
+      SharedPreferences.setMockInitialValues({});
+      const cache = SharedPreferencesManifestCache();
+      expect(await cache.read('k'), isNull);
+      await cache.write('k', '{"ok":true}');
+      expect(await cache.read('k'), '{"ok":true}');
+    });
   });
 }
 

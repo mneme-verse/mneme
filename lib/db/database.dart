@@ -311,9 +311,7 @@ class AppDatabase extends _$AppDatabase {
 
     final effectiveChunkSize = (chunkSize != null && chunkSize > 0)
         ? chunkSize
-        : (resolvedBodies.length > affectedPoemIds.length
-              ? resolvedBodies.length
-              : affectedPoemIds.length);
+        : affectedPoemIds.length;
 
     final useSingleTransaction =
         chunkSize == null ||

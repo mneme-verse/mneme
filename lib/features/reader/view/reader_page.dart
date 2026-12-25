@@ -8,6 +8,7 @@ import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
+import 'package:mneme/db/database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
@@ -500,37 +501,10 @@ class _ReaderBody extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (poem.authorNames.trim().isNotEmpty)
-                      AuthorLinks(
-                        authorNames: poem.authorNames,
-                        onAuthorTap: (author) {
-                          if (onAuthorTap != null) {
-                            onAuthorTap!(author);
-                            return;
-                          }
-                          Navigator.of(context).push(
-                            AuthorPage.route(
-                              authorName: author,
-                              activeLanguages: [poem.language],
-                            ),
-                          );
-                        },
-                        style: theme.textTheme.titleMedium,
-                        keyPrefix: 'reader-author-link',
-                      ),
-                    if (poem.year != null && poem.year!.trim().isNotEmpty)
-                      Text(
-                        poem.year!.trim(),
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
+                _buildAuthorAndYearWrap(
+                  context,
+                  poem: poem,
+                  trailing: const [],
                 ),
                 if (poem.firstLine != null &&
                     poem.firstLine!.trim().isNotEmpty) ...[
@@ -584,36 +558,10 @@ class _ReaderBody extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (poem.authorNames.trim().isNotEmpty)
-                      AuthorLinks(
-                        authorNames: poem.authorNames,
-                        onAuthorTap: (author) {
-                          if (onAuthorTap != null) {
-                            onAuthorTap!(author);
-                            return;
-                          }
-                          Navigator.of(context).push(
-                            AuthorPage.route(
-                              authorName: author,
-                              activeLanguages: [poem.language],
-                            ),
-                          );
-                        },
-                        style: theme.textTheme.titleMedium,
-                        keyPrefix: 'reader-author-link',
-                      ),
-                    if (poem.year != null && poem.year!.trim().isNotEmpty)
-                      Text(
-                        poem.year!.trim(),
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
+                _buildAuthorAndYearWrap(
+                  context,
+                  poem: poem,
+                  trailing: [
                     if (isUserPoemKey(poem.poemKey))
                       Chip(
                         key: const ValueKey('reader-my-work-chip'),
@@ -683,6 +631,51 @@ class _ReaderBody extends StatelessWidget {
         ),
       ),
     };
+  }
+
+  Widget _buildAuthorAndYearWrap(
+    BuildContext context, {
+    required Poem poem,
+    required List<Widget> trailing,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final authorNames = poem.authorNames;
+    final year = poem.year;
+    final language = poem.language;
+    return Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (authorNames.trim().isNotEmpty)
+          AuthorLinks(
+            authorNames: authorNames,
+            onAuthorTap: (author) {
+              if (onAuthorTap != null) {
+                onAuthorTap!(author);
+                return;
+              }
+              Navigator.of(context).push(
+                AuthorPage.route(
+                  authorName: author,
+                  activeLanguages: [language],
+                ),
+              );
+            },
+            style: theme.textTheme.titleMedium,
+            keyPrefix: 'reader-author-link',
+          ),
+        if (year != null && year.trim().isNotEmpty)
+          Text(
+            year.trim(),
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ...trailing,
+      ],
+    );
   }
 
   Widget _buildSourceAttribution(
