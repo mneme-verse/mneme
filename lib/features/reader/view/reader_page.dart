@@ -485,27 +485,85 @@ class _ReaderBody extends StatelessWidget {
       ReaderInitial() || ReaderLoading() => const Center(
         child: CircularProgressIndicator(),
       ),
-      ReaderDownloading(:final poem) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 16),
-              Text(
-                poem.title,
-                style: theme.textTheme.titleMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                l10n.downloadingPoemText,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
+      ReaderDownloading(:final poem) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  poem.title,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (poem.authorNames.trim().isNotEmpty)
+                      AuthorLinks(
+                        authorNames: poem.authorNames,
+                        onAuthorTap: (author) {
+                          if (onAuthorTap != null) {
+                            onAuthorTap!(author);
+                            return;
+                          }
+                          Navigator.of(context).push(
+                            AuthorPage.route(
+                              authorName: author,
+                              activeLanguages: [poem.language],
+                            ),
+                          );
+                        },
+                        style: theme.textTheme.titleMedium,
+                        keyPrefix: 'reader-author-link',
+                      ),
+                    if (poem.year != null && poem.year!.trim().isNotEmpty)
+                      Text(
+                        poem.year!.trim(),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+                if (poem.firstLine != null &&
+                    poem.firstLine!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 28),
+                  Text(
+                    poem.firstLine!.trim(),
+                    style: MnemeTypography.poemStyle(context).copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        l10n.downloadingPoemText,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

@@ -161,7 +161,19 @@
     return { bytes: combined, received: received };
   }
 
-  async function downloadAndStore(namespace, id, url, expectedSha256, expectedSize, onProgress) {
+  async function gunzipBytes(uint8Array) {
+    if (typeof DecompressionStream === 'function') {
+      var stream = new Response(uint8Array).body;
+      if (stream) {
+        var decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
+        var buffer = await new Response(decompressedStream).arrayBuffer();
+        return new Uint8Array(buffer);
+      }
+    }
+    return uint8Array;
+  }
+
+  async function downloadVerified(namespace, id, url, expectedSha256, expectedSize, onProgress) {
     var key = namespace + '/' + id;
     abort(namespace, id);
     var controller = new AbortController();
@@ -195,20 +207,7 @@
         throw new Error('MNEME_HASH_MISMATCH:' + actualSha);
       }
 
-      if ('caches' in global) {
-        var cache = await caches.open(CACHE_PREFIX + namespace);
-        await cache.put(
-          cacheRequestUrl(namespace, id),
-          new Response(combined, {
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'X-Mneme-Sha256': actualSha,
-            },
-          })
-        );
-      }
-      markReadySync(namespace, id, actualSha);
-      return actualSha;
+      return { bytes: combined, sha256: actualSha };
     } catch (err) {
       if (err && err.name === 'AbortError') {
         throw new Error('MNEME_CANCELED');
@@ -219,6 +218,54 @@
         activeControllers.delete(key);
       }
     }
+  }
+
+  async function storeVerified(namespace, id, bytes, actualSha) {
+    if ('caches' in global) {
+      var cache = await caches.open(CACHE_PREFIX + namespace);
+      await cache.put(
+        cacheRequestUrl(namespace, id),
+        new Response(bytes, {
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Mneme-Sha256': actualSha,
+          },
+        })
+      );
+    }
+    markReadySync(namespace, id, actualSha);
+  }
+
+  async function downloadAndStore(namespace, id, url, expectedSha256, expectedSize, onProgress) {
+    var verified = await downloadVerified(
+      namespace,
+      id,
+      url,
+      expectedSha256,
+      expectedSize,
+      onProgress
+    );
+    await storeVerified(namespace, id, verified.bytes, verified.sha256);
+    return verified.sha256;
+  }
+
+  async function downloadStoreAndGunzip(namespace, id, url, expectedSha256, expectedSize, onProgress) {
+    if (await hasMatchingSha(namespace, id, expectedSha256)) {
+      return readGunzipped(namespace, id);
+    }
+    var verified = await downloadVerified(
+      namespace,
+      id,
+      url,
+      expectedSha256,
+      expectedSize,
+      onProgress
+    );
+    var results = await Promise.all([
+      storeVerified(namespace, id, verified.bytes, verified.sha256),
+      gunzipBytes(verified.bytes),
+    ]);
+    return results[1];
   }
 
   async function readGunzipped(namespace, id) {
@@ -241,6 +288,7 @@
     markReadySync: markReadySync,
     hasMatchingSha: hasMatchingSha,
     downloadAndStore: downloadAndStore,
+    downloadStoreAndGunzip: downloadStoreAndGunzip,
     readGunzipped: readGunzipped,
     remove: remove,
     abort: abort,

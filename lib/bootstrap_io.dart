@@ -58,6 +58,7 @@ Future<void> bootstrap() async {
     fallbackManifestUrl: primaryManifest?.host != ghManifest.host
         ? ghManifest
         : null,
+    manifestCache: const SharedPreferencesManifestCache(),
   );
 
   runApp(

@@ -5,11 +5,12 @@ import 'dart:typed_data';
 import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-/// Reads `shard_poems` and `shard_passages` from decompressed SQLite shard
-/// bytes using a temporary file inside an isolate.
+/// Reads `shard_poems` and optionally `shard_passages` from decompressed SQLite
+/// shard bytes using a temporary file inside an isolate.
 Future<ShardPayload> readShardPayloadBytes(
   Uint8List dbBytes, {
   required String shardKey,
+  bool includePassages = true,
 }) {
   final copy = Uint8List.fromList(dbBytes);
   return Isolate.run(() async {
@@ -35,16 +36,18 @@ Future<ShardPayload> readShardPayloadBytes(
                 String searchText,
               })
             >[];
-        for (final row in db.select(
-          'SELECT poem_key, start_token, end_token, search_text '
-          'FROM shard_passages',
-        )) {
-          passages.add((
-            poemKey: row['poem_key'] as String,
-            startToken: row['start_token'] as int,
-            endToken: row['end_token'] as int,
-            searchText: row['search_text'] as String,
-          ));
+        if (includePassages) {
+          for (final row in db.select(
+            'SELECT poem_key, start_token, end_token, search_text '
+            'FROM shard_passages',
+          )) {
+            passages.add((
+              poemKey: row['poem_key'] as String,
+              startToken: row['start_token'] as int,
+              endToken: row['end_token'] as int,
+              searchText: row['search_text'] as String,
+            ));
+          }
         }
         return ShardPayload(poemBodies: poemBodies, passages: passages);
       } finally {
@@ -56,4 +59,40 @@ Future<ShardPayload> readShardPayloadBytes(
       }
     }
   });
+}
+
+/// Reads a shard in a single isolate pass on native platforms, returning
+/// `priorityBody` immediately alongside a zero-cost `readAll` thunk.
+Future<
+  ({
+    String? priorityBody,
+    Future<ShardPayload> Function() readAll,
+    Future<void> Function() dispose,
+  })
+>
+openShardBytesForPoem(
+  Uint8List dbBytes, {
+  required String shardKey,
+  required String priorityPoemKey,
+  bool includePassages = true,
+}) async {
+  final payload = await readShardPayloadBytes(
+    dbBytes,
+    shardKey: shardKey,
+    includePassages: includePassages,
+  );
+  String? priorityBody;
+  if (priorityPoemKey.isNotEmpty) {
+    for (final entry in payload.poemBodies) {
+      if (entry.poemKey == priorityPoemKey) {
+        priorityBody = entry.body;
+        break;
+      }
+    }
+  }
+  return (
+    priorityBody: priorityBody,
+    readAll: () async => payload,
+    dispose: () async {},
+  );
 }

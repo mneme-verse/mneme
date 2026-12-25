@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+
+const root = path.resolve(import.meta.dirname, '..', '..');
+const source = fs.readFileSync(
+  path.join(root, 'web/mneme_web_storage.js'),
+  'utf8',
+);
+
+function createStorageSandbox({ fetchImpl } = {}) {
+  const localStore = new Map();
+  const cacheStore = new Map();
+  let cacheMatchCalls = 0;
+  let cachePutCalls = 0;
+  let cacheDeleteCalls = 0;
+  let fetchCalls = 0;
+
+  const caches = {
+    async open(name) {
+      if (!cacheStore.has(name)) cacheStore.set(name, new Map());
+      const bucket = cacheStore.get(name);
+      return {
+        async match(key) {
+          cacheMatchCalls++;
+          const stored = bucket.get(key);
+          if (!stored) return undefined;
+          return new Response(stored.bytes.slice(), { headers: stored.headers });
+        },
+        async put(key, response) {
+          cachePutCalls++;
+          const buf = new Uint8Array(await response.arrayBuffer());
+          const headers = {};
+          response.headers.forEach((v, k) => {
+            headers[k] = v;
+          });
+          bucket.set(key, { bytes: buf, headers });
+        },
+        async delete(key) {
+          cacheDeleteCalls++;
+          return bucket.delete(key);
+        },
+      };
+    },
+  };
+
+  const localStorage = {
+    getItem(k) {
+      return localStore.has(k) ? localStore.get(k) : null;
+    },
+    setItem(k, v) {
+      localStore.set(k, String(v));
+    },
+    removeItem(k) {
+      localStore.delete(k);
+    },
+  };
+
+  const sandbox = {
+    window: null,
+    localStorage,
+    caches,
+    crypto: crypto.webcrypto,
+    DecompressionStream,
+    Response,
+    Uint8Array,
+    AbortController,
+    Map,
+    Promise,
+    Error,
+    Number,
+    String,
+    Boolean,
+    Math,
+    setTimeout,
+    clearTimeout,
+    fetch: async (url, init) => {
+      fetchCalls++;
+      return fetchImpl(url, init);
+    },
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: 'mneme_web_storage.js' });
+
+  return {
+    storage: sandbox.MnemeWebStorage,
+    stats: () => ({ fetchCalls, cacheMatchCalls, cachePutCalls, cacheDeleteCalls }),
+    resetStats: () => {
+      fetchCalls = 0;
+      cacheMatchCalls = 0;
+      cachePutCalls = 0;
+      cacheDeleteCalls = 0;
+    },
+  };
+}
+
+function sha256(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+test('downloadStoreAndGunzip fetches, verifies, stores, and gunzips in one pass', async () => {
+  const plain = Buffer.from('Белая береза под моим окном', 'utf8');
+  const gz = zlib.gzipSync(plain);
+  const expectedSha = sha256(gz);
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(gz, { status: 200 }),
+  });
+
+  const result = await env.storage.downloadStoreAndGunzip(
+    'corpora',
+    'ru.shard.a75.db.gz',
+    'https://assets.example.com/ru.shard.a75.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+
+  assert.equal(Buffer.from(result).toString('utf8'), plain.toString('utf8'));
+  const s1 = env.stats();
+  assert.equal(s1.fetchCalls, 1);
+  assert.equal(s1.cachePutCalls, 1);
+  // Fresh download skips cache.match entirely (localStorage miss + no post-put read).
+  assert.equal(s1.cacheMatchCalls, 0);
+
+  // Subsequent call hits Cache Storage with zero network fetches.
+  env.resetStats();
+  const cached = await env.storage.downloadStoreAndGunzip(
+    'corpora',
+    'ru.shard.a75.db.gz',
+    'https://assets.example.com/ru.shard.a75.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+  assert.equal(Buffer.from(cached).toString('utf8'), plain.toString('utf8'));
+  assert.equal(env.stats().fetchCalls, 0);
+
+  // Cleanup removes cached blob and sync key.
+  await env.storage.remove('corpora', 'ru.shard.a75.db.gz');
+  assert.equal(env.storage.hasKeySync('corpora', 'ru.shard.a75.db.gz'), false);
+  assert.equal(env.stats().cacheDeleteCalls, 1);
+});
+
+test('downloadStoreAndGunzip rejects SHA-256 mismatch without caching', async () => {
+  const gz = zlib.gzipSync(Buffer.from('corrupt payload', 'utf8'));
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(gz, { status: 200 }),
+  });
+
+  await assert.rejects(
+    () =>
+      env.storage.downloadStoreAndGunzip(
+        'corpora',
+        'ru.shard.bad.db.gz',
+        'https://assets.example.com/ru.shard.bad.db.gz',
+        '0'.repeat(64),
+        gz.length,
+        () => {},
+      ),
+    /MNEME_HASH_MISMATCH:/,
+  );
+  assert.equal(env.stats().cachePutCalls, 0);
+  assert.equal(env.storage.hasKeySync('corpora', 'ru.shard.bad.db.gz'), false);
+});

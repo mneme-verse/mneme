@@ -235,97 +235,177 @@ class AppDatabase extends _$AppDatabase {
   }
 
   /// Merges downloaded shard content (poem bodies and recitation passages)
-  /// into this database inside a single transaction.
+  /// into this database using batched SQL updates.
   ///
   /// Updating `poems.body` fires the `poems_au` trigger so `poems_fts` stays in
-  /// sync automatically. Existing passages for affected poems are replaced.
+  /// sync automatically. When [chunkSize] is positive, writes are split into
+  /// short transactions (optionally pausing [chunkPause] between chunks) so
+  /// web/UI queries stay responsive during background merges. When
+  /// [includePassages] is `false`, `poem_passages` and `passages_fts` updates
+  /// are skipped (used when an L2 standalone FTS index is installed).
   Future<void> mergeShardData({
     required List<({String poemKey, String body})> poemBodies,
     required List<
       ({String poemKey, int startToken, int endToken, String searchText})
     >
     passages,
+    int? chunkSize,
+    Duration chunkPause = Duration.zero,
+    bool includePassages = true,
+    void Function(List<String> persistedPoemKeys)? onBodiesChunkCommitted,
   }) async {
-    if (poemBodies.isEmpty && passages.isEmpty) return;
+    if (poemBodies.isEmpty && (!includePassages || passages.isEmpty)) return;
 
-    await transaction(() async {
-      final affectedPoemIds = <int>{};
-      final keyToId = <String, int>{};
-
-      final keys = <String>{
-        for (final entry in poemBodies) entry.poemKey,
+    final keys = <String>{
+      for (final entry in poemBodies) entry.poemKey,
+      if (includePassages)
         for (final entry in passages) entry.poemKey,
-      };
-      if (keys.isEmpty) return;
+    };
+    if (keys.isEmpty) return;
 
-      final keyList = keys.toList();
-      const chunkSize = 400;
-      for (var i = 0; i < keyList.length; i += chunkSize) {
-        final chunk = keyList.sublist(
-          i,
-          (i + chunkSize).clamp(0, keyList.length),
-        );
-        final rows = await customSelect(
-          'SELECT id, poem_key FROM poems '
-          'WHERE poem_key IN (SELECT value FROM json_each(?))',
-          variables: [Variable.withString(json.encode(chunk))],
-        ).get();
-        for (final row in rows) {
-          keyToId[row.read<String>('poem_key')] = row.read<int>('id');
-        }
+    final keyToId = <String, int>{};
+    final keyList = keys.toList();
+    const lookupChunkSize = 400;
+    for (var i = 0; i < keyList.length; i += lookupChunkSize) {
+      final chunk = keyList.sublist(
+        i,
+        (i + lookupChunkSize).clamp(0, keyList.length),
+      );
+      final rows = await customSelect(
+        'SELECT id, poem_key FROM poems '
+        'WHERE poem_key IN (SELECT value FROM json_each(?))',
+        variables: [Variable.withString(json.encode(chunk))],
+      ).get();
+      for (final row in rows) {
+        keyToId[row.read<String>('poem_key')] = row.read<int>('id');
       }
+    }
 
-      for (final entry in poemBodies) {
+    final resolvedBodies = <({String poemKey, int id, String body})>[];
+    final affectedPoemIds = <int>{};
+    for (final entry in poemBodies) {
+      final id = keyToId[entry.poemKey];
+      if (id == null) continue;
+      affectedPoemIds.add(id);
+      resolvedBodies.add((
+        poemKey: entry.poemKey,
+        id: id,
+        body: entry.body,
+      ));
+    }
+
+    final passagesByPoemId = <int, List<Map<String, dynamic>>>{};
+    if (includePassages) {
+      for (final entry in passages) {
         final id = keyToId[entry.poemKey];
         if (id == null) continue;
         affectedPoemIds.add(id);
-        await customStatement(
-          'UPDATE poems SET body = ?, body_downloaded = 1 WHERE id = ?',
-          [entry.body, id],
-        );
-      }
-
-      for (final entry in passages) {
-        final id = keyToId[entry.poemKey];
-        if (id != null) affectedPoemIds.add(id);
-      }
-
-      if (affectedPoemIds.isNotEmpty) {
-        final idJson = json.encode(affectedPoemIds.toList());
-        await customStatement(
-          'INSERT INTO passages_fts (passages_fts, rowid, search_text) '
-          "SELECT 'delete', id, search_text FROM poem_passages "
-          'WHERE poem_id IN (SELECT value FROM json_each(?))',
-          [idJson],
-        );
-        await customStatement(
-          'DELETE FROM poem_passages '
-          'WHERE poem_id IN (SELECT value FROM json_each(?))',
-          [idJson],
-        );
-      }
-
-      final passageRows = <Map<String, dynamic>>[];
-      for (final entry in passages) {
-        final id = keyToId[entry.poemKey];
-        if (id == null) continue;
-        passageRows.add({
+        passagesByPoemId.putIfAbsent(id, () => <Map<String, dynamic>>[]).add({
           'poem_id': id,
           'start_token': entry.startToken,
           'end_token': entry.endToken,
           'search_text': entry.searchText,
         });
       }
+    }
 
-      if (passageRows.isNotEmpty) {
-        await batchInsertPassages(passageRows);
+    final effectiveChunkSize = (chunkSize != null && chunkSize > 0)
+        ? chunkSize
+        : (resolvedBodies.length > affectedPoemIds.length
+              ? resolvedBodies.length
+              : affectedPoemIds.length);
+
+    final useSingleTransaction =
+        chunkSize == null ||
+        chunkSize <= 0 ||
+        (resolvedBodies.length <= effectiveChunkSize &&
+            (!includePassages || affectedPoemIds.length <= effectiveChunkSize));
+
+    Future<void> writeBodiesChunk(
+      List<({String poemKey, int id, String body})> chunk,
+    ) async {
+      final payload = json.encode([
+        for (final entry in chunk) {'id': entry.id, 'body': entry.body},
+      ]);
+      await customStatement(
+        'UPDATE poems '
+        r"SET body = json_extract(j.value, '$.body'), "
+        'body_downloaded = 1 '
+        'FROM json_each(?) AS j '
+        r"WHERE poems.id = json_extract(j.value, '$.id')",
+        [payload],
+      );
+    }
+
+    Future<void> writePassagesChunk(List<int> idChunk) async {
+      final idJson = json.encode(idChunk);
+      await customStatement(
+        'INSERT INTO passages_fts (passages_fts, rowid, search_text) '
+        "SELECT 'delete', id, search_text FROM poem_passages "
+        'WHERE poem_id IN (SELECT value FROM json_each(?))',
+        [idJson],
+      );
+      await customStatement(
+        'DELETE FROM poem_passages '
+        'WHERE poem_id IN (SELECT value FROM json_each(?))',
+        [idJson],
+      );
+      final chunkRows = <Map<String, dynamic>>[];
+      for (final id in idChunk) {
+        final rows = passagesByPoemId[id];
+        if (rows != null) chunkRows.addAll(rows);
+      }
+      if (chunkRows.isNotEmpty) {
+        await batchInsertPassages(chunkRows);
         await customStatement(
           'INSERT INTO passages_fts (rowid, search_text) '
           'SELECT id, search_text FROM poem_passages '
           'WHERE poem_id IN (SELECT value FROM json_each(?))',
-          [json.encode(affectedPoemIds.toList())],
+          [idJson],
         );
       }
-    });
+    }
+
+    if (useSingleTransaction) {
+      await transaction(() async {
+        if (resolvedBodies.isNotEmpty) {
+          await writeBodiesChunk(resolvedBodies);
+        }
+        if (includePassages && affectedPoemIds.isNotEmpty) {
+          await writePassagesChunk(affectedPoemIds.toList());
+        }
+      });
+      if (resolvedBodies.isNotEmpty) {
+        onBodiesChunkCommitted?.call([
+          for (final entry in resolvedBodies) entry.poemKey,
+        ]);
+      }
+      return;
+    }
+
+    for (var i = 0; i < resolvedBodies.length; i += effectiveChunkSize) {
+      final end = (i + effectiveChunkSize).clamp(0, resolvedBodies.length);
+      final chunk = resolvedBodies.sublist(i, end);
+      await transaction(() => writeBodiesChunk(chunk));
+      onBodiesChunkCommitted?.call([for (final entry in chunk) entry.poemKey]);
+      final hasMore =
+          end < resolvedBodies.length ||
+          (includePassages && affectedPoemIds.isNotEmpty);
+      if (hasMore && chunkPause > Duration.zero) {
+        await Future<void>.delayed(chunkPause);
+      }
+    }
+
+    if (includePassages && affectedPoemIds.isNotEmpty) {
+      final idList = affectedPoemIds.toList();
+      for (var i = 0; i < idList.length; i += effectiveChunkSize) {
+        final end = (i + effectiveChunkSize).clamp(0, idList.length);
+        final idChunk = idList.sublist(i, end);
+        await transaction(() => writePassagesChunk(idChunk));
+        if (end < idList.length && chunkPause > Duration.zero) {
+          await Future<void>.delayed(chunkPause);
+        }
+      }
+    }
   }
 }

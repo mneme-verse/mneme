@@ -24,6 +24,16 @@ external JSPromise<JSString> _jsDownloadAndStore(
   JSFunction onProgress,
 );
 
+@JS('MnemeWebStorage.downloadStoreAndGunzip')
+external JSPromise<JSUint8Array?> _jsDownloadStoreAndGunzip(
+  JSString namespace,
+  JSString id,
+  JSString url,
+  JSString expectedSha256,
+  JSNumber expectedSize,
+  JSFunction onProgress,
+);
+
 @JS('MnemeWebStorage.hasKeySync')
 external JSBoolean _jsHasKeySync(JSString namespace, JSString id);
 
@@ -134,6 +144,89 @@ class ResourceInstaller {
       }
       rethrow;
     }
+  }
+
+  /// Downloads (if absent or hash mismatched), verifies SHA-256, persists the
+  /// gzipped bytes in Cache Storage, and returns the gunzipped payload in a
+  /// single pass.
+  Future<Uint8List?> installAndReadGunzipped(
+    String id,
+    Uri url,
+    String expectedSha256, {
+    int? expectedSize,
+    InstallCancelToken? cancelToken,
+    void Function(InstallProgress progress)? onProgress,
+  }) async {
+    _assertSafeId(id);
+    if (cancelToken?.isCanceled ?? false) {
+      throw InstallCanceledException(id);
+    }
+
+    final progressFn = _buildProgressCallback(
+      id,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+    );
+
+    try {
+      final result = await _jsDownloadStoreAndGunzip(
+        namespace.toJS,
+        id.toJS,
+        url.toString().toJS,
+        expectedSha256.toLowerCase().toJS,
+        (expectedSize ?? 0).toJS,
+        progressFn,
+      ).toDart;
+
+      if (cancelToken?.isCanceled ?? false) {
+        await uninstall(id);
+        throw InstallCanceledException(id);
+      }
+      return result?.toDart;
+    } on Object catch (error, stackTrace) {
+      _rethrowMappedError(id, error, stackTrace, cancelToken: cancelToken);
+    }
+  }
+
+  JSFunction _buildProgressCallback(
+    String id, {
+    InstallCancelToken? cancelToken,
+    void Function(InstallProgress progress)? onProgress,
+  }) {
+    return ((JSNumber received, JSNumber total) {
+      if (cancelToken?.isCanceled ?? false) {
+        _jsAbort(namespace.toJS, id.toJS);
+        return;
+      }
+      onProgress?.call(
+        InstallProgress(
+          receivedBytes: received.toDartInt,
+          totalBytes: total.toDartInt,
+        ),
+      );
+    }).toJS;
+  }
+
+  Never _rethrowMappedError(
+    String id,
+    Object error,
+    StackTrace stackTrace, {
+    InstallCancelToken? cancelToken,
+  }) {
+    if (cancelToken?.isCanceled ?? false) {
+      throw InstallCanceledException(id);
+    }
+    final message = '$error';
+    if (message.contains('MNEME_CANCELED')) {
+      throw InstallCanceledException(id);
+    }
+    if (message.startsWith('MNEME_HASH_MISMATCH:')) {
+      throw HashMismatchException(
+        id,
+        message.substring('MNEME_HASH_MISMATCH:'.length),
+      );
+    }
+    Error.throwWithStackTrace(error, stackTrace);
   }
 
   void abort(String id) => _jsAbort(namespace.toJS, id.toJS);
