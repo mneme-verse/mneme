@@ -1266,7 +1266,6 @@ class _FeedbackSummary extends StatelessWidget {
     var correct = 0;
     var skipped = 0;
     var substituted = 0;
-    var pending = 0;
     for (final word in feedback) {
       switch (word.verdict) {
         case WordVerdict.correct:
@@ -1276,7 +1275,7 @@ class _FeedbackSummary extends StatelessWidget {
         case WordVerdict.wrong:
           skipped++;
         case WordVerdict.pending:
-          pending++;
+          break;
       }
     }
     return Wrap(
@@ -1310,14 +1309,6 @@ class _FeedbackSummary extends StatelessWidget {
             label: l10n.verdictSubstituted(substituted),
             background: scheme.errorContainer,
             foreground: scheme.onErrorContainer,
-          ),
-        if (pending > 0)
-          _VerdictChip(
-            key: const ValueKey('tally-pending'),
-            icon: Icons.more_horiz,
-            label: '$pending',
-            background: scheme.surfaceContainerHighest,
-            foreground: scheme.onSurfaceVariant,
           ),
       ],
     );
