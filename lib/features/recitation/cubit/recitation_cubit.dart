@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 
 /// Minimum matched words required to auto-escalate voice search into
 /// recitation checking regardless of line count.
@@ -189,6 +191,8 @@ class RecitationCubit extends Cubit<RecitationState> {
     required this._poetryRepository,
     this._target,
     this._phonemizer,
+    this.autoDownloadGuard,
+    this.onCellularAutoDownloadBlocked,
     String? languageFilter,
     String? preferredAuthor,
   }) : _languageFilter = (languageFilter == null || languageFilter.isEmpty)
@@ -205,10 +209,15 @@ class RecitationCubit extends Cubit<RecitationState> {
   static const _maxProbeTokens = 12;
   static const _anchorSize = 4;
   static const _anchorDriftOffsets = [0, -1, 1, -2, 2, -3, 3, -4, 4];
+  static const _passagePrefetchRankRatio = 1.4;
+  static const _passagePrefetchMinScore = 2.0;
 
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;
   final Phonemizer? _phonemizer;
+  final AutoDownloadGuard? autoDownloadGuard;
+  final void Function(VoidCallback onAllowAlways)?
+  onCellularAutoDownloadBlocked;
   final String? _languageFilter;
   final String? _normalizedPreferredAuthor;
 
@@ -217,11 +226,23 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// are still in flight; stale results are discarded, never emitted.
   int _attempt = 0;
 
+  /// Monotonic id of the current listening session (incremented on [start] and
+  /// [stop] so in-flight passage prefetches survive new words in the same
+  /// session).
+  int _sessionId = 0;
+
   /// Whether a candidate-passage lookup is currently running.
   bool _lookupInFlight = false;
 
   /// Latest transcript queued while a lookup is in flight.
   String? _pendingText;
+
+  /// Latest transcript received while listening (used to re-align after a
+  /// speculative shard download completes).
+  String _latestTranscript = '';
+
+  /// Poem keys already prefetched (or attempted) during this session.
+  final Set<String> _prefetchedPoemKeys = <String>{};
 
   /// Completes when the active lookup loop settles.
   Completer<void>? _lookupIdle;
@@ -270,6 +291,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// Starts accepting transcripts, clearing any previous attempt.
   void start() {
     _attempt++;
+    _sessionId++;
     _pendingText = null;
     _resetCursor();
     emit(const RecitationState(phase: RecitationPhase.listening));
@@ -279,6 +301,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// In-flight retrievals are invalidated along with the phase change.
   void stop() {
     _attempt++;
+    _sessionId++;
     _pendingText = null;
     emit(state.copyWith(phase: RecitationPhase.idle));
   }
@@ -325,6 +348,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// Scores one recognizer transcript, interim or final.
   Future<void> onTranscript(String text) async {
     if (isClosed || state.phase != RecitationPhase.listening) return;
+    _latestTranscript = text;
 
     final fullNormalized = normalizeRecitationText(text);
     final fullKeys = [for (final token in fullNormalized.tokens) token.key];
@@ -594,6 +618,19 @@ class RecitationCubit extends Cubit<RecitationState> {
                   trailingAfterEnd: false,
                 ),
               );
+              if (candidates.isNotEmpty &&
+                  _poetryRepository.shardLoader != null) {
+                final prefetchTarget =
+                    _selectHighConfidenceUndownloadedCandidate(
+                      candidates,
+                      activeKeys,
+                    );
+                if (prefetchTarget != null) {
+                  unawaited(
+                    _prefetchPassageCandidate(prefetchTarget, _sessionId),
+                  );
+                }
+              }
             } else {
               if (segStart > 0 && _segmentStartAnchor.isEmpty) {
                 _segmentStartAnchor = _sliceAnchor(
@@ -959,6 +996,150 @@ class RecitationCubit extends Cubit<RecitationState> {
       return null;
     }
     return aligned;
+  }
+
+  bool _matchesPreferredAuthor(RecitationCandidate candidate) {
+    final preferredAuthor = _normalizedPreferredAuthor;
+    if (preferredAuthor == null) return false;
+    return splitAuthorNames(
+      candidate.poemAuthorNames,
+    ).any((author) => normalizeForSearch(author) == preferredAuthor);
+  }
+
+  RecitationCandidate? _selectHighConfidenceUndownloadedCandidate(
+    List<RecitationCandidate> candidates,
+    List<String> activeKeys,
+  ) {
+    if (activeKeys.length < 3 || candidates.isEmpty) return null;
+    final preferredAuthor = _normalizedPreferredAuthor;
+    var pool = candidates;
+    var matchedPreferred = false;
+    if (preferredAuthor != null) {
+      final preferred = [
+        for (final c in candidates)
+          if (_matchesPreferredAuthor(c)) c,
+      ];
+      if (preferred.isNotEmpty) {
+        pool = preferred;
+        matchedPreferred = true;
+      }
+    }
+
+    final top = pool.first;
+    final shardId = top.shardId;
+    if (top.bodyDownloaded ||
+        !top.isStrongPassageMatch ||
+        top.poemKey.isEmpty ||
+        shardId == null ||
+        shardId.isEmpty ||
+        _prefetchedPoemKeys.contains(top.poemKey)) {
+      return null;
+    }
+
+    if (matchedPreferred) return top;
+
+    // Require either a single distinct poem among strong hits or a clear
+    // FTS rank lead over the second distinct poem.
+    final bestRankByPoem = <String, double?>{};
+    for (final candidate in pool) {
+      if (!candidate.isStrongPassageMatch || candidate.poemKey.isEmpty) {
+        continue;
+      }
+      final prev = bestRankByPoem[candidate.poemKey];
+      final rank = candidate.ftsRank;
+      if (!bestRankByPoem.containsKey(candidate.poemKey) ||
+          (rank != null && (prev == null || rank < prev))) {
+        bestRankByPoem[candidate.poemKey] = rank;
+      }
+    }
+    if (bestRankByPoem.length <= 1) return top;
+
+    final topRank = bestRankByPoem[top.poemKey];
+    if (topRank == null) return null;
+    double? secondRank;
+    for (final entry in bestRankByPoem.entries) {
+      if (entry.key == top.poemKey) continue;
+      final rank = entry.value;
+      if (rank == null) continue;
+      if (secondRank == null || rank < secondRank) {
+        secondRank = rank;
+      }
+    }
+    if (secondRank == null) return top;
+    final s1 = -topRank;
+    final s2 = -secondRank;
+    if (s1 >= _passagePrefetchMinScore &&
+        (s2 <= 0 || s1 >= s2 * _passagePrefetchRankRatio)) {
+      return top;
+    }
+    return null;
+  }
+
+  Future<void> _prefetchPassageCandidate(
+    RecitationCandidate candidate,
+    int sessionId,
+  ) async {
+    final shardId = candidate.shardId;
+    if (shardId == null || shardId.isEmpty) return;
+    final shardKey = '${candidate.language}/$shardId';
+    final guard = autoDownloadGuard;
+    if (guard != null) {
+      if (guard.isShardFailed(shardKey) || guard.isSpeculativeInFlight) {
+        return;
+      }
+      final check = await guard.checkPermission();
+      if (isClosed ||
+          _sessionId != sessionId ||
+          state.phase != RecitationPhase.listening) {
+        return;
+      }
+      if (check == AutoDownloadCheckResult.blockedCellular) {
+        onCellularAutoDownloadBlocked?.call(() {
+          if (!isClosed &&
+              _sessionId == sessionId &&
+              state.phase == RecitationPhase.listening) {
+            unawaited(_prefetchPassageCandidate(candidate, sessionId));
+          }
+        });
+        return;
+      }
+      if (check != AutoDownloadCheckResult.allowed) return;
+      if (!guard.tryAcquireSpeculativeSlot()) return;
+    }
+
+    _prefetchedPoemKeys.add(candidate.poemKey);
+    var loadedOk = false;
+    try {
+      final poem = await _poetryRepository.getPoemByKey(
+        candidate.poemKey,
+        language: candidate.language.isEmpty ? null : candidate.language,
+      );
+      if (poem != null && !poem.bodyDownloaded) {
+        final loaded = await _poetryRepository.ensurePoemBodyLoaded(
+          poem,
+          language: poem.language,
+        );
+        loadedOk = loaded != null && loaded.bodyDownloaded;
+        if (!loadedOk) {
+          guard?.markShardFailed(shardKey);
+        }
+      } else if (poem != null && poem.bodyDownloaded) {
+        loadedOk = true;
+      }
+    } on Object {
+      guard?.markShardFailed(shardKey);
+    } finally {
+      guard?.releaseSpeculativeSlot();
+    }
+
+    if (loadedOk &&
+        !isClosed &&
+        _sessionId == sessionId &&
+        state.phase == RecitationPhase.listening &&
+        state.located == null &&
+        _latestTranscript.trim().isNotEmpty) {
+      unawaited(onTranscript(_latestTranscript));
+    }
   }
 
   /// Selects the best alignment of [hypothesisKeys] across [candidates].

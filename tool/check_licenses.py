@@ -33,6 +33,7 @@ ALLOWED_CODE_LICENSES = frozenset(
 # Android/iOS/Web artifacts.
 ALLOWLISTED_PACKAGE_EXCEPTIONS: dict[str, str] = {
     "dbus": "MPL-2.0",  # Linux-only transitive dep of wakelock_plus.
+    "nm": "MPL-2.0",  # Linux-only transitive dep of connectivity_plus.
 }
 
 ALLOWED_MODEL_LICENSES = frozenset(

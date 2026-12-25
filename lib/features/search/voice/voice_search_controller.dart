@@ -8,6 +8,7 @@ import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -48,6 +49,8 @@ class VoiceSearchController extends ChangeNotifier {
     required this.onEscalate,
     this.resources,
     this.phonemizer,
+    this.autoDownloadGuard,
+    this.onCellularAutoDownloadBlocked,
     this.driverFactory,
     this.onLanguagePersisted,
     this.silenceTimeout = defaultSilenceTimeout,
@@ -68,6 +71,9 @@ class VoiceSearchController extends ChangeNotifier {
   final PoetryRepository _poetryRepository;
   final ResourceRepository? resources;
   final Phonemizer? phonemizer;
+  final AutoDownloadGuard? autoDownloadGuard;
+  final void Function(VoidCallback onAllowAlways)?
+  onCellularAutoDownloadBlocked;
   final VoiceDriverFactory? driverFactory;
   final ValueChanged<String> onTranscriptChanged;
   final VoidCallback onClearQuery;
@@ -96,6 +102,7 @@ class VoiceSearchController extends ChangeNotifier {
 
   RecitationDriver? _driver;
   RecitationCubit? _cubit;
+  StreamSubscription<RecitationState>? _cubitSub;
   StreamSubscription<ResourceState>? _downloadSub;
   String? _activeDownloadId;
   Timer? _silenceTimer;
@@ -249,6 +256,8 @@ class VoiceSearchController extends ChangeNotifier {
     final cubit = RecitationCubit(
       poetryRepository: _poetryRepository,
       phonemizer: phonemizer,
+      autoDownloadGuard: autoDownloadGuard,
+      onCellularAutoDownloadBlocked: onCellularAutoDownloadBlocked,
       languageFilter: languageFilter,
       preferredAuthor: preferredAuthor,
     );
@@ -256,6 +265,9 @@ class VoiceSearchController extends ChangeNotifier {
       ..notificationText = notificationText;
     _cubit = cubit;
     _driver = driver;
+    _cubitSub = cubit.stream.listen(
+      (recState) => _onRecitationState(epoch, cubit, recState),
+    );
 
     driver
       ..onTranscript = (text) {
@@ -376,13 +388,18 @@ class VoiceSearchController extends ChangeNotifier {
     final epoch = _sessionEpoch;
     final driver = _driver;
     final cubit = _cubit;
+    final cubitSub = _cubitSub;
     _driver = null;
     _cubit = null;
+    _cubitSub = null;
     _phase = VoiceSearchPhase.idle;
     _prepareProgress = null;
     _locatedMatch = null;
     audioLevel.value = 0;
     _notify();
+    if (cubitSub != null) {
+      unawaited(cubitSub.cancel());
+    }
 
     if (driver != null) {
       driver.onTranscript = (text) {
@@ -458,6 +475,28 @@ class VoiceSearchController extends ChangeNotifier {
     }
   }
 
+  void _onRecitationState(
+    int epoch,
+    RecitationCubit cubit,
+    RecitationState recState,
+  ) {
+    if (_disposed ||
+        epoch != _sessionEpoch ||
+        _suppressEscalation ||
+        _phase != VoiceSearchPhase.listening ||
+        !identical(_cubit, cubit)) {
+      return;
+    }
+    if (shouldAutoEscalateRecitation(recState)) {
+      _performHandoff();
+      return;
+    }
+    if (_locatedMatch != recState.located) {
+      _locatedMatch = recState.located;
+      _notify();
+    }
+  }
+
   Future<void> _handleTranscript(
     int epoch,
     RecitationCubit cubit,
@@ -472,28 +511,22 @@ class VoiceSearchController extends ChangeNotifier {
       _onSpeechActivity();
     }
     await cubit.onTranscript(text);
-    if (_disposed ||
-        epoch != _sessionEpoch ||
-        _suppressEscalation ||
-        _phase != VoiceSearchPhase.listening ||
-        !identical(_cubit, cubit)) {
-      return;
-    }
-    if (shouldAutoEscalateRecitation(cubit.state)) {
-      _performHandoff();
-      return;
-    }
-    _locatedMatch = cubit.state.located;
-    _notify();
+    _onRecitationState(epoch, cubit, cubit.state);
   }
 
   void _performHandoff() {
+    if (_phase != VoiceSearchPhase.listening) return;
     final driver = _driver;
     final cubit = _cubit;
     if (driver == null || cubit == null) return;
     final initialQuery = _transcript;
     _sessionEpoch++;
     _cancelTimers();
+    final cubitSub = _cubitSub;
+    _cubitSub = null;
+    if (cubitSub != null) {
+      unawaited(cubitSub.cancel());
+    }
     driver
       ..onTranscript = (_) {}
       ..onError = (_) {}
@@ -565,6 +598,11 @@ class VoiceSearchController extends ChangeNotifier {
   }
 
   Future<void> _teardownOwnedSession() async {
+    final cubitSub = _cubitSub;
+    _cubitSub = null;
+    if (cubitSub != null) {
+      unawaited(cubitSub.cancel());
+    }
     final driver = _driver;
     final cubit = _cubit;
     _driver = null;
@@ -624,6 +662,8 @@ class VoiceSearchController extends ChangeNotifier {
     }
     unawaited(_downloadSub?.cancel());
     _downloadSub = null;
+    unawaited(_cubitSub?.cancel());
+    _cubitSub = null;
     final driver = _driver;
     final cubit = _cubit;
     _driver = null;

@@ -20,6 +20,7 @@ import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -165,12 +166,26 @@ class _RecitationPageState extends State<RecitationPage> {
     super.initState();
     _activeLanguage = widget.language ?? widget.availableLanguages?.firstOrNull;
     final handoff = widget.handoff;
+    AutoDownloadGuard? guard;
+    try {
+      guard = context.read<AutoDownloadGuard>();
+    } on ProviderNotFoundException {
+      guard = null;
+    }
     _cubit =
         handoff?.cubit ??
         RecitationCubit(
           poetryRepository: context.read<PoetryRepository>(),
           target: widget.target,
           phonemizer: _maybeReadPhonemizer(context),
+          autoDownloadGuard: guard,
+          onCellularAutoDownloadBlocked: (onAllowAlways) {
+            if (!mounted) return;
+            guard?.maybeNotifyCellularBlocked(
+              context,
+              onAllowAlways: onAllowAlways,
+            );
+          },
         );
     _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);

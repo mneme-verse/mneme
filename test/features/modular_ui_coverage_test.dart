@@ -731,7 +731,7 @@ void main() {
           'Author',
           onProgress: (done, total) => progress.add((done, total)),
         );
-        expect(progress, [(1, 1)]);
+        expect(progress, [(0, 1), (1, 1)]);
       },
     );
 

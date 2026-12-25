@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
@@ -23,10 +24,13 @@ import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class MockBindings extends Mock implements TranscribeBindings {}
 
@@ -1170,7 +1174,98 @@ void main() {
         expect(find.textContaining('download failed'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'RecitationPage forwards cellular auto-download callback',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Cellular Recite',
+            'author_names': 'Test Poet',
+            'body': '',
+            'year': '1900',
+            'poemKey': 'en:cell',
+            'language': 'en',
+            'contentHash': '8' * 64,
+            'shard_id': 'rs1',
+            'body_downloaded': 0,
+          },
+        ]);
+        await db.batchInsertPassages([
+          {
+            'poem_id': 1,
+            'start_token': 0,
+            'end_token': 10,
+            'search_text': 'silent twilight stars drift over calm waters',
+          },
+        ]);
+        await db.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) VALUES (1, ?)',
+          ['silent twilight stars drift over calm waters'],
+        );
+        final cellPoetry = PoetryRepository(
+          db,
+          language: 'en',
+          shardLoader: _NoopShardLoader(),
+        );
+        final prefs = AppPreferencesCubit(
+          isWeb: false,
+          targetPlatform: TargetPlatform.android,
+        );
+        addTearDown(prefs.close);
+        await prefs.load();
+        final guard = AutoDownloadGuard(
+          preferences: prefs,
+          checkNetwork: () async => NetworkConnectionType.cellular,
+          isWeb: false,
+          targetPlatform: TargetPlatform.android,
+        );
+        final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: cellPoetry),
+              RepositoryProvider<AutoDownloadGuard>.value(value: guard),
+            ],
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefs,
+              child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: RecitationPage(
+                  driver: driver,
+                  player: _FakeRecordingPlayer(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await driver.onTranscript(
+          'silent twilight stars drift over calm waters',
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Auto-download is available on Wi-Fi only'),
+          findsOneWidget,
+        );
+      },
+    );
   });
+}
+
+class _NoopShardLoader implements CorpusShardLoader {
+  @override
+  Future<ShardPayload?> loadShard({
+    required String language,
+    required String shardId,
+  }) async => null;
 }
 
 class _FakeRecordingPlayer implements RecordingPlayer {

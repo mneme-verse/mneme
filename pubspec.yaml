@@ -14,6 +14,7 @@ environment:
 dependencies:
   any_ascii: ^1.0.0+1
   bloc: ^9.2.0
+  connectivity_plus: ^7.3.2
   crypto: ^3.0.7
   drift: ^2.36.0
   drift_flutter: ^0.3.1

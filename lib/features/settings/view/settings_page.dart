@@ -34,6 +34,7 @@ class SettingsPage extends StatelessWidget {
     this.onToggleLanguage,
     this.onFtsModuleChanged,
     this.isWeb = kIsWeb,
+    this.platform,
     super.key,
   });
 
@@ -48,6 +49,7 @@ class SettingsPage extends StatelessWidget {
   onToggleLanguage;
   final Future<void> Function(String language)? onFtsModuleChanged;
   final bool isWeb;
+  final TargetPlatform? platform;
 
   static Route<void> route({
     required String language,
@@ -61,6 +63,7 @@ class SettingsPage extends StatelessWidget {
     onToggleLanguage,
     Future<void> Function(String language)? onFtsModuleChanged,
     bool isWeb = kIsWeb,
+    TargetPlatform? platform,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => SettingsPage(
@@ -74,6 +77,7 @@ class SettingsPage extends StatelessWidget {
         onToggleLanguage: onToggleLanguage,
         onFtsModuleChanged: onFtsModuleChanged,
         isWeb: isWeb,
+        platform: platform,
       ),
     );
   }
@@ -108,17 +112,28 @@ class SettingsPage extends StatelessWidget {
         unawaited(cubit.load());
         return cubit;
       },
-      child: SettingsView(onToggleLanguage: onToggleLanguage),
+      child: SettingsView(
+        onToggleLanguage: onToggleLanguage,
+        isWeb: isWeb,
+        platform: platform,
+      ),
     );
   }
 }
 
 /// Settings screen body; separated for testability.
 class SettingsView extends StatefulWidget {
-  const SettingsView({this.onToggleLanguage, super.key});
+  const SettingsView({
+    this.onToggleLanguage,
+    this.isWeb = kIsWeb,
+    this.platform,
+    super.key,
+  });
 
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final bool isWeb;
+  final TargetPlatform? platform;
 
   static const int _bytesPerMegabyte = 1024 * 1024;
 
@@ -471,6 +486,69 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                     const SizedBox(height: 28),
                   ],
+                  if (!widget.isWeb && prefsCubit != null)
+                    BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
+                      bloc: prefsCubit,
+                      builder: (context, prefsState) {
+                        final mobile = isMobilePlatform(
+                          isWeb: widget.isWeb,
+                          platform: widget.platform,
+                        );
+                        final selectedPolicy = mobile
+                            ? prefsState.autoDownloadPolicy
+                            : (prefsState.autoDownloadPolicy ==
+                                      AutoDownloadPolicy.off
+                                  ? AutoDownloadPolicy.off
+                                  : AutoDownloadPolicy.always);
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              l10n.autoDownloadPoems,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              l10n.autoDownloadPoemsHint,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SegmentedButton<AutoDownloadPolicy>(
+                              key: const ValueKey(
+                                'settings-auto-download-policy',
+                              ),
+                              showSelectedIcon: false,
+                              segments: [
+                                ButtonSegment<AutoDownloadPolicy>(
+                                  value: AutoDownloadPolicy.always,
+                                  label: Text(l10n.autoDownloadAlways),
+                                ),
+                                if (mobile)
+                                  ButtonSegment<AutoDownloadPolicy>(
+                                    value: AutoDownloadPolicy.wifiOnly,
+                                    label: Text(l10n.autoDownloadWifiOnly),
+                                  ),
+                                ButtonSegment<AutoDownloadPolicy>(
+                                  value: AutoDownloadPolicy.off,
+                                  label: Text(l10n.autoDownloadOff),
+                                ),
+                              ],
+                              selected: {selectedPolicy},
+                              onSelectionChanged: (selection) => unawaited(
+                                prefsCubit.setAutoDownloadPolicy(
+                                  selection.first,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 28),
+                          ],
+                        );
+                      },
+                    ),
                   _OfflineModulesSection(
                     state: state,
                     activeLanguages: activeLanguages,

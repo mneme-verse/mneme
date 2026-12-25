@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -5,20 +6,27 @@ import 'package:drift/native.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
+import 'package:mneme/recitation/audio/recorded_audio.dart';
+import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class MockResourceRepository extends Mock implements ResourceRepository {}
 
@@ -764,5 +772,166 @@ void main() {
         expect(clearRect.height, 48.0);
       },
     );
+
+    testWidgets(
+      'cellular auto-download callbacks trigger on SearchCubit and '
+      'VoiceSearchController',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'CelestialStarfish',
+            'author_names': 'Test Poet',
+            'body': '',
+            'year': '1900',
+            'poemKey': 'en:starfish',
+            'language': 'en',
+            'contentHash': '9' * 64,
+            'shard_id': 'cs1',
+            'body_downloaded': 0,
+          },
+        ]);
+        await db.batchInsertPassages([
+          {
+            'poem_id': 1,
+            'start_token': 0,
+            'end_token': 10,
+            'search_text': 'unique cellular passage words here today',
+          },
+        ]);
+        await db.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) VALUES (1, ?)',
+          ['unique cellular passage words here today'],
+        );
+        final cellPoetry = PoetryRepository(
+          db,
+          language: 'en',
+          shardLoader: _NoopShardLoader(),
+        );
+
+        final prefs = AppPreferencesCubit(
+          isWeb: false,
+          targetPlatform: TargetPlatform.android,
+        );
+        addTearDown(prefs.close);
+        await prefs.load();
+        final guard = AutoDownloadGuard(
+          preferences: prefs,
+          checkNetwork: () async => NetworkConnectionType.cellular,
+          isWeb: false,
+          targetPlatform: TargetPlatform.android,
+        );
+
+        late _HomeFakeRecitationDriver fakeDriver;
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: cellPoetry),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider<AutoDownloadGuard>.value(value: guard),
+            ],
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefs,
+              child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: HomePage(
+                  language: 'en',
+                  languages: const ['en'],
+                  voiceDriverFactory: ({required language, modelId}) =>
+                      fakeDriver = _HomeFakeRecitationDriver(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger SearchCubit cellular callback via text search.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'CelestialStarfish',
+        );
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Auto-download is available on Wi-Fi only'),
+          findsOneWidget,
+        );
+
+        // Trigger VoiceSearchController cellular callback via voice transcript.
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        fakeDriver.emitTranscript('unique cellular passage words here today');
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+      },
+    );
   });
+}
+
+class _NoopShardLoader implements CorpusShardLoader {
+  @override
+  Future<ShardPayload?> loadShard({
+    required String language,
+    required String shardId,
+  }) async => null;
+}
+
+class _HomeFakeRecitationDriver implements RecitationDriver {
+  @override
+  FutureOr<void> Function(String text) onTranscript = (_) {};
+
+  @override
+  void Function(Object error) onError = (_) {};
+
+  @override
+  void Function(TranscribePrepareProgress? progress)? onPrepareProgress;
+
+  @override
+  void Function(double level)? onAudioLevel;
+
+  @override
+  String notificationText = '';
+
+  @override
+  String get modelPath => 'fake';
+
+  @override
+  String? get vadModelPath => null;
+
+  @override
+  String? get language => 'en';
+
+  @override
+  RecordedAudio? get lastRecording => null;
+
+  bool _listening = false;
+
+  @override
+  bool get isListening => _listening;
+
+  @override
+  bool get isPreparing => false;
+
+  @override
+  Future<void> start() async => _listening = true;
+
+  @override
+  Future<void> stop() async => _listening = false;
+
+  @override
+  void setVocabulary(List<String> vocabulary) {}
+
+  @override
+  Future<void> dispose() async => _listening = false;
+
+  void emitTranscript(String text) {
+    unawaited(Future.value(onTranscript(text)));
+  }
 }
