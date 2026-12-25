@@ -308,14 +308,21 @@ List<T> _sortByMetadata<T>(
   required String Function(T item) titleOf,
   required String? Function(T item) yearOf,
   Map<String, double> progressByKey = const <String, double>{},
+  bool defaultBrowse = false,
 }) {
-  if (sort == PoemSortOrder.defaultOrder || items.length <= 1) {
+  if (items.length <= 1 ||
+      (sort == PoemSortOrder.defaultOrder && !defaultBrowse)) {
     return List<T>.of(items);
   }
   final result = List<T>.of(items);
   switch (sort) {
     case PoemSortOrder.defaultOrder:
-      break;
+      result.sort((a, b) {
+        final aUser = isUserPoemKey(keyOf(a));
+        final bUser = isUserPoemKey(keyOf(b));
+        if (aUser != bUser) return aUser ? -1 : 1;
+        return compareNatural(titleOf(a), titleOf(b));
+      });
     case PoemSortOrder.titleAsc:
       result.sort((a, b) => compareNatural(titleOf(a), titleOf(b)));
     case PoemSortOrder.yearAsc:
@@ -344,10 +351,15 @@ List<T> _sortByMetadata<T>(
 }
 
 /// Returns a new list of [poems] ordered according to [sort].
+///
+/// When [defaultBrowse] is `true` and [sort] is [PoemSortOrder.defaultOrder],
+/// user-imported poems come first and both user and library poems are ordered
+/// naturally by title.
 List<Poem> sortPoems(
   List<Poem> poems,
   PoemSortOrder sort, {
   Map<String, double> progressByKey = const <String, double>{},
+  bool defaultBrowse = false,
 }) => _sortByMetadata<Poem>(
   poems,
   sort,
@@ -355,13 +367,19 @@ List<Poem> sortPoems(
   titleOf: (poem) => poem.title,
   yearOf: (poem) => poem.year,
   progressByKey: progressByKey,
+  defaultBrowse: defaultBrowse,
 );
 
 /// Returns a new list of lightweight [entries] ordered according to [sort].
+///
+/// When [defaultBrowse] is `true` and [sort] is [PoemSortOrder.defaultOrder],
+/// user-imported poems come first and both user and library poems are ordered
+/// naturally by title.
 List<PoemSortEntry> sortPoemEntries(
   List<PoemSortEntry> entries,
   PoemSortOrder sort, {
   Map<String, double> progressByKey = const <String, double>{},
+  bool defaultBrowse = false,
 }) => _sortByMetadata<PoemSortEntry>(
   entries,
   sort,
@@ -369,6 +387,7 @@ List<PoemSortEntry> sortPoemEntries(
   titleOf: (entry) => entry.title,
   yearOf: (entry) => entry.year,
   progressByKey: progressByKey,
+  defaultBrowse: defaultBrowse,
 );
 
 /// Returns true when every token in [query] matches the prefix of some token

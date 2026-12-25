@@ -404,6 +404,126 @@ void main() {
     expect(emitted.whereType<SearchLoading>(), isEmpty);
   });
 
+  test('default browse puts user poems first and sorts naturally '
+      'across global, author, inStudy, and My search', () async {
+    final s = await _seedReversedPoems();
+    addTearDown(s.db.close);
+    addTearDown(s.studyDb.close);
+
+    final user10 = await s.study.createUserPoem(
+      title: 'Zebra 10',
+      authorNames: 'Author 10',
+      body: 'Custom zebra ten',
+      language: 'en',
+    );
+    final user2 = await s.study.createUserPoem(
+      title: 'Zebra 2',
+      authorNames: 'Author 10',
+      body: 'Custom zebra two',
+      language: 'en',
+      addToStudy: false,
+    );
+    await s.study.addPoemToStudy(
+      poemKey: 'en:sonnet:10',
+      poemBody: 'Verse line 10',
+    );
+    await s.study.addPoemToStudy(
+      poemKey: 'en:sonnet:2',
+      poemBody: 'Verse line 2',
+    );
+
+    final cubit = SearchCubit(
+      s.poetry,
+      study: s.study,
+      debounce: Duration.zero,
+    );
+    addTearDown(cubit.close);
+
+    // Global browse with defaultOrder: user poems first (natural), then corpus.
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(status: PoemStatusFilter.all),
+      immediate: true,
+    );
+    final g1 = await _waitLoaded(cubit);
+    expect(g1.poems, hasLength(30));
+    expect(g1.hasMorePoems, isTrue);
+    expect(g1.poems.take(5).map((p) => p.poemKey), [
+      user2.poemKey,
+      user10.poemKey,
+      'en:sonnet:1',
+      'en:sonnet:2',
+      'en:sonnet:3',
+    ]);
+    cubit.loadMore();
+    final g2 = await _waitLoaded(cubit);
+    expect(g2.hasMorePoems, isFalse);
+    expect(g2.poems.map((p) => p.title), [
+      'Zebra 2',
+      'Zebra 10',
+      for (var i = 1; i <= 45; i++) 'Sonnet $i',
+    ]);
+
+    // Author browse with defaultOrder: user poems first (natural), then corpus.
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.all,
+        author: 'Author 10',
+      ),
+      immediate: true,
+    );
+    final a1 = await _waitLoaded(cubit);
+    expect(a1.poems, hasLength(30));
+    expect(a1.hasMorePoems, isTrue);
+    expect(a1.poems.take(4).map((p) => p.title), [
+      'Zebra 2',
+      'Zebra 10',
+      'Sonnet 1',
+      'Sonnet 2',
+    ]);
+    cubit.loadMore();
+    final a2 = await _waitLoaded(cubit);
+    expect(a2.poems.map((p) => p.title), [
+      'Zebra 2',
+      'Zebra 10',
+      for (var i = 1; i <= 45; i++) 'Sonnet $i',
+    ]);
+
+    // inStudy with defaultOrder: studied user poem first, then natural corpus.
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(status: PoemStatusFilter.inStudy),
+      immediate: true,
+    );
+    final st = await _waitLoaded(cubit);
+    expect(st.poems.map((p) => p.title), [
+      'Zebra 10',
+      'Sonnet 2',
+      'Sonnet 10',
+    ]);
+
+    // Source=My with non-empty query and author filter.
+    cubit.load(
+      query: 'Zebra',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.all,
+        source: PoemSourceFilter.my,
+        author: 'Author 10',
+      ),
+      immediate: true,
+    );
+    final mySearch = await _waitLoaded(cubit);
+    expect(
+      mySearch.poems.map((p) => p.title),
+      unorderedEquals(['Zebra 2', 'Zebra 10']),
+    );
+  });
+
   testWidgets('HomePage auto-loads on scroll and preserves scroll offset '
       'in both browse and search modes', (tester) async {
     final s = await _seedReversedPoems();

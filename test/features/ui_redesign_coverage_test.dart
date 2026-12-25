@@ -155,6 +155,15 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
   }) async {
     throw StateError('search boom');
   }
+
+  @override
+  Future<List<PoemSortEntry>> getPoemSortEntries(
+    List<String> activeLanguages, {
+    bool includeLibrary = true,
+    bool includeUser = true,
+  }) async {
+    throw StateError('search boom');
+  }
 }
 
 class _TestSettingsCubit extends SettingsCubit {

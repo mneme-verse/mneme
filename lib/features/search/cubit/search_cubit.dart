@@ -543,6 +543,7 @@ class SearchCubit extends Cubit<SearchState> {
           matchedStudyPoems,
           filters.sort,
           progressByKey: studyProgressByKey,
+          defaultBrowse: true,
         );
       } else {
         final sortActive = filters.sort != PoemSortOrder.defaultOrder;
@@ -557,7 +558,7 @@ class SearchCubit extends Cubit<SearchState> {
             !studiedKeys.contains(key);
         bool matchesStatus(Poem poem) => matchesStatusKey(poem.poemKey);
 
-        if (trimmed.isEmpty && filters.author == null && sortActive) {
+        if (trimmed.isEmpty && filters.author == null) {
           final entries = await _poetry.getPoemSortEntries(
             effectiveLanguages,
             includeLibrary: filters.source != PoemSourceFilter.my,
@@ -572,6 +573,7 @@ class SearchCubit extends Cubit<SearchState> {
             filteredEntries,
             filters.sort,
             progressByKey: studyProgressByKey,
+            defaultBrowse: true,
           );
           final keys = [for (final entry in sortedEntries) entry.poemKey];
           _cachedSortedKeys = keys;
@@ -581,6 +583,28 @@ class SearchCubit extends Cubit<SearchState> {
             pageKeys,
             effectiveLanguages,
           );
+        } else if (trimmed.isEmpty && filters.author != null) {
+          final byAuthor = await _poetry.getPoemsByAuthor(
+            filters.author!,
+            language: filters.language,
+          );
+          final fetched = [
+            for (final poem in byAuthor)
+              if ((effectiveLanguages.isEmpty ||
+                      effectiveLanguages.contains(poem.language)) &&
+                  _matchesSource(poem.poemKey, filters.source) &&
+                  matchesStatus(poem))
+                poem,
+          ];
+          final sorted = sortPoems(
+            fetched,
+            filters.sort,
+            progressByKey: studyProgressByKey,
+            defaultBrowse: true,
+          );
+          _cachedSortedPoems = sorted;
+          hasMorePoems = sorted.length > poemLimit;
+          poems = hasMorePoems ? sorted.sublist(0, poemLimit) : sorted;
         } else {
           List<Poem> fetched;
           if (filters.source == PoemSourceFilter.my) {
@@ -598,37 +622,20 @@ class SearchCubit extends Cubit<SearchState> {
                   poem,
             ];
           } else if (filters.author != null) {
-            if (trimmed.isEmpty) {
-              final byAuthor = await _poetry.getPoemsByAuthor(
-                filters.author!,
-                language: filters.language,
-              );
-              fetched = [
-                for (final poem in byAuthor)
-                  if ((effectiveLanguages.isEmpty ||
-                          effectiveLanguages.contains(poem.language)) &&
-                      _matchesSource(poem.poemKey, filters.source) &&
-                      matchesStatus(poem))
-                    poem,
-              ];
-            } else {
-              final raw = await _poetry.searchPoemsByAuthor(
-                filters.author!,
-                rawQuery,
-                effectiveLanguages,
-                limit: fetchLimit,
-              );
-              semanticActive = _poetry.isSemanticSearchReady(
-                effectiveLanguages,
-              );
-              fetched = [
-                for (final poem in raw)
-                  if (_matchesSource(poem.poemKey, filters.source) &&
-                      matchesStatus(poem))
-                    poem,
-              ];
-            }
-          } else if (trimmed.isNotEmpty) {
+            final raw = await _poetry.searchPoemsByAuthor(
+              filters.author!,
+              rawQuery,
+              effectiveLanguages,
+              limit: fetchLimit,
+            );
+            semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            fetched = [
+              for (final poem in raw)
+                if (_matchesSource(poem.poemKey, filters.source) &&
+                    matchesStatus(poem))
+                  poem,
+            ];
+          } else {
             final recognized = await _poetry.recognizeAuthorInQuery(
               trimmed,
               effectiveLanguages,
@@ -660,21 +667,6 @@ class SearchCubit extends Cubit<SearchState> {
               );
             }
             semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
-            fetched = [
-              for (final poem in raw)
-                if (_matchesSource(poem.poemKey, filters.source) &&
-                    matchesStatus(poem))
-                  poem,
-            ];
-          } else {
-            final rawLimit = filters.source == PoemSourceFilter.library
-                ? fetchLimit * 2
-                : fetchLimit;
-            final raw = await _poetry.searchPoems(
-              '',
-              effectiveLanguages,
-              limit: rawLimit,
-            );
             fetched = [
               for (final poem in raw)
                 if (_matchesSource(poem.poemKey, filters.source) &&

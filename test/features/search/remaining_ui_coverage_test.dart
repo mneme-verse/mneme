@@ -84,6 +84,15 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
   }) async {
     throw StateError('boom search error');
   }
+
+  @override
+  Future<List<PoemSortEntry>> getPoemSortEntries(
+    List<String> activeLanguages, {
+    bool includeLibrary = true,
+    bool includeUser = true,
+  }) async {
+    throw StateError('boom search error');
+  }
 }
 
 Widget _wrap(
