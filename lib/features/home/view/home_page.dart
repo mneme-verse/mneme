@@ -993,17 +993,28 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  static final ButtonStyle _searchBarActionStyle = IconButton.styleFrom(
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    minimumSize: const Size(36, 48),
+    padding: EdgeInsets.zero,
+    shape: const CircleBorder(),
+  );
+
   Widget _buildSearchBar({required bool showHeaderActions}) {
     final l10n = context.l10n;
     return SearchBar(
       key: const ValueKey('home-search-input'),
       controller: _searchController,
       elevation: const WidgetStatePropertyAll<double>(0),
+      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+        EdgeInsetsDirectional.only(start: 12, end: 8),
+      ),
       leading: const Icon(Icons.search),
       trailing: [
         if (_query.isNotEmpty)
           IconButton(
             key: const ValueKey('home-search-clear'),
+            style: _searchBarActionStyle,
             tooltip: l10n.clearSearch,
             icon: const Icon(Icons.close),
             onPressed: _clearQuery,
@@ -1011,12 +1022,14 @@ class _HomeViewState extends State<HomeView> {
         if (showHeaderActions) ...[
           IconButton(
             key: const ValueKey('home-import-button'),
+            style: _searchBarActionStyle,
             tooltip: l10n.importWork,
             icon: const Icon(Icons.add),
             onPressed: () => unawaited(_openImport()),
           ),
           IconButton(
             key: const ValueKey('home-settings-button'),
+            style: _searchBarActionStyle,
             tooltip: l10n.settings,
             icon: const Icon(Icons.settings_outlined),
             onPressed: _openSettings,
