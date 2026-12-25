@@ -327,6 +327,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 
   Future<void> _startVoiceCheck() async {
     if (_prepareProgress != null || (_driver?.isListening ?? false)) return;
+    final l10n = context.l10n;
     _audioLevel.value = 0;
     await _player.clear();
     if (!mounted) return;
@@ -340,7 +341,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _syncSessionBusy();
     final RecitationDriver driver;
     try {
-      driver = _ensureDriver();
+      driver = _ensureDriver()
+        ..notificationText = l10n.recitationNotificationText;
     } on Object catch (e) {
       setState(() {
         _voiceError = '$e';
@@ -364,7 +366,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _recitationCubit.stop();
       if (mounted) {
         setState(() {
-          _voiceError = 'Microphone permission denied';
+          _voiceError = l10n.microphonePermissionDenied;
           _prepareProgress = null;
         });
         _syncSessionBusy();

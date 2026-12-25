@@ -394,7 +394,8 @@ class _RecitationPageState extends State<RecitationPage> {
     if (_starting || _driver.isListening) return;
     _starting = true;
     _syncSessionBusy();
-    final driver = _driver;
+    final l10n = context.l10n;
+    final driver = _driver..notificationText = l10n.recitationNotificationText;
     _audioLevel.value = 0;
     await _player.clear();
     if (!mounted || !identical(driver, _driver)) return;
@@ -455,7 +456,7 @@ class _RecitationPageState extends State<RecitationPage> {
       }
       await driver.start();
     } on RecitationPermissionDenied {
-      startError = 'Microphone permission denied';
+      startError = l10n.microphonePermissionDenied;
     } on TranscribeEngineException catch (e) {
       startError = e.message;
     } on Object catch (e) {

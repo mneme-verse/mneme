@@ -47,6 +47,7 @@ class RecitationDriver {
     this._openEngine,
     DeviceWakeLock? wakeLock,
     BackgroundRecitationService? backgroundService,
+    this.notificationText = _defaultNotificationText,
   }) : onTranscript = onTranscript ?? _ignore,
        onError = onError ?? _ignoreError,
        _audio = audio ?? RecordAudioInput(),
@@ -56,7 +57,10 @@ class RecitationDriver {
            backgroundService ?? const PlatformBackgroundRecitationService();
 
   static const _notificationTitle = 'Mneme';
-  static const _notificationText = 'Listening to recitation…';
+  static const _defaultNotificationText = 'Listening to recitation…';
+
+  /// Notification body shown by the Android microphone foreground service.
+  String notificationText;
 
   /// Receives interim and final transcripts. Async listeners are awaited
   /// on [stop] so the final transcript settles before teardown finishes.
@@ -239,7 +243,7 @@ class RecitationDriver {
     try {
       await _backgroundService.start(
         title: _notificationTitle,
-        text: _notificationText,
+        text: notificationText,
       );
     } on Object catch (_) {}
     try {

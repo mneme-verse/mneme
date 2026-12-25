@@ -45,6 +45,9 @@ class _FakeDriver implements RecitationDriver {
   void Function(double level)? onAudioLevel;
 
   @override
+  String notificationText = '';
+
+  @override
   String get modelPath => '/tmp/model';
 
   @override
