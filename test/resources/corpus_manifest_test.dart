@@ -460,7 +460,8 @@ void main() {
 
     test('SharedPreferencesManifestCache reads and writes values', () async {
       SharedPreferences.setMockInitialValues({});
-      const cache = SharedPreferencesManifestCache();
+      // ignore: prefer_const_constructors -- cover runtime constructor
+      final cache = SharedPreferencesManifestCache();
       expect(await cache.read('k'), isNull);
       await cache.write('k', '{"ok":true}');
       expect(await cache.read('k'), '{"ok":true}');
