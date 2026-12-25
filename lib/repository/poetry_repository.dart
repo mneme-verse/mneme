@@ -1332,7 +1332,127 @@ class PoetryRepository {
     }
     return result;
   }
+
+  /// Lightweight metadata across active databases and [userPoemsDb] so callers
+  /// can sort the entire library before hydrating a single page of [Poem] rows.
+  Future<List<PoemSortEntry>> getPoemSortEntries(
+    List<String> activeLanguages, {
+    bool includeLibrary = true,
+    bool includeUser = true,
+  }) async {
+    final seen = <String>{};
+    final result = <PoemSortEntry>[];
+
+    final userDb = userPoemsDb;
+    if (includeUser && userDb != null) {
+      final hasLang = activeLanguages.isNotEmpty;
+      final placeholders = List.filled(activeLanguages.length, '?').join(', ');
+      final langClause = hasLang ? 'WHERE language IN ($placeholders)' : '';
+      final rows = await userDb
+          .customSelect(
+            'SELECT poem_key, title, year, language FROM user_poems '
+            '$langClause',
+            variables: [
+              if (hasLang)
+                for (final lang in activeLanguages) Variable.withString(lang),
+            ],
+            readsFrom: {userDb.userPoems},
+          )
+          .get();
+      for (final row in rows) {
+        final key = row.read<String>('poem_key');
+        if (seen.add(key)) {
+          result.add((
+            poemKey: key,
+            title: row.read<String>('title'),
+            year: row.readNullable<String>('year'),
+            language: row.read<String>('language'),
+          ));
+        }
+      }
+    }
+
+    if (includeLibrary) {
+      final entries = _entriesFor(
+        activeLanguages,
+        restrictToExisting: _databases.length > 1,
+      );
+      for (final entry in entries) {
+        final db = entry.value;
+        final rows = await db
+            .customSelect(
+              'SELECT poem_key, title, year, language FROM poems',
+              readsFrom: {db.poems},
+            )
+            .get();
+        for (final row in rows) {
+          final key = row.read<String>('poem_key');
+          if (seen.add(key)) {
+            result.add((
+              poemKey: key,
+              title: row.read<String>('title'),
+              year: row.readNullable<String>('year'),
+              language: row.read<String>('language'),
+            ));
+          }
+        }
+      }
+    }
+
+    return result;
+  }
+
+  /// Hydrates full [Poem] rows for [poemKeys] across active databases and
+  /// [userPoemsDb], preserving the exact order of [poemKeys].
+  Future<List<Poem>> getPoemsByKeysOrdered(
+    List<String> poemKeys,
+    List<String> activeLanguages,
+  ) async {
+    if (poemKeys.isEmpty) return const <Poem>[];
+
+    final userKeys = <String>[];
+    final corpusKeys = <String>[];
+    for (final key in poemKeys) {
+      if (isUserPoemKey(key)) {
+        userKeys.add(key);
+      } else {
+        corpusKeys.add(key);
+      }
+    }
+
+    final byKey = <String, Poem>{};
+    final userDb = userPoemsDb;
+    if (userKeys.isNotEmpty && userDb != null) {
+      final rows = await (userDb.select(
+        userDb.userPoems,
+      )..where((t) => t.poemKey.isIn(userKeys))).get();
+      for (final row in rows) {
+        byKey[row.poemKey] = userPoemToPoem(row);
+      }
+    }
+
+    if (corpusKeys.isNotEmpty) {
+      final entries = _entriesFor(
+        activeLanguages,
+        restrictToExisting: _databases.length > 1,
+      ).toList();
+      if (entries.isNotEmpty) {
+        byKey.addAll(await _loadPoemsByKeys(entries, corpusKeys));
+      }
+    }
+
+    return [for (final key in poemKeys) ?byKey[key]];
+  }
 }
+
+/// Lightweight poem metadata used to sort across the full library before
+/// hydrating a single page of full [Poem] rows.
+typedef PoemSortEntry = ({
+  String poemKey,
+  String title,
+  String? year,
+  String language,
+});
 
 /// Lowercases [value] and folds Russian `ё` to `е` for case- and
 /// diaresis-insensitive matching.

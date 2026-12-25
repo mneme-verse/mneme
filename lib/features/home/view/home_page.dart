@@ -813,6 +813,61 @@ class _HomeViewState extends State<HomeView> {
           )
         : null;
 
+    if (category == SearchResultCategory.poems && state.poems.isNotEmpty) {
+      final headerItems = <Widget>[
+        ?banner,
+        if (state.semanticActive)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Chip(
+                key: const ValueKey('search-hybrid-chip'),
+                avatar: const Icon(Icons.auto_awesome_outlined, size: 16),
+                label: Text(context.l10n.hybridSearchBadge),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ),
+      ];
+      final footerCount = state.hasMorePoems ? 1 : 0;
+      return ListView.builder(
+        key: ValueKey(
+          'home-search-poems-${state.queryText}-${state.filters.hashCode}',
+        ),
+        padding: EdgeInsets.only(bottom: bottomPad),
+        itemCount: headerItems.length + state.poems.length + footerCount,
+        itemBuilder: (context, index) {
+          if (index < headerItems.length) return headerItems[index];
+          final poemIndex = index - headerItems.length;
+          if (poemIndex >= state.poems.length) {
+            return AutoLoadMoreTrigger(
+              key: ValueKey('home-auto-load-${state.poems.length}'),
+              onLoadMore: context.read<SearchCubit>().loadMore,
+            );
+          }
+          final poem = state.poems[poemIndex];
+          return PoemListTile(
+            poem: poem,
+            inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+            showLangBadge: showLangBadge,
+            selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
+            onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
+            onTap: () {
+              if (isDesktop) {
+                setState(() {
+                  _selectedPoem = poem;
+                  _selectedChunks = null;
+                });
+              } else {
+                _openReaderMobile(poem);
+              }
+            },
+          );
+        },
+      );
+    }
+
     final items = switch (category) {
       SearchResultCategory.authors =>
         state.authors.isEmpty
@@ -829,53 +884,9 @@ class _HomeViewState extends State<HomeView> {
                     ),
                   ),
               ],
-      SearchResultCategory.poems =>
-        state.poems.isEmpty
-            ? <Widget>[_buildEmptySearch(showClear: banner == null)]
-            : <Widget>[
-                if (state.semanticActive)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Chip(
-                        key: const ValueKey('search-hybrid-chip'),
-                        avatar: const Icon(
-                          Icons.auto_awesome_outlined,
-                          size: 16,
-                        ),
-                        label: Text(context.l10n.hybridSearchBadge),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
-                  ),
-                for (final poem in state.poems)
-                  PoemListTile(
-                    poem: poem,
-                    inStudy: state.studiedPoemKeys.contains(poem.poemKey),
-                    showLangBadge: showLangBadge,
-                    selected:
-                        isDesktop && _selectedPoem?.poemKey == poem.poemKey,
-                    onAuthorTap: (author) =>
-                        _openAuthor(author, isDesktop: isDesktop),
-                    onTap: () {
-                      if (isDesktop) {
-                        setState(() {
-                          _selectedPoem = poem;
-                          _selectedChunks = null;
-                        });
-                      } else {
-                        _openReaderMobile(poem);
-                      }
-                    },
-                  ),
-                if (state.hasMorePoems)
-                  LoadMoreButton(
-                    buttonKey: const ValueKey('home-load-more'),
-                    loading: state.isLoadingMore,
-                    onPressed: context.read<SearchCubit>().loadMore,
-                  ),
-              ],
+      SearchResultCategory.poems => <Widget>[
+        _buildEmptySearch(showClear: banner == null),
+      ],
       SearchResultCategory.passages =>
         state.studyGroups.isEmpty
             ? <Widget>[_buildEmptySearch(showClear: banner == null)]
@@ -953,34 +964,36 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
-    return ListView(
+    return ListView.builder(
+      key: ValueKey('home-browse-poems-${state.filters.hashCode}'),
       padding: EdgeInsets.only(bottom: bottomPad),
-      children: [
-        for (final poem in state.poems)
-          PoemListTile(
-            poem: poem,
-            inStudy: state.studiedPoemKeys.contains(poem.poemKey),
-            showLangBadge: showLangBadge,
-            selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
-            onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
-            onTap: () {
-              if (isDesktop) {
-                setState(() {
-                  _selectedPoem = poem;
-                  _selectedChunks = null;
-                });
-              } else {
-                _openReaderMobile(poem);
-              }
-            },
-          ),
-        if (state.hasMorePoems)
-          LoadMoreButton(
-            buttonKey: const ValueKey('home-load-more'),
-            loading: state.isLoadingMore,
-            onPressed: context.read<SearchCubit>().loadMore,
-          ),
-      ],
+      itemCount: state.poems.length + (state.hasMorePoems ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index >= state.poems.length) {
+          return AutoLoadMoreTrigger(
+            key: ValueKey('home-auto-load-${state.poems.length}'),
+            onLoadMore: context.read<SearchCubit>().loadMore,
+          );
+        }
+        final poem = state.poems[index];
+        return PoemListTile(
+          poem: poem,
+          inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+          showLangBadge: showLangBadge,
+          selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
+          onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
+          onTap: () {
+            if (isDesktop) {
+              setState(() {
+                _selectedPoem = poem;
+                _selectedChunks = null;
+              });
+            } else {
+              _openReaderMobile(poem);
+            }
+          },
+        );
+      },
     );
   }
 

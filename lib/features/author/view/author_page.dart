@@ -634,24 +634,25 @@ class _AuthorViewState extends State<AuthorView> {
       );
     }
 
-    return ListView(
-      children: [
-        for (final poem in state.poems)
-          PoemListTile(
-            poem: poem,
-            showAuthor: false,
-            inStudy: state.studiedPoemKeys.contains(poem.poemKey),
-            showLangBadge: showLangBadge,
-            selected: widget.selectedPoemKey == poem.poemKey,
-            onTap: () => unawaited(_openPoem(poem)),
-          ),
-        if (state.hasMorePoems)
-          LoadMoreButton(
-            buttonKey: const ValueKey('author-load-more'),
-            loading: state.isLoadingMore,
-            onPressed: _cubit.loadMore,
-          ),
-      ],
+    return ListView.builder(
+      itemCount: state.poems.length + (state.hasMorePoems ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index >= state.poems.length) {
+          return AutoLoadMoreTrigger(
+            key: ValueKey('author-auto-load-${state.poems.length}'),
+            onLoadMore: _cubit.loadMore,
+          );
+        }
+        final poem = state.poems[index];
+        return PoemListTile(
+          poem: poem,
+          showAuthor: false,
+          inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+          showLangBadge: showLangBadge,
+          selected: widget.selectedPoemKey == poem.poemKey,
+          onTap: () => unawaited(_openPoem(poem)),
+        );
+      },
     );
   }
 }

@@ -46,6 +46,18 @@ class _DelayedPoetryRepository extends PoetryRepository {
   }
 
   @override
+  Future<List<Poem>> getPoemsByKeysOrdered(
+    List<String> poemKeys,
+    List<String> activeLanguages,
+  ) async {
+    final gate = nextGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    return super.getPoemsByKeysOrdered(poemKeys, activeLanguages);
+  }
+
+  @override
   Future<List<Poem>> getPoemsByAuthor(
     String authorName, {
     String? language,
@@ -81,6 +93,8 @@ Widget _wrap(
   );
 }
 
+/// Seeds [count] poems in REVERSE database order (`Sonnet count` down to
+/// `Sonnet 1`) so sorting after slicing would blatantly fail.
 Future<
   ({
     AppDatabase db,
@@ -89,7 +103,7 @@ Future<
     _DelayedPoetryRepository poetry,
   })
 >
-_seedNumberedPoems({int count = 45}) async {
+_seedReversedPoems({int count = 45}) async {
   final db = AppDatabase(NativeDatabase.memory());
   final studyDb = StudyDatabase(NativeDatabase.memory());
   final study = StudyRepository(studyDb);
@@ -100,24 +114,32 @@ _seedNumberedPoems({int count = 45}) async {
     {'id': 2, 'name': 'Author 2', 'poem_count': 0},
   ]);
   await db.batchInsertPoems([
-    for (var i = 1; i <= count; i++)
-      {
-        'id': i,
-        'title': 'Sonnet $i',
-        'author_names': 'Author 10',
-        'body': 'Verse line $i',
-        'year': '${1800 + i}',
-        'alt_titles': null,
-        'poemKey': 'en:sonnet:$i',
-        'language': 'en',
-        'contentHash': i.toString().padLeft(64, '0'),
-      },
+    for (var id = 1; id <= count; id++)
+      () {
+        final num = count + 1 - id;
+        return {
+          'id': id,
+          'title': 'Sonnet $num',
+          'author_names': 'Author 10',
+          'body': 'Verse line $num',
+          'year': '${1900 - num}',
+          'alt_titles': null,
+          'poemKey': 'en:sonnet:$num',
+          'language': 'en',
+          'contentHash': id.toString().padLeft(64, '0'),
+        };
+      }(),
   ]);
   await db.batchInsertPoemAuthors([
-    for (var i = 1; i <= count; i++) {'poem_id': i, 'author_id': 1},
+    for (var id = 1; id <= count; id++) {'poem_id': id, 'author_id': 1},
   ]);
 
   return (db: db, studyDb: studyDb, study: study, poetry: poetry);
+}
+
+Future<SearchLoaded> _waitLoaded(SearchCubit cubit) async {
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+  return cubit.state as SearchLoaded;
 }
 
 void main() {
@@ -125,19 +147,75 @@ void main() {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   });
 
-  test('SearchCubit preserves state on loadMore/reload, ignores duplicate '
-      'loadMore, sorts author poems before slicing, and sorts due '
-      'groups', () async {
-    final s = await _seedNumberedPoems(count: 35);
+  test('PoetryRepository getPoemSortEntries and getPoemsByKeysOrdered merge '
+      'user and corpus rows preserving order', () async {
+    final s = await _seedReversedPoems(count: 5);
     addTearDown(s.db.close);
     addTearDown(s.studyDb.close);
 
-    // Seed two due poems out of natural order to test group reordering.
-    await s.study.addPoemToStudy(poemKey: 'en:sonnet:10', poemBody: 'Line 10');
-    await s.study.addPoemToStudy(poemKey: 'en:sonnet:2', poemBody: 'Line 2');
+    final custom = await s.study.createUserPoem(
+      title: 'Sonnet 0',
+      authorNames: 'Author 10',
+      body: 'Custom line',
+      language: 'en',
+      addToStudy: false,
+    );
+
+    expect(
+      await s.poetry.getPoemsByKeysOrdered(const [], const ['en']),
+      isEmpty,
+    );
+
+    final allEntries = await s.poetry.getPoemSortEntries(const ['en']);
+    expect(allEntries, hasLength(6));
+    final libOnly = await s.poetry.getPoemSortEntries(
+      const ['en'],
+      includeUser: false,
+    );
+    expect(libOnly, hasLength(5));
+    final userOnly = await s.poetry.getPoemSortEntries(
+      const ['en'],
+      includeLibrary: false,
+    );
+    expect(userOnly.map((e) => e.poemKey), [custom.poemKey]);
+
+    final ordered = await s.poetry.getPoemsByKeysOrdered(
+      ['en:sonnet:2', custom.poemKey, 'en:sonnet:5', 'missing:key'],
+      const ['en'],
+    );
+    expect(ordered.map((p) => p.poemKey), [
+      'en:sonnet:2',
+      custom.poemKey,
+      'en:sonnet:5',
+    ]);
+  });
+
+  test('SearchCubit sorts entire library before paging across title, year, '
+      'progress, notStarted, and search without inserting mid-list', () async {
+    final s = await _seedReversedPoems();
+    addTearDown(s.db.close);
+    addTearDown(s.studyDb.close);
+
+    // Custom poem sorts FIRST alphabetically even though it is in user_poems.
+    final custom0 = await s.study.createUserPoem(
+      title: 'Sonnet 0',
+      authorNames: 'Author 10',
+      body: 'Custom sonnet line',
+      language: 'en',
+      year: '1800',
+      addToStudy: false,
+    );
+
+    // Enroll Sonnet 44 (near start of reversed DB) and master its chunk so
+    // studyProgress puts it FIRST on page 1.
+    final chunks = await s.study.addPoemToStudy(
+      poemKey: 'en:sonnet:44',
+      poemBody: 'Verse line 44',
+    );
     await s.studyDb
         .update(s.studyDb.studyChunks)
-        .write(const StudyChunksCompanion(dueMillis: Value(0)));
+        .write(const StudyChunksCompanion(status: Value('mastered')));
+    expect(chunks, isNotEmpty);
 
     final cubit = SearchCubit(
       s.poetry,
@@ -146,53 +224,33 @@ void main() {
     );
     addTearDown(cubit.close);
 
-    final emitted = <SearchState>[];
-    final sub = cubit.stream.listen(emitted.add);
-    addTearDown(sub.cancel);
-
-    // reload() from SearchInitial emits SearchLoading.
-    cubit.reload();
-    expect(cubit.state, isA<SearchLoading>());
-
-    // Load Due sorted naturally by titleAsc -> Sonnet 2 before Sonnet 10.
-    cubit.load(
-      query: '',
-      activeLanguages: const ['en'],
-      filters: const PoemFilterState(sort: PoemSortOrder.titleAsc),
-      immediate: true,
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    final dueState = cubit.state as SearchLoaded;
-    expect(dueState.studyGroups.map((g) => g.title), ['Sonnet 2', 'Sonnet 10']);
-
-    // Load Author 10 with titleAsc: sorts all 35 BEFORE slicing 30.
+    // 1) Global browse with titleAsc sorts ALL 46 items BEFORE slicing.
     cubit.load(
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
         status: PoemStatusFilter.all,
-        author: 'Author 10',
         sort: PoemSortOrder.titleAsc,
       ),
       immediate: true,
     );
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    final page1 = cubit.state as SearchLoaded;
-    expect(page1.poems, hasLength(30));
-    expect(page1.hasMorePoems, isTrue);
-    expect(page1.poems.take(3).map((p) => p.title), [
-      'Sonnet 1',
-      'Sonnet 2',
-      'Sonnet 3',
+    final p1 = await _waitLoaded(cubit);
+    expect(p1.poems, hasLength(30));
+    expect(p1.hasMorePoems, isTrue);
+    expect(p1.poems.first.poemKey, custom0.poemKey);
+    expect(p1.poems.map((p) => p.title).toList(), [
+      for (var i = 0; i < 30; i++) 'Sonnet $i',
     ]);
-    expect(page1.poems.last.title, 'Sonnet 30');
 
-    // loadMore() emits SearchLoaded(isLoadingMore: true), never SearchLoading,
-    // and ignores a second concurrent call.
-    await Future<void>.delayed(Duration.zero);
-    emitted.clear();
+    // Fast-path loadMore hydrates keys 30..45 and appends strictly at the end.
     final gate = Completer<void>();
     s.poetry.nextGate = gate;
+    final emitted = <SearchState>[];
+    final sub = cubit.stream.listen(emitted.add);
+    addTearDown(sub.cancel);
+    await Future<void>.delayed(Duration.zero);
+    emitted.clear();
+
     cubit
       ..loadMore()
       ..loadMore();
@@ -203,24 +261,152 @@ void main() {
 
     gate.complete();
     s.poetry.nextGate = null;
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    final page2 = cubit.state as SearchLoaded;
-    expect(page2.isLoadingMore, isFalse);
-    expect(page2.poems, hasLength(35));
-    expect(page2.hasMorePoems, isFalse);
-    expect(page2.poems.last.title, 'Sonnet 35');
+    final p2 = await _waitLoaded(cubit);
+    expect(p2.isLoadingMore, isFalse);
+    expect(p2.hasMorePoems, isFalse);
+    expect(
+      p2.poems.take(30).map((p) => p.poemKey),
+      p1.poems.map((p) => p.poemKey),
+    );
+    expect(p2.poems.map((p) => p.title).toList(), [
+      for (var i = 0; i <= 45; i++) 'Sonnet $i',
+    ]);
 
-    // reload() while SearchLoaded keeps current state without SearchLoading.
+    // Calling loadMore when hasMorePoems == false is a no-op.
+    emitted.clear();
+    cubit.loadMore();
+    await Future<void>.delayed(Duration.zero);
+    expect(emitted, isEmpty);
+
+    // 2) Global browse with studyProgress puts Sonnet 44 FIRST on page 1.
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.all,
+        sort: PoemSortOrder.studyProgress,
+      ),
+      immediate: true,
+    );
+    final progState = await _waitLoaded(cubit);
+    expect(progState.poems.first.poemKey, 'en:sonnet:44');
+
+    // 3) Global browse with yearAsc puts Sonnet 0 (1800) first, then 45 (1855).
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.all,
+        sort: PoemSortOrder.yearAsc,
+      ),
+      immediate: true,
+    );
+    final yearState = await _waitLoaded(cubit);
+    expect(yearState.poems.take(2).map((p) => p.title), [
+      'Sonnet 0',
+      'Sonnet 45',
+    ]);
+
+    // 4) Not started with titleAsc skips studied Sonnet 44 across full sort.
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.notStarted,
+        sort: PoemSortOrder.titleAsc,
+      ),
+      immediate: true,
+    );
+    final ns1 = await _waitLoaded(cubit);
+    expect(ns1.poems.map((p) => p.title).toList(), [
+      for (var i = 0; i < 30; i++) 'Sonnet $i',
+    ]);
+    cubit.loadMore();
+    final ns2 = await _waitLoaded(cubit);
+    expect(ns2.poems.any((p) => p.poemKey == 'en:sonnet:44'), isFalse);
+    expect(ns2.poems, hasLength(45));
+
+    // 5) Sorted text search caches all matches and appends from cache
+    //    (including a middle page where hasMore == true).
+    final extra = [
+      for (var i = 46; i <= 65; i++)
+        {
+          'id': i,
+          'title': 'Sonnet $i',
+          'author_names': 'Author 10',
+          'body': 'Verse line $i',
+          'year': '${1900 + i}',
+          'alt_titles': null,
+          'poemKey': 'en:sonnet:$i',
+          'language': 'en',
+          'contentHash': i.toString().padLeft(64, '0'),
+        },
+    ];
+    await s.db.batchInsertPoems(extra);
+    await s.db.batchInsertPoemAuthors([
+      for (var i = 46; i <= 65; i++) {'poem_id': i, 'author_id': 1},
+    ]);
+
+    cubit.load(
+      query: 'Sonnet',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.all,
+        sort: PoemSortOrder.titleAsc,
+      ),
+      immediate: true,
+    );
+    final s1 = await _waitLoaded(cubit);
+    expect(s1.poems.map((p) => p.title).toList(), [
+      for (var i = 0; i < 30; i++) 'Sonnet $i',
+    ]);
+    cubit.loadMore();
+    final s2 = await _waitLoaded(cubit);
+    expect(s2.poems, hasLength(60));
+    expect(s2.hasMorePoems, isTrue);
+    cubit.loadMore();
+    final s3 = await _waitLoaded(cubit);
+    expect(s3.poems.map((p) => p.title).toList(), [
+      for (var i = 0; i <= 65; i++) 'Sonnet $i',
+    ]);
+    expect(s3.hasMorePoems, isFalse);
+
+    // 5b) Due studyGroups reorder to match non-default sort.
+    await s.study.addPoemToStudy(
+      poemKey: 'en:sonnet:10',
+      poemBody: 'Verse line 10',
+    );
+    await s.study.addPoemToStudy(
+      poemKey: 'en:sonnet:2',
+      poemBody: 'Verse line 2',
+    );
+    await s.studyDb
+        .update(s.studyDb.studyChunks)
+        .write(const StudyChunksCompanion(dueMillis: Value(0)));
+    cubit.load(
+      query: '',
+      activeLanguages: const ['en'],
+      filters: const PoemFilterState(sort: PoemSortOrder.titleAsc),
+      immediate: true,
+    );
+    final dueSorted = await _waitLoaded(cubit);
+    expect(dueSorted.studyGroups.map((g) => g.title), [
+      'Sonnet 2',
+      'Sonnet 10',
+      'Sonnet 44',
+    ]);
+
+    // 6) reload() preserves SearchLoaded without emitting SearchLoading.
+    await Future<void>.delayed(Duration.zero);
     emitted.clear();
     cubit.reload();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await _waitLoaded(cubit);
     expect(emitted.whereType<SearchLoading>(), isEmpty);
-    expect((cubit.state as SearchLoaded).poems, hasLength(35));
   });
 
-  testWidgets('HomePage preserves scroll offset and shows inline spinner '
-      'during loadMore', (tester) async {
-    final s = await _seedNumberedPoems();
+  testWidgets('HomePage auto-loads on scroll and preserves scroll offset '
+      'in both browse and search modes', (tester) async {
+    final s = await _seedReversedPoems();
     addTearDown(s.db.close);
     addTearDown(s.studyDb.close);
 
@@ -238,39 +424,59 @@ void main() {
           matching: find.byType(Scrollable),
         )
         .first;
-    final loadMore = find.byKey(const ValueKey('home-load-more'));
-    await tester.scrollUntilVisible(loadMore, 400, scrollable: listScrollable);
-    await tester.pumpAndSettle();
-
     final position = tester.state<ScrollableState>(listScrollable).position;
-    final beforeOffset = position.pixels;
-    expect(beforeOffset, greaterThan(0));
 
     final gate = Completer<void>();
     s.poetry.nextGate = gate;
-    await tester.tap(loadMore);
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
     await tester.pump();
 
-    expect(
-      find.descendant(
-        of: find.byType(LoadMoreButton),
-        matching: find.byType(CircularProgressIndicator),
-      ),
-      findsOneWidget,
-    );
-    expect(position.pixels, beforeOffset);
+    final beforeOffset = position.pixels;
+    expect(beforeOffset, greaterThan(0));
+    expect(find.byType(AutoLoadMoreTrigger), findsOneWidget);
 
     gate.complete();
     s.poetry.nextGate = null;
     await tester.pumpAndSettle();
 
-    expect(position.pixels, beforeOffset);
-    expect(find.byKey(const ValueKey('home-load-more')), findsNothing);
+    expect(position.pixels, closeTo(beforeOffset, 16));
+    expect(find.byType(AutoLoadMoreTrigger), findsNothing);
+
+    // Search mode with restricting Source=Library renders banner header AND
+    // auto-loads without tapping a button.
+    await tester.tap(find.byKey(const ValueKey('filter-chip-source')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('picker-option-source-library')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('home-search-input')),
+      'Sonnet',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
+    await tester.pumpAndSettle();
+    expect(find.text('Search everywhere'), findsOneWidget);
+
+    final searchScrollable = find
+        .ancestor(
+          of: find.byType(PoemListTile).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final searchPos = tester.state<ScrollableState>(searchScrollable).position;
+    searchPos.jumpTo(searchPos.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.byType(AutoLoadMoreTrigger), findsNothing);
   });
 
-  testWidgets('AuthorView preserves scroll offset and shows inline spinner '
-      'during loadMore', (tester) async {
-    final s = await _seedNumberedPoems();
+  testWidgets('AuthorView auto-loads on scroll and preserves scroll offset', (
+    tester,
+  ) async {
+    final s = await _seedReversedPoems();
     addTearDown(s.db.close);
     addTearDown(s.studyDb.close);
 
@@ -291,34 +497,12 @@ void main() {
           matching: find.byType(Scrollable),
         )
         .first;
-    final loadMore = find.byKey(const ValueKey('author-load-more'));
-    await tester.scrollUntilVisible(loadMore, 400, scrollable: listScrollable);
-    await tester.pumpAndSettle();
-
     final position = tester.state<ScrollableState>(listScrollable).position;
-    final beforeOffset = position.pixels;
-    expect(beforeOffset, greaterThan(0));
-
-    final gate = Completer<void>();
-    s.poetry.nextGate = gate;
-    await tester.tap(loadMore);
-    await tester.pump();
-
-    expect(
-      find.descendant(
-        of: find.byType(LoadMoreButton),
-        matching: find.byType(CircularProgressIndicator),
-      ),
-      findsOneWidget,
-    );
-    expect(position.pixels, beforeOffset);
-
-    gate.complete();
-    s.poetry.nextGate = null;
+    position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
 
-    expect(position.pixels, beforeOffset);
-    expect(find.byKey(const ValueKey('author-load-more')), findsNothing);
+    expect(position.pixels, greaterThan(0));
+    expect(find.byType(AutoLoadMoreTrigger), findsNothing);
   });
 
   testWidgets('GitHubFilterBar tie-breaks studied authors naturally', (

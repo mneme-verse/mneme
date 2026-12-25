@@ -301,45 +301,75 @@ int compareNatural(String a, String b) {
   return a.compareTo(b);
 }
 
-/// Returns a new list of [poems] ordered according to [sort].
-List<Poem> sortPoems(
-  List<Poem> poems,
+List<T> _sortByMetadata<T>(
+  List<T> items,
   PoemSortOrder sort, {
+  required String Function(T item) keyOf,
+  required String Function(T item) titleOf,
+  required String? Function(T item) yearOf,
   Map<String, double> progressByKey = const <String, double>{},
 }) {
-  if (sort == PoemSortOrder.defaultOrder || poems.length <= 1) {
-    return List<Poem>.of(poems);
+  if (sort == PoemSortOrder.defaultOrder || items.length <= 1) {
+    return List<T>.of(items);
   }
-  final result = List<Poem>.of(poems);
+  final result = List<T>.of(items);
   switch (sort) {
     case PoemSortOrder.defaultOrder:
       break;
     case PoemSortOrder.titleAsc:
-      result.sort((a, b) => compareNatural(a.title, b.title));
+      result.sort((a, b) => compareNatural(titleOf(a), titleOf(b)));
     case PoemSortOrder.yearAsc:
       result.sort((a, b) {
-        final ya = _parseYear(a.year);
-        final yb = _parseYear(b.year);
+        final ya = _parseYear(yearOf(a));
+        final yb = _parseYear(yearOf(b));
         if (ya == null && yb == null) {
-          return compareNatural(a.title, b.title);
+          return compareNatural(titleOf(a), titleOf(b));
         }
         if (ya == null) return 1;
         if (yb == null) return -1;
         final cmp = ya.compareTo(yb);
         if (cmp != 0) return cmp;
-        return compareNatural(a.title, b.title);
+        return compareNatural(titleOf(a), titleOf(b));
       });
     case PoemSortOrder.studyProgress:
       result.sort((a, b) {
-        final pa = progressByKey[a.poemKey] ?? -1;
-        final pb = progressByKey[b.poemKey] ?? -1;
+        final pa = progressByKey[keyOf(a)] ?? -1;
+        final pb = progressByKey[keyOf(b)] ?? -1;
         final cmp = pb.compareTo(pa);
         if (cmp != 0) return cmp;
-        return compareNatural(a.title, b.title);
+        return compareNatural(titleOf(a), titleOf(b));
       });
   }
   return result;
 }
+
+/// Returns a new list of [poems] ordered according to [sort].
+List<Poem> sortPoems(
+  List<Poem> poems,
+  PoemSortOrder sort, {
+  Map<String, double> progressByKey = const <String, double>{},
+}) => _sortByMetadata<Poem>(
+  poems,
+  sort,
+  keyOf: (poem) => poem.poemKey,
+  titleOf: (poem) => poem.title,
+  yearOf: (poem) => poem.year,
+  progressByKey: progressByKey,
+);
+
+/// Returns a new list of lightweight [entries] ordered according to [sort].
+List<PoemSortEntry> sortPoemEntries(
+  List<PoemSortEntry> entries,
+  PoemSortOrder sort, {
+  Map<String, double> progressByKey = const <String, double>{},
+}) => _sortByMetadata<PoemSortEntry>(
+  entries,
+  sort,
+  keyOf: (entry) => entry.poemKey,
+  titleOf: (entry) => entry.title,
+  yearOf: (entry) => entry.year,
+  progressByKey: progressByKey,
+);
 
 /// Returns true when every token in [query] matches the prefix of some token
 /// in at least one matched author's name (e.g. `"Пушкин"` or

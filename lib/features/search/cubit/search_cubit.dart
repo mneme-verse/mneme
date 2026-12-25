@@ -99,10 +99,14 @@ class SearchLoaded extends SearchState {
   int get totalStudyItems =>
       studyGroups.fold<int>(0, (sum, group) => sum + group.itemCount);
 
-  /// Returns a copy preserving all results while updating [isLoadingMore].
-  SearchLoaded copyWith({required bool isLoadingMore}) {
+  /// Returns a copy preserving all results while updating provided fields.
+  SearchLoaded copyWith({
+    required bool isLoadingMore,
+    List<Poem>? poems,
+    bool? hasMorePoems,
+  }) {
     return SearchLoaded(
-      poems,
+      poems ?? this.poems,
       studyPoems: studyPoems,
       studiedPoemKeys: studiedPoemKeys,
       studyProgressByKey: studyProgressByKey,
@@ -113,7 +117,7 @@ class SearchLoaded extends SearchState {
       queryText: queryText,
       filters: filters,
       semanticActive: semanticActive,
-      hasMorePoems: hasMorePoems,
+      hasMorePoems: hasMorePoems ?? this.hasMorePoems,
       pausedCount: pausedCount,
       wholeLibraryCounts: wholeLibraryCounts,
       isLoadingMore: isLoadingMore,
@@ -139,6 +143,7 @@ class SearchCubit extends Cubit<SearchState> {
   }) : super(const SearchInitial());
 
   static const int pageSize = 30;
+  static const int _sortedSearchCap = 5000;
 
   final PoetryRepository _poetry;
   final StudyRepository? study;
@@ -150,6 +155,9 @@ class SearchCubit extends Cubit<SearchState> {
   List<String> _lastActiveLanguages = const <String>[];
   PoemFilterState _lastFilters = const PoemFilterState();
   int _lastPoemLimit = pageSize;
+
+  List<String>? _cachedSortedKeys;
+  List<Poem>? _cachedSortedPoems;
 
   /// Loads results for [query], [activeLanguages], and [filters].
   ///
@@ -177,8 +185,16 @@ class SearchCubit extends Cubit<SearchState> {
         : activeLanguages;
 
     final current = state;
-    if (loadingMore && current is SearchLoaded) {
-      emit(current.copyWith(isLoadingMore: true));
+    final previousLoaded = loadingMore && current is SearchLoaded
+        ? current
+        : null;
+    if (!loadingMore) {
+      _cachedSortedKeys = null;
+      _cachedSortedPoems = null;
+    }
+
+    if (previousLoaded != null) {
+      emit(previousLoaded.copyWith(isLoadingMore: true));
     } else if (!preserveState || current is! SearchLoaded) {
       emit(const SearchLoading());
     }
@@ -192,6 +208,7 @@ class SearchCubit extends Cubit<SearchState> {
       effectiveLanguages: effectiveLanguages,
       filters: filters,
       poemLimit: poemLimit,
+      previousLoaded: previousLoaded,
     );
 
     if (immediate || _debounce == Duration.zero) {
@@ -204,7 +221,11 @@ class SearchCubit extends Cubit<SearchState> {
   /// Increases the poem page limit by [pageSize] and reloads immediately
   /// while keeping the current list mounted to preserve scroll position.
   void loadMore() {
-    if (state case SearchLoaded(isLoadingMore: true)) return;
+    if (state
+        case SearchLoaded(isLoadingMore: true) ||
+            SearchLoaded(hasMorePoems: false)) {
+      return;
+    }
     load(
       query: _lastQuery,
       activeLanguages: _lastActiveLanguages,
@@ -253,8 +274,50 @@ class SearchCubit extends Cubit<SearchState> {
     required List<String> effectiveLanguages,
     required PoemFilterState filters,
     required int poemLimit,
+    required SearchLoaded? previousLoaded,
   }) async {
     try {
+      if (previousLoaded != null) {
+        final cachedPoems = _cachedSortedPoems;
+        if (cachedPoems != null) {
+          final hasMore = cachedPoems.length > poemLimit;
+          final page = hasMore
+              ? cachedPoems.sublist(0, poemLimit)
+              : List<Poem>.of(cachedPoems);
+          _safeEmit(
+            previousLoaded.copyWith(
+              poems: page,
+              hasMorePoems: hasMore,
+              isLoadingMore: false,
+            ),
+          );
+          return;
+        }
+        final cachedKeys = _cachedSortedKeys;
+        if (cachedKeys != null) {
+          final start = previousLoaded.poems.length;
+          final end = poemLimit < cachedKeys.length
+              ? poemLimit
+              : cachedKeys.length;
+          final nextKeys = start < end
+              ? cachedKeys.sublist(start, end)
+              : const <String>[];
+          final extra = await _poetry.getPoemsByKeysOrdered(
+            nextKeys,
+            effectiveLanguages,
+          );
+          if (ticket != _request) return;
+          _safeEmit(
+            previousLoaded.copyWith(
+              poems: [...previousLoaded.poems, ...extra],
+              hasMorePoems: end < cachedKeys.length,
+              isLoadingMore: false,
+            ),
+          );
+          return;
+        }
+      }
+
       final normalizedQuery = normalizeForSearch(trimmed);
       final normalizedAuthor = filters.author == null
           ? null
@@ -482,49 +545,120 @@ class SearchCubit extends Cubit<SearchState> {
           progressByKey: studyProgressByKey,
         );
       } else {
+        final sortActive = filters.sort != PoemSortOrder.defaultOrder;
         final extraForNotStarted = filters.status == PoemStatusFilter.notStarted
             ? studiedKeys.length
             : 0;
-        final fetchLimit = poemLimit + 1 + extraForNotStarted;
-        bool matchesStatus(Poem poem) =>
+        final fetchLimit = sortActive
+            ? _sortedSearchCap
+            : poemLimit + 1 + extraForNotStarted;
+        bool matchesStatusKey(String key) =>
             filters.status != PoemStatusFilter.notStarted ||
-            !studiedKeys.contains(poem.poemKey);
-        List<Poem> fetched;
-        if (filters.source == PoemSourceFilter.my) {
-          final raw = await _poetry.searchPoems(
-            rawQuery,
+            !studiedKeys.contains(key);
+        bool matchesStatus(Poem poem) => matchesStatusKey(poem.poemKey);
+
+        if (trimmed.isEmpty && filters.author == null && sortActive) {
+          final entries = await _poetry.getPoemSortEntries(
             effectiveLanguages,
-            limit: fetchLimit,
-            customOnly: true,
+            includeLibrary: filters.source != PoemSourceFilter.my,
+            includeUser: filters.source != PoemSourceFilter.library,
           );
-          fetched = [
-            for (final poem in raw)
-              if ((normalizedAuthor == null ||
-                      _matchesAuthor(poem, normalizedAuthor)) &&
-                  matchesStatus(poem))
-                poem,
+          if (ticket != _request) return;
+          final filteredEntries = [
+            for (final entry in entries)
+              if (matchesStatusKey(entry.poemKey)) entry,
           ];
-        } else if (filters.author != null) {
-          if (trimmed.isEmpty) {
-            final byAuthor = await _poetry.getPoemsByAuthor(
-              filters.author!,
-              language: filters.language,
-            );
-            fetched = [
-              for (final poem in byAuthor)
-                if ((effectiveLanguages.isEmpty ||
-                        effectiveLanguages.contains(poem.language)) &&
-                    _matchesSource(poem.poemKey, filters.source) &&
-                    matchesStatus(poem))
-                  poem,
-            ];
-          } else {
-            final raw = await _poetry.searchPoemsByAuthor(
-              filters.author!,
+          final sortedEntries = sortPoemEntries(
+            filteredEntries,
+            filters.sort,
+            progressByKey: studyProgressByKey,
+          );
+          final keys = [for (final entry in sortedEntries) entry.poemKey];
+          _cachedSortedKeys = keys;
+          hasMorePoems = keys.length > poemLimit;
+          final pageKeys = hasMorePoems ? keys.sublist(0, poemLimit) : keys;
+          poems = await _poetry.getPoemsByKeysOrdered(
+            pageKeys,
+            effectiveLanguages,
+          );
+        } else {
+          List<Poem> fetched;
+          if (filters.source == PoemSourceFilter.my) {
+            final raw = await _poetry.searchPoems(
               rawQuery,
               effectiveLanguages,
               limit: fetchLimit,
+              customOnly: true,
             );
+            fetched = [
+              for (final poem in raw)
+                if ((normalizedAuthor == null ||
+                        _matchesAuthor(poem, normalizedAuthor)) &&
+                    matchesStatus(poem))
+                  poem,
+            ];
+          } else if (filters.author != null) {
+            if (trimmed.isEmpty) {
+              final byAuthor = await _poetry.getPoemsByAuthor(
+                filters.author!,
+                language: filters.language,
+              );
+              fetched = [
+                for (final poem in byAuthor)
+                  if ((effectiveLanguages.isEmpty ||
+                          effectiveLanguages.contains(poem.language)) &&
+                      _matchesSource(poem.poemKey, filters.source) &&
+                      matchesStatus(poem))
+                    poem,
+              ];
+            } else {
+              final raw = await _poetry.searchPoemsByAuthor(
+                filters.author!,
+                rawQuery,
+                effectiveLanguages,
+                limit: fetchLimit,
+              );
+              semanticActive = _poetry.isSemanticSearchReady(
+                effectiveLanguages,
+              );
+              fetched = [
+                for (final poem in raw)
+                  if (_matchesSource(poem.poemKey, filters.source) &&
+                      matchesStatus(poem))
+                    poem,
+              ];
+            }
+          } else if (trimmed.isNotEmpty) {
+            final recognized = await _poetry.recognizeAuthorInQuery(
+              trimmed,
+              effectiveLanguages,
+            );
+            if (ticket != _request) return;
+            final rawLimit = filters.source == PoemSourceFilter.library
+                ? fetchLimit * 2
+                : fetchLimit;
+            List<Poem> raw;
+            if (recognized != null) {
+              raw = await _poetry.searchPoemsByAuthor(
+                recognized.author.author.name,
+                recognized.remainingQuery,
+                effectiveLanguages,
+                limit: rawLimit,
+              );
+              if (raw.isEmpty) {
+                raw = await _poetry.searchPoems(
+                  rawQuery,
+                  effectiveLanguages,
+                  limit: rawLimit,
+                );
+              }
+            } else {
+              raw = await _poetry.searchPoems(
+                rawQuery,
+                effectiveLanguages,
+                limit: rawLimit,
+              );
+            }
             semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
             fetched = [
               for (final poem in raw)
@@ -532,69 +666,34 @@ class SearchCubit extends Cubit<SearchState> {
                     matchesStatus(poem))
                   poem,
             ];
-          }
-        } else if (trimmed.isNotEmpty) {
-          final recognized = await _poetry.recognizeAuthorInQuery(
-            trimmed,
-            effectiveLanguages,
-          );
-          if (ticket != _request) return;
-          final rawLimit = filters.source == PoemSourceFilter.library
-              ? fetchLimit * 2
-              : fetchLimit;
-          List<Poem> raw;
-          if (recognized != null) {
-            raw = await _poetry.searchPoemsByAuthor(
-              recognized.author.author.name,
-              recognized.remainingQuery,
-              effectiveLanguages,
-              limit: rawLimit,
-            );
-            if (raw.isEmpty) {
-              raw = await _poetry.searchPoems(
-                rawQuery,
-                effectiveLanguages,
-                limit: rawLimit,
-              );
-            }
           } else {
-            raw = await _poetry.searchPoems(
-              rawQuery,
+            final rawLimit = filters.source == PoemSourceFilter.library
+                ? fetchLimit * 2
+                : fetchLimit;
+            final raw = await _poetry.searchPoems(
+              '',
               effectiveLanguages,
               limit: rawLimit,
             );
+            fetched = [
+              for (final poem in raw)
+                if (_matchesSource(poem.poemKey, filters.source) &&
+                    matchesStatus(poem))
+                  poem,
+            ];
           }
-          semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
-          fetched = [
-            for (final poem in raw)
-              if (_matchesSource(poem.poemKey, filters.source) &&
-                  matchesStatus(poem))
-                poem,
-          ];
-        } else {
-          final rawLimit = filters.source == PoemSourceFilter.library
-              ? fetchLimit * 2
-              : fetchLimit;
-          final raw = await _poetry.searchPoems(
-            '',
-            effectiveLanguages,
-            limit: rawLimit,
-          );
-          fetched = [
-            for (final poem in raw)
-              if (_matchesSource(poem.poemKey, filters.source) &&
-                  matchesStatus(poem))
-                poem,
-          ];
-        }
 
-        final sorted = sortPoems(
-          fetched,
-          filters.sort,
-          progressByKey: studyProgressByKey,
-        );
-        hasMorePoems = sorted.length > poemLimit;
-        poems = hasMorePoems ? sorted.sublist(0, poemLimit) : sorted;
+          final sorted = sortPoems(
+            fetched,
+            filters.sort,
+            progressByKey: studyProgressByKey,
+          );
+          if (sortActive) {
+            _cachedSortedPoems = sorted;
+          }
+          hasMorePoems = sorted.length > poemLimit;
+          poems = hasMorePoems ? sorted.sublist(0, poemLimit) : sorted;
+        }
       }
 
       if (ticket != _request) return;

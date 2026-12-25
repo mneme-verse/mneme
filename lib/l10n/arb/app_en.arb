@@ -1280,10 +1280,6 @@
     "@groupPracticeTooltip": {
         "description": "Tooltip for the quick play button on a study poem group header"
     },
-    "loadMore": "Load more",
-    "@loadMore": {
-        "description": "Button loading additional poems in the list"
-    },
     "showAllLibrary": "Show all library",
     "@showAllLibrary": {
         "description": "Button in empty study state switching status filter to All"

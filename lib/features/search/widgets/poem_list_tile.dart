@@ -235,32 +235,34 @@ class AuthorListTile extends StatelessWidget {
   }
 }
 
-class LoadMoreButton extends StatelessWidget {
-  const LoadMoreButton({
-    required this.loading,
-    required this.onPressed,
-    this.buttonKey,
-    super.key,
-  });
+class AutoLoadMoreTrigger extends StatefulWidget {
+  const AutoLoadMoreTrigger({required this.onLoadMore, super.key});
 
-  final Key? buttonKey;
-  final bool loading;
-  final VoidCallback onPressed;
+  final VoidCallback onLoadMore;
+
+  @override
+  State<AutoLoadMoreTrigger> createState() => _AutoLoadMoreTriggerState();
+}
+
+class _AutoLoadMoreTriggerState extends State<AutoLoadMoreTrigger> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onLoadMore();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: OutlinedButton(
-        key: buttonKey,
-        onPressed: loading ? null : onPressed,
-        child: loading
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : Text(context.l10n.loadMore),
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: SizedBox(
+          width: 20,
+          height: 20,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
       ),
     );
   }

@@ -588,15 +588,19 @@ void main() {
     completer.complete();
     await tester.pumpAndSettle();
 
-    // Scroll to author-load-more and tap it.
-    final loadMore = find.byKey(const ValueKey('author-load-more'));
-    await tester.scrollUntilVisible(
-      loadMore,
-      400,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(loadMore);
+    // Scroll to bottom to trigger automatic pagination.
+    final authorScrollable = find
+        .ancestor(
+          of: find.byType(PoemListTile).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final authorPosition = tester
+        .state<ScrollableState>(authorScrollable)
+        .position;
+    authorPosition.jumpTo(authorPosition.maxScrollExtent);
     await tester.pumpAndSettle();
+    expect(find.byType(AutoLoadMoreTrigger), findsNothing);
 
     // Switch to Due, tap chunk -> hits external onSelectChunks.
     final statusChip = find.byKey(const ValueKey('filter-chip-status'));
@@ -844,24 +848,23 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('author-back-button')));
     await tester.pumpAndSettle();
 
-    final searchLoadMore = find.byKey(const ValueKey('home-load-more'));
-    await tester.scrollUntilVisible(
-      searchLoadMore,
-      400,
-      scrollable: find
-          .ancestor(
-            of: find.byType(PoemListTile).first,
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    await tester.tap(searchLoadMore);
+    final searchScrollable = find
+        .ancestor(
+          of: find.byType(PoemListTile).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final searchPosition = tester
+        .state<ScrollableState>(searchScrollable)
+        .position;
+    searchPosition.jumpTo(searchPosition.maxScrollExtent);
     await tester.pumpAndSettle();
+    expect(find.byType(AutoLoadMoreTrigger), findsNothing);
 
     // Tap a poem row on desktop -> updates right ReaderView.
     await tester.tap(find.byKey(const ValueKey('home-search-clear')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(PoemListTile).last);
+    await tester.tap(find.byType(PoemListTile).at(1));
     await tester.pumpAndSettle();
     expect(find.byType(ReaderView), findsOneWidget);
   });

@@ -896,16 +896,18 @@ void main() {
     ).clearSnackBars();
     await tester.pumpAndSettle();
 
-    // Switch to All -> scroll to Load more button and tap it.
+    // Switch to All -> scroll to bottom to trigger AutoLoadMoreTrigger.
     await tester.tap(find.byKey(const ValueKey('home-empty-show-all')));
     await tester.pumpAndSettle();
-    final loadMore = find.byKey(const ValueKey('home-load-more'));
-    await tester.scrollUntilVisible(
-      loadMore,
-      400,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(loadMore);
+    final listScrollable = find
+        .ancestor(
+          of: find.byType(PoemListTile).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final position = tester.state<ScrollableState>(listScrollable).position;
+    position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
+    expect(find.byType(AutoLoadMoreTrigger), findsNothing);
   });
 }
