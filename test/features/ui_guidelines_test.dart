@@ -90,9 +90,12 @@ void main() {
       expect(reloadedEn.state.appLanguage, AppLanguage.english);
 
       await reloadedEn.setAppLanguage(AppLanguage.system);
+      await reloadedEn.setLastVoiceLanguage('   ');
+      await reloadedEn.setLastVoiceLanguage('ru');
       final reloadedSys = AppPreferencesCubit(prefs: Future.value(prefs));
       await reloadedSys.load();
       expect(reloadedSys.state.appLanguage, AppLanguage.system);
+      expect(reloadedSys.state.lastVoiceLanguage, 'ru');
 
       await cubit.close();
       await reloaded.close();
@@ -392,9 +395,10 @@ void main() {
 
         expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
         expect(
-          find.byKey(const ValueKey('home-recite-button')),
+          find.byKey(const ValueKey('home-voice-search-button')),
           findsOneWidget,
         );
+        expect(find.byKey(const ValueKey('home-recite-button')), findsNothing);
         expect(
           find.byKey(const ValueKey('home-settings-button')),
           findsOneWidget,

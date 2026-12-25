@@ -1,9 +1,43 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+
+/// Minimum matched words required to auto-escalate voice search into
+/// recitation checking regardless of line count.
+const int voiceSearchAutoEscalateMinWords = 7;
+
+/// Minimum distinct matched poem lines that enables earlier auto-escalation
+/// when paired with [voiceSearchAutoEscalateMinWordsMultiLine].
+const int voiceSearchAutoEscalateMinLines = 2;
+
+/// Minimum matched words required when [voiceSearchAutoEscalateMinLines] or
+/// more distinct lines match.
+const int voiceSearchAutoEscalateMinWordsMultiLine = 5;
+
+/// Returns `true` when [state] represents a confident multi-word recitation
+/// match that should automatically escalate from voice search into
+/// `RecitationPage`.
+bool shouldAutoEscalateRecitation(RecitationState state) {
+  final located = state.located;
+  if (located == null || state.score < minLocatedScore) return false;
+  final tokens = located.normalizedText.tokens;
+  var matchedWords = 0;
+  final matchedLines = <int>{};
+  for (final word in state.feedback) {
+    if (word.verdict != WordVerdict.correct) continue;
+    matchedWords++;
+    if (word.tokenIndex >= 0 && word.tokenIndex < tokens.length) {
+      matchedLines.add(tokens[word.tokenIndex].lineIndex);
+    }
+  }
+  if (matchedWords >= voiceSearchAutoEscalateMinWords) return true;
+  return matchedLines.length >= voiceSearchAutoEscalateMinLines &&
+      matchedWords >= voiceSearchAutoEscalateMinWordsMultiLine;
+}
 
 /// Phases of a recitation attempt.
 enum RecitationPhase {
@@ -155,7 +189,16 @@ class RecitationCubit extends Cubit<RecitationState> {
     required this._poetryRepository,
     this._target,
     this._phonemizer,
-  }) : super(const RecitationState.initial());
+    String? languageFilter,
+    String? preferredAuthor,
+  }) : _languageFilter = (languageFilter == null || languageFilter.isEmpty)
+           ? null
+           : languageFilter,
+       _normalizedPreferredAuthor =
+           (preferredAuthor == null || preferredAuthor.trim().isEmpty)
+           ? null
+           : normalizeForSearch(preferredAuthor.trim()),
+       super(const RecitationState.initial());
 
   static const _midPoemSwitchMinWords = 4;
   static const _midPoemSwitchMinScore = 0.6;
@@ -166,6 +209,8 @@ class RecitationCubit extends Cubit<RecitationState> {
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;
   final Phonemizer? _phonemizer;
+  final String? _languageFilter;
+  final String? _normalizedPreferredAuthor;
 
   /// Monotonic id of the latest listening attempt. Retrieval is async, so
   /// a newer transcript (or [stop]/[start]) must invalidate results that
@@ -467,7 +512,10 @@ class RecitationCubit extends Cubit<RecitationState> {
             try {
               for (final window in probeWindows) {
                 final candidates = await _poetryRepository
-                    .findCandidatePassages(window.keys);
+                    .findCandidatePassages(
+                      window.keys,
+                      language: _languageFilter,
+                    );
                 if (isClosed ||
                     attempt != _attempt ||
                     state.phase != RecitationPhase.listening) {
@@ -525,6 +573,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         try {
           final candidates = await _poetryRepository.findCandidatePassages(
             activeKeys,
+            language: _languageFilter,
           );
           if (!isClosed &&
               attempt == _attempt &&
@@ -922,6 +971,36 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// the lowest poem and passage ids, so equal matches resolve
   /// deterministically no matter which order FTS returns.
   _Located? _locateBest(
+    List<RecitationCandidate> candidates,
+    List<String> hypothesisKeys,
+  ) {
+    final preferredAuthor = _normalizedPreferredAuthor;
+    if (preferredAuthor != null && candidates.isNotEmpty) {
+      final preferred = <RecitationCandidate>[];
+      final others = <RecitationCandidate>[];
+      for (final candidate in candidates) {
+        final matchesAuthor = splitAuthorNames(
+          candidate.poemAuthorNames,
+        ).any((author) => normalizeForSearch(author) == preferredAuthor);
+        if (matchesAuthor) {
+          preferred.add(candidate);
+        } else {
+          others.add(candidate);
+        }
+      }
+      if (preferred.isNotEmpty) {
+        final preferredMatch = _locateBestFrom(preferred, hypothesisKeys);
+        if (preferredMatch != null) return preferredMatch;
+      }
+      if (others.isNotEmpty) {
+        return _locateBestFrom(others, hypothesisKeys);
+      }
+      return null;
+    }
+    return _locateBestFrom(candidates, hypothesisKeys);
+  }
+
+  _Located? _locateBestFrom(
     List<RecitationCandidate> candidates,
     List<String> hypothesisKeys,
   ) {

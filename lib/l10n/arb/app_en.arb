@@ -1455,5 +1455,50 @@
     "recitationNotificationText": "Listening to recitation…",
     "@recitationNotificationText": {
         "description": "Android foreground service notification text while listening to a recitation"
+    },
+    "voiceSearchTooltip": "Voice search or recite",
+    "@voiceSearchTooltip": {
+        "description": "Tooltip for the microphone button in search bars that starts voice search and automatic recitation checking"
+    },
+    "voiceSearchListening": "Listening… Speak a query or recite a poem",
+    "@voiceSearchListening": {
+        "description": "Status prompt shown in the bottom voice search dock while actively listening"
+    },
+    "voiceSearchCancel": "Cancel",
+    "@voiceSearchCancel": {
+        "description": "Action label to cancel voice search or model download"
+    },
+    "voiceSearchCheckPoem": "Check «{title}»",
+    "@voiceSearchCheckPoem": {
+        "description": "Quick action chip label in voice search dock to manually escalate into recitation checking",
+        "placeholders": {
+            "title": {
+                "type": "String"
+            }
+        }
+    },
+    "backToSearchResults": "Search results",
+    "@backToSearchResults": {
+        "description": "AppBar action label on an escalated recitation page to return to search results without saving"
+    },
+    "downloadSpeechModelTitle": "Download speech model?",
+    "@downloadSpeechModelTitle": {
+        "description": "Title of confirmation dialog shown before downloading an offline speech model"
+    },
+    "downloadSpeechModelBody": "Voice search and recitation run 100% offline and require downloading {modelName} (~{sizeMb} MB).",
+    "@downloadSpeechModelBody": {
+        "description": "Body copy of confirmation dialog explaining why the speech model download is needed and its size",
+        "placeholders": {
+            "modelName": {
+                "type": "String"
+            },
+            "sizeMb": {
+                "type": "int"
+            }
+        }
+    },
+    "downloadSpeechModelAction": "Download",
+    "@downloadSpeechModelAction": {
+        "description": "Confirm button label in the speech model download dialog"
     }
 }

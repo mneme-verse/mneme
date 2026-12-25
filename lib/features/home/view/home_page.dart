@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
@@ -18,6 +19,9 @@ import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
+import 'package:mneme/features/search/voice/voice_search_controller.dart';
+import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
@@ -29,12 +33,14 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_repository.dart';
 
-/// Unified top-level screen combining a fixed [SearchBar], an always-visible
-/// GitHub-for-Android style filter bar, search category tabs, flat poem rows,
-/// collapsible study groups, and ubiquitous clickable author navigation:
-/// - Mobile (`< 840dp`): single column with bottom-sheet pickers and FAB
-///   `Recite`; tapping an author pushes [AuthorPage].
+/// Unified top-level screen combining a fixed [SearchBar] with integrated voice
+/// search, an always-visible GitHub-for-Android style filter bar, search
+/// category tabs, flat poem rows, collapsible study groups, and ubiquitous
+/// clickable author navigation:
+/// - Mobile (`< 840dp`): single column with bottom-sheet pickers and a
+///   non-modal bottom voice search dock; tapping an author pushes [AuthorPage].
 /// - Desktop/Web (`>= 840dp`): 2-pane split with a `396dp` left column (which
 ///   swaps in `AuthorView` with a back button) and a live right preview pane.
 class HomePage extends StatelessWidget {
@@ -47,6 +53,7 @@ class HomePage extends StatelessWidget {
     this.onToggleLanguage,
     this.pendingShare,
     this.onPendingShareConsumed,
+    this.voiceDriverFactory,
     super.key,
   });
 
@@ -59,6 +66,7 @@ class HomePage extends StatelessWidget {
   onToggleLanguage;
   final IncomingShare? pendingShare;
   final VoidCallback? onPendingShareConsumed;
+  final VoiceDriverFactory? voiceDriverFactory;
 
   static Route<void> route({
     required String language,
@@ -70,6 +78,7 @@ class HomePage extends StatelessWidget {
     onToggleLanguage,
     IncomingShare? pendingShare,
     VoidCallback? onPendingShareConsumed,
+    VoiceDriverFactory? voiceDriverFactory,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => HomePage(
@@ -81,6 +90,7 @@ class HomePage extends StatelessWidget {
         onToggleLanguage: onToggleLanguage,
         pendingShare: pendingShare,
         onPendingShareConsumed: onPendingShareConsumed,
+        voiceDriverFactory: voiceDriverFactory,
       ),
     );
   }
@@ -112,6 +122,7 @@ class HomePage extends StatelessWidget {
         onToggleLanguage: onToggleLanguage,
         pendingShare: pendingShare,
         onPendingShareConsumed: onPendingShareConsumed,
+        voiceDriverFactory: voiceDriverFactory,
       ),
     );
   }
@@ -128,6 +139,7 @@ class HomeView extends StatefulWidget {
     this.onToggleLanguage,
     this.pendingShare,
     this.onPendingShareConsumed,
+    this.voiceDriverFactory,
     super.key,
   });
 
@@ -140,6 +152,7 @@ class HomeView extends StatefulWidget {
   onToggleLanguage;
   final IncomingShare? pendingShare;
   final VoidCallback? onPendingShareConsumed;
+  final VoiceDriverFactory? voiceDriverFactory;
 
   @override
   State<HomeView> createState() => _HomeViewState();
@@ -149,6 +162,8 @@ class _HomeViewState extends State<HomeView> {
   final _searchController = TextEditingController();
   final Map<String, bool> _expandedGroups = <String, bool>{};
   final List<String> _desktopAuthorStack = <String>[];
+  VoiceSearchController? _voice;
+  bool _isDesktop = false;
 
   late PoemFilterState _defaultFilters;
   late PoemFilterState _filters;
@@ -362,6 +377,137 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
+  PoetryRepository? _maybeReadPoetry() {
+    try {
+      return context.read<PoetryRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  ResourceRepository? _maybeReadResources() {
+    try {
+      return context.read<ResourceRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  AppPreferencesCubit? _maybeReadPrefs() {
+    try {
+      return context.read<AppPreferencesCubit>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  String _resolveVoiceLanguage() => resolveVoiceLanguage(
+    activeLanguages: _activeLanguages,
+    filterLanguage: _filters.language,
+    savedLanguage: _maybeReadPrefs()?.state.lastVoiceLanguage,
+  );
+
+  String? _resolveSpeechModelId(String language) => resolveSpeechModelForVoice(
+    context,
+    language: language,
+    overrideModelId: widget.speechModelId,
+  );
+
+  Future<bool> _confirmVoiceModelDownload(String modelName, int sizeMb) {
+    if (!mounted) return Future<bool>.value(false);
+    return confirmSpeechModelDownload(
+      context,
+      modelName: modelName,
+      sizeMb: sizeMb,
+    );
+  }
+
+  Future<void> _toggleVoiceSearch() async {
+    final voice = _voice;
+    if (voice == null) return;
+    if (voice.isOpen) {
+      await voice.stopAndKeepQuery();
+      return;
+    }
+    final l10n = context.l10n;
+    final lang = _resolveVoiceLanguage();
+    await voice.start(
+      language: lang,
+      availableLanguages: _activeLanguages,
+      modelId: _resolveSpeechModelId(lang),
+      languageFilter: _filters.language,
+      preferredAuthor: _filters.author,
+      confirmDownload: _confirmVoiceModelDownload,
+      notificationText: l10n.recitationNotificationText,
+      permissionDeniedMessage: l10n.microphonePermissionDenied,
+    );
+  }
+
+  void _stopVoiceIfOpen() {
+    final voice = _voice;
+    if (voice != null && voice.isOpen) {
+      unawaited(voice.stopAndKeepQuery());
+    }
+  }
+
+  void _handleVoiceEscalation(RecitationHandoff handoff) {
+    if (!mounted) {
+      // coverage:ignore-start
+      unawaited(handoff.driver.dispose());
+      unawaited(handoff.cubit.close());
+      return;
+      // coverage:ignore-end
+    }
+    final isDesktop = _isDesktop;
+    final lang = _voice?.activeLanguage ?? _resolveVoiceLanguage();
+    unawaited(
+      Navigator.of(context)
+          .push(
+            RecitationPage.route(
+              handoff: handoff,
+              language: lang,
+              availableLanguages: _activeLanguages,
+              modelId: widget.speechModelId,
+              escalatedFromSearch: true,
+              onBackToSearch: _applyReturnedSearchQuery,
+              onAuthorTap: isDesktop
+                  ? (author) {
+                      Navigator.of(context).pop();
+                      _openAuthor(author, isDesktop: true);
+                    }
+                  : null,
+            ),
+          )
+          .then((_) {
+            if (mounted) _refreshAfterChange();
+          }),
+    );
+  }
+
+  void _applyReturnedSearchQuery(String query) {
+    if (!mounted) return;
+    _setQueryFromVoice(query);
+    _load(immediate: true);
+  }
+
+  void _setQueryFromVoice(String value) {
+    if (!mounted) return;
+    _searchController.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    setState(() {
+      _query = value;
+      _manualCategory = null;
+      _selectedPoem = null;
+      _selectedChunks = null;
+      _pendingPoemKey = null;
+      _pendingChunkId = null;
+    });
+    _syncHomeSession();
+    _load();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -369,6 +515,22 @@ class _HomeViewState extends State<HomeView> {
       status: _hasStudy ? PoemStatusFilter.due : PoemStatusFilter.all,
     );
     _filters = _defaultFilters;
+    final poetry = _maybeReadPoetry();
+    if (poetry != null) {
+      _voice = VoiceSearchController(
+        poetryRepository: poetry,
+        resources: _maybeReadResources(),
+        phonemizer: maybeReadPhonemizer(context),
+        driverFactory: widget.voiceDriverFactory,
+        onTranscriptChanged: _setQueryFromVoice,
+        onClearQuery: _clearQueryState,
+        onEscalate: _handleVoiceEscalation,
+        onLanguagePersisted: (lang) =>
+            unawaited(_maybeReadPrefs()?.setLastVoiceLanguage(lang)),
+        modelNameResolver: (modelId) =>
+            localizedSpeechModelName(context.l10n, modelId),
+      );
+    }
     _webSession = maybeReadWebSession(context);
     final pending = _webSession?.peekPendingRestore();
     if (pending != null) {
@@ -446,6 +608,7 @@ class _HomeViewState extends State<HomeView> {
 
   @override
   void dispose() {
+    _voice?.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -463,7 +626,8 @@ class _HomeViewState extends State<HomeView> {
     _load(immediate: true);
   }
 
-  void _clearQuery() {
+  void _clearQueryState() {
+    if (!mounted) return;
     _searchController.clear();
     setState(() {
       _query = '';
@@ -477,7 +641,17 @@ class _HomeViewState extends State<HomeView> {
     _load(immediate: true);
   }
 
+  void _clearQuery() {
+    final voice = _voice;
+    if (voice != null && voice.isOpen) {
+      unawaited(voice.cancel(clearTranscript: true));
+      return;
+    }
+    _clearQueryState();
+  }
+
   void _updateFilters(PoemFilterState next) {
+    _stopVoiceIfOpen();
     setState(() {
       _filters = next;
       _selectedPoem = null;
@@ -490,6 +664,7 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _searchEverywhere() {
+    _stopVoiceIfOpen();
     setState(() {
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
@@ -506,6 +681,7 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _openAuthor(String authorName, {required bool isDesktop}) {
+    _stopVoiceIfOpen();
     if (isDesktop) {
       setState(() {
         if (_desktopAuthorStack.isEmpty ||
@@ -523,6 +699,7 @@ class _HomeViewState extends State<HomeView> {
               activeLanguages: _activeLanguages,
               speechModelId: widget.speechModelId,
               onStudyChanged: _refreshAfterChange,
+              voiceDriverFactory: widget.voiceDriverFactory,
             ),
           )
           .then((_) {
@@ -569,6 +746,7 @@ class _HomeViewState extends State<HomeView> {
     ImportedWorkDraft? initialDraft,
     String? initialUrl,
   }) async {
+    _stopVoiceIfOpen();
     final result = await Navigator.of(context).push(
       ImportPoemPage.route(
         initialDraft: initialDraft,
@@ -592,29 +770,8 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
-  void _openRecite({required bool isDesktop}) {
-    unawaited(
-      Navigator.of(context)
-          .push(
-            RecitationPage.route(
-              language: _activeLanguages.first,
-              availableLanguages: _activeLanguages,
-              modelId: widget.speechModelId,
-              onAuthorTap: isDesktop
-                  ? (author) {
-                      Navigator.of(context).pop();
-                      _openAuthor(author, isDesktop: true);
-                    }
-                  : null,
-            ),
-          )
-          .then((_) {
-            if (mounted) _refreshAfterChange();
-          }),
-    );
-  }
-
   void _openSettings() {
+    _stopVoiceIfOpen();
     unawaited(
       Navigator.of(context)
           .push(
@@ -638,6 +795,7 @@ class _HomeViewState extends State<HomeView> {
     String? language,
     bool reviewMode = false,
   }) {
+    _stopVoiceIfOpen();
     unawaited(
       Navigator.of(context)
           .push(
@@ -678,6 +836,7 @@ class _HomeViewState extends State<HomeView> {
     String lang, {
     required bool isDesktop,
   }) async {
+    _stopVoiceIfOpen();
     final poetry = context.read<PoetryRepository>();
     final poem = await poetry.getPoemByKey(poemKey, language: lang);
     if (!mounted || poem == null) return;
@@ -700,6 +859,7 @@ class _HomeViewState extends State<HomeView> {
     required bool isDesktop,
   }) {
     if (chunks.isEmpty) return;
+    _stopVoiceIfOpen();
     if (isDesktop) {
       setState(() {
         _selectedChunks = chunks;
@@ -813,6 +973,7 @@ class _HomeViewState extends State<HomeView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 840;
+        _isDesktop = isDesktop;
 
         if (isDesktop) {
           final currentAuthor = _desktopAuthorStack.lastOrNull;
@@ -831,6 +992,7 @@ class _HomeViewState extends State<HomeView> {
                             activeLanguages: _activeLanguages,
                             embedded: true,
                             speechModelId: widget.speechModelId,
+                            voiceDriverFactory: widget.voiceDriverFactory,
                             selectedPoemKey: _selectedPoem?.poemKey,
                             selectedChunkId:
                                 _selectedChunks != null &&
@@ -883,12 +1045,6 @@ class _HomeViewState extends State<HomeView> {
               l10n: l10n,
             ),
           ),
-          floatingActionButton: FloatingActionButton.extended(
-            key: const ValueKey('home-recite-fab'),
-            onPressed: () => _openRecite(isDesktop: false),
-            icon: const Icon(Icons.mic),
-            label: Text(l10n.recite),
-          ),
         );
       },
     );
@@ -919,13 +1075,6 @@ class _HomeViewState extends State<HomeView> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                FilledButton.tonalIcon(
-                  key: const ValueKey('home-recite-button'),
-                  onPressed: () => _openRecite(isDesktop: true),
-                  icon: const Icon(Icons.mic, size: 18),
-                  label: Text(l10n.recite),
-                ),
-                const SizedBox(width: 4),
                 IconButton(
                   key: const ValueKey('home-import-button'),
                   tooltip: l10n.importWork,
@@ -989,6 +1138,22 @@ class _HomeViewState extends State<HomeView> {
             },
           ),
         ),
+        if (_voice case final voice?)
+          VoiceSearchDock(
+            controller: voice,
+            onStop: () => unawaited(voice.stopAndKeepQuery()),
+            onCancel: () => unawaited(voice.cancel()),
+            onRetry: () => unawaited(
+              voice.retry(confirmDownload: _confirmVoiceModelDownload),
+            ),
+            onLanguageSelected: (lang) => unawaited(
+              voice.switchLanguage(
+                lang,
+                modelId: _resolveSpeechModelId(lang),
+                confirmDownload: _confirmVoiceModelDownload,
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -1002,6 +1167,8 @@ class _HomeViewState extends State<HomeView> {
 
   Widget _buildSearchBar({required bool showHeaderActions}) {
     final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final voice = _voice;
     return SearchBar(
       key: const ValueKey('home-search-input'),
       controller: _searchController,
@@ -1018,6 +1185,21 @@ class _HomeViewState extends State<HomeView> {
             tooltip: l10n.clearSearch,
             icon: const Icon(Icons.close),
             onPressed: _clearQuery,
+          ),
+        if (voice != null)
+          ListenableBuilder(
+            listenable: voice,
+            builder: (context, _) {
+              final active = voice.isOpen;
+              return IconButton(
+                key: const ValueKey('home-voice-search-button'),
+                style: _searchBarActionStyle,
+                tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
+                color: active ? scheme.primary : null,
+                icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
+                onPressed: () => unawaited(_toggleVoiceSearch()),
+              );
+            },
           ),
         if (showHeaderActions) ...[
           IconButton(
@@ -1040,6 +1222,7 @@ class _HomeViewState extends State<HomeView> {
           ? l10n.searchInAuthorHint(_filters.author!)
           : l10n.searchAllLibraryHint,
       onChanged: (value) {
+        _stopVoiceIfOpen();
         setState(() {
           _query = value;
           _manualCategory = null;
@@ -1062,7 +1245,7 @@ class _HomeViewState extends State<HomeView> {
     final category = hasQuery ? _resolveCategory(state) : null;
     final showLangBadge =
         _activeLanguages.length > 1 && _filters.language == null;
-    final bottomPad = isDesktop ? 24.0 : 92.0;
+    const bottomPad = 24.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1155,6 +1338,7 @@ class _HomeViewState extends State<HomeView> {
             selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
             onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
             onTap: () {
+              _stopVoiceIfOpen();
               if (isDesktop) {
                 setState(() {
                   _selectedPoem = poem;
@@ -1284,6 +1468,7 @@ class _HomeViewState extends State<HomeView> {
           selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
           onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
           onTap: () {
+            _stopVoiceIfOpen();
             if (isDesktop) {
               setState(() {
                 _selectedPoem = poem;

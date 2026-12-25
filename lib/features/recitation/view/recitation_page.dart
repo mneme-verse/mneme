@@ -33,6 +33,21 @@ Phonemizer? maybeReadPhonemizer(BuildContext context) {
   }
 }
 
+/// Live recitation resources handed off seamlessly from voice search so the
+/// microphone, engine session, recorded PCM buffer, and located state stay
+/// uninterrupted during escalation.
+class RecitationHandoff {
+  const RecitationHandoff({
+    required this.driver,
+    required this.cubit,
+    this.initialQuery = '',
+  });
+
+  final RecitationDriver driver;
+  final RecitationCubit cubit;
+  final String initialQuery;
+}
+
 /// Live recitation page: microphone capture, offline transcription,
 /// and accessible word-level feedback against the corpus.
 class RecitationPage extends StatefulWidget {
@@ -45,6 +60,9 @@ class RecitationPage extends StatefulWidget {
     this.player,
     this.autoStart = true,
     this.onAuthorTap,
+    this.handoff,
+    this.escalatedFromSearch = false,
+    this.onBackToSearch,
     super.key,
   });
 
@@ -56,6 +74,9 @@ class RecitationPage extends StatefulWidget {
   final RecordingPlayer? player;
   final bool autoStart;
   final ValueChanged<String>? onAuthorTap;
+  final RecitationHandoff? handoff;
+  final bool escalatedFromSearch;
+  final ValueChanged<String>? onBackToSearch;
 
   static Route<bool> route({
     String? language,
@@ -66,6 +87,9 @@ class RecitationPage extends StatefulWidget {
     RecordingPlayer? player,
     bool autoStart = true,
     ValueChanged<String>? onAuthorTap,
+    RecitationHandoff? handoff,
+    bool escalatedFromSearch = false,
+    ValueChanged<String>? onBackToSearch,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => RecitationPage(
@@ -77,6 +101,9 @@ class RecitationPage extends StatefulWidget {
         player: player,
         autoStart: autoStart,
         onAuthorTap: onAuthorTap,
+        handoff: handoff,
+        escalatedFromSearch: escalatedFromSearch,
+        onBackToSearch: onBackToSearch,
       ),
     );
   }
@@ -99,6 +126,7 @@ class _RecitationPageState extends State<RecitationPage> {
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
   bool _starting = false;
+  bool _returningToSearch = false;
   int _pendingSaves = 0;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
   int? _boostedPoemId;
@@ -136,20 +164,26 @@ class _RecitationPageState extends State<RecitationPage> {
   void initState() {
     super.initState();
     _activeLanguage = widget.language ?? widget.availableLanguages?.firstOrNull;
-    _cubit = RecitationCubit(
-      poetryRepository: context.read<PoetryRepository>(),
-      target: widget.target,
-      phonemizer: _maybeReadPhonemizer(context),
-    );
+    final handoff = widget.handoff;
+    _cubit =
+        handoff?.cubit ??
+        RecitationCubit(
+          poetryRepository: context.read<PoetryRepository>(),
+          target: widget.target,
+          phonemizer: _maybeReadPhonemizer(context),
+        );
     _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);
     _driver = _buildDriver(
       language: _activeLanguage,
-      injectDriver: widget.driver,
+      injectDriver: widget.driver ?? handoff?.driver,
     );
     _webSession = maybeReadWebSession(context);
     _routeToken = _webSession?.registerRoute(_savedRoute);
-    if (widget.autoStart) {
+    if (handoff != null && _driver.isListening) {
+      _applyVocabularyForCurrentState();
+      _syncSessionBusy();
+    } else if (widget.autoStart) {
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
       );
@@ -224,48 +258,11 @@ class _RecitationPageState extends State<RecitationPage> {
     driver
       ..onTranscript = (text) async {
         await _cubit.onTranscript(text);
-        if (_cubit.state.completed.length > _savedCompletedCount) {
+        if (!_returningToSearch &&
+            _cubit.state.completed.length > _savedCompletedCount) {
           unawaited(_persistCompletedPoems());
         }
-        final located = _cubit.state.located;
-        if (widget.target == null &&
-            (located == null || _cubit.state.trailingAfterEnd)) {
-          _clearDriverBiasing();
-          return;
-        }
-        if (located == null) return;
-        final frontier = _readingFrontier(
-          _cubit.state.feedback,
-          fallback: located.startToken,
-        );
-        final poemChanged = located.poemId != _boostedPoemId;
-        final frontierMoved = (frontier - _boostedFrontier).abs() >= 20;
-        if (!poemChanged && !frontierMoved) return;
-        _boostedPoemId = located.poemId;
-        _boostedFrontier = frontier;
-        final window = recitationVocabularyWindow(
-          located.normalizedText,
-          frontierToken: frontier,
-          rangeStart: target?.startToken,
-          rangeEnd: target?.endToken,
-        );
-        final nearWindow = recitationVocabularyWindow(
-          located.normalizedText,
-          frontierToken: frontier,
-          rangeStart: target?.startToken,
-          rangeEnd: target?.endToken,
-          lookbehind: 8,
-          lookahead: 44,
-        );
-        driver.setVocabulary(
-          extractVocabularyFromNormalized(
-            located.normalizedText,
-            startToken: window.start,
-            endToken: window.end,
-            nearStartToken: nearWindow.start,
-            nearEndToken: nearWindow.end,
-          ),
-        );
+        _applyVocabularyForCurrentState();
       }
       ..onError = (error) {
         _cubit.stop();
@@ -293,6 +290,48 @@ class _RecitationPageState extends State<RecitationPage> {
         }
       };
     return driver;
+  }
+
+  void _applyVocabularyForCurrentState() {
+    final target = widget.target;
+    final located = _cubit.state.located;
+    if (target == null && (located == null || _cubit.state.trailingAfterEnd)) {
+      _clearDriverBiasing();
+      return;
+    }
+    if (located == null) return;
+    final frontier = _readingFrontier(
+      _cubit.state.feedback,
+      fallback: located.startToken,
+    );
+    final poemChanged = located.poemId != _boostedPoemId;
+    final frontierMoved = (frontier - _boostedFrontier).abs() >= 20;
+    if (!poemChanged && !frontierMoved && _boostedPoemId != null) return;
+    _boostedPoemId = located.poemId;
+    _boostedFrontier = frontier;
+    final window = recitationVocabularyWindow(
+      located.normalizedText,
+      frontierToken: frontier,
+      rangeStart: target?.startToken,
+      rangeEnd: target?.endToken,
+    );
+    final nearWindow = recitationVocabularyWindow(
+      located.normalizedText,
+      frontierToken: frontier,
+      rangeStart: target?.startToken,
+      rangeEnd: target?.endToken,
+      lookbehind: 8,
+      lookahead: 44,
+    );
+    _driver.setVocabulary(
+      extractVocabularyFromNormalized(
+        located.normalizedText,
+        startToken: window.start,
+        endToken: window.end,
+        nearStartToken: nearWindow.start,
+        nearEndToken: nearWindow.end,
+      ),
+    );
   }
 
   void _switchLanguage(String language) {
@@ -580,10 +619,30 @@ class _RecitationPageState extends State<RecitationPage> {
     );
   }
 
+  Future<void> _returnToSearch() async {
+    if (_returningToSearch) return;
+    _returningToSearch = true;
+    unawaited(_player.pause());
+    if (_driver.isListening) {
+      try {
+        await _driver.stop();
+      } on Object catch (_) {}
+    }
+    final query = _cubit.state.hypothesis.isNotEmpty
+        ? _cubit.state.hypothesis
+        : (widget.handoff?.initialQuery ?? '');
+    _cubit.stop();
+    _syncSessionBusy();
+    if (!mounted) return;
+    widget.onBackToSearch?.call(query);
+    Navigator.of(context).pop(false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final languages = widget.availableLanguages ?? const <String>[];
     final showLangSwitcher = widget.target == null && languages.length > 1;
+    final showBackToSearch = widget.escalatedFromSearch;
     return BlocProvider.value(
       value: _cubit,
       child: _RecitationView(
@@ -602,6 +661,9 @@ class _RecitationPageState extends State<RecitationPage> {
         onStop: _stop,
         onNextPoem: _nextPoem,
         onAuthorTap: (author) => unawaited(_handleAuthorTap(author)),
+        onBackToSearch: showBackToSearch
+            ? () => unawaited(_returnToSearch())
+            : null,
       ),
     );
   }
@@ -624,6 +686,7 @@ class _RecitationView extends StatelessWidget {
     required this.onStop,
     required this.onNextPoem,
     required this.onAuthorTap,
+    this.onBackToSearch,
   });
 
   final String? error;
@@ -641,6 +704,7 @@ class _RecitationView extends StatelessWidget {
   final Future<void> Function() onStop;
   final VoidCallback onNextPoem;
   final ValueChanged<String> onAuthorTap;
+  final VoidCallback? onBackToSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -649,7 +713,21 @@ class _RecitationView extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.recite)),
+      appBar: AppBar(
+        title: Text(l10n.recite),
+        actions: [
+          if (onBackToSearch != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: TextButton.icon(
+                key: const ValueKey('recitation-back-to-search'),
+                onPressed: onBackToSearch,
+                icon: const Icon(Icons.search, size: 18),
+                label: Text(l10n.backToSearchResults),
+              ),
+            ),
+        ],
+      ),
       body: BlocBuilder<RecitationCubit, RecitationState>(
         builder: (context, state) {
           final resolvedError = error ?? state.error?.toString();

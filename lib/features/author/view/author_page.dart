@@ -2,11 +2,16 @@ import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
+import 'package:mneme/features/search/voice/voice_search_controller.dart';
+import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
@@ -16,15 +21,18 @@ import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_repository.dart';
 
 /// Dedicated GitHub-profile style page for a single author showing offline
-/// download status, inline search, composable filters, and flat poem list.
+/// download status, inline search with voice input, composable filters, and
+/// flat poem list.
 class AuthorPage extends StatelessWidget {
   const AuthorPage({
     required this.authorName,
     required this.activeLanguages,
     this.speechModelId,
     this.onStudyChanged,
+    this.voiceDriverFactory,
     super.key,
   });
 
@@ -32,12 +40,14 @@ class AuthorPage extends StatelessWidget {
   final List<String> activeLanguages;
   final String? speechModelId;
   final VoidCallback? onStudyChanged;
+  final VoiceDriverFactory? voiceDriverFactory;
 
   static Route<void> route({
     required String authorName,
     required List<String> activeLanguages,
     String? speechModelId,
     VoidCallback? onStudyChanged,
+    VoiceDriverFactory? voiceDriverFactory,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => AuthorPage(
@@ -45,6 +55,7 @@ class AuthorPage extends StatelessWidget {
         activeLanguages: activeLanguages,
         speechModelId: speechModelId,
         onStudyChanged: onStudyChanged,
+        voiceDriverFactory: voiceDriverFactory,
       ),
     );
   }
@@ -58,6 +69,7 @@ class AuthorPage extends StatelessWidget {
         activeLanguages: activeLanguages,
         speechModelId: speechModelId,
         onStudyChanged: onStudyChanged,
+        voiceDriverFactory: voiceDriverFactory,
       ),
     );
   }
@@ -78,6 +90,7 @@ class AuthorView extends StatefulWidget {
     this.onStudyChanged,
     this.selectedPoemKey,
     this.selectedChunkId,
+    this.voiceDriverFactory,
     super.key,
   });
 
@@ -91,6 +104,7 @@ class AuthorView extends StatefulWidget {
   final VoidCallback? onStudyChanged;
   final String? selectedPoemKey;
   final int? selectedChunkId;
+  final VoiceDriverFactory? voiceDriverFactory;
 
   @override
   State<AuthorView> createState() => _AuthorViewState();
@@ -99,6 +113,7 @@ class AuthorView extends StatefulWidget {
 class _AuthorViewState extends State<AuthorView> {
   final _searchController = TextEditingController();
   late final SearchCubit _cubit;
+  late final VoiceSearchController _voice;
   late final PoemFilterState _defaultFilters;
   late PoemFilterState _filters;
   String _query = '';
@@ -118,6 +133,119 @@ class _AuthorViewState extends State<AuthorView> {
     }
   }
 
+  ResourceRepository? _maybeReadResources() {
+    try {
+      return context.read<ResourceRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  AppPreferencesCubit? _maybeReadPrefs() {
+    try {
+      return context.read<AppPreferencesCubit>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  String _resolveVoiceLanguage() => resolveVoiceLanguage(
+    activeLanguages: widget.activeLanguages,
+    filterLanguage: _filters.language,
+    savedLanguage: _maybeReadPrefs()?.state.lastVoiceLanguage,
+  );
+
+  String? _resolveSpeechModelId(String language) => resolveSpeechModelForVoice(
+    context,
+    language: language,
+    overrideModelId: widget.speechModelId,
+  );
+
+  Future<bool> _confirmVoiceModelDownload(String modelName, int sizeMb) {
+    if (!mounted) return Future<bool>.value(false);
+    return confirmSpeechModelDownload(
+      context,
+      modelName: modelName,
+      sizeMb: sizeMb,
+    );
+  }
+
+  Future<void> _toggleVoiceSearch() async {
+    if (_voice.isOpen) {
+      await _voice.stopAndKeepQuery();
+      return;
+    }
+    final l10n = context.l10n;
+    final lang = _resolveVoiceLanguage();
+    await _voice.start(
+      language: lang,
+      availableLanguages: widget.activeLanguages,
+      modelId: _resolveSpeechModelId(lang),
+      languageFilter: _filters.language,
+      preferredAuthor: widget.authorName,
+      confirmDownload: _confirmVoiceModelDownload,
+      notificationText: l10n.recitationNotificationText,
+      permissionDeniedMessage: l10n.microphonePermissionDenied,
+    );
+  }
+
+  void _stopVoiceIfOpen() {
+    if (_voice.isOpen) {
+      unawaited(_voice.stopAndKeepQuery());
+    }
+  }
+
+  void _clearQueryState() {
+    if (!mounted) return;
+    _searchController.clear();
+    setState(() => _query = '');
+    _load(immediate: true);
+  }
+
+  void _setQueryFromVoice(String value) {
+    if (!mounted) return;
+    _searchController.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    setState(() => _query = value);
+    _load();
+  }
+
+  void _handleVoiceEscalation(RecitationHandoff handoff) {
+    if (!mounted) {
+      // coverage:ignore-start
+      unawaited(handoff.driver.dispose());
+      unawaited(handoff.cubit.close());
+      return;
+      // coverage:ignore-end
+    }
+    final lang = _voice.activeLanguage ?? _resolveVoiceLanguage();
+    unawaited(
+      Navigator.of(context)
+          .push(
+            RecitationPage.route(
+              handoff: handoff,
+              language: lang,
+              availableLanguages: widget.activeLanguages,
+              modelId: widget.speechModelId,
+              escalatedFromSearch: true,
+              onBackToSearch: (query) {
+                if (!mounted) return;
+                _setQueryFromVoice(query);
+                _load(immediate: true);
+              },
+            ),
+          )
+          .then((_) {
+            if (mounted) {
+              widget.onStudyChanged?.call();
+              _load(immediate: true);
+            }
+          }),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -130,6 +258,19 @@ class _AuthorViewState extends State<AuthorView> {
       context.read<PoetryRepository>(),
       study: _maybeReadStudy(),
     );
+    _voice = VoiceSearchController(
+      poetryRepository: context.read<PoetryRepository>(),
+      resources: _maybeReadResources(),
+      phonemizer: maybeReadPhonemizer(context),
+      driverFactory: widget.voiceDriverFactory,
+      onTranscriptChanged: _setQueryFromVoice,
+      onClearQuery: _clearQueryState,
+      onEscalate: _handleVoiceEscalation,
+      onLanguagePersisted: (lang) =>
+          unawaited(_maybeReadPrefs()?.setLastVoiceLanguage(lang)),
+      modelNameResolver: (modelId) =>
+          localizedSpeechModelName(context.l10n, modelId),
+    );
     _load(immediate: true);
     unawaited(_loadStats());
   }
@@ -139,6 +280,9 @@ class _AuthorViewState extends State<AuthorView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.authorName != widget.authorName ||
         oldWidget.activeLanguages != widget.activeLanguages) {
+      if (_voice.isOpen) {
+        unawaited(_voice.cancel());
+      }
       _searchController.clear();
       _query = '';
       _expandedGroups.clear();
@@ -153,6 +297,7 @@ class _AuthorViewState extends State<AuthorView> {
 
   @override
   void dispose() {
+    _voice.dispose();
     _searchController.dispose();
     unawaited(_cubit.close());
     super.dispose();
@@ -208,6 +353,7 @@ class _AuthorViewState extends State<AuthorView> {
   }
 
   Future<void> _openPoem(Poem poem) async {
+    _stopVoiceIfOpen();
     final external = widget.onSelectPoem;
     if (external != null) {
       external(poem);
@@ -230,6 +376,7 @@ class _AuthorViewState extends State<AuthorView> {
               activeLanguages: widget.activeLanguages,
               speechModelId: widget.speechModelId,
               onStudyChanged: widget.onStudyChanged,
+              voiceDriverFactory: widget.voiceDriverFactory,
             ),
           );
         },
@@ -261,6 +408,7 @@ class _AuthorViewState extends State<AuthorView> {
   }
 
   Future<void> _openChunks(List<StudyChunkItem> chunks, int index) async {
+    _stopVoiceIfOpen();
     final external = widget.onSelectChunks;
     if (external != null) {
       external(chunks, index);
@@ -518,17 +666,34 @@ class _AuthorViewState extends State<AuthorView> {
             trailing: [
               if (_query.isNotEmpty)
                 IconButton(
+                  key: const ValueKey('author-search-clear'),
                   tooltip: l10n.clearSearch,
                   icon: const Icon(Icons.close),
                   onPressed: () {
-                    _searchController.clear();
-                    setState(() => _query = '');
-                    _load(immediate: true);
+                    if (_voice.isOpen) {
+                      unawaited(_voice.cancel(clearTranscript: true));
+                      return;
+                    }
+                    _clearQueryState();
                   },
                 ),
+              ListenableBuilder(
+                listenable: _voice,
+                builder: (context, _) {
+                  final active = _voice.isOpen;
+                  return IconButton(
+                    key: const ValueKey('author-voice-search-button'),
+                    tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
+                    color: active ? scheme.primary : null,
+                    icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
+                    onPressed: () => unawaited(_toggleVoiceSearch()),
+                  );
+                },
+              ),
             ],
             hintText: l10n.searchInAuthorHint(widget.authorName),
             onChanged: (value) {
+              _stopVoiceIfOpen();
               setState(() => _query = value);
               _load();
             },
@@ -541,6 +706,7 @@ class _AuthorViewState extends State<AuthorView> {
           showAuthorFilter: false,
           showStudyStatuses: _hasStudy,
           onChanged: (next) {
+            _stopVoiceIfOpen();
             setState(() => _filters = next.copyWith(author: widget.authorName));
             _load(immediate: true);
             unawaited(_loadStats());
@@ -563,6 +729,21 @@ class _AuthorViewState extends State<AuthorView> {
                 SearchLoaded() => _buildList(state),
               };
             },
+          ),
+        ),
+        VoiceSearchDock(
+          controller: _voice,
+          onStop: () => unawaited(_voice.stopAndKeepQuery()),
+          onCancel: () => unawaited(_voice.cancel()),
+          onRetry: () => unawaited(
+            _voice.retry(confirmDownload: _confirmVoiceModelDownload),
+          ),
+          onLanguageSelected: (lang) => unawaited(
+            _voice.switchLanguage(
+              lang,
+              modelId: _resolveSpeechModelId(lang),
+              confirmDownload: _confirmVoiceModelDownload,
+            ),
           ),
         ),
       ],

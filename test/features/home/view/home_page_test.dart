@@ -11,7 +11,6 @@ import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
@@ -113,7 +112,11 @@ void main() {
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('filter-chip-sort')), findsOneWidget);
-        expect(find.byKey(const ValueKey('home-recite-fab')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('home-voice-search-button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('home-recite-fab')), findsNothing);
         expect(
           find.byKey(const ValueKey('home-settings-button')),
           findsOneWidget,
@@ -455,18 +458,20 @@ void main() {
     );
 
     testWidgets(
-      'taps Recite FAB honoring language and speechModelId override',
+      'taps voice search mic honoring language and speechModelId override',
       (tester) async {
         await tester.pumpWidget(buildSubject(languages: const ['en']));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
         verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
 
-        await tester.pageBack();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
 
         await tester.pumpWidget(
@@ -477,10 +482,15 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('home-recite-fab')));
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
+
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
       },
     );
 

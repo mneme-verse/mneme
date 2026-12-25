@@ -1,0 +1,646 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
+import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
+import 'package:mneme/recitation/engine/transcribe_engine.dart';
+import 'package:mneme/recitation/matcher.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/resource_locks.dart';
+import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/web_config.dart';
+
+/// Lifecycle phase of the non-modal voice search dock.
+enum VoiceSearchPhase {
+  /// Closed; no active session.
+  idle,
+
+  /// Downloading required offline speech / VAD models.
+  downloading,
+
+  /// Preparing microphone permission and loading the ASR engine.
+  preparing,
+
+  /// Actively listening for a search query or poem recitation.
+  listening,
+
+  /// The last start/download attempt failed; message is shown in the dock.
+  error,
+}
+
+/// Optional factory for injecting fake [RecitationDriver] instances in tests.
+typedef VoiceDriverFactory = RecitationDriver Function({
+  required String language,
+  String? modelId,
+});
+
+/// Coordinates offline voice search in `HomePage` and `AuthorPage`, streaming
+/// live transcripts into the search bar, auto-stopping after silence, and
+/// seamlessly handing off the live [RecitationDriver] and [RecitationCubit] to
+/// `RecitationPage` when the user continues reciting a poem.
+class VoiceSearchController extends ChangeNotifier {
+  VoiceSearchController({
+    required this._poetryRepository,
+    required this.onTranscriptChanged,
+    required this.onClearQuery,
+    required this.onEscalate,
+    this.resources,
+    this.phonemizer,
+    this.driverFactory,
+    this.onLanguagePersisted,
+    this.silenceTimeout = defaultSilenceTimeout,
+    this.noSpeechTimeout = defaultNoSpeechTimeout,
+    this.speechLevelThreshold = defaultSpeechLevelThreshold,
+    this.modelNameResolver,
+  });
+
+  /// Default silence window after speech that auto-stops voice search.
+  static const Duration defaultSilenceTimeout = Duration(milliseconds: 2800);
+
+  /// Default timeout before auto-stopping if no speech is detected at all.
+  static const Duration defaultNoSpeechTimeout = Duration(seconds: 12);
+
+  /// Minimum normalized audio RMS level treated as active speech.
+  static const double defaultSpeechLevelThreshold = 0.06;
+
+  final PoetryRepository _poetryRepository;
+  final ResourceRepository? resources;
+  final Phonemizer? phonemizer;
+  final VoiceDriverFactory? driverFactory;
+  final ValueChanged<String> onTranscriptChanged;
+  final VoidCallback onClearQuery;
+  final ValueChanged<RecitationHandoff> onEscalate;
+  final ValueChanged<String>? onLanguagePersisted;
+  final Duration silenceTimeout;
+  final Duration noSpeechTimeout;
+  final double speechLevelThreshold;
+  final String Function(String modelId)? modelNameResolver;
+
+  /// Normalized RMS microphone level in `0.0..1.0` for the waveform indicator.
+  final ValueNotifier<double> audioLevel = ValueNotifier<double>(0);
+
+  VoiceSearchPhase _phase = VoiceSearchPhase.idle;
+  String _transcript = '';
+  String? _errorMessage;
+  TranscribePrepareProgress? _prepareProgress;
+  String? _activeLanguage;
+  List<String> _availableLanguages = const <String>[];
+  String? _activeModelId;
+  String? _languageFilter;
+  String? _preferredAuthor;
+  String _notificationText = 'Listening…';
+  String _permissionDeniedMessage = 'Microphone permission denied';
+  LocatedPassage? _locatedMatch;
+
+  RecitationDriver? _driver;
+  RecitationCubit? _cubit;
+  StreamSubscription<ResourceState>? _downloadSub;
+  String? _activeDownloadId;
+  Timer? _silenceTimer;
+  Timer? _noSpeechTimer;
+  bool _heardSpeech = false;
+  bool _suppressEscalation = false;
+  bool _disposed = false;
+  int _sessionEpoch = 0;
+
+  /// Current lifecycle phase.
+  VoiceSearchPhase get phase => _phase;
+
+  /// True while the bottom voice search dock should be displayed.
+  bool get isOpen => _phase != VoiceSearchPhase.idle;
+
+  /// Latest recognized transcript text.
+  String get transcript => _transcript;
+
+  /// Human-readable error message when [phase] is [VoiceSearchPhase.error].
+  String? get errorMessage => _errorMessage;
+
+  /// Current model download or engine loading progress, if any.
+  TranscribePrepareProgress? get prepareProgress => _prepareProgress;
+
+  /// Currently selected ASR language code.
+  String? get activeLanguage => _activeLanguage;
+
+  /// Active corpus languages selectable inside the dock.
+  List<String> get availableLanguages => _availableLanguages;
+
+  /// Confident early match (`3..6` words) shown as a quick manual check chip.
+  LocatedPassage? get locatedMatch => _locatedMatch;
+
+  /// Starts a voice search session for [language].
+  ///
+  /// On native platforms, if the required speech or VAD model is missing,
+  /// [confirmDownload] is awaited before clearing the existing search query or
+  /// opening the dock.
+  Future<void> start({
+    required String language,
+    required List<String> availableLanguages,
+    required Future<bool> Function(String modelName, int sizeMb)
+    confirmDownload,
+    required String notificationText,
+    required String permissionDeniedMessage,
+    String? modelId,
+    String? languageFilter,
+    String? preferredAuthor,
+    bool persistLanguage = false,
+  }) async {
+    if (_disposed) return;
+    final epoch = ++_sessionEpoch;
+    _activeLanguage = language;
+    _availableLanguages = List<String>.unmodifiable(availableLanguages);
+    _activeModelId = modelId;
+    _languageFilter = languageFilter;
+    _preferredAuthor = preferredAuthor;
+    _notificationText = notificationText;
+    _permissionDeniedMessage = permissionDeniedMessage;
+
+    final repo = resources;
+    final missing = (!kIsWeb && repo != null && driverFactory == null)
+        ? missingSpeechModelsForLanguage(
+            repo,
+            language: language,
+            modelId: modelId,
+          )
+        : const <LockedResource>[];
+
+    if (missing.isNotEmpty) {
+      final resolvedId = modelId ?? speechModelIdForLanguage(language);
+      final modelName = modelNameResolver?.call(resolvedId) ?? resolvedId;
+      final sizeMb = totalDownloadSizeMb(missing);
+      final approved = await confirmDownload(modelName, sizeMb);
+      if (!approved || _disposed || epoch != _sessionEpoch) return;
+    }
+
+    if (persistLanguage) {
+      onLanguagePersisted?.call(language);
+    }
+
+    await _teardownOwnedSession();
+    if (_disposed || epoch != _sessionEpoch) return;
+
+    _cancelTimers();
+    _heardSpeech = false;
+    _suppressEscalation = false;
+    _transcript = '';
+    _errorMessage = null;
+    _locatedMatch = null;
+    audioLevel.value = 0;
+    onClearQuery();
+
+    if (missing.isNotEmpty && repo != null) {
+      final totalAll = missing.fold<int>(
+        0,
+        (sum, item) => sum + item.sizeBytes,
+      );
+      var completedBytes = 0;
+      _phase = VoiceSearchPhase.downloading;
+      _prepareProgress = TranscribePrepareProgress(
+        stage: TranscribePrepareStage.downloading,
+        totalBytes: totalAll,
+      );
+      _notify();
+
+      _downloadSub = repo.states.listen((update) {
+        if (_disposed || epoch != _sessionEpoch) return;
+        _prepareProgress = TranscribePrepareProgress(
+          stage: TranscribePrepareStage.downloading,
+          receivedBytes: completedBytes + update.receivedBytes,
+          totalBytes: totalAll,
+        );
+        _notify();
+      });
+
+      try {
+        for (final resource in missing) {
+          if (_disposed || epoch != _sessionEpoch) return;
+          _activeDownloadId = resource.id;
+          await repo.installSpeechModel(resource);
+          completedBytes += resource.sizeBytes;
+        }
+      } on InstallCanceledException {
+        if (_disposed || epoch != _sessionEpoch) return;
+        _activeDownloadId = null;
+        await _downloadSub?.cancel();
+        _downloadSub = null;
+        _resetToIdle();
+        return;
+      } on Object catch (error) {
+        if (_disposed || epoch != _sessionEpoch) return;
+        _activeDownloadId = null;
+        await _downloadSub?.cancel();
+        _downloadSub = null;
+        _setError('$error');
+        return;
+      }
+      _activeDownloadId = null;
+      await _downloadSub?.cancel();
+      _downloadSub = null;
+      if (_disposed || epoch != _sessionEpoch) return;
+    }
+
+    _phase = VoiceSearchPhase.preparing;
+    _prepareProgress = const TranscribePrepareProgress(
+      stage: TranscribePrepareStage.loading,
+    );
+    _notify();
+
+    final cubit = RecitationCubit(
+      poetryRepository: _poetryRepository,
+      phonemizer: phonemizer,
+      languageFilter: languageFilter,
+      preferredAuthor: preferredAuthor,
+    );
+    final driver = _createDriver(language: language, modelId: modelId)
+      ..notificationText = notificationText;
+    _cubit = cubit;
+    _driver = driver;
+
+    driver
+      ..onTranscript = (text) {
+        return _handleTranscript(epoch, cubit, text);
+      }
+      ..onError = (error) {
+        if (_disposed || epoch != _sessionEpoch) return;
+        unawaited(_handleDriverError(epoch, error));
+      }
+      ..onPrepareProgress = (progress) {
+        if (_disposed || epoch != _sessionEpoch) return;
+        if (_phase == VoiceSearchPhase.preparing && progress != null) {
+          _prepareProgress = progress;
+          _notify();
+        }
+      }
+      ..onAudioLevel = (level) {
+        if (_disposed || epoch != _sessionEpoch) return;
+        final current = audioLevel.value;
+        if (level == 0 || (current - level).abs() >= 0.02) {
+          audioLevel.value = level;
+        }
+        if (_phase == VoiceSearchPhase.listening &&
+            level >= speechLevelThreshold) {
+          _onSpeechActivity();
+        }
+      };
+
+    cubit.start();
+    try {
+      await driver.start();
+    } on Object catch (error) {
+      await _teardownOrDispose(epoch, driver, cubit);
+      if (_disposed || epoch != _sessionEpoch) return;
+      final message = switch (error) {
+        RecitationPermissionDenied() => permissionDeniedMessage,
+        TranscribeEngineException(:final message) => message,
+        _ => '$error',
+      };
+      _setError(message);
+      return;
+    }
+
+    if (_disposed || epoch != _sessionEpoch) {
+      await _teardownOwnedSession();
+      return;
+    }
+
+    _prepareProgress = null;
+    _phase = VoiceSearchPhase.listening;
+    _armNoSpeechTimer();
+    _notify();
+  }
+
+  /// Retries the most recent voice search configuration after an error.
+  Future<void> retry({
+    required Future<bool> Function(String modelName, int sizeMb)
+    confirmDownload,
+  }) {
+    final lang = _activeLanguage ?? _availableLanguages.firstOrNull;
+    if (lang == null) return Future<void>.value();
+    return start(
+      language: lang,
+      availableLanguages: _availableLanguages,
+      modelId: _activeModelId,
+      languageFilter: _languageFilter,
+      preferredAuthor: _preferredAuthor,
+      confirmDownload: confirmDownload,
+      notificationText: _notificationText,
+      permissionDeniedMessage: _permissionDeniedMessage,
+    );
+  }
+
+  /// Switches the active ASR language, persists it, and restarts listening.
+  Future<void> switchLanguage(
+    String language, {
+    required Future<bool> Function(String modelName, int sizeMb)
+    confirmDownload,
+    String? modelId,
+  }) async {
+    if (_disposed || language == _activeLanguage) return;
+    await start(
+      language: language,
+      availableLanguages: _availableLanguages,
+      modelId: modelId ?? _activeModelId,
+      languageFilter: _languageFilter,
+      preferredAuthor: _preferredAuthor,
+      confirmDownload: confirmDownload,
+      notificationText: _notificationText,
+      permissionDeniedMessage: _permissionDeniedMessage,
+      persistLanguage: true,
+    );
+  }
+
+  /// Immediately hands off the active voice search session to `RecitationPage`
+  /// when the user taps the early match chip (`3..6` matched words).
+  void escalateNow() {
+    if (_disposed ||
+        _phase != VoiceSearchPhase.listening ||
+        _driver == null ||
+        _cubit == null ||
+        _locatedMatch == null) {
+      return;
+    }
+    _performHandoff();
+  }
+
+  /// Stops voice search, finalizes the last transcript into the search bar
+  /// without escalating, and closes the dock.
+  Future<void> stopAndKeepQuery() async {
+    if (_disposed || _phase == VoiceSearchPhase.idle) return;
+    _suppressEscalation = true;
+    _cancelTimers();
+    if (_phase == VoiceSearchPhase.downloading) {
+      await cancel();
+      return;
+    }
+    final epoch = _sessionEpoch;
+    final driver = _driver;
+    final cubit = _cubit;
+    _driver = null;
+    _cubit = null;
+    _phase = VoiceSearchPhase.idle;
+    _prepareProgress = null;
+    _locatedMatch = null;
+    audioLevel.value = 0;
+    _notify();
+
+    if (driver != null) {
+      driver.onTranscript = (text) {
+        if (_disposed || epoch != _sessionEpoch) return;
+        _applyFinalTranscript(text);
+      };
+      try {
+        await driver.stop();
+      } on Object catch (_) {}
+      driver
+        ..onTranscript = (_) {}
+        ..onError = (_) {}
+        ..onPrepareProgress = null
+        ..onAudioLevel = null;
+      await driver.dispose();
+    }
+    if (cubit != null) {
+      cubit.stop();
+      await cubit.close();
+    }
+  }
+
+  /// Cancels any active download or listening session and closes the dock.
+  Future<void> cancel({bool clearTranscript = false}) async {
+    if (_disposed) return;
+    _sessionEpoch++;
+    _suppressEscalation = true;
+    _cancelTimers();
+    final downloadId = _activeDownloadId;
+    _activeDownloadId = null;
+    final sub = _downloadSub;
+    _downloadSub = null;
+    if (clearTranscript) {
+      _transcript = '';
+      onClearQuery();
+    }
+    _resetToIdle();
+    if (downloadId != null) {
+      resources?.cancel(downloadId);
+    }
+    await sub?.cancel();
+    await _teardownOwnedSession();
+  }
+
+  RecitationDriver _createDriver({required String language, String? modelId}) {
+    final factory = driverFactory;
+    if (factory != null) {
+      return factory(language: language, modelId: modelId);
+    }
+    final resolvedModelId = modelId ?? speechModelIdForLanguage(language);
+    final vadModel = requiredVadModelFor(resolvedModelId);
+    final repo = resources;
+    return RecitationDriver(
+      modelPath: resolveRecitationModelPath(
+        isWeb: kIsWeb,
+        language: language,
+        modelId: resolvedModelId,
+        nativeModelPath: () => repo!.modelFile(resolvedModelId).path,
+      ),
+      vadModelPath: kIsWeb || vadModel == null || repo == null
+          ? null
+          : repo.modelFile(vadModel.id).path,
+      language: language,
+    );
+  }
+
+  void _applyFinalTranscript(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    if (text != _transcript) {
+      _transcript = text;
+      onTranscriptChanged(text);
+    }
+  }
+
+  Future<void> _handleTranscript(
+    int epoch,
+    RecitationCubit cubit,
+    String text,
+  ) async {
+    if (_disposed || epoch != _sessionEpoch) return;
+    if (text != _transcript) {
+      _transcript = text;
+      onTranscriptChanged(text);
+    }
+    if (_phase == VoiceSearchPhase.listening && text.trim().isNotEmpty) {
+      _onSpeechActivity();
+    }
+    await cubit.onTranscript(text);
+    if (_disposed ||
+        epoch != _sessionEpoch ||
+        _suppressEscalation ||
+        _phase != VoiceSearchPhase.listening ||
+        !identical(_cubit, cubit)) {
+      return;
+    }
+    if (shouldAutoEscalateRecitation(cubit.state)) {
+      _performHandoff();
+      return;
+    }
+    _locatedMatch = cubit.state.located;
+    _notify();
+  }
+
+  void _performHandoff() {
+    final driver = _driver;
+    final cubit = _cubit;
+    if (driver == null || cubit == null) return;
+    final initialQuery = _transcript;
+    _sessionEpoch++;
+    _cancelTimers();
+    driver
+      ..onTranscript = (_) {}
+      ..onError = (_) {}
+      ..onPrepareProgress = null
+      ..onAudioLevel = null;
+    _driver = null;
+    _cubit = null;
+    _phase = VoiceSearchPhase.idle;
+    _prepareProgress = null;
+    _locatedMatch = null;
+    audioLevel.value = 0;
+    _notify();
+    onEscalate(
+      RecitationHandoff(
+        driver: driver,
+        cubit: cubit,
+        initialQuery: initialQuery,
+      ),
+    );
+  }
+
+  Future<void> _handleDriverError(int epoch, Object error) async {
+    if (_disposed || epoch != _sessionEpoch) return;
+    _cancelTimers();
+    await _teardownOwnedSession();
+    _setError('$error');
+  }
+
+  void _onSpeechActivity() {
+    _heardSpeech = true;
+    _noSpeechTimer?.cancel();
+    _noSpeechTimer = null;
+    _silenceTimer?.cancel();
+    _silenceTimer = Timer(silenceTimeout, () {
+      if (_disposed || _phase != VoiceSearchPhase.listening || !_heardSpeech) {
+        return;
+      }
+      unawaited(stopAndKeepQuery());
+    });
+  }
+
+  void _armNoSpeechTimer() {
+    _noSpeechTimer?.cancel();
+    _noSpeechTimer = Timer(noSpeechTimeout, () {
+      if (_disposed || _phase != VoiceSearchPhase.listening || _heardSpeech) {
+        return;
+      }
+      unawaited(stopAndKeepQuery());
+    });
+  }
+
+  void _cancelTimers() {
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _noSpeechTimer?.cancel();
+    _noSpeechTimer = null;
+  }
+
+  Future<void> _teardownOrDispose(
+    int epoch,
+    RecitationDriver driver,
+    RecitationCubit cubit,
+  ) async {
+    if (_disposed || epoch != _sessionEpoch) {
+      await _disposePair(driver, cubit);
+      return;
+    }
+    await _teardownOwnedSession();
+  }
+
+  Future<void> _teardownOwnedSession() async {
+    final driver = _driver;
+    final cubit = _cubit;
+    _driver = null;
+    _cubit = null;
+    if (driver != null && cubit != null) {
+      await _disposePair(driver, cubit);
+    }
+  }
+
+  Future<void> _disposePair(
+    RecitationDriver driver,
+    RecitationCubit cubit,
+  ) async {
+    driver
+      ..onTranscript = (_) {}
+      ..onError = (_) {}
+      ..onPrepareProgress = null
+      ..onAudioLevel = null;
+    await driver.dispose();
+    if (!cubit.isClosed) {
+      cubit.stop();
+      await cubit.close();
+    }
+  }
+
+  void _resetToIdle() {
+    _phase = VoiceSearchPhase.idle;
+    _errorMessage = null;
+    _prepareProgress = null;
+    _locatedMatch = null;
+    audioLevel.value = 0;
+    _notify();
+  }
+
+  void _setError(String message) {
+    _phase = VoiceSearchPhase.error;
+    _errorMessage = message;
+    _prepareProgress = null;
+    _locatedMatch = null;
+    audioLevel.value = 0;
+    _notify();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _sessionEpoch++;
+    _cancelTimers();
+    final downloadId = _activeDownloadId;
+    _activeDownloadId = null;
+    if (downloadId != null) {
+      resources?.cancel(downloadId);
+    }
+    unawaited(_downloadSub?.cancel());
+    _downloadSub = null;
+    final driver = _driver;
+    final cubit = _cubit;
+    _driver = null;
+    _cubit = null;
+    if (driver != null) {
+      driver
+        ..onTranscript = (_) {}
+        ..onError = (_) {}
+        ..onPrepareProgress = null
+        ..onAudioLevel = null;
+      unawaited(driver.dispose());
+    }
+    if (cubit != null) {
+      cubit.stop();
+      unawaited(cubit.close());
+    }
+    audioLevel.dispose();
+    super.dispose();
+  }
+}
