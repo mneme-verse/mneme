@@ -4,6 +4,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/import/share_intent_service.dart';
+import 'package:mneme/features/import/text_import_parser.dart';
+import 'package:mneme/features/import/url_importer.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
@@ -18,45 +23,57 @@ import 'package:mneme/repository/study_repository.dart';
 
 /// Unified top-level screen combining a single fixed inline [SearchBar] with
 /// the Study queue and live grouped search results:
-/// - Mobile (`< 840dp`): fixed `SearchBar` (clear + settings actions),
+/// - Mobile (`< 840dp`): fixed `SearchBar` (clear + import + settings actions),
 ///   in-place switch between Study queue and Search results, extended FAB
 ///   `Recite`.
 /// - Desktop/Web (`>= 840dp`): full-width 2-pane split with a `396dp` left
-///   column (compact header `[Logo + Mneme | Recite | Settings]`, fixed
-///   `SearchBar`, filter chips when active, Study queue or Search results) and
-///   a full-height right detail/preview pane.
+///   column (compact header `[Logo + Mneme | Recite | Import | Settings]`,
+///   fixed `SearchBar`, filter chips when active, Study queue or Search
+///   results) and a full-height right detail/preview pane.
 class HomePage extends StatelessWidget {
   const HomePage({
     required this.language,
     this.languages,
+    this.corpusLanguages,
     this.speechModelId,
     this.onSpeechModelChanged,
     this.onToggleLanguage,
+    this.pendingShare,
+    this.onPendingShareConsumed,
     super.key,
   });
 
   final String language;
   final List<String>? languages;
+  final List<String>? corpusLanguages;
   final String? speechModelId;
   final void Function(String modelId)? onSpeechModelChanged;
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final IncomingShare? pendingShare;
+  final VoidCallback? onPendingShareConsumed;
 
   static Route<void> route({
     required String language,
     List<String>? languages,
+    List<String>? corpusLanguages,
     String? speechModelId,
     void Function(String modelId)? onSpeechModelChanged,
     Future<void> Function(String language, {required bool enabled})?
     onToggleLanguage,
+    IncomingShare? pendingShare,
+    VoidCallback? onPendingShareConsumed,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => HomePage(
         language: language,
         languages: languages,
+        corpusLanguages: corpusLanguages,
         speechModelId: speechModelId,
         onSpeechModelChanged: onSpeechModelChanged,
         onToggleLanguage: onToggleLanguage,
+        pendingShare: pendingShare,
+        onPendingShareConsumed: onPendingShareConsumed,
       ),
     );
   }
@@ -82,9 +99,12 @@ class HomePage extends StatelessWidget {
       child: HomeView(
         language: language,
         languages: activeLangs,
+        corpusLanguages: corpusLanguages,
         speechModelId: speechModelId,
         onSpeechModelChanged: onSpeechModelChanged,
         onToggleLanguage: onToggleLanguage,
+        pendingShare: pendingShare,
+        onPendingShareConsumed: onPendingShareConsumed,
       ),
     );
   }
@@ -95,18 +115,24 @@ class HomeView extends StatefulWidget {
   const HomeView({
     required this.language,
     this.languages,
+    this.corpusLanguages,
     this.speechModelId,
     this.onSpeechModelChanged,
     this.onToggleLanguage,
+    this.pendingShare,
+    this.onPendingShareConsumed,
     super.key,
   });
 
   final String language;
   final List<String>? languages;
+  final List<String>? corpusLanguages;
   final String? speechModelId;
   final void Function(String modelId)? onSpeechModelChanged;
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final IncomingShare? pendingShare;
+  final VoidCallback? onPendingShareConsumed;
 
   @override
   State<HomeView> createState() => _HomeViewState();
@@ -117,13 +143,15 @@ class _HomeViewState extends State<HomeView> {
   StudyCubit? _studyCubit;
   String _query = '';
   bool _studyOnly = false;
+  bool _customOnly = false;
   String? _authorFilter;
   String? _languageFilter;
   StudySelection? _studySelection;
   Poem? _selectedSearchPoem;
   StudyChunkItem? _selectedSearchChunk;
 
-  bool get _isSearchActive => _query.trim().isNotEmpty || _authorFilter != null;
+  bool get _isSearchActive =>
+      _query.trim().isNotEmpty || _authorFilter != null || _customOnly;
 
   List<String> get _activeLanguages =>
       (widget.languages != null && widget.languages!.isNotEmpty)
@@ -150,6 +178,11 @@ class _HomeViewState extends State<HomeView> {
       );
       unawaited(_refreshStudy());
     }
+    if (widget.pendingShare != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumePendingShare();
+      });
+    }
   }
 
   @override
@@ -165,6 +198,12 @@ class _HomeViewState extends State<HomeView> {
       if (_isSearchActive) {
         _runSearch(immediate: true);
       }
+    }
+    if (widget.pendingShare != null &&
+        !identical(widget.pendingShare, oldWidget.pendingShare)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumePendingShare();
+      });
     }
   }
 
@@ -193,6 +232,7 @@ class _HomeViewState extends State<HomeView> {
       _query,
       _activeLanguages,
       studyOnly: _studyOnly,
+      customOnly: _customOnly,
       authorFilter: _authorFilter,
       languageFilter: _languageFilter,
       immediate: immediate,
@@ -204,6 +244,7 @@ class _HomeViewState extends State<HomeView> {
     setState(() {
       _query = '';
       _authorFilter = authorName;
+      _customOnly = false;
       _selectedSearchPoem = null;
       _selectedSearchChunk = null;
     });
@@ -225,11 +266,81 @@ class _HomeViewState extends State<HomeView> {
       _query = '';
       _authorFilter = null;
       _studyOnly = false;
+      _customOnly = false;
       _languageFilter = null;
       _selectedSearchPoem = null;
       _selectedSearchChunk = null;
     });
     _runSearch(immediate: true);
+  }
+
+  void _openMyWorks() {
+    setState(() {
+      _customOnly = true;
+      _selectedSearchPoem = null;
+      _selectedSearchChunk = null;
+    });
+    _runSearch(immediate: true);
+  }
+
+  void _consumePendingShare() {
+    final share = widget.pendingShare;
+    if (share == null) return;
+    widget.onPendingShareConsumed?.call();
+    switch (share) {
+      case SharedText(:final text, :final subject):
+        final trimmed = text.trim();
+        if (looksLikeHttpUrl(trimmed)) {
+          unawaited(_openImport(initialUrl: trimmed));
+        } else {
+          final body = normalizeImportedBody(text);
+          final title = subject?.trim() ?? '';
+          final cleaned = cleanImportedMetadata(
+            ImportedWorkDraft(
+              title: title,
+              body: body,
+            ),
+          );
+          unawaited(
+            _openImport(
+              initialDraft: cleaned.copyWith(
+                language: detectPoemLanguage(
+                  '${cleaned.title}\n${cleaned.body}',
+                ),
+              ),
+            ),
+          );
+        }
+      case SharedFile(:final fileName, :final bytes):
+        final draft = parseImportedTextFile(fileName: fileName, bytes: bytes);
+        unawaited(_openImport(initialDraft: draft));
+    }
+  }
+
+  Future<void> _openImport({
+    ImportedWorkDraft? initialDraft,
+    String? initialUrl,
+  }) async {
+    final result = await Navigator.of(context).push(
+      ImportPoemPage.route(
+        initialDraft: initialDraft,
+        initialUrl: initialUrl,
+      ),
+    );
+    if (!mounted || result == null) return;
+    _refreshAfterStudyChange();
+    final isDesktop = MediaQuery.sizeOf(context).width >= 840;
+    final poem = result.poem;
+    if (isDesktop) {
+      setState(() {
+        _customOnly = true;
+        _selectedSearchPoem = poem;
+        _selectedSearchChunk = null;
+      });
+      _runSearch(immediate: true);
+    } else {
+      _openReaderMobile(poem);
+    }
   }
 
   void _openRecite() {
@@ -254,7 +365,7 @@ class _HomeViewState extends State<HomeView> {
           .push(
             SettingsPage.route(
               language: widget.language,
-              languages: _activeLanguages,
+              languages: widget.corpusLanguages ?? _activeLanguages,
               initialModelId: widget.speechModelId,
               onModelChanged: widget.onSpeechModelChanged,
               onToggleLanguage: widget.onToggleLanguage,
@@ -277,6 +388,13 @@ class _HomeViewState extends State<HomeView> {
               onAuthorTap: (author) {
                 Navigator.of(context).pop();
                 _selectAuthorFilter(author);
+              },
+              onPoemChanged: _refreshAfterStudyChange,
+              onPoemDeleted: () {
+                if (_selectedSearchPoem?.poemKey == poem.poemKey) {
+                  setState(() => _selectedSearchPoem = null);
+                }
+                _refreshAfterStudyChange();
               },
             ),
           )
@@ -345,6 +463,12 @@ class _HomeViewState extends State<HomeView> {
                               ),
                               const SizedBox(width: 4),
                               IconButton(
+                                key: const ValueKey('home-import-button'),
+                                tooltip: l10n.importWork,
+                                icon: const Icon(Icons.add),
+                                onPressed: () => unawaited(_openImport()),
+                              ),
+                              IconButton(
                                 key: const ValueKey('home-settings-button'),
                                 tooltip: l10n.settings,
                                 icon: const Icon(Icons.settings_outlined),
@@ -355,7 +479,7 @@ class _HomeViewState extends State<HomeView> {
                         ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                          child: _buildSearchBar(showSettingsAction: false),
+                          child: _buildSearchBar(showHeaderActions: false),
                         ),
                         if (_isSearchActive) _buildFilterChips(),
                         Expanded(child: listContent),
@@ -378,7 +502,7 @@ class _HomeViewState extends State<HomeView> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                  child: _buildSearchBar(showSettingsAction: true),
+                  child: _buildSearchBar(showHeaderActions: true),
                 ),
                 if (_isSearchActive) _buildFilterChips(),
                 Expanded(child: listContent),
@@ -396,7 +520,7 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildSearchBar({required bool showSettingsAction}) {
+  Widget _buildSearchBar({required bool showHeaderActions}) {
     final l10n = context.l10n;
     return SearchBar(
       key: const ValueKey('home-search-input'),
@@ -411,13 +535,20 @@ class _HomeViewState extends State<HomeView> {
             icon: const Icon(Icons.close),
             onPressed: _clearSearch,
           ),
-        if (showSettingsAction)
+        if (showHeaderActions) ...[
+          IconButton(
+            key: const ValueKey('home-import-button'),
+            tooltip: l10n.importWork,
+            icon: const Icon(Icons.add),
+            onPressed: () => unawaited(_openImport()),
+          ),
           IconButton(
             key: const ValueKey('home-settings-button'),
             tooltip: l10n.settings,
             icon: const Icon(Icons.settings_outlined),
             onPressed: _openSettings,
           ),
+        ],
       ],
       hintText: _authorFilter != null
           ? l10n.searchInAuthorHint(_authorFilter!)
@@ -451,6 +582,20 @@ class _HomeViewState extends State<HomeView> {
               ),
               const SizedBox(width: 8),
             ],
+            FilterChip(
+              key: const ValueKey('search-filter-my'),
+              label: Text(l10n.searchFilterMy),
+              selected: _customOnly,
+              onSelected: (selected) {
+                setState(() {
+                  _customOnly = selected;
+                  _selectedSearchPoem = null;
+                  _selectedSearchChunk = null;
+                });
+                _runSearch(immediate: true);
+              },
+            ),
+            const SizedBox(width: 8),
             if (_studyCubit != null) ...[
               FilterChip(
                 key: const ValueKey('search-filter-study'),
@@ -531,6 +676,8 @@ class _HomeViewState extends State<HomeView> {
         speechModelId: widget.speechModelId,
         onOpenSettings: _openSettings,
         onAuthorTap: _selectAuthorFilter,
+        onImport: () => unawaited(_openImport()),
+        onOpenMyWorks: _openMyWorks,
       ),
     );
   }
@@ -782,6 +929,11 @@ class _HomeViewState extends State<HomeView> {
                 poem: poem,
                 onAuthorTap: _selectAuthorFilter,
                 onStudyChanged: _refreshAfterStudyChange,
+                onPoemChanged: _refreshAfterStudyChange,
+                onPoemDeleted: () {
+                  setState(() => _selectedSearchPoem = null);
+                  _refreshAfterStudyChange();
+                },
               );
             }
           }
@@ -898,6 +1050,15 @@ class _PoemResultCard extends StatelessWidget {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (isUserPoemKey(poem.poemKey))
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: Chip(
+                    key: ValueKey('poem-my-badge-${poem.poemKey}'),
+                    label: Text(context.l10n.myWorkBadge),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
               if (!poem.bodyDownloaded)
                 Padding(
                   padding: const EdgeInsets.only(right: 4),
@@ -979,12 +1140,16 @@ class _EmbeddedPoemPreview extends StatelessWidget {
     required this.poem,
     required this.onAuthorTap,
     required this.onStudyChanged,
+    required this.onPoemChanged,
+    required this.onPoemDeleted,
     super.key,
   });
 
   final Poem poem;
   final ValueChanged<String> onAuthorTap;
   final VoidCallback onStudyChanged;
+  final VoidCallback onPoemChanged;
+  final VoidCallback onPoemDeleted;
 
   StudyRepository? _maybeReadStudy(BuildContext context) {
     try {
@@ -1012,6 +1177,8 @@ class _EmbeddedPoemPreview extends StatelessWidget {
         embedded: true,
         onAuthorTap: onAuthorTap,
         onStudyChanged: onStudyChanged,
+        onPoemChanged: onPoemChanged,
+        onPoemDeleted: onPoemDeleted,
       ),
     );
   }

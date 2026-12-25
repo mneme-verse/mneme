@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -31,12 +32,13 @@ class SearchLoaded extends SearchState {
     this.authors = const <AuthorListItem>[],
     this.queryText = '',
     this.studyOnly = false,
+    this.customOnly = false,
     this.authorFilter,
     this.languageFilter,
     this.semanticActive = false,
   });
 
-  /// Matching corpus poems not already listed in [studyPoems].
+  /// Matching corpus (or custom-only) poems not already listed in [studyPoems].
   final List<Poem> poems;
 
   /// Matching enrolled poems from study.
@@ -54,6 +56,9 @@ class SearchLoaded extends SearchState {
 
   /// Whether results are restricted to enrolled study items.
   final bool studyOnly;
+
+  /// Whether results are restricted to user-imported works.
+  final bool customOnly;
 
   /// Active author filter, if any.
   final String? authorFilter;
@@ -93,19 +98,20 @@ class SearchCubit extends Cubit<SearchState> {
 
   /// Restarts the settle window for [query] and active filters.
   ///
-  /// When both [query] and [authorFilter] are empty, resets to
+  /// When [query], [authorFilter], and [customOnly] are empty/false, resets to
   /// [SearchInitial]. Pass `immediate: true` when toggling filters or clearing.
   void query(
     String query,
     List<String> activeLanguages, {
     bool studyOnly = false,
+    bool customOnly = false,
     String? authorFilter,
     String? languageFilter,
     bool immediate = false,
   }) {
     _timer?.cancel();
     final trimmed = query.trim();
-    if (trimmed.isEmpty && authorFilter == null) {
+    if (trimmed.isEmpty && authorFilter == null && !customOnly) {
       _request++;
       emit(const SearchInitial());
       return;
@@ -125,6 +131,7 @@ class SearchCubit extends Cubit<SearchState> {
       trimmed: trimmed,
       effectiveLanguages: effectiveLanguages,
       studyOnly: studyOnly,
+      customOnly: customOnly,
       authorFilter: authorFilter,
       languageFilter: languageFilter,
     );
@@ -142,6 +149,7 @@ class SearchCubit extends Cubit<SearchState> {
     required String trimmed,
     required List<String> effectiveLanguages,
     required bool studyOnly,
+    required bool customOnly,
     required String? authorFilter,
     required String? languageFilter,
   }) async {
@@ -168,6 +176,7 @@ class SearchCubit extends Cubit<SearchState> {
         }
 
         for (final row in allChunks) {
+          if (customOnly && !isUserPoemKey(row.poemKey)) continue;
           final poem = await resolvePoem(row.poemKey);
           if (poem == null) continue;
           if (effectiveLanguages.isNotEmpty &&
@@ -209,6 +218,7 @@ class SearchCubit extends Cubit<SearchState> {
         }
 
         for (final key in enrolledKeys) {
+          if (customOnly && !isUserPoemKey(key)) continue;
           final poem = await resolvePoem(key);
           if (poem == null) continue;
           if (effectiveLanguages.isNotEmpty &&
@@ -235,7 +245,20 @@ class SearchCubit extends Cubit<SearchState> {
 
       if (!studyOnly) {
         final studyKeySet = {for (final p in matchedStudyPoems) p.poemKey};
-        if (authorFilter != null) {
+        if (customOnly) {
+          final foundPoems = await _poetry.searchPoems(
+            rawQuery,
+            effectiveLanguages,
+            customOnly: true,
+          );
+          corpusPoems = [
+            for (final poem in foundPoems)
+              if (!studyKeySet.contains(poem.poemKey) &&
+                  (normalizedAuthor == null ||
+                      _matchesAuthor(poem, normalizedAuthor)))
+                poem,
+          ];
+        } else if (authorFilter != null) {
           if (trimmed.isEmpty) {
             final byAuthor = await _poetry.getPoemsByAuthor(
               authorFilter,
@@ -317,6 +340,7 @@ class SearchCubit extends Cubit<SearchState> {
             authors: matchedAuthors,
             queryText: trimmed,
             studyOnly: studyOnly,
+            customOnly: customOnly,
             authorFilter: authorFilter,
             languageFilter: languageFilter,
             semanticActive: semanticActive,

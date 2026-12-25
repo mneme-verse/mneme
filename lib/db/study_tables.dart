@@ -127,3 +127,51 @@ class RecentPoems extends Table {
   @override
   Set<Column<Object>> get primaryKey => {poemKey};
 }
+
+/// User-imported literary works persisted outside replaceable corpus packs.
+///
+/// Stored in `study.db` with a `user:`-prefixed [poemKey] so imported works
+/// survive corpus updates, reinstalls, and language toggles.
+class UserPoems extends Table {
+  IntColumn get id => integer().autoIncrement()();
+
+  /// Stable unique identity prefixed with `user:` (e.g. `user:<32-hex>`).
+  TextColumn get poemKey => text().withLength(min: 1, max: 256).unique()();
+
+  /// Display title of the work.
+  TextColumn get title => text()();
+
+  /// Comma-separated author names, empty when unspecified.
+  TextColumn get authorNames => text().withDefault(const Constant(''))();
+
+  /// Full text body preserving line and stanza breaks.
+  TextColumn get body => text()();
+
+  /// Optional publication or composition year.
+  TextColumn get year => text().nullable()();
+
+  /// Language code (`ru` or `en`).
+  TextColumn get language => text().withLength(min: 2, max: 5)();
+
+  /// SHA-256 hex digest of normalized body text for duplicate detection.
+  TextColumn get contentHash => text().withLength(min: 64, max: 64)();
+
+  /// Optional original URL when imported from the web.
+  TextColumn get sourceUrl => text().nullable()();
+
+  /// UTC epoch milliseconds when created.
+  IntColumn get createdAtMillis => integer()();
+
+  /// UTC epoch milliseconds when last updated.
+  IntColumn get updatedAtMillis => integer()();
+}
+
+/// Sliding normalized recitation passages for [UserPoems] enabling free-mode
+/// recitation discovery without touching read-only corpus FTS packs.
+class UserPoemPassages extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get userPoemId => integer().references(UserPoems, #id)();
+  IntColumn get startToken => integer()();
+  IntColumn get endToken => integer()();
+  TextColumn get searchText => text()();
+}

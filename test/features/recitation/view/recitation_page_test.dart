@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,6 +23,7 @@ import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
 import 'package:mocktail/mocktail.dart';
@@ -1024,6 +1026,66 @@ void main() {
         final resources = _MockResourceRepository();
         final modelFile = File('/tmp/nonexistent-model');
         when(() => resources.modelFile(any())).thenReturn(modelFile);
+        when(() => resources.isModelPresent(any())).thenReturn(true);
+        final clearGate = Completer<void>();
+        final player = _FakeRecordingPlayer(clearGate: clearGate);
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'ru',
+                availableLanguages: const ['ru', 'en'],
+                player: player,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
+        clearGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('recitation-lang-en')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), null);
+      },
+    );
+
+    testWidgets(
+      'downloads missing speech model and VAD on demand before starting',
+      (tester) async {
+        registerFallbackValue(lockedSpeechModels.first);
+        final resources = _MockResourceRepository();
+        final modelFile = File('/tmp/nonexistent-model');
+        final statesController = StreamController<ResourceState>.broadcast();
+        addTearDown(statesController.close);
+        final installGate = Completer<void>();
+
+        when(() => resources.modelFile(any())).thenReturn(modelFile);
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.states).thenAnswer((_) => statesController.stream);
+        when(() => resources.installSpeechModel(any())).thenAnswer((inv) async {
+          final res = inv.positionalArguments.first as LockedResource;
+          statesController.add(
+            ResourceState(
+              id: res.id,
+              phase: ResourcePhase.downloading,
+              receivedBytes: 1024,
+              totalBytes: res.sizeBytes,
+            ),
+          );
+          await installGate.future;
+          return modelFile;
+        });
 
         await tester.pumpWidget(
           MultiRepositoryProvider(
@@ -1034,22 +1096,71 @@ void main() {
             child: const MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
-                language: 'ru',
-                availableLanguages: ['ru', 'en'],
-              ),
+              home: RecitationPage(language: 'ru'),
             ),
           ),
         );
         await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
+        await tester.pump();
+        installGate.complete();
         await tester.pump();
         await tester.pump();
-        expect(
-          find.byKey(const ValueKey('recitation-lang-en')),
-          findsOneWidget,
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+
+        verify(() => resources.installSpeechModel(any())).called(2);
+      },
+    );
+
+    testWidgets(
+      'cancels download subscription when on-demand model download fails',
+      (tester) async {
+        registerFallbackValue(lockedSpeechModels.first);
+        const recordChannel = MethodChannel('com.llfbandit.record/messages');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              ..setMockMethodCallHandler(recordChannel, (_) async => null);
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(recordChannel, null);
+        });
+        final resources = _MockResourceRepository();
+        final modelFile = File('/tmp/nonexistent-model');
+        final statesController = StreamController<ResourceState>.broadcast();
+        addTearDown(statesController.close);
+
+        when(() => resources.modelFile(any())).thenReturn(modelFile);
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.states).thenAnswer((_) => statesController.stream);
+        when(() => resources.installSpeechModel(any())).thenAnswer((_) async {
+          throw Exception('download failed');
+        });
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'ru',
+                autoStart: false,
+                player: _FakeRecordingPlayer(),
+              ),
+            ),
+          ),
         );
-        expect(tester.takeException(), null);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(statesController.hasListener, isFalse);
+        expect(find.textContaining('download failed'), findsOneWidget);
       },
     );
   });

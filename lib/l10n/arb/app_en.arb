@@ -821,5 +821,325 @@
     "contextEndOfPoem": "End of poem",
     "@contextEndOfPoem": {
         "description": "Muted boundary label shown once all following stanzas are revealed"
+    },
+    "importWork": "Import",
+    "@importWork": {
+        "description": "Title and tooltip for importing a custom work"
+    },
+    "editWork": "Edit",
+    "@editWork": {
+        "description": "Action label to edit a user-imported work"
+    },
+    "deleteWork": "Delete",
+    "@deleteWork": {
+        "description": "Action label to delete a user-imported work"
+    },
+    "deleteWorkTitle": "Delete this work?",
+    "@deleteWorkTitle": {
+        "description": "Confirmation dialog title when deleting a user-imported work"
+    },
+    "deleteWorkBody": "This permanently removes the text, its study progress, and its review history.",
+    "@deleteWorkBody": {
+        "description": "Confirmation dialog body when deleting a user-imported work"
+    },
+    "workDeleted": "Work deleted",
+    "@workDeleted": {
+        "description": "Snackbar confirming deletion of a user-imported work"
+    },
+    "workSaved": "Work saved",
+    "@workSaved": {
+        "description": "Snackbar confirming creation of a user-imported work"
+    },
+    "workUpdated": "Changes saved",
+    "@workUpdated": {
+        "description": "Snackbar confirming update of a user-imported work"
+    },
+    "pasteFromClipboard": "Paste",
+    "@pasteFromClipboard": {
+        "description": "Quick action button to paste text or URL from clipboard into import form"
+    },
+    "importFromFile": "From file",
+    "@importFromFile": {
+        "description": "Quick action button to import a .txt or .md file"
+    },
+    "importFromUrl": "From URL",
+    "@importFromUrl": {
+        "description": "Quick action button to fetch and extract text from a web page"
+    },
+    "importUrlTitle": "Import from URL",
+    "@importUrlTitle": {
+        "description": "Dialog title for entering a web page URL to import"
+    },
+    "importUrlHint": "https://example.com/poem",
+    "@importUrlHint": {
+        "description": "Placeholder text inside the URL input dialog"
+    },
+    "importUrlButton": "Fetch",
+    "@importUrlButton": {
+        "description": "Submit button inside the import URL dialog"
+    },
+    "importUrlInvalid": "Enter a valid http:// or https:// URL",
+    "@importUrlInvalid": {
+        "description": "Validation error for malformed URL"
+    },
+    "importUrlFailed": "Could not load URL: {reason}",
+    "@importUrlFailed": {
+        "description": "Error message shown when fetching or parsing a URL fails",
+        "placeholders": {
+            "reason": {
+                "type": "String"
+            }
+        }
+    },
+    "importUrlWebCorsError": "The browser blocked this website due to CORS restrictions. Copy the text from the page and paste it here instead.",
+    "@importUrlWebCorsError": {
+        "description": "Error message explaining browser CORS limitation when importing URLs on Web"
+    },
+    "importUrlWebNote": "Some websites block direct loading in the browser due to CORS. If fetching fails, copy and paste the text.",
+    "@importUrlWebNote": {
+        "description": "Helper note shown in URL dialog on Web"
+    },
+    "importFileReadError": "Could not read file: {reason}",
+    "@importFileReadError": {
+        "description": "Error message shown when reading an imported file fails",
+        "placeholders": {
+            "reason": {
+                "type": "String"
+            }
+        }
+    },
+    "clipboardEmpty": "Clipboard is empty",
+    "@clipboardEmpty": {
+        "description": "Snackbar shown when user taps Paste with an empty clipboard"
+    },
+    "fieldTitle": "Title",
+    "@fieldTitle": {
+        "description": "Form label for work title"
+    },
+    "fieldTitleRequired": "Enter a title",
+    "@fieldTitleRequired": {
+        "description": "Validation error when title is empty"
+    },
+    "fieldAuthor": "Author (optional)",
+    "@fieldAuthor": {
+        "description": "Form label for optional work author"
+    },
+    "fieldAuthorOptionalHint": "e.g. Alexander Pushkin",
+    "@fieldAuthorOptionalHint": {
+        "description": "Hint text for optional author field"
+    },
+    "fieldYear": "Year (optional)",
+    "@fieldYear": {
+        "description": "Form label for optional publication year"
+    },
+    "fieldYearOptionalHint": "e.g. 1829",
+    "@fieldYearOptionalHint": {
+        "description": "Hint text for optional year field"
+    },
+    "fieldLanguage": "Language",
+    "@fieldLanguage": {
+        "description": "Form label for work language selector"
+    },
+    "fieldBody": "Text",
+    "@fieldBody": {
+        "description": "Form label for work body text"
+    },
+    "fieldBodyRequired": "Enter some text containing at least one word",
+    "@fieldBodyRequired": {
+        "description": "Validation error when body text has no words"
+    },
+    "fieldBodyHint": "Paste or write a poem, prose, monologue, or lyrics. Separate chunks with blank lines.",
+    "@fieldBodyHint": {
+        "description": "Placeholder text explaining blank-line chunk splitting in the import editor"
+    },
+    "chunkCountPreview": "{count, plural, =0{No chunks yet} =1{1 chunk (separated by blank lines)} other{{count} chunks (separated by blank lines)}}",
+    "@chunkCountPreview": {
+        "description": "Live count of chunks formed by blank lines in the import editor",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "addToStudyImmediately": "Add to study right away",
+    "@addToStudyImmediately": {
+        "description": "Checkbox label on the import form to enroll the work in spaced repetition on save"
+    },
+    "saveWork": "Save",
+    "@saveWork": {
+        "description": "Primary submit button label when importing a new work"
+    },
+    "saveChanges": "Save changes",
+    "@saveChanges": {
+        "description": "Primary submit button label when editing an existing work"
+    },
+    "duplicateWorkTitle": "Similar text already exists",
+    "@duplicateWorkTitle": {
+        "description": "Dialog title when importing a work whose normalized text matches an existing work"
+    },
+    "duplicateWorkBody": "“{title}” has the same text. Open it or save a separate copy?",
+    "@duplicateWorkBody": {
+        "description": "Dialog body explaining duplicate text match",
+        "placeholders": {
+            "title": {
+                "type": "String"
+            }
+        }
+    },
+    "openExisting": "Open existing",
+    "@openExisting": {
+        "description": "Button to open an already saved duplicate work"
+    },
+    "saveCopy": "Save copy",
+    "@saveCopy": {
+        "description": "Button to save a duplicate work as a new copy"
+    },
+    "editProgressWarningTitle": "Some chunk progress will reset",
+    "@editProgressWarningTitle": {
+        "description": "Confirmation dialog title when editing a work resets studied chunks"
+    },
+    "editProgressWarningBody": "{reset, plural, =1{1 studied chunk changed or was removed and will reset.} other{{reset} studied chunks changed or were removed and will reset.}} {preserved, plural, =0{No unchanged chunks were matched.} =1{1 unchanged chunk keeps its progress.} other{{preserved} unchanged chunks keep their progress.}}",
+    "@editProgressWarningBody": {
+        "description": "Confirmation dialog body detailing how many studied chunks reset vs stay preserved",
+        "placeholders": {
+            "reset": {
+                "type": "int"
+            },
+            "preserved": {
+                "type": "int"
+            }
+        }
+    },
+    "myWorkBadge": "My",
+    "@myWorkBadge": {
+        "description": "Compact badge marking user-imported works"
+    },
+    "searchFilterMy": "My",
+    "@searchFilterMy": {
+        "description": "Filter chip label to show only user-imported works"
+    },
+    "skipAddOwnWorks": "Skip — add your own texts",
+    "@skipAddOwnWorks": {
+        "description": "Button on onboarding allowing users to skip corpus download and import their own works"
+    },
+    "importYourFirstWork": "Import a text",
+    "@importYourFirstWork": {
+        "description": "Action button on empty study screen to import a custom work"
+    },
+    "loadingUrl": "Loading page…",
+    "@loadingUrl": {
+        "description": "Progress label while fetching and parsing a URL"
+    },
+    "editorModeBlocks": "Blocks",
+    "@editorModeBlocks": {
+        "description": "Editor mode tab label for stanza-by-stanza block editing"
+    },
+    "editorModeText": "Text",
+    "@editorModeText": {
+        "description": "Editor mode tab label for plain multiline text editing"
+    },
+    "blockNumber": "Block {index}",
+    "@blockNumber": {
+        "description": "Header label for a block card in the stanza editor",
+        "placeholders": {
+            "index": {
+                "type": "int"
+            }
+        }
+    },
+    "blockActionSplit": "Split block",
+    "@blockActionSplit": {
+        "description": "Tooltip for splitting a block into two"
+    },
+    "blockActionDelete": "Delete block",
+    "@blockActionDelete": {
+        "description": "Tooltip for deleting a block"
+    },
+    "blockActionMergePrevious": "Merge with previous",
+    "@blockActionMergePrevious": {
+        "description": "Menu action merging a block with the block above it"
+    },
+    "blockActionMergeNext": "Merge with next",
+    "@blockActionMergeNext": {
+        "description": "Menu action merging a block with the block below it"
+    },
+    "blockActionTrimAbove": "Remove everything above",
+    "@blockActionTrimAbove": {
+        "description": "Menu action deleting all blocks above the current block"
+    },
+    "blockActionTrimBelow": "Remove everything below",
+    "@blockActionTrimBelow": {
+        "description": "Menu action deleting all blocks below the current block"
+    },
+    "blockActionAdd": "Add block",
+    "@blockActionAdd": {
+        "description": "Button appending a new empty block at the end"
+    },
+    "blockActionInsertHere": "Insert block here",
+    "@blockActionInsertHere": {
+        "description": "Tooltip for the + button between blocks"
+    },
+    "blockDeletedMessage": "Block deleted",
+    "@blockDeletedMessage": {
+        "description": "Snackbar confirming deletion of a single block"
+    },
+    "blocksTrimmedMessage": "{count, plural, =1{1 block removed} other{{count} blocks removed}}",
+    "@blocksTrimmedMessage": {
+        "description": "Snackbar confirming removal of blocks above or below",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "undo": "Undo",
+    "@undo": {
+        "description": "Action label on undo snackbars"
+    },
+    "showHiddenBlocks": "Show hidden blocks ({count})",
+    "@showHiddenBlocks": {
+        "description": "Button expanding low-confidence blocks filtered during URL import",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "hideHiddenBlocks": "Hide filtered blocks ({count})",
+    "@hideHiddenBlocks": {
+        "description": "Button collapsing low-confidence blocks filtered during URL import",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "restoreHiddenBlock": "Restore",
+    "@restoreHiddenBlock": {
+        "description": "Button moving a filtered block back into the work"
+    },
+    "hiddenBlockTop": "Filtered from top",
+    "@hiddenBlockTop": {
+        "description": "Label indicating a hidden block came from the start of the page"
+    },
+    "hiddenBlockBottom": "Filtered from bottom",
+    "@hiddenBlockBottom": {
+        "description": "Label indicating a hidden block came from the end of the page"
+    },
+    "blockStatusMastered": "Mastered",
+    "@blockStatusMastered": {
+        "description": "Compact FSRS status badge for mastered chunks in edit mode"
+    },
+    "blockStatusMistake": "Needs review",
+    "@blockStatusMistake": {
+        "description": "Compact FSRS status badge for chunks with mistakes in edit mode"
+    },
+    "blockStatusLearning": "In progress",
+    "@blockStatusLearning": {
+        "description": "Compact FSRS status badge for previously reviewed chunks in edit mode"
+    },
+    "importUrlPersonalUseNote": "URL import fetches a single page on your device for personal study. Respect copyright and site terms.",
+    "@importUrlPersonalUseNote": {
+        "description": "Subtle compliance note shown inside the URL import dialog"
     }
 }

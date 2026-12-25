@@ -90,8 +90,7 @@ class OnboardingView extends StatelessWidget {
     return BlocConsumer<OnboardingCubit, OnboardingState>(
       listener: (context, state) {
         if (state.phase == OnboardingPhase.completed) {
-          if (onLanguagesCompleted != null &&
-              state.installedLanguages.isNotEmpty) {
+          if (onLanguagesCompleted != null) {
             onLanguagesCompleted!(state.installedLanguages);
           } else if (state.language != null) {
             onCompleted?.call(state.language!);
@@ -344,6 +343,12 @@ class _LanguageSelector extends StatelessWidget {
                 ),
             ],
           ),
+        const SizedBox(height: 6),
+        TextButton(
+          key: const ValueKey('onboarding-skip-button'),
+          onPressed: () => cubit.skipCorpusDownload().ignore(),
+          child: Text(l10n.skipAddOwnWorks),
+        ),
       ],
     );
   }

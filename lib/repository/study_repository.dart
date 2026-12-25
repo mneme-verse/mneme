@@ -4,7 +4,9 @@ import 'package:drift/drift.dart';
 // ignore: implementation_imports
 import 'package:drift/src/remote/communication.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
+import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
@@ -903,6 +905,429 @@ class StudyRepository {
       for (final chunk in chunks) chunk.poemKey,
     };
   }
+
+  /// Creates a user-imported poem inside `study.db`, indexes its recitation
+  /// passages, and optionally enrolls it into spaced repetition.
+  Future<Poem> createUserPoem({
+    required String title,
+    required String body,
+    required String language,
+    String authorNames = '',
+    String? year,
+    String? sourceUrl,
+    bool addToStudy = true,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    final cleanTitle = title.trim();
+    final cleanAuthor = authorNames.trim();
+    final cleanYear = year?.trim().isEmpty ?? true ? null : year!.trim();
+    final cleanBody = normalizeImportedBody(body);
+    final contentHash = computePoemContentHash(cleanBody);
+    final cleanSource = sourceUrl?.trim().isEmpty ?? true
+        ? null
+        : sourceUrl!.trim();
+    final poemKey = generateUserPoemKey();
+
+    return _db.transaction(() async {
+      final insertedId = await _db
+          .into(_db.userPoems)
+          .insert(
+            UserPoemsCompanion.insert(
+              poemKey: poemKey,
+              title: cleanTitle,
+              authorNames: Value(cleanAuthor),
+              body: cleanBody,
+              year: Value(cleanYear),
+              language: language,
+              contentHash: contentHash,
+              sourceUrl: Value(cleanSource),
+              createdAtMillis: atMillis,
+              updatedAtMillis: atMillis,
+            ),
+          );
+      await _replaceUserPoemPassages(insertedId, cleanBody);
+      if (addToStudy) {
+        await _getOrCreateCard(poemKey, now: at);
+        final chunks = splitPoemIntoChunks(normalizeRecitationText(cleanBody));
+        await _reconcileChunks(poemKey, chunks, atMillis);
+      }
+      final row = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.id.equals(insertedId))).getSingle();
+      return userPoemToPoem(row);
+    });
+  }
+
+  /// Previews how editing a user poem's body from [oldBody] to [newBody]
+  /// affects existing spaced-repetition chunks using normalized chunk text
+  /// matching.
+  Future<UserPoemEditImpact> previewUserPoemEditImpact({
+    required String poemKey,
+    required String oldBody,
+    required String newBody,
+  }) async {
+    final existingChunks = await chunksForPoem(poemKey);
+    final normalizedOld = normalizeRecitationText(
+      normalizeImportedBody(oldBody),
+    );
+    final normalizedNew = normalizeRecitationText(
+      normalizeImportedBody(newBody),
+    );
+    final plan = _planChunkPreservation(
+      existingRows: existingChunks,
+      oldNormalized: normalizedOld,
+      newNormalized: normalizedNew,
+    );
+    return UserPoemEditImpact(
+      preservedChunks: plan.preservedCount,
+      resetStudiedChunks: plan.resetStudiedCount,
+      addedChunks: plan.addedCount,
+      totalNewChunks: plan.newChunks.length,
+    );
+  }
+
+  /// Updates a user-imported poem, reindexes its passages, updates
+  /// `recent_poems`, and preserves FSRS chunk progress (with remapped mistake
+  /// token indices) for unchanged chunks matched by normalized text.
+  Future<Poem?> updateUserPoem({
+    required String poemKey,
+    required String title,
+    required String body,
+    required String language,
+    String authorNames = '',
+    String? year,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    final cleanTitle = title.trim();
+    final cleanAuthor = authorNames.trim();
+    final cleanYear = year?.trim().isEmpty ?? true ? null : year!.trim();
+    final cleanBody = normalizeImportedBody(body);
+    final contentHash = computePoemContentHash(cleanBody);
+
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      if (existing == null) return null;
+
+      final bodyChanged = existing.body != cleanBody;
+      await (_db.update(
+        _db.userPoems,
+      )..where((t) => t.id.equals(existing.id))).write(
+        UserPoemsCompanion(
+          title: Value(cleanTitle),
+          authorNames: Value(cleanAuthor),
+          body: Value(cleanBody),
+          year: Value(cleanYear),
+          language: Value(language),
+          contentHash: Value(contentHash),
+          updatedAtMillis: Value(atMillis),
+        ),
+      );
+
+      if (bodyChanged) {
+        await _replaceUserPoemPassages(existing.id, cleanBody);
+        final hasCard = await isStudyingPoem(poemKey);
+        final existingChunks = await chunksForPoem(poemKey);
+        if (hasCard || existingChunks.isNotEmpty) {
+          final plan = _planChunkPreservation(
+            existingRows: existingChunks,
+            oldNormalized: normalizeRecitationText(existing.body),
+            newNormalized: normalizeRecitationText(cleanBody),
+          );
+          await (_db.delete(
+            _db.studyChunks,
+          )..where((row) => row.poemKey.equals(poemKey))).go();
+          for (var i = 0; i < plan.newChunks.length; i++) {
+            final chunk = plan.newChunks[i];
+            final prev = plan.matchedByNewIndex[i];
+            if (prev != null) {
+              final delta = chunk.startToken - prev.startToken;
+              final remappedMistakes = _remapMistakesJson(
+                prev.lastMistakesJson,
+                delta,
+              );
+              await _db
+                  .into(_db.studyChunks)
+                  .insert(
+                    StudyChunksCompanion.insert(
+                      poemKey: poemKey,
+                      chunkIndex: chunk.index,
+                      startToken: chunk.startToken,
+                      endToken: chunk.endToken,
+                      startLine: chunk.startLine,
+                      endLine: chunk.endLine,
+                      excerpt: chunk.excerpt,
+                      status: prev.status,
+                      wrongWordsCount: Value(prev.wrongWordsCount),
+                      totalWordsCount: chunk.tokenCount,
+                      lastScore: Value(prev.lastScore),
+                      lastMistakesJson: Value(remappedMistakes),
+                      state: prev.state,
+                      step: Value(prev.step),
+                      stability: Value(prev.stability),
+                      difficulty: Value(prev.difficulty),
+                      dueMillis: prev.dueMillis,
+                      lastReviewMillis: Value(prev.lastReviewMillis),
+                      updatedAtMillis: prev.updatedAtMillis,
+                    ),
+                  );
+            } else {
+              await _db
+                  .into(_db.studyChunks)
+                  .insert(
+                    StudyChunksCompanion.insert(
+                      poemKey: poemKey,
+                      chunkIndex: chunk.index,
+                      startToken: chunk.startToken,
+                      endToken: chunk.endToken,
+                      startLine: chunk.startLine,
+                      endLine: chunk.endLine,
+                      excerpt: chunk.excerpt,
+                      status: StudyChunkStatus.unlearned.value,
+                      totalWordsCount: chunk.tokenCount,
+                      state: fsrs.State.learning.value,
+                      dueMillis: atMillis,
+                      updatedAtMillis: atMillis,
+                    ),
+                  );
+            }
+          }
+        }
+      }
+
+      await (_db.update(
+        _db.recentPoems,
+      )..where((row) => row.poemKey.equals(poemKey))).write(
+        RecentPoemsCompanion(
+          title: Value(cleanTitle),
+          authorNames: Value(cleanAuthor),
+          language: Value(language),
+        ),
+      );
+
+      final updated = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.id.equals(existing.id))).getSingle();
+      return userPoemToPoem(updated);
+    });
+  }
+
+  /// Deletes a user-imported poem along with its FTS entries, passage index,
+  /// study card, study chunks, review logs, and recent-history entry.
+  Future<void> deleteUserPoem(String poemKey) {
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      if (existing != null) {
+        await _deleteUserPoemPassages(existing.id);
+        await (_db.delete(
+          _db.userPoems,
+        )..where((t) => t.id.equals(existing.id))).go();
+      }
+      await _deletePoemCard(poemKey);
+      await (_db.delete(
+        _db.studyChunks,
+      )..where((chunk) => chunk.poemKey.equals(poemKey))).go();
+      await (_db.delete(
+        _db.recentPoems,
+      )..where((recent) => recent.poemKey.equals(poemKey))).go();
+    });
+  }
+
+  /// Finds an existing user-imported poem whose normalized body matches [body].
+  Future<Poem?> findDuplicateUserPoem(
+    String body, {
+    String? excludePoemKey,
+  }) async {
+    final hash = computePoemContentHash(body);
+    final query = _db.select(_db.userPoems)
+      ..where((t) => t.contentHash.equals(hash));
+    if (excludePoemKey != null) {
+      query.where((t) => t.poemKey.isNotValue(excludePoemKey));
+    }
+    query.limit(1);
+    final row = await query.getSingleOrNull();
+    return row == null ? null : userPoemToPoem(row);
+  }
+
+  /// Returns user-imported poems ordered by most recently updated first.
+  Future<List<Poem>> getUserPoems({
+    List<String>? languages,
+    int limit = 100,
+  }) async {
+    final query = _db.select(_db.userPoems);
+    if (languages != null && languages.isNotEmpty) {
+      query.where((t) => t.language.isIn(languages));
+    }
+    query
+      ..orderBy([(t) => OrderingTerm.desc(t.updatedAtMillis)])
+      ..limit(limit);
+    final rows = await query.get();
+    return [for (final row in rows) userPoemToPoem(row)];
+  }
+
+  /// Counts user-imported poems, optionally filtered by [languages].
+  Future<int> userPoemCount({List<String>? languages}) async {
+    final query = _db.select(_db.userPoems);
+    if (languages != null && languages.isNotEmpty) {
+      query.where((t) => t.language.isIn(languages));
+    }
+    final rows = await query.get();
+    return rows.length;
+  }
+
+  Future<void> _deleteUserPoemPassages(int userPoemId) async {
+    await _db.customStatement(
+      'INSERT INTO user_passages_fts (user_passages_fts, rowid, search_text) '
+      "SELECT 'delete', id, search_text FROM user_poem_passages "
+      'WHERE user_poem_id = ?',
+      [userPoemId],
+    );
+    await (_db.delete(
+      _db.userPoemPassages,
+    )..where((t) => t.userPoemId.equals(userPoemId))).go();
+  }
+
+  Future<void> _replaceUserPoemPassages(int userPoemId, String body) async {
+    await _deleteUserPoemPassages(userPoemId);
+    final windows = buildPoemPassageWindows(body);
+    if (windows.isEmpty) return;
+    for (final window in windows) {
+      final passageId = await _db
+          .into(_db.userPoemPassages)
+          .insert(
+            UserPoemPassagesCompanion.insert(
+              userPoemId: userPoemId,
+              startToken: window.startToken,
+              endToken: window.endToken,
+              searchText: window.searchText,
+            ),
+          );
+      await _db.customStatement(
+        'INSERT INTO user_passages_fts (rowid, search_text) VALUES (?, ?)',
+        [passageId, window.searchText],
+      );
+    }
+  }
+}
+
+/// Summary of how editing a user poem's body impacts stored chunk progress.
+class UserPoemEditImpact {
+  const UserPoemEditImpact({
+    required this.preservedChunks,
+    required this.resetStudiedChunks,
+    required this.addedChunks,
+    required this.totalNewChunks,
+  });
+
+  /// Existing chunks matched by normalized text whose progress is preserved.
+  final int preservedChunks;
+
+  /// Previously studied or mistaken chunks that no longer match and will reset.
+  final int resetStudiedChunks;
+
+  /// New chunks that will be created as `unlearned`.
+  final int addedChunks;
+
+  /// Total number of chunks in the edited body.
+  final int totalNewChunks;
+}
+
+class _ChunkPreservationPlan {
+  const _ChunkPreservationPlan({
+    required this.newChunks,
+    required this.matchedByNewIndex,
+    required this.preservedCount,
+    required this.resetStudiedCount,
+    required this.addedCount,
+  });
+
+  final List<PoemChunk> newChunks;
+  final Map<int, StudyChunk> matchedByNewIndex;
+  final int preservedCount;
+  final int resetStudiedCount;
+  final int addedCount;
+}
+
+String _chunkSignature(NormalizedText normalized, int start, int end) {
+  final safeStart = start.clamp(0, normalized.tokens.length);
+  final safeEnd = end.clamp(safeStart, normalized.tokens.length);
+  if (safeStart >= safeEnd) return '';
+  return normalized.tokens
+      .sublist(safeStart, safeEnd)
+      .map((t) => t.key)
+      .join(' ');
+}
+
+_ChunkPreservationPlan _planChunkPreservation({
+  required List<StudyChunk> existingRows,
+  required NormalizedText oldNormalized,
+  required NormalizedText newNormalized,
+}) {
+  final newChunks = splitPoemIntoChunks(newNormalized);
+  final oldQueues = <String, List<StudyChunk>>{};
+  for (final row in existingRows) {
+    final sig = _chunkSignature(oldNormalized, row.startToken, row.endToken);
+    if (sig.isEmpty) continue;
+    oldQueues.putIfAbsent(sig, () => <StudyChunk>[]).add(row);
+  }
+
+  final matchedIds = <int>{};
+  final matchedByNewIndex = <int, StudyChunk>{};
+  var preservedCount = 0;
+  var addedCount = 0;
+
+  for (var i = 0; i < newChunks.length; i++) {
+    final chunk = newChunks[i];
+    final sig = _chunkSignature(
+      newNormalized,
+      chunk.startToken,
+      chunk.endToken,
+    );
+    final queue = oldQueues[sig];
+    if (queue != null && queue.isNotEmpty) {
+      final matched = queue.removeAt(0);
+      matchedIds.add(matched.id);
+      matchedByNewIndex[i] = matched;
+      preservedCount++;
+    } else {
+      addedCount++;
+    }
+  }
+
+  var resetStudiedCount = 0;
+  for (final row in existingRows) {
+    if (matchedIds.contains(row.id)) continue;
+    final wasStudied =
+        row.status != StudyChunkStatus.unlearned.value ||
+        row.lastReviewMillis != null;
+    if (wasStudied) resetStudiedCount++;
+  }
+
+  return _ChunkPreservationPlan(
+    newChunks: newChunks,
+    matchedByNewIndex: matchedByNewIndex,
+    preservedCount: preservedCount,
+    resetStudiedCount: resetStudiedCount,
+    addedCount: addedCount,
+  );
+}
+
+String? _remapMistakesJson(String? mistakesJson, int tokenDelta) {
+  if (mistakesJson == null || tokenDelta == 0) return mistakesJson;
+  final decoded = decodeMistakesJson(mistakesJson);
+  if (decoded.isEmpty) return mistakesJson;
+  final shifted = <SavedWordMistake>[
+    for (final m in decoded)
+      (tokenIndex: m.tokenIndex + tokenDelta, heard: m.heard),
+  ];
+  return encodeMistakesJson(shifted);
 }
 
 /// Outcome of recording a recitation attempt into spaced repetition.
