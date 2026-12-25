@@ -173,14 +173,10 @@ jobs:
 
       - name: 📦 Cache Cargo & extractor build
         if: steps.ws_check.outputs.needs_refresh == 'true'
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            tool/wikisource_extractor/target/
-          key: wikisource-extractor-${{ runner.os }}-${{ hashFiles('tool/wikisource_extractor/Cargo.lock') }}
+          workspaces: "tool/wikisource_extractor -> target"
+          shared-key: "wikisource-extractor-release"
 
       - name: 📜 Stream and refresh Russian Wikisource cache
         if: steps.ws_check.outputs.needs_refresh == 'true'
@@ -298,17 +294,23 @@ jobs:
                 assets/database/*.catalog.db \
                 assets/database/*.shard.*.db \
                 assets/database/*.fts.db \
-                assets/database/manifest.json
+                assets/database/manifest.json \
+                /tmp/prev_manifest.json
           python3 - <<'EOF'
-          import json, os, urllib.request
+          import json, os, subprocess
           from pathlib import Path
 
           base = os.environ["R2_BASE_URL"].rstrip("/") + "/data-v" + os.environ["PREV_VERSION"]
           out_dir = Path("assets/database")
           out_dir.mkdir(parents=True, exist_ok=True)
+          prev_manifest_path = Path("/tmp/prev_manifest.json")
           try:
-              with urllib.request.urlopen(f"{base}/manifest.json", timeout=30) as resp:
-                  manifest = json.loads(resp.read().decode("utf-8"))
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--max-time", "60",
+                   f"{base}/manifest.json", "-o", str(prev_manifest_path)],
+                  check=True,
+              )
+              manifest = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
           except Exception as exc:
               print(f"::warning::Could not fetch previous manifest ({base}/manifest.json): {exc}")
               raise SystemExit(0)
@@ -316,7 +318,11 @@ jobs:
           def fetch(filename):
               dest = out_dir / filename
               print(f"Carrying over {filename} from {base}...")
-              urllib.request.urlretrieve(f"{base}/{filename}", dest)
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--max-time", "300",
+                   f"{base}/{filename}", "-o", str(dest)],
+                  check=True,
+              )
 
           emb = manifest.get("embedding_model")
           if isinstance(emb, dict) and emb.get("file"):
@@ -327,7 +333,44 @@ jobs:
               if isinstance(vec, dict) and vec.get("file"):
                   fetch(vec["file"])
           EOF
-          dart run tool/builder.dart --languages="$LANGUAGES" --clean-after=poetree,db
+          dart run tool/builder.dart --languages="$LANGUAGES" --modular --clean-after=poetree,db
+          python3 - <<'EOF'
+          import json, os
+          from pathlib import Path
+
+          out_dir = Path("assets/database")
+          manifest_path = out_dir / "manifest.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          prev_manifest_path = Path("/tmp/prev_manifest.json")
+          if prev_manifest_path.exists():
+              prev = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+              emb = prev.get("embedding_model")
+              if isinstance(emb, dict) and emb.get("file"):
+                  emb_file = out_dir / emb["file"]
+                  if emb_file.exists() and emb_file.stat().st_size == emb.get("size"):
+                      manifest["embedding_model"] = emb
+              for lang in [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]:
+                  prev_vec = (prev.get(lang) or {}).get("modules", {}).get("vectors")
+                  if isinstance(prev_vec, dict) and prev_vec.get("file"):
+                      vec_file = out_dir / prev_vec["file"]
+                      if vec_file.exists() and vec_file.stat().st_size == prev_vec.get("size"):
+                          manifest.setdefault(lang, {}).setdefault("modules", {})["vectors"] = prev_vec
+              manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          langs = [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]
+          assert "embedding_model" in manifest, "manifest.json missing embedding_model"
+          for lang in langs:
+              assert (manifest.get(lang) or {}).get("modules", {}).get("catalog"), (
+                  f"manifest.json missing {lang}.modules.catalog"
+              )
+          if "ru" in langs:
+              ru_license = ((manifest.get("ru") or {}).get("license") or {}).get("text", "")
+              assert "Wikisource" in ru_license, (
+                  f"manifest.json ru.license.text missing Wikisource attribution: {ru_license!r}"
+              )
+          print("Verified manifest.json integrity (embedding_model, catalog modules, Wikisource attribution).")
+          EOF
+          rm -f /tmp/prev_manifest.json
           ls -lh assets/database/
 
       - name: ☁️ Upload refreshed corpus release to Cloudflare R2
@@ -397,6 +440,7 @@ jobs:
               )
           path.write_text(text, encoding="utf-8")
           EOF
+          dart format lib/resources/corpus_manifest.dart
           git diff --stat
 
       - name: 📬 Create Pull Request

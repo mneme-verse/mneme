@@ -25,6 +25,7 @@ jobs:
     outputs:
       dart: ${{ steps.filter.outputs.dart }}
       apk: ${{ steps.filter.outputs.apk }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
@@ -70,6 +71,9 @@ jobs:
               - '.github/workflows/main.yaml'
               - '.github/actions/setup-flutter/**'
               - '.github/actions/build-android-native/**'
+            rust:
+              - 'tool/wikisource_extractor/**'
+              - '.github/workflows/main.yaml'
 
   analyze:
     needs: changes
@@ -93,6 +97,34 @@ jobs:
 
       - name: 🧪 Test license checker
         run: python3 -m unittest discover -s test/tool -p 'test_*.py' -v
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🦀 Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 📦 Cache Cargo & extractor build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "tool/wikisource_extractor -> target"
+          shared-key: "wikisource-extractor-ci"
+
+      - name: ✨ Check Rust formatting
+        run: cargo fmt --manifest-path tool/wikisource_extractor/Cargo.toml --check
+
+      - name: 🕵️ Run Clippy
+        run: cargo clippy --manifest-path tool/wikisource_extractor/Cargo.toml --all-targets -- -D warnings
+
+      - name: 🧪 Run Rust tests
+        run: cargo test --manifest-path tool/wikisource_extractor/Cargo.toml
 
   test:
     needs: changes
