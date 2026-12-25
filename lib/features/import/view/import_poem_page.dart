@@ -6,15 +6,20 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/import/poem_block_editor.dart';
 import 'package:mneme/features/import/text_file_picker.dart';
 import 'package:mneme/features/import/text_import_parser.dart';
 import 'package:mneme/features/import/url_importer.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/features/import/view/poem_block_editor_view.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+
+enum _EditorMode { blocks, text }
 
 /// Result returned when closing [ImportPoemPage].
 sealed class ImportPoemResult {
@@ -81,11 +86,21 @@ class ImportPoemPage extends StatefulWidget {
 
 class _ImportPoemPageState extends State<ImportPoemPage> {
   final _formKey = GlobalKey<FormState>();
+  final _blocksFieldKey = GlobalKey<FormFieldState<String>>();
   late final TextEditingController _titleController;
   late final TextEditingController _authorController;
   late final TextEditingController _yearController;
   late final TextEditingController _bodyController;
 
+  List<EditablePoemBlock> _blocks = <EditablePoemBlock>[];
+  int _nextBlockId = 0;
+  List<HiddenImportBlock> _hiddenBlocks = const <HiddenImportBlock>[];
+  bool _hiddenExpanded = false;
+  List<StudyChunk> _existingChunks = const <StudyChunk>[];
+  NormalizedText? _originalNormalized;
+  bool _syncingBody = false;
+
+  late _EditorMode _editorMode;
   late String _language;
   late bool _languageManuallySet;
   bool _addToStudy = true;
@@ -115,16 +130,30 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       text: editing?.body ?? draft?.body ?? '',
     );
     _sourceUrl = draft?.sourceUrl;
+    _hiddenBlocks = List<HiddenImportBlock>.of(
+      draft?.hiddenBlocks ?? const <HiddenImportBlock>[],
+    );
 
     if (editing != null) {
       _language = editing.language == 'en' ? 'en' : 'ru';
       _languageManuallySet = true;
+      _editorMode = _EditorMode.blocks;
+      _originalNormalized = normalizeRecitationText(
+        normalizeImportedBody(editing.body),
+      );
+      _replaceBlocksFromTexts(splitBodyIntoBlocks(editing.body));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_loadEditingChunks(editing.poemKey));
+      });
     } else if (draft != null && draft.body.trim().isNotEmpty) {
       _language = draft.language == 'en' ? 'en' : 'ru';
       _languageManuallySet = false;
+      _editorMode = _EditorMode.blocks;
+      _replaceBlocksFromTexts(splitBodyIntoBlocks(draft.body));
     } else {
       _language = 'ru';
       _languageManuallySet = false;
+      _editorMode = _EditorMode.text;
     }
 
     _chunkCount = _computeChunkCount(_bodyController.text);
@@ -141,6 +170,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
   @override
   void dispose() {
     _bodyController.removeListener(_onBodyChanged);
+    _disposeBlocks(_blocks);
     _titleController.dispose();
     _authorController.dispose();
     _yearController.dispose();
@@ -148,7 +178,59 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     super.dispose();
   }
 
+  Future<void> _loadEditingChunks(String poemKey) async {
+    final chunks = await context.read<StudyRepository>().chunksForPoem(poemKey);
+    if (!mounted) return;
+    setState(() => _existingChunks = chunks);
+  }
+
+  void _disposeBlocks(List<EditablePoemBlock> blocks) {
+    for (final block in blocks) {
+      block.dispose();
+    }
+  }
+
+  void _replaceBlocksFromTexts(List<String> texts) {
+    final old = _blocks;
+    _blocks = [
+      for (final text in texts)
+        EditablePoemBlock(id: _nextBlockId++, text: text),
+    ];
+    if (old.isNotEmpty) {
+      _disposeBlocks(old);
+    }
+  }
+
+  List<String> _blockTexts() => [for (final b in _blocks) b.text];
+
+  void _syncBodyFromBlocks({bool notifyState = true}) {
+    final joined = joinBlocksIntoBody(_blockTexts());
+    _syncingBody = true;
+    _bodyController.text = joined;
+    _syncingBody = false;
+    _blocksFieldKey.currentState?.didChange(joined);
+    _updateChunkPreview(notifyState: notifyState);
+    if (!_languageManuallySet && joined.trim().isNotEmpty) {
+      final detected = detectPoemLanguage('${_titleController.text}\n$joined');
+      if (detected != _language && mounted) {
+        if (notifyState) {
+          setState(() => _language = detected);
+        } else {
+          _language = detected;
+        }
+      }
+    }
+  }
+
+  void _applyBlockTexts(List<String> texts) {
+    setState(() {
+      _replaceBlocksFromTexts(texts);
+      _syncBodyFromBlocks(notifyState: false);
+    });
+  }
+
   void _onBodyChanged() {
+    if (_syncingBody) return;
     _updateChunkPreview();
     if (!_languageManuallySet && _bodyController.text.trim().isNotEmpty) {
       final detected = detectPoemLanguage(
@@ -164,25 +246,137 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       ? 0
       : splitPoemIntoChunks(normalizeRecitationText(text)).length;
 
-  void _updateChunkPreview() {
+  void _updateChunkPreview({bool notifyState = true}) {
     final count = _computeChunkCount(_bodyController.text);
     if (count != _chunkCount && mounted) {
-      setState(() => _chunkCount = count);
+      if (notifyState) {
+        setState(() => _chunkCount = count);
+      } else {
+        _chunkCount = count;
+      }
     }
+  }
+
+  void _switchMode(_EditorMode mode) {
+    if (mode == _editorMode) return;
+    setState(() {
+      if (mode == _EditorMode.blocks) {
+        _replaceBlocksFromTexts(splitBodyIntoBlocks(_bodyController.text));
+      } else {
+        _syncBodyFromBlocks(notifyState: false);
+      }
+      _editorMode = mode;
+    });
   }
 
   void _applyDraft(ImportedWorkDraft draft) {
     if (draft.title.isNotEmpty) _titleController.text = draft.title;
     if (draft.author.isNotEmpty) _authorController.text = draft.author;
     if (draft.year.isNotEmpty) _yearController.text = draft.year;
-    if (draft.body.isNotEmpty) _bodyController.text = draft.body;
     _sourceUrl = draft.sourceUrl ?? _sourceUrl;
     final nextLang = draft.language == 'en' ? 'en' : 'ru';
     _languageManuallySet = false;
     setState(() {
+      _hiddenBlocks = List<HiddenImportBlock>.of(draft.hiddenBlocks);
+      _hiddenExpanded = false;
+      if (draft.body.isNotEmpty) {
+        _replaceBlocksFromTexts(splitBodyIntoBlocks(draft.body));
+        _syncBodyFromBlocks(notifyState: false);
+        _editorMode = _EditorMode.blocks;
+      }
       _language = nextLang;
-      _updateChunkPreview();
+      _updateChunkPreview(notifyState: false);
     });
+  }
+
+  void _showUndoSnackBar(String message, List<String> snapshot) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: SnackBarAction(
+            label: context.l10n.undo,
+            onPressed: () {
+              if (!mounted) return;
+              _applyBlockTexts(snapshot);
+            },
+          ),
+        ),
+      );
+  }
+
+  void _handleSplitBlock(int index) {
+    final texts = _blockTexts();
+    final parts = splitBlockText(
+      texts[index],
+      cursorOffset: _blocks[index].cursorOffset,
+    );
+    if (parts.length != 2) return;
+    final next = [
+      ...texts.sublist(0, index),
+      ...parts,
+      ...texts.sublist(index + 1),
+    ];
+    _applyBlockTexts(next);
+  }
+
+  void _handleDeleteBlock(int index) {
+    final snapshot = _blockTexts();
+    _applyBlockTexts(deleteBlockAt(snapshot, index));
+    _showUndoSnackBar(context.l10n.blockDeletedMessage, snapshot);
+  }
+
+  void _handleTrimAbove(int index) {
+    final snapshot = _blockTexts();
+    _applyBlockTexts(trimBlocksAbove(snapshot, index));
+    _showUndoSnackBar(context.l10n.blocksTrimmedMessage(index), snapshot);
+  }
+
+  void _handleTrimBelow(int index) {
+    final snapshot = _blockTexts();
+    final removed = snapshot.length - index - 1;
+    _applyBlockTexts(trimBlocksBelow(snapshot, index));
+    _showUndoSnackBar(context.l10n.blocksTrimmedMessage(removed), snapshot);
+  }
+
+  void _handleMergePrevious(int index) {
+    _applyBlockTexts(mergeBlockWithPrevious(_blockTexts(), index));
+  }
+
+  void _handleMergeNext(int index) {
+    _applyBlockTexts(mergeBlockWithNext(_blockTexts(), index));
+  }
+
+  void _handleInsertAt(int index) {
+    _applyBlockTexts(insertBlockAt(_blockTexts(), index));
+  }
+
+  void _handleRestoreHidden(int index) {
+    final restored = _hiddenBlocks[index];
+    final nextHidden = List<HiddenImportBlock>.of(_hiddenBlocks)
+      ..removeAt(index);
+    final texts = _blockTexts();
+    final nextTexts = restored.placement == HiddenBlockPlacement.top
+        ? insertBlockAt(texts, 0, restored.text)
+        : insertBlockAt(texts, texts.length, restored.text);
+    setState(() {
+      _hiddenBlocks = nextHidden;
+      if (nextHidden.isEmpty) _hiddenExpanded = false;
+      _replaceBlocksFromTexts(nextTexts);
+      _syncBodyFromBlocks(notifyState: false);
+    });
+  }
+
+  List<BlockProgressBadge?> _currentBlockBadges() {
+    if (!_isEditing || _existingChunks.isEmpty || _originalNormalized == null) {
+      return List<BlockProgressBadge?>.filled(_blocks.length, null);
+    }
+    return matchBlockChunkBadges(
+      existingChunks: _existingChunks,
+      originalNormalized: _originalNormalized!,
+      blocks: _blockTexts(),
+    );
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -200,13 +394,21 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       await _loadFromUrl(raw);
       return;
     }
-    final normalized = normalizeImportedBody(raw);
-    _bodyController.text = normalized;
-    if (!_languageManuallySet) {
-      setState(() {
-        _language = detectPoemLanguage('${_titleController.text}\n$normalized');
-      });
-    }
+    final cleaned = cleanImportedMetadata(
+      ImportedWorkDraft(
+        title: _titleController.text,
+        author: _authorController.text,
+        year: _yearController.text,
+        body: raw,
+      ),
+    );
+    _applyDraft(
+      cleaned.copyWith(
+        language: _languageManuallySet
+            ? _language
+            : detectPoemLanguage('${cleaned.title}\n${cleaned.body}'),
+      ),
+    );
   }
 
   Future<void> _pickFile() async {
@@ -269,8 +471,21 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     }
   }
 
+  String? _validateBody(String? value, AppLocalizations l10n) {
+    if (value == null || value.trim().isEmpty) {
+      return l10n.fieldBodyRequired;
+    }
+    if (normalizeRecitationText(value).tokens.isEmpty) {
+      return l10n.fieldBodyRequired;
+    }
+    return null;
+  }
+
   Future<void> _save() async {
     if (_saving || _loadingImport) return;
+    if (_editorMode == _EditorMode.blocks) {
+      _syncBodyFromBlocks(notifyState: false);
+    }
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     final l10n = context.l10n;
@@ -550,29 +765,103 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    TextFormField(
-                      key: const ValueKey('import-body-field'),
-                      controller: _bodyController,
-                      minLines: 8,
-                      maxLines: null,
-                      keyboardType: TextInputType.multiline,
-                      style: MnemeTypography.poemStyle(context),
-                      decoration: InputDecoration(
-                        labelText: l10n.fieldBody,
-                        hintText: l10n.fieldBodyHint,
-                        alignLabelWithHint: true,
-                        border: const OutlineInputBorder(),
-                      ),
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return l10n.fieldBodyRequired;
-                        }
-                        if (normalizeRecitationText(value).tokens.isEmpty) {
-                          return l10n.fieldBodyRequired;
-                        }
-                        return null;
-                      },
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                        Text(
+                          l10n.fieldBody,
+                          style: theme.textTheme.labelLarge,
+                        ),
+                        SegmentedButton<_EditorMode>(
+                          key: const ValueKey('import-mode-selector'),
+                          segments: [
+                            ButtonSegment<_EditorMode>(
+                              value: _EditorMode.blocks,
+                              label: Text(
+                                l10n.editorModeBlocks,
+                                key: const ValueKey('import-mode-blocks'),
+                              ),
+                              icon: const Icon(
+                                Icons.view_agenda_outlined,
+                                size: 16,
+                              ),
+                            ),
+                            ButtonSegment<_EditorMode>(
+                              value: _EditorMode.text,
+                              label: Text(
+                                l10n.editorModeText,
+                                key: const ValueKey('import-mode-text'),
+                              ),
+                              icon: const Icon(Icons.notes, size: 16),
+                            ),
+                          ],
+                          selected: {_editorMode},
+                          onSelectionChanged: (selection) {
+                            _switchMode(selection.first);
+                          },
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 10),
+                    if (_editorMode == _EditorMode.blocks)
+                      FormField<String>(
+                        key: _blocksFieldKey,
+                        initialValue: _bodyController.text,
+                        validator: (value) => _validateBody(value, l10n),
+                        builder: (field) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            PoemBlockEditorView(
+                              blocks: _blocks,
+                              badges: _currentBlockBadges(),
+                              hiddenBlocks: _hiddenBlocks,
+                              hiddenExpanded: _hiddenExpanded,
+                              onToggleHidden: () {
+                                setState(
+                                  () => _hiddenExpanded = !_hiddenExpanded,
+                                );
+                              },
+                              onRestoreHidden: _handleRestoreHidden,
+                              onSplit: _handleSplitBlock,
+                              onDelete: _handleDeleteBlock,
+                              onMergePrevious: _handleMergePrevious,
+                              onMergeNext: _handleMergeNext,
+                              onTrimAbove: _handleTrimAbove,
+                              onTrimBelow: _handleTrimBelow,
+                              onInsertAt: _handleInsertAt,
+                              onBlockChanged: _syncBodyFromBlocks,
+                            ),
+                            if (field.hasError) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                field.errorText!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.error,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      )
+                    else
+                      TextFormField(
+                        key: const ValueKey('import-body-field'),
+                        controller: _bodyController,
+                        minLines: 8,
+                        maxLines: null,
+                        keyboardType: TextInputType.multiline,
+                        style: MnemeTypography.poemStyle(context),
+                        decoration: InputDecoration(
+                          labelText: l10n.fieldBody,
+                          hintText: l10n.fieldBodyHint,
+                          alignLabelWithHint: true,
+                          border: const OutlineInputBorder(),
+                        ),
+                        validator: (value) => _validateBody(value, l10n),
+                      ),
                     const SizedBox(height: 8),
                     Row(
                       key: const ValueKey('import-chunk-preview'),
@@ -648,6 +937,9 @@ class _UrlImportDialogState extends State<_UrlImportDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final noteStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
     return AlertDialog(
       title: Text(l10n.importUrlTitle),
       content: SizedBox(
@@ -668,13 +960,16 @@ class _UrlImportDialogState extends State<_UrlImportDialog> {
               ),
               onSubmitted: (_) => _submit(),
             ),
+            const SizedBox(height: 10),
+            Text(
+              l10n.importUrlPersonalUseNote,
+              style: noteStyle,
+            ),
             if (widget.isWeb) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               Text(
                 l10n.importUrlWebNote,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+                style: noteStyle,
               ),
             ],
           ],

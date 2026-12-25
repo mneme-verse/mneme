@@ -161,12 +161,16 @@ ImportedWorkDraft parseImportedTextFile({
     title = _titleFromFileName(fileName);
   }
 
-  final language = frontmatterLang ?? detectPoemLanguage('$title\n$body');
-  return ImportedWorkDraft(
-    title: title,
-    author: author,
-    year: year,
-    body: body,
-    language: language,
+  final cleaned = cleanImportedMetadata(
+    ImportedWorkDraft(
+      title: title,
+      author: author,
+      year: year,
+      body: body,
+    ),
   );
+  final language =
+      frontmatterLang ??
+      detectPoemLanguage('${cleaned.title}\n${cleaned.body}');
+  return cleaned.copyWith(language: language);
 }

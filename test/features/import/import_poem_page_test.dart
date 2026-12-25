@@ -269,13 +269,20 @@ void main() {
         await tester.tap(find.text('Edit'));
         await tester.pumpAndSettle();
 
+        // Edit mode opens in Blocks mode with FSRS progress badges.
+        expect(
+          find.byKey(const ValueKey('import-block-card-0')),
+          findsOneWidget,
+        );
+        expect(find.text('Mastered'), findsNWidgets(2));
+
         await tester.enterText(
           find.byKey(const ValueKey('import-year-field')),
           '1830',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('import-body-field')),
-          'Completely changed first\n\nSecond stanza words',
+          find.byKey(const ValueKey('import-block-input-0')),
+          'Completely changed first',
         );
         await tester.pumpAndSettle();
 
@@ -454,14 +461,23 @@ void main() {
           findsOneWidget,
         );
 
-        // Plain text clipboard
+        // Plain text clipboard switches to Blocks mode.
         clipboardText = 'Я помню чудное мгновенье';
         await tester.tap(find.byKey(const ValueKey('import-paste-button')));
         await tester.pumpAndSettle();
         expect(
-          find.widgetWithText(TextFormField, 'Я помню чудное мгновенье'),
+          find.widgetWithText(TextField, 'Я помню чудное мгновенье'),
           findsOneWidget,
         );
+
+        // Switch to Text mode to exercise plain body field & validation.
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('import-mode-text')),
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(find.byKey(const ValueKey('import-mode-text')));
+        await tester.pumpAndSettle();
 
         // Language segmented button override
         await tester.scrollUntilVisible(
@@ -471,6 +487,31 @@ void main() {
         );
         await tester.tap(find.text('English'));
         await tester.pump();
+
+        // Pasting Cyrillic after manual override preserves English selection.
+        clipboardText = 'Снова кириллица';
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('import-paste-button')),
+          -100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(find.byKey(const ValueKey('import-paste-button')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SegmentedButton<String>>(
+                find.byKey(const ValueKey('import-language-selector')),
+              )
+              .selected,
+          {'en'},
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('import-mode-text')),
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(find.byKey(const ValueKey('import-mode-text')));
+        await tester.pumpAndSettle();
 
         // Punctuation-only body validation
         await tester.scrollUntilVisible(
@@ -563,6 +604,302 @@ void main() {
 
         expect(result, isA<ImportPoemSaved>());
         expect(result!.poem.title, 'Copy Solo');
+      },
+    );
+
+    testWidgets(
+      'block editor supports split, delete+undo, merge, trim+undo, add, '
+      'validation, and 360px mobile layout without overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _wrap(
+            poetry: poetry,
+            study: study,
+            child: const ImportPoemPage(
+              initialDraft: ImportedWorkDraft(
+                title: 'Block Poem',
+                body: 'Line A\nLine B\n\nStanza Two\n\nStanza Three',
+                language: 'en',
+                hiddenBlocks: [
+                  HiddenImportBlock(
+                    text: 'Top epigraph',
+                    placement: HiddenBlockPlacement.top,
+                  ),
+                  HiddenImportBlock(
+                    text: 'Bottom note',
+                    placement: HiddenBlockPlacement.bottom,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Check zero overflow on 360px mobile screen & default Blocks mode.
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsOneWidget,
+        );
+
+        // Split block 0 into two blocks.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-block-split-0')),
+        );
+        await tester.tap(find.byKey(const ValueKey('import-block-split-0')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-3')),
+          findsOneWidget,
+        );
+
+        // Delete block 0 and undo via SnackBar.
+        await tester.tap(find.byKey(const ValueKey('import-block-delete-0')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-3')),
+          findsNothing,
+        );
+        await tester.tap(find.text('Undo'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-3')),
+          findsOneWidget,
+        );
+
+        // Merge block 0 with next.
+        await tester.tap(find.byKey(const ValueKey('import-block-menu-0')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Merge with next'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-3')),
+          findsNothing,
+        );
+
+        // Merge block 1 with previous.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-block-menu-1')),
+        );
+        await tester.tap(find.byKey(const ValueKey('import-block-menu-1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Merge with previous'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsNothing,
+        );
+
+        // Add block between 0 and 1.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-block-add-between-0')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('import-block-add-between-0')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsOneWidget,
+        );
+
+        // Trim above block 1 and undo.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-block-menu-1')),
+        );
+        await tester.tap(find.byKey(const ValueKey('import-block-menu-1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove everything above'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsNothing,
+        );
+        await tester.tap(find.text('Undo'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsOneWidget,
+        );
+
+        // Trim below block 1 and undo.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-block-menu-1')),
+        );
+        await tester.tap(find.byKey(const ValueKey('import-block-menu-1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove everything below'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsNothing,
+        );
+        await tester.tap(find.text('Undo'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-2')),
+          findsOneWidget,
+        );
+
+        // Add block at bottom.
+        final addBottom = find.byKey(const ValueKey('import-block-add-bottom'));
+        await tester.scrollUntilVisible(
+          addBottom,
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(addBottom);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-3')),
+          findsOneWidget,
+        );
+
+        // Toggle hidden blocks drawer and restore both top & bottom blocks.
+        final toggle = find.byKey(
+          const ValueKey('import-hidden-blocks-toggle'),
+        );
+        await tester.scrollUntilVisible(
+          toggle,
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(find.text('Filtered from top'), findsOneWidget);
+        expect(find.text('Filtered from bottom'), findsOneWidget);
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-hidden-block-restore-0')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('import-hidden-block-restore-0')),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('import-hidden-block-restore-0')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('import-hidden-block-restore-0')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-hidden-blocks-toggle')),
+          findsNothing,
+        );
+        expect(find.text('Top epigraph'), findsOneWidget);
+        expect(find.text('Bottom note'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'blocks mode shows inline error when empty and URL dialog shows '
+      'personal-use notice',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrap(
+            poetry: poetry,
+            study: study,
+            child: const ImportPoemPage(),
+          ),
+        );
+
+        // Verify URL dialog shows personal-use compliance note.
+        await tester.tap(find.byKey(const ValueKey('import-url-button')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('personal study'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        // Switch empty manual entry into Blocks mode and validate error.
+        await tester.enterText(
+          find.byKey(const ValueKey('import-title-field')),
+          'Empty Blocks',
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('import-mode-blocks')),
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(find.byKey(const ValueKey('import-mode-blocks')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('import-save-button')));
+        await tester.pump();
+        expect(
+          find.text('Enter some text containing at least one word'),
+          findsOneWidget,
+        );
+
+        // Add a block, type English text (auto-switches language ru -> en),
+        // then split at a collapsed cursor selection.
+        await tester.tap(find.byKey(const ValueKey('import-block-add-bottom')));
+        await tester.pumpAndSettle();
+        final blockInput = find.byKey(const ValueKey('import-block-input-0'));
+        await tester.enterText(blockInput, 'Alpha Beta');
+        await tester.pumpAndSettle();
+        tester.widget<TextField>(blockInput).controller!.selection =
+            const TextSelection.collapsed(offset: 5);
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('import-block-split-0')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('import-block-card-1')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<SegmentedButton<String>>(
+                find.byKey(const ValueKey('import-language-selector')),
+              )
+              .selected,
+          {'en'},
+        );
+      },
+    );
+
+    testWidgets(
+      'edit mode renders mistake and learning FSRS badges on blocks',
+      (tester) async {
+        const body = 'First line\n\nSecond line\n\nThird line';
+        final created = await study.createUserPoem(
+          title: 'Badge Work',
+          body: body,
+          language: 'en',
+        );
+        final chunks = await study.chunksForPoem(created.poemKey);
+        final nowMillis = DateTime.utc(2026).millisecondsSinceEpoch;
+        await (studyDb.update(
+          studyDb.studyChunks,
+        )..where((t) => t.id.equals(chunks[0].id))).write(
+          StudyChunksCompanion(
+            status: const Value('mistake'),
+            lastReviewMillis: Value(nowMillis),
+          ),
+        );
+        await (studyDb.update(
+          studyDb.studyChunks,
+        )..where((t) => t.id.equals(chunks[1].id))).write(
+          StudyChunksCompanion(
+            status: const Value('unlearned'),
+            lastReviewMillis: Value(nowMillis),
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            poetry: poetry,
+            study: study,
+            child: ImportPoemPage(editingPoem: created),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Needs review'), findsOneWidget);
+        expect(find.text('In progress'), findsOneWidget);
       },
     );
   });

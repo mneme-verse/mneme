@@ -121,5 +121,24 @@ void main() {
       expect(d3.language, 'en');
       expect(d3.body, 'Body\n---\nFooter');
     });
+
+    test('cleans standalone duplicate title/author and trailing year', () {
+      const txt =
+          '---\n'
+          'title: Sonnet\n'
+          '---\n'
+          'Sonnet\n\n'
+          'by Shakespeare\n\n'
+          'Shall I compare thee to a summer day?\n\n'
+          '1609';
+      final draft = parseImportedTextFile(
+        fileName: 'sonnet.md',
+        bytes: Uint8List.fromList(utf8.encode(txt)),
+      );
+      expect(draft.title, 'Sonnet');
+      expect(draft.author, 'Shakespeare');
+      expect(draft.year, '1609');
+      expect(draft.body, 'Shall I compare thee to a summer day?');
+    });
   });
 }

@@ -295,12 +295,18 @@ class _HomeViewState extends State<HomeView> {
         } else {
           final body = normalizeImportedBody(text);
           final title = subject?.trim() ?? '';
+          final cleaned = cleanImportedMetadata(
+            ImportedWorkDraft(
+              title: title,
+              body: body,
+            ),
+          );
           unawaited(
             _openImport(
-              initialDraft: ImportedWorkDraft(
-                title: title,
-                body: body,
-                language: detectPoemLanguage('$title\n$body'),
+              initialDraft: cleaned.copyWith(
+                language: detectPoemLanguage(
+                  '${cleaned.title}\n${cleaned.body}',
+                ),
               ),
             ),
           );
