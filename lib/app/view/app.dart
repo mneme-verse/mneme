@@ -19,6 +19,7 @@ import 'package:mneme/recitation/cross_script_phonetics.dart';
 import 'package:mneme/recitation/phonetics/uccharan_phonemizer.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_loader.dart';
 import 'package:mneme/resources/fts_database.dart';
@@ -59,6 +60,7 @@ class App extends StatefulWidget {
     this.phonemizerOpener,
     this.shareIntentService,
     this.webSession,
+    this.autoDownloadGuard,
     super.key,
   });
 
@@ -85,6 +87,10 @@ class App extends StatefulWidget {
   /// Optional web session controller for persisting UI state across deploys.
   final WebSessionController? webSession;
 
+  /// Optional guard enforcing auto-download policy; defaults to a new
+  /// [AutoDownloadGuard] bound to the app's [AppPreferencesCubit].
+  final AutoDownloadGuard? autoDownloadGuard;
+
   @override
   State<App> createState() => _AppState();
 }
@@ -94,6 +100,7 @@ class _AppState extends State<App> {
   static const _onboarding = 'onboarding';
 
   late final AppPreferencesCubit _preferencesCubit;
+  late final AutoDownloadGuard _autoDownloadGuard;
   late final SemanticSearchService _semanticSearch;
   late final ManifestCorpusShardLoader _shardLoader;
   late final Phonemizer? _phonemizer;
@@ -118,6 +125,9 @@ class _AppState extends State<App> {
     _ownsWebSession = widget.webSession == null;
     _webSession = widget.webSession ?? WebSessionController();
     _preferencesCubit = AppPreferencesCubit(prefs: widget.prefs);
+    _autoDownloadGuard =
+        widget.autoDownloadGuard ??
+        AutoDownloadGuard(preferences: _preferencesCubit);
     _semanticSearch = SemanticSearchService(
       isModulePresent: (id) => widget.resources.isModulePresent(
         id,
@@ -483,6 +493,7 @@ class _AppState extends State<App> {
         RepositoryProvider.value(value: _selectedSpeechModel),
         RepositoryProvider.value(value: widget.manifestClient),
         RepositoryProvider.value(value: _semanticSearch),
+        RepositoryProvider.value(value: _autoDownloadGuard),
         if (_phonemizer case final phonemizer?)
           RepositoryProvider<Phonemizer>.value(value: phonemizer),
       ],

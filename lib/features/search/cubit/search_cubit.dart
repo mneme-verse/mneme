@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
@@ -9,6 +10,7 @@ import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 
 /// Search and filter states: exactly one is visible at a time.
 sealed class SearchState {
@@ -139,16 +141,27 @@ class SearchCubit extends Cubit<SearchState> {
   SearchCubit(
     this._poetry, {
     this.study,
+    this.autoDownloadGuard,
+    this.prefetchDelay = const Duration(milliseconds: 400),
+    this.onCellularAutoDownloadBlocked,
     this._debounce = const Duration(milliseconds: 250),
-  }) : super(const SearchInitial());
+  }) : super(const SearchInitial()) {
+    _downloadSub = _poetry.onPoemsDownloaded.listen(_onPoemsDownloaded);
+  }
 
   static const int pageSize = 30;
   static const int _sortedSearchCap = 5000;
 
   final PoetryRepository _poetry;
   final StudyRepository? study;
+  final AutoDownloadGuard? autoDownloadGuard;
+  final Duration prefetchDelay;
+  final void Function(VoidCallback onAllowAlways)?
+  onCellularAutoDownloadBlocked;
   final Duration _debounce;
   Timer? _timer;
+  Timer? _prefetchTimer;
+  StreamSubscription<Set<String>>? _downloadSub;
   int _request = 0;
 
   String _lastQuery = '';
@@ -158,6 +171,71 @@ class SearchCubit extends Cubit<SearchState> {
 
   List<String>? _cachedSortedKeys;
   List<Poem>? _cachedSortedPoems;
+
+  Future<void> _onPoemsDownloaded(Set<String> downloadedKeys) async {
+    final current = state;
+    if (isClosed || current is! SearchLoaded || downloadedKeys.isEmpty) {
+      return;
+    }
+    final matchingIndexes = <int>[];
+    for (var i = 0; i < current.poems.length; i++) {
+      final poem = current.poems[i];
+      if (!poem.bodyDownloaded && downloadedKeys.contains(poem.poemKey)) {
+        matchingIndexes.add(i);
+      }
+    }
+    final cachedPoems = _cachedSortedPoems;
+    final hasCachedUpdate =
+        cachedPoems != null &&
+        cachedPoems.any(
+          (p) => !p.bodyDownloaded && downloadedKeys.contains(p.poemKey),
+        );
+    if (matchingIndexes.isEmpty && !hasCachedUpdate) return;
+
+    final refreshedByKey = <String, Poem>{};
+    for (final key in downloadedKeys) {
+      final target =
+          current.poems.where((p) => p.poemKey == key).firstOrNull ??
+          cachedPoems?.where((p) => p.poemKey == key).firstOrNull;
+      if (target == null || target.bodyDownloaded) continue;
+      final refreshed = await _poetry.getPoemByKey(
+        key,
+        language: target.language,
+      );
+      if (refreshed != null && refreshed.bodyDownloaded) {
+        refreshedByKey[key] = refreshed;
+      }
+    }
+    if (refreshedByKey.isEmpty || isClosed) return;
+
+    if (cachedPoems != null) {
+      _cachedSortedPoems = [
+        for (final poem in cachedPoems) refreshedByKey[poem.poemKey] ?? poem,
+      ];
+    }
+
+    final latest = state;
+    if (latest is! SearchLoaded) return;
+    var changed = false;
+    final updatedPoems = [
+      for (final poem in latest.poems)
+        if (!poem.bodyDownloaded && refreshedByKey.containsKey(poem.poemKey))
+          () {
+            changed = true;
+            return refreshedByKey[poem.poemKey]!;
+          }()
+        else
+          poem,
+    ];
+    if (changed) {
+      _safeEmit(
+        latest.copyWith(
+          poems: updatedPoems,
+          isLoadingMore: latest.isLoadingMore,
+        ),
+      );
+    }
+  }
 
   /// Loads results for [query], [activeLanguages], and [filters].
   ///
@@ -173,6 +251,10 @@ class SearchCubit extends Cubit<SearchState> {
     bool preserveState = false,
   }) {
     _timer?.cancel();
+    if (!loadingMore) {
+      _prefetchTimer?.cancel();
+      _prefetchTimer = null;
+    }
     _lastQuery = query;
     _lastActiveLanguages = List<String>.unmodifiable(activeLanguages);
     _lastFilters = filters;
@@ -516,6 +598,7 @@ class SearchCubit extends Cubit<SearchState> {
       );
 
       var poems = const <Poem>[];
+      Poem? highConfidenceCandidate;
       var hasMorePoems = false;
       var semanticActive = false;
       var matchedAuthors = const <AuthorListItem>[];
@@ -622,15 +705,16 @@ class SearchCubit extends Cubit<SearchState> {
                   poem,
             ];
           } else if (filters.author != null) {
-            final raw = await _poetry.searchPoemsByAuthor(
+            final result = await _poetry.searchPoemsByAuthorWithConfidence(
               filters.author!,
               rawQuery,
               effectiveLanguages,
               limit: fetchLimit,
             );
             semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            highConfidenceCandidate = result.highConfidencePoem;
             fetched = [
-              for (final poem in raw)
+              for (final poem in result.poems)
                 if (_matchesSource(poem.poemKey, filters.source) &&
                     matchesStatus(poem))
                   poem,
@@ -644,31 +728,32 @@ class SearchCubit extends Cubit<SearchState> {
             final rawLimit = filters.source == PoemSourceFilter.library
                 ? fetchLimit * 2
                 : fetchLimit;
-            List<Poem> raw;
+            SearchPoemsResult result;
             if (recognized != null) {
-              raw = await _poetry.searchPoemsByAuthor(
+              result = await _poetry.searchPoemsByAuthorWithConfidence(
                 recognized.author.author.name,
                 recognized.remainingQuery,
                 effectiveLanguages,
                 limit: rawLimit,
               );
-              if (raw.isEmpty) {
-                raw = await _poetry.searchPoems(
+              if (result.poems.isEmpty) {
+                result = await _poetry.searchPoemsWithConfidence(
                   rawQuery,
                   effectiveLanguages,
                   limit: rawLimit,
                 );
               }
             } else {
-              raw = await _poetry.searchPoems(
+              result = await _poetry.searchPoemsWithConfidence(
                 rawQuery,
                 effectiveLanguages,
                 limit: rawLimit,
               );
             }
             semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            highConfidenceCandidate = result.highConfidencePoem;
             fetched = [
-              for (final poem in raw)
+              for (final poem in result.poems)
                 if (_matchesSource(poem.poemKey, filters.source) &&
                     matchesStatus(poem))
                   poem,
@@ -770,9 +855,70 @@ class SearchCubit extends Cubit<SearchState> {
             wholeLibraryCounts: wholeLibraryCounts,
           ),
         );
+        final candidate = highConfidenceCandidate;
+        if (candidate != null &&
+            _poetry.shardLoader != null &&
+            !candidate.bodyDownloaded &&
+            !isUserPoemKey(candidate.poemKey) &&
+            candidate.shardId != null &&
+            candidate.shardId!.isNotEmpty &&
+            poems.any((p) => p.poemKey == candidate.poemKey)) {
+          _schedulePrefetch(ticket, candidate);
+        }
       }
     } on Object catch (e) {
       if (ticket == _request) _safeEmit(SearchError(e.toString()));
+    }
+  }
+
+  void _schedulePrefetch(int ticket, Poem poem) {
+    _prefetchTimer?.cancel();
+    if (prefetchDelay == Duration.zero) {
+      unawaited(_runPrefetch(ticket, poem));
+      return;
+    }
+    _prefetchTimer = Timer(prefetchDelay, () {
+      _prefetchTimer = null;
+      unawaited(_runPrefetch(ticket, poem));
+    });
+  }
+
+  Future<void> _runPrefetch(int ticket, Poem poem) async {
+    if (isClosed || ticket != _request || poem.bodyDownloaded) return;
+    final shardId = poem.shardId;
+    if (shardId == null || shardId.isEmpty) return;
+    final shardKey = '${poem.language}/$shardId';
+    final guard = autoDownloadGuard;
+    if (guard != null) {
+      if (guard.isShardFailed(shardKey) || guard.isSpeculativeInFlight) {
+        return;
+      }
+      final check = await guard.checkPermission();
+      if (isClosed || ticket != _request) return;
+      if (check == AutoDownloadCheckResult.blockedCellular) {
+        onCellularAutoDownloadBlocked?.call(() {
+          if (!isClosed && ticket == _request) {
+            unawaited(_runPrefetch(ticket, poem));
+          }
+        });
+        return;
+      }
+      if (check != AutoDownloadCheckResult.allowed) return;
+      if (!guard.tryAcquireSpeculativeSlot()) return;
+    }
+
+    try {
+      final loaded = await _poetry.ensurePoemBodyLoaded(
+        poem,
+        language: poem.language,
+      );
+      if (loaded == null || !loaded.bodyDownloaded) {
+        guard?.markShardFailed(shardKey);
+      }
+    } on Object {
+      guard?.markShardFailed(shardKey);
+    } finally {
+      guard?.releaseSpeculativeSlot();
     }
   }
 
@@ -812,8 +958,10 @@ class SearchCubit extends Cubit<SearchState> {
   }
 
   @override
-  Future<void> close() {
+  Future<void> close() async {
     _timer?.cancel();
+    _prefetchTimer?.cancel();
+    await _downloadSub?.cancel();
     return super.close();
   }
 }

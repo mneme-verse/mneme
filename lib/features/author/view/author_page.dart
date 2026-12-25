@@ -21,6 +21,7 @@ import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
 /// Dedicated GitHub-profile style page for a single author showing offline
@@ -122,6 +123,8 @@ class _AuthorViewState extends State<AuthorView> {
   bool _downloading = false;
   int _downloadDone = 0;
   int _downloadTotal = 0;
+  int _autoDownloadEpoch = 0;
+  bool _autoDownloadTriggered = false;
 
   bool get _hasStudy => _maybeReadStudy() != null;
 
@@ -147,6 +150,22 @@ class _AuthorViewState extends State<AuthorView> {
     } on ProviderNotFoundException {
       return null;
     }
+  }
+
+  AutoDownloadGuard? _maybeReadAutoDownloadGuard() {
+    try {
+      return context.read<AutoDownloadGuard>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _onCellularAutoDownloadBlocked(VoidCallback onAllowAlways) {
+    if (!mounted) return;
+    _maybeReadAutoDownloadGuard()?.maybeNotifyCellularBlocked(
+      context,
+      onAllowAlways: onAllowAlways,
+    );
   }
 
   String _resolveVoiceLanguage() => resolveVoiceLanguage(
@@ -254,14 +273,19 @@ class _AuthorViewState extends State<AuthorView> {
       author: widget.authorName,
     );
     _filters = _defaultFilters;
+    final guard = _maybeReadAutoDownloadGuard();
     _cubit = SearchCubit(
       context.read<PoetryRepository>(),
       study: _maybeReadStudy(),
+      autoDownloadGuard: guard,
+      onCellularAutoDownloadBlocked: _onCellularAutoDownloadBlocked,
     );
     _voice = VoiceSearchController(
       poetryRepository: context.read<PoetryRepository>(),
       resources: _maybeReadResources(),
       phonemizer: maybeReadPhonemizer(context),
+      autoDownloadGuard: guard,
+      onCellularAutoDownloadBlocked: _onCellularAutoDownloadBlocked,
       driverFactory: widget.voiceDriverFactory,
       onTranscriptChanged: _setQueryFromVoice,
       onClearQuery: _clearQueryState,
@@ -283,6 +307,11 @@ class _AuthorViewState extends State<AuthorView> {
       if (_voice.isOpen) {
         unawaited(_voice.cancel());
       }
+      _autoDownloadEpoch++;
+      _autoDownloadTriggered = false;
+      _downloading = false;
+      _downloadDone = 0;
+      _downloadTotal = 0;
       _searchController.clear();
       _query = '';
       _expandedGroups.clear();
@@ -297,6 +326,7 @@ class _AuthorViewState extends State<AuthorView> {
 
   @override
   void dispose() {
+    _autoDownloadEpoch++;
     _voice.dispose();
     _searchController.dispose();
     unawaited(_cubit.close());
@@ -312,19 +342,57 @@ class _AuthorViewState extends State<AuthorView> {
     );
   }
 
-  Future<void> _loadStats() async {
+  Future<void> _loadStats({int? epoch}) async {
+    final activeEpoch = epoch ?? _autoDownloadEpoch;
     final poetry = context.read<PoetryRepository>();
     final stats = await poetry.authorDownloadStats(
       widget.authorName,
       language: _filters.language,
     );
-    if (mounted) {
-      setState(() => _stats = stats);
+    if (!mounted || activeEpoch != _autoDownloadEpoch) return;
+    setState(() => _stats = stats);
+    if (!_downloading &&
+        !_autoDownloadTriggered &&
+        stats.total > 0 &&
+        stats.downloaded < stats.total &&
+        poetry.shardLoader != null) {
+      _autoDownloadTriggered = true;
+      unawaited(_maybeStartAutoDownload(activeEpoch));
     }
   }
 
-  Future<void> _downloadAll() async {
+  Future<void> _maybeStartAutoDownload(int epoch) async {
+    final guard = _maybeReadAutoDownloadGuard();
+    final AutoDownloadCheckResult result;
+    if (guard != null) {
+      result = await guard.checkPermission();
+    } else {
+      final policy =
+          _maybeReadPrefs()?.state.autoDownloadPolicy ??
+          defaultAutoDownloadPolicy();
+      result = policy == AutoDownloadPolicy.off
+          ? AutoDownloadCheckResult.blockedOff
+          : AutoDownloadCheckResult.allowed;
+    }
+    if (!mounted || epoch != _autoDownloadEpoch) return;
+    if (result == AutoDownloadCheckResult.blockedCellular) {
+      guard?.maybeNotifyCellularBlocked(
+        context,
+        onAllowAlways: () {
+          if (mounted && epoch == _autoDownloadEpoch) {
+            unawaited(_downloadAll(auto: true, epoch: epoch));
+          }
+        },
+      );
+      return;
+    }
+    if (result != AutoDownloadCheckResult.allowed) return;
+    await _downloadAll(auto: true, epoch: epoch);
+  }
+
+  Future<void> _downloadAll({bool auto = false, int? epoch}) async {
     if (_downloading) return;
+    final activeEpoch = epoch ?? _autoDownloadEpoch;
     final poetry = context.read<PoetryRepository>();
     setState(() {
       _downloading = true;
@@ -335,19 +403,23 @@ class _AuthorViewState extends State<AuthorView> {
       await poetry.downloadAuthorPoems(
         widget.authorName,
         language: _filters.language,
+        languages: _filters.language == null ? widget.activeLanguages : null,
+        isCancelled: () => !mounted || activeEpoch != _autoDownloadEpoch,
         onProgress: (completed, total) {
-          if (!mounted) return;
+          if (!mounted || activeEpoch != _autoDownloadEpoch) return;
           setState(() {
             _downloadDone = completed;
             _downloadTotal = total;
           });
         },
       );
+    } on Object {
+      if (!auto) rethrow;
     } finally {
-      if (mounted) {
+      if (mounted && activeEpoch == _autoDownloadEpoch) {
         setState(() => _downloading = false);
-        await _loadStats();
-        _load(immediate: true);
+        await _loadStats(epoch: activeEpoch);
+        _cubit.reload();
       }
     }
   }
@@ -592,7 +664,9 @@ class _AuthorViewState extends State<AuthorView> {
                                     ),
                                     const SizedBox(height: 4),
                                     LinearProgressIndicator(
-                                      value: ratio,
+                                      value: _downloading && _downloadTotal > 0
+                                          ? _downloadDone / _downloadTotal
+                                          : ratio,
                                       color: missing
                                           ? scheme.primary
                                           : semantics.success,
@@ -601,7 +675,21 @@ class _AuthorViewState extends State<AuthorView> {
                                 ),
                               ),
                               const SizedBox(width: 12),
-                              if (missing && canDownload)
+                              if (_downloading)
+                                Text(
+                                  l10n.downloadingProgress(
+                                    _downloadDone,
+                                    _downloadTotal,
+                                  ),
+                                  key: const ValueKey(
+                                    'author-download-progress',
+                                  ),
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                )
+                              else if (missing && canDownload)
                                 OutlinedButton.icon(
                                   key: const ValueKey('author-download-all'),
                                   style: OutlinedButton.styleFrom(
@@ -610,18 +698,9 @@ class _AuthorViewState extends State<AuthorView> {
                                       horizontal: 10,
                                     ),
                                   ),
-                                  onPressed: _downloading
-                                      ? null
-                                      : () => unawaited(_downloadAll()),
+                                  onPressed: () => unawaited(_downloadAll()),
                                   icon: const Icon(Icons.download, size: 16),
-                                  label: Text(
-                                    _downloading
-                                        ? l10n.downloadingProgress(
-                                            _downloadDone,
-                                            _downloadTotal,
-                                          )
-                                        : l10n.downloadAll,
-                                  ),
+                                  label: Text(l10n.downloadAll),
                                 )
                               else if (!missing)
                                 DecoratedBox(
@@ -707,7 +786,17 @@ class _AuthorViewState extends State<AuthorView> {
           showStudyStatuses: _hasStudy,
           onChanged: (next) {
             _stopVoiceIfOpen();
-            setState(() => _filters = next.copyWith(author: widget.authorName));
+            final languageChanged = next.language != _filters.language;
+            setState(() {
+              _filters = next.copyWith(author: widget.authorName);
+              if (languageChanged) {
+                _autoDownloadEpoch++;
+                _autoDownloadTriggered = false;
+                _downloading = false;
+                _downloadDone = 0;
+                _downloadTotal = 0;
+              }
+            });
             _load(immediate: true);
             unawaited(_loadStats());
           },

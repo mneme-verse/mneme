@@ -160,6 +160,17 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
   }
 
   @override
+  Future<SearchPoemsResult> searchPoemsWithConfidence(
+    String query,
+    List<String> activeLanguages, {
+    int limit = 20,
+    int offset = 0,
+    bool customOnly = false,
+  }) async {
+    throw StateError('search boom');
+  }
+
+  @override
   Future<List<PoemSortEntry>> getPoemSortEntries(
     List<String> activeLanguages, {
     bool includeLibrary = true,

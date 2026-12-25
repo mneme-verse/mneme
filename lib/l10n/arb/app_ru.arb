@@ -292,5 +292,12 @@
     "backToSearchResults": "К результатам поиска",
     "downloadSpeechModelTitle": "Скачать голосовую модель?",
     "downloadSpeechModelBody": "Голосовой поиск и декламация работают полностью офлайн. Нужно скачать модель {modelName} (~{sizeMb} МБ).",
-    "downloadSpeechModelAction": "Скачать"
+    "downloadSpeechModelAction": "Скачать",
+    "autoDownloadPoems": "Автоскачивание стихов",
+    "autoDownloadPoemsHint": "Автоматически скачивать стихи при открытии страницы поэта, а также при очень точном совпадении в поиске или декламации.",
+    "autoDownloadAlways": "Всегда",
+    "autoDownloadWifiOnly": "Только Wi-Fi",
+    "autoDownloadOff": "Выкл",
+    "autoDownloadWifiOnlyNotice": "Автоскачивание доступно только по Wi-Fi",
+    "autoDownloadAllowAlways": "Разрешить всегда"
 }

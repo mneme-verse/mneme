@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
@@ -16,7 +17,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class MockResourceRepository extends Mock implements ResourceRepository {}
 
-class MockPoetryRepository extends Mock implements PoetryRepository {}
+class MockPoetryRepository extends Mock implements PoetryRepository {
+  @override
+  Stream<Set<String>> get onPoemsDownloaded =>
+      const Stream<Set<String>>.empty();
+}
 
 void main() {
   late MockResourceRepository resources;
@@ -541,5 +546,150 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets(
+      'auto-download policy shows 3 options on mobile and persists selection',
+      (tester) async {
+        final prefs = await SharedPreferences.getInstance();
+        final prefsCubit = AppPreferencesCubit(
+          prefs: Future.value(prefs),
+          isWeb: false,
+          targetPlatform: TargetPlatform.android,
+        );
+        addTearDown(prefsCubit.close);
+        await prefsCubit.load();
+
+        await tester.pumpWidget(
+          RepositoryProvider<ResourceRepository>.value(
+            value: resources,
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefsCubit,
+              child: MaterialApp(
+                localizationsDelegates: appLocalizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: SettingsPage(
+                  language: 'ru',
+                  prefs: prefs,
+                  isWeb: false,
+                  platform: TargetPlatform.android,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final control = find.byKey(
+          const ValueKey('settings-auto-download-policy'),
+        );
+        await tester.scrollUntilVisible(
+          control,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(control, findsOneWidget);
+        expect(find.text('Always'), findsOneWidget);
+        expect(find.text('Wi-Fi only'), findsOneWidget);
+        expect(find.text('Off'), findsOneWidget);
+        expect(
+          prefsCubit.state.autoDownloadPolicy,
+          AutoDownloadPolicy.wifiOnly,
+        );
+
+        await tester.tap(find.text('Always'));
+        await tester.pumpAndSettle();
+        expect(prefsCubit.state.autoDownloadPolicy, AutoDownloadPolicy.always);
+        expect(
+          prefs.getString(AppPreferencesCubit.autoDownloadPolicyKey),
+          'always',
+        );
+      },
+    );
+
+    testWidgets(
+      'auto-download policy shows 2 options on desktop',
+      (tester) async {
+        final prefs = await SharedPreferences.getInstance();
+        final prefsCubit = AppPreferencesCubit(
+          prefs: Future.value(prefs),
+          isWeb: false,
+          targetPlatform: TargetPlatform.linux,
+        );
+        addTearDown(prefsCubit.close);
+        await prefsCubit.load();
+
+        await tester.pumpWidget(
+          RepositoryProvider<ResourceRepository>.value(
+            value: resources,
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefsCubit,
+              child: MaterialApp(
+                localizationsDelegates: appLocalizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: SettingsPage(
+                  language: 'ru',
+                  prefs: prefs,
+                  isWeb: false,
+                  platform: TargetPlatform.linux,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final control = find.byKey(
+          const ValueKey('settings-auto-download-policy'),
+        );
+        await tester.scrollUntilVisible(
+          control,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(control, findsOneWidget);
+        expect(find.text('Always'), findsOneWidget);
+        expect(find.text('Wi-Fi only'), findsNothing);
+        expect(find.text('Off'), findsOneWidget);
+        expect(prefsCubit.state.autoDownloadPolicy, AutoDownloadPolicy.always);
+      },
+    );
+
+    testWidgets(
+      'auto-download policy is hidden on web',
+      (tester) async {
+        final prefs = await SharedPreferences.getInstance();
+        final prefsCubit = AppPreferencesCubit(
+          prefs: Future.value(prefs),
+          isWeb: true,
+        );
+        addTearDown(prefsCubit.close);
+        await prefsCubit.load();
+
+        await tester.pumpWidget(
+          RepositoryProvider<ResourceRepository>.value(
+            value: resources,
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefsCubit,
+              child: MaterialApp(
+                localizationsDelegates: appLocalizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: SettingsPage(
+                  language: 'ru',
+                  prefs: prefs,
+                  isWeb: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('settings-auto-download-policy')),
+          findsNothing,
+        );
+        expect(find.text('Auto-download poems'), findsNothing);
+      },
+    );
   });
 }

@@ -16,7 +16,43 @@ import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mocktail/mocktail.dart';
 
-class MockPoetryRepository extends Mock implements PoetryRepository {}
+class MockPoetryRepository extends Mock implements PoetryRepository {
+  @override
+  Stream<Set<String>> get onPoemsDownloaded =>
+      const Stream<Set<String>>.empty();
+
+  @override
+  Future<SearchPoemsResult> searchPoemsWithConfidence(
+    String query,
+    List<String> activeLanguages, {
+    int limit = 20,
+    int offset = 0,
+    bool customOnly = false,
+  }) async => SearchPoemsResult(
+    poems: await searchPoems(
+      query,
+      activeLanguages,
+      limit: limit,
+      offset: offset,
+      customOnly: customOnly,
+    ),
+  );
+
+  @override
+  Future<SearchPoemsResult> searchPoemsByAuthorWithConfidence(
+    String authorName,
+    String query,
+    List<String> activeLanguages, {
+    int limit = 30,
+  }) async => SearchPoemsResult(
+    poems: await searchPoemsByAuthor(
+      authorName,
+      query,
+      activeLanguages,
+      limit: limit,
+    ),
+  );
+}
 
 class MockStudyRepository extends Mock implements StudyRepository {}
 

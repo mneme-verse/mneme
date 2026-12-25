@@ -587,11 +587,11 @@ void main() {
         study: s.study,
       ),
     );
-    await tester.pumpAndSettle();
-
-    // Tap Download all -> shows downloadingProgress while completer pending.
-    await tester.tap(find.byKey(const ValueKey('author-download-all')));
     await tester.pump();
+    await tester.pump();
+
+    // Auto-download starts automatically on open and shows progress while
+    // pending.
     expect(find.textContaining('Downloading 0/'), findsOneWidget);
     completer.complete();
     await tester.pumpAndSettle();

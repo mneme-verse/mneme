@@ -1500,5 +1500,33 @@
     "downloadSpeechModelAction": "Download",
     "@downloadSpeechModelAction": {
         "description": "Confirm button label in the speech model download dialog"
+    },
+    "autoDownloadPoems": "Auto-download poems",
+    "@autoDownloadPoems": {
+        "description": "Settings section title for automatic background poem downloading"
+    },
+    "autoDownloadPoemsHint": "Automatically download a poet's poems when opening their page, and poems matched with very high accuracy in search or recitation.",
+    "@autoDownloadPoemsHint": {
+        "description": "Settings description explaining when poems download automatically"
+    },
+    "autoDownloadAlways": "Always",
+    "@autoDownloadAlways": {
+        "description": "Auto-download policy option allowing downloads on any connection"
+    },
+    "autoDownloadWifiOnly": "Wi-Fi only",
+    "@autoDownloadWifiOnly": {
+        "description": "Auto-download policy option allowing downloads only on unmetered connections"
+    },
+    "autoDownloadOff": "Off",
+    "@autoDownloadOff": {
+        "description": "Auto-download policy option disabling automatic downloads"
+    },
+    "autoDownloadWifiOnlyNotice": "Auto-download is available on Wi-Fi only",
+    "@autoDownloadWifiOnlyNotice": {
+        "description": "One-time SnackBar notice shown on cellular networks when auto-download is set to Wi-Fi only"
+    },
+    "autoDownloadAllowAlways": "Allow always",
+    "@autoDownloadAllowAlways": {
+        "description": "SnackBar action switching auto-download policy to Always"
     }
 }

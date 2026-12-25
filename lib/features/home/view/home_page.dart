@@ -33,6 +33,7 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
 /// Unified top-level screen combining a fixed [SearchBar] with integrated voice
@@ -103,15 +104,31 @@ class HomePage extends StatelessWidget {
     }
   }
 
+  AutoDownloadGuard? _maybeReadAutoDownloadGuard(BuildContext context) {
+    try {
+      return context.read<AutoDownloadGuard>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeLangs = (languages != null && languages!.isNotEmpty)
         ? languages!
         : <String>[language];
+    final guard = _maybeReadAutoDownloadGuard(context);
     return BlocProvider(
       create: (context) => SearchCubit(
         context.read<PoetryRepository>(),
         study: _maybeReadStudy(context),
+        autoDownloadGuard: guard,
+        onCellularAutoDownloadBlocked: (onAllowAlways) {
+          guard?.maybeNotifyCellularBlocked(
+            context,
+            onAllowAlways: onAllowAlways,
+          );
+        },
       ),
       child: HomeView(
         language: language,
@@ -517,10 +534,24 @@ class _HomeViewState extends State<HomeView> {
     _filters = _defaultFilters;
     final poetry = _maybeReadPoetry();
     if (poetry != null) {
+      AutoDownloadGuard? guard;
+      try {
+        guard = context.read<AutoDownloadGuard>();
+      } on ProviderNotFoundException {
+        guard = null;
+      }
       _voice = VoiceSearchController(
         poetryRepository: poetry,
         resources: _maybeReadResources(),
         phonemizer: maybeReadPhonemizer(context),
+        autoDownloadGuard: guard,
+        onCellularAutoDownloadBlocked: (onAllowAlways) {
+          if (!mounted) return;
+          guard?.maybeNotifyCellularBlocked(
+            context,
+            onAllowAlways: onAllowAlways,
+          );
+        },
         driverFactory: widget.voiceDriverFactory,
         onTranscriptChanged: _setQueryFromVoice,
         onClearQuery: _clearQueryState,

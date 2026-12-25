@@ -1,9 +1,40 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Policy controlling automatic background downloading of poem shards.
+enum AutoDownloadPolicy {
+  /// Automatically download on any available network connection.
+  always,
+
+  /// Automatically download only on Wi-Fi / unmetered connections.
+  wifiOnly,
+
+  /// Never automatically download poem shards.
+  off,
+}
+
+/// True on Android and iOS (non-web).
+bool isMobilePlatform({bool isWeb = kIsWeb, TargetPlatform? platform}) {
+  if (isWeb) return false;
+  final effective = platform ?? defaultTargetPlatform;
+  return effective == TargetPlatform.android || effective == TargetPlatform.iOS;
+}
+
+/// Platform default for [AutoDownloadPolicy]: [AutoDownloadPolicy.wifiOnly] on
+/// mobile platforms, [AutoDownloadPolicy.always] on desktop and web.
+AutoDownloadPolicy defaultAutoDownloadPolicy({
+  bool isWeb = kIsWeb,
+  TargetPlatform? platform,
+}) {
+  return isMobilePlatform(isWeb: isWeb, platform: platform)
+      ? AutoDownloadPolicy.wifiOnly
+      : AutoDownloadPolicy.always;
+}
 
 /// Supported UI language override modes.
 enum AppLanguage {
@@ -33,6 +64,8 @@ class AppPreferencesState {
     this.poemFontSize = MnemeTypography.defaultPoemFontSize,
     this.appLanguage = AppLanguage.system,
     this.lastVoiceLanguage,
+    this.autoDownloadPolicy = AutoDownloadPolicy.always,
+    this.cellularAutoDownloadPromptShown = false,
   });
 
   /// Selected Material theme mode.
@@ -50,12 +83,20 @@ class AppPreferencesState {
   /// Last language selected for voice search / recitation.
   final String? lastVoiceLanguage;
 
+  /// Policy governing automatic background poem downloads.
+  final AutoDownloadPolicy autoDownloadPolicy;
+
+  /// Whether the one-time cellular Wi-Fi-only SnackBar has already been shown.
+  final bool cellularAutoDownloadPromptShown;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
     double? poemFontSize,
     AppLanguage? appLanguage,
     String? lastVoiceLanguage,
+    AutoDownloadPolicy? autoDownloadPolicy,
+    bool? cellularAutoDownloadPromptShown,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
@@ -63,6 +104,10 @@ class AppPreferencesState {
       poemFontSize: poemFontSize ?? this.poemFontSize,
       appLanguage: appLanguage ?? this.appLanguage,
       lastVoiceLanguage: lastVoiceLanguage ?? this.lastVoiceLanguage,
+      autoDownloadPolicy: autoDownloadPolicy ?? this.autoDownloadPolicy,
+      cellularAutoDownloadPromptShown:
+          cellularAutoDownloadPromptShown ??
+          this.cellularAutoDownloadPromptShown,
     );
   }
 
@@ -74,7 +119,10 @@ class AppPreferencesState {
             other.themeStyle == themeStyle &&
             other.poemFontSize == poemFontSize &&
             other.appLanguage == appLanguage &&
-            other.lastVoiceLanguage == lastVoiceLanguage;
+            other.lastVoiceLanguage == lastVoiceLanguage &&
+            other.autoDownloadPolicy == autoDownloadPolicy &&
+            other.cellularAutoDownloadPromptShown ==
+                cellularAutoDownloadPromptShown;
   }
 
   @override
@@ -84,15 +132,30 @@ class AppPreferencesState {
     poemFontSize,
     appLanguage,
     lastVoiceLanguage,
+    autoDownloadPolicy,
+    cellularAutoDownloadPromptShown,
   );
 }
 
 /// Manages persisted appearance and locale settings (`theme_mode`,
-/// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`).
+/// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`,
+/// `auto_download_policy`, `cellular_auto_download_prompt_shown`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
-  AppPreferencesCubit({Future<SharedPreferences>? prefs})
-    : _prefsFuture = prefs ?? SharedPreferences.getInstance(),
-      super(const AppPreferencesState());
+  AppPreferencesCubit({
+    Future<SharedPreferences>? prefs,
+    bool isWeb = kIsWeb,
+    TargetPlatform? targetPlatform,
+  }) : _prefsFuture = prefs ?? SharedPreferences.getInstance(),
+       _isWeb = isWeb,
+       _targetPlatform = targetPlatform,
+       super(
+         AppPreferencesState(
+           autoDownloadPolicy: defaultAutoDownloadPolicy(
+             isWeb: isWeb,
+             platform: targetPlatform,
+           ),
+         ),
+       );
 
   /// SharedPreferences key for theme mode (`system`, `light`, `dark`).
   static const String themeModeKey = 'theme_mode';
@@ -109,7 +172,18 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   /// SharedPreferences key for last voice search / recitation language.
   static const String lastVoiceLanguageKey = 'last_voice_language';
 
+  /// SharedPreferences key for [AutoDownloadPolicy] (`always`, `wifi_only`,
+  /// `off`).
+  static const String autoDownloadPolicyKey = 'auto_download_policy';
+
+  /// SharedPreferences key tracking whether the one-time cellular prompt has
+  /// been shown.
+  static const String cellularAutoDownloadPromptShownKey =
+      'cellular_auto_download_prompt_shown';
+
   final Future<SharedPreferences> _prefsFuture;
+  final bool _isWeb;
+  final TargetPlatform? _targetPlatform;
 
   /// Loads persisted preferences from storage.
   Future<void> load() async {
@@ -119,6 +193,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     final rawSize = prefs.getDouble(poemFontSizeKey);
     final rawLocale = prefs.getString(appLanguageKey);
     final rawVoiceLang = prefs.getString(lastVoiceLanguageKey);
+    final rawPolicy = prefs.getString(autoDownloadPolicyKey);
+    final promptShown =
+        prefs.getBool(cellularAutoDownloadPromptShownKey) ?? false;
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -133,6 +210,15 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
       'ru' => AppLanguage.russian,
       _ => AppLanguage.system,
     };
+    final policy = switch (rawPolicy) {
+      'always' => AutoDownloadPolicy.always,
+      'wifi_only' => AutoDownloadPolicy.wifiOnly,
+      'off' => AutoDownloadPolicy.off,
+      _ => defaultAutoDownloadPolicy(
+        isWeb: _isWeb,
+        platform: _targetPlatform,
+      ),
+    };
     final fontSize = (rawSize ?? MnemeTypography.defaultPoemFontSize).clamp(
       MnemeTypography.minPoemFontSize,
       MnemeTypography.maxPoemFontSize,
@@ -146,6 +232,8 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         lastVoiceLanguage: (rawVoiceLang == null || rawVoiceLang.isEmpty)
             ? null
             : rawVoiceLang,
+        autoDownloadPolicy: policy,
+        cellularAutoDownloadPromptShown: promptShown,
       ),
     );
   }
@@ -203,5 +291,26 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     emit(state.copyWith(lastVoiceLanguage: trimmed));
     final prefs = await _prefsFuture;
     unawaited(prefs.setString(lastVoiceLanguageKey, trimmed));
+  }
+
+  /// Updates and persists [policy].
+  Future<void> setAutoDownloadPolicy(AutoDownloadPolicy policy) async {
+    emit(state.copyWith(autoDownloadPolicy: policy));
+    final prefs = await _prefsFuture;
+    final raw = switch (policy) {
+      AutoDownloadPolicy.always => 'always',
+      AutoDownloadPolicy.wifiOnly => 'wifi_only',
+      AutoDownloadPolicy.off => 'off',
+    };
+    unawaited(prefs.setString(autoDownloadPolicyKey, raw));
+  }
+
+  /// Persists that the one-time cellular auto-download notice was shown.
+  Future<void> markCellularAutoDownloadPromptShown() async {
+    if (!state.cellularAutoDownloadPromptShown) {
+      emit(state.copyWith(cellularAutoDownloadPromptShown: true));
+    }
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setBool(cellularAutoDownloadPromptShownKey, true));
   }
 }
