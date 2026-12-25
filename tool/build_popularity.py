@@ -18,11 +18,13 @@ import concurrent.futures
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -232,6 +234,123 @@ def parse_month_spec(spec: str) -> tuple[int, int]:
     return year, month
 
 
+def _format_bytes(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            if unit in ("GB", "TB"):
+                return f"{value:.2f} {unit}"
+            if unit == "MB":
+                return f"{value:.1f} {unit}"
+            return f"{value:.0f} {unit}"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+def _format_duration(seconds: float) -> str:
+    secs = max(0, int(round(seconds)))
+    hours, rem = divmod(secs, 3600)
+    minutes, sec = divmod(rem, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{sec:02d}s"
+    if minutes:
+        return f"{minutes}m{sec:02d}s"
+    return f"{sec}s"
+
+
+class _ProgressReporter:
+    """Renders live TTY progress bars or periodic CI-friendly log lines to stderr."""
+
+    def __init__(
+        self,
+        label: str,
+        *,
+        total: int | None = None,
+        unit: str = "bytes",
+        stream: TextIO | None = None,
+        tty_interval: float = 0.25,
+        log_interval: float = 10.0,
+    ) -> None:
+        self.label = label
+        self.total = total if total and total > 0 else None
+        self.unit = unit
+        self.stream = sys.stderr if stream is None else stream
+        self.is_tty = bool(getattr(self.stream, "isatty", lambda: False)())
+        self.interval = tty_interval if self.is_tty else log_interval
+        self.started = time.monotonic()
+        self.last_emit = self.started
+        self.current = 0
+
+    def update(self, current: int, *, extra: str = "", force: bool = False) -> None:
+        self.current = current
+        now = time.monotonic()
+        if not force and (now - self.last_emit) < self.interval:
+            return
+        self.last_emit = now
+        self._emit(extra=extra, done=False)
+
+    def finish(self, current: int | None = None, *, extra: str = "") -> None:
+        if current is not None:
+            self.current = current
+        self._emit(extra=extra, done=True)
+
+    def _fmt_val(self, val: int) -> str:
+        return _format_bytes(val) if self.unit == "bytes" else f"{val:,}"
+
+    def _emit(self, *, extra: str, done: bool) -> None:
+        elapsed = max(0.001, time.monotonic() - self.started)
+        rate = self.current / elapsed
+        rate_str = (
+            f"{_format_bytes(int(rate))}/s" if self.unit == "bytes" else f"{rate:,.0f}/s"
+        )
+        suffix = f" | {extra}" if extra else ""
+        if self.total is not None:
+            clamped = min(self.current, self.total)
+            frac = min(1.0, max(0.0, clamped / self.total))
+            pct = frac * 100.0
+            bar_w = 20
+            filled = int(round(frac * bar_w))
+            bar = "█" * filled + "░" * (bar_w - filled)
+            if done:
+                eta = f"done in {_format_duration(elapsed)}"
+            elif rate > 1.0:
+                eta = f"ETA {_format_duration((self.total - clamped) / rate)}"
+            else:
+                eta = "ETA --"
+            line = (
+                f"{self.label} [{bar}] {pct:5.1f}% "
+                f"{self._fmt_val(clamped)}/{self._fmt_val(self.total)} "
+                f"| {rate_str} | {eta}{suffix}"
+            )
+        else:
+            status = (
+                f"done in {_format_duration(elapsed)}"
+                if done
+                else f"elapsed {_format_duration(elapsed)}"
+            )
+            line = f"{self.label} {self._fmt_val(self.current)} | {rate_str} | {status}{suffix}"
+        if self.is_tty:
+            end = "\n" if done else ""
+            self.stream.write(f"\r{line:<110}{end}")
+        else:
+            self.stream.write(f"{line}\n")
+        self.stream.flush()
+
+
+def _response_content_length(response: object) -> int | None:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
 def download_monthly_dumps(
     months: list[tuple[int, int]],
     dumps_dir: Path,
@@ -263,12 +382,18 @@ def download_monthly_dumps(
             req = urllib.request.Request(url, headers={"User-Agent": user_agent})
             try:
                 with opener(req, timeout=120) as response:  # type: ignore[attr-defined]
+                    total = _response_content_length(response)
+                    progress = _ProgressReporter(f"Downloading {filename}", total=total)
+                    downloaded = 0
                     with part.open("wb") as out:
                         while True:
                             chunk = response.read(1024 * 1024)
                             if not chunk:
                                 break
                             out.write(chunk)
+                            downloaded += len(chunk)
+                            progress.update(downloaded)
+                    progress.finish(downloaded)
                 part.replace(dest)
                 result_paths.append(dest)
                 break
@@ -518,61 +643,345 @@ def _resolve_dump_targets(
     return tuple(targets)
 
 
+def find_rust_aggregator(explicit: Path | None = None) -> Path | None:
+    """Returns path to the compiled `pageview_aggregator` binary if available."""
+    if explicit is not None:
+        return explicit if explicit.is_file() and os.access(explicit, os.X_OK) else None
+    exe_name = "pageview_aggregator.exe" if sys.platform == "win32" else "pageview_aggregator"
+    candidate = (
+        Path(__file__).resolve().parent
+        / "wikisource_extractor"
+        / "target"
+        / "release"
+        / exe_name
+    )
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    return None
+
+
+def _merge_views(
+    dst: dict[str, dict[str, int]],
+    src: dict[str, dict[str, int]],
+) -> None:
+    for wiki, titles in src.items():
+        bucket = dst.setdefault(wiki, {})
+        for title, count in titles.items():
+            bucket[title] = bucket.get(title, 0) + count
+
+
+def _aggregate_lines_python(
+    lines: Iterable[bytes],
+    target_wikis: set[str],
+    allowed_norm_bases: set[str] | None,
+    views_by_wiki: dict[str, dict[str, int]],
+    *,
+    label: str = "Aggregating",
+) -> None:
+    target_wikis_bytes = {w.lower().encode("ascii") for w in target_wikis}
+    valid_access_bytes = VALID_ACCESS_METHODS_BYTES
+    prev_wiki_b: bytes | None = None
+    prev_raw_title_b: bytes | None = None
+    prev_wiki_str = ""
+    prev_targets: tuple[str, ...] = ()
+    progress = _ProgressReporter(label, unit="lines")
+    lines_seen = 0
+    matched_hits = 0
+
+    for raw_line in lines:
+        lines_seen += 1
+        if (lines_seen & 0x3FFFF) == 0:
+            progress.update(lines_seen, extra=f"{matched_hits:,} matched")
+        parts = raw_line.rstrip(b"\r\n").split(b" ")
+        n_parts = len(parts)
+        if n_parts != 6 and n_parts != 5:
+            continue
+        wiki_b = parts[0].lower()
+        if wiki_b not in target_wikis_bytes:
+            continue
+        if parts[-3] not in valid_access_bytes:
+            continue
+        raw_title_b = parts[1]
+        if wiki_b != prev_wiki_b or raw_title_b != prev_raw_title_b:
+            prev_wiki_b = wiki_b
+            prev_raw_title_b = raw_title_b
+            prev_wiki_str = wiki_b.decode("ascii")
+            prev_targets = _resolve_dump_targets(
+                prev_wiki_str, raw_title_b, allowed_norm_bases
+            )
+        if not prev_targets:
+            continue
+        try:
+            views = int(parts[-2])
+        except ValueError:
+            continue
+        if views <= 0:
+            continue
+        matched_hits += 1
+        bucket = views_by_wiki.get(prev_wiki_str)
+        if bucket is None:
+            bucket = {}
+            views_by_wiki[prev_wiki_str] = bucket
+        for target in prev_targets:
+            bucket[target] = bucket.get(target, 0) + views
+
+    progress.finish(lines_seen, extra=f"{matched_hits:,} matched")
+
+
+def _write_allowed_bases_file(path: Path, allowed_norm_bases: set[str]) -> None:
+    path.write_text("\n".join(sorted(allowed_norm_bases)) + "\n", encoding="utf-8")
+
+
+def aggregate_dump_files_rust(
+    paths: Iterable[Path],
+    target_wikis: set[str],
+    *,
+    allowed_norm_bases: set[str] | None,
+    binary_path: Path,
+) -> dict[str, dict[str, int]]:
+    """Delegates dump aggregation to the parallel Rust `pageview_aggregator` binary."""
+    path_list = list(paths)
+    if not path_list:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="mneme-pv-") as tmp:
+        tmp_dir = Path(tmp)
+        output_json = tmp_dir / "views.json"
+        cmd = [str(binary_path)]
+        for wiki in sorted(target_wikis):
+            cmd.extend(["--wiki", wiki])
+        if allowed_norm_bases is not None:
+            allowed_file = tmp_dir / "allowed.txt"
+            _write_allowed_bases_file(allowed_file, allowed_norm_bases)
+            cmd.extend(["--allowed-bases-file", str(allowed_file)])
+        cmd.extend(["--output", str(output_json)])
+        cmd.extend(str(p) for p in path_list)
+        proc = subprocess.run(cmd, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"{binary_path.name} failed with exit code {proc.returncode}"
+            )
+        raw = json.loads(output_json.read_text(encoding="utf-8"))
+        return {
+            str(wiki): {str(title): int(views) for title, views in titles.items()}
+            for wiki, titles in raw.items()
+        }
+
+
 def aggregate_dump_files(
     paths: Iterable[Path],
     target_wikis: set[str],
     *,
     allowed_norm_bases: set[str] | None = None,
+    rust_aggregator: Path | None = None,
 ) -> dict[str, dict[str, int]]:
     """Streams dump files and aggregates total human views by wiki and title.
 
-    Filters binary lines by ``wiki_code`` prefix and access method before UTF-8
-    decoding, optionally filters against pre-loaded corpus candidate bases, and
-    caches title resolution across consecutive dump rows.
-    For Wikisource subpages (e.g. ``Title (Author)/Chapter 1``), views are also
-    rolled up into the parent work title (``Title (Author)``).
+    When ``rust_aggregator`` points to an executable ``pageview_aggregator`` binary,
+    aggregation runs in parallel Rust with a live progress bar. Otherwise, falls
+    back to the pure-Python streaming implementation.
     """
-    target_wikis_bytes = {w.lower().encode("ascii") for w in target_wikis}
-    valid_access_bytes = VALID_ACCESS_METHODS_BYTES
+    path_list = list(paths)
+    if rust_aggregator is not None and rust_aggregator.is_file():
+        return aggregate_dump_files_rust(
+            path_list,
+            target_wikis,
+            allowed_norm_bases=allowed_norm_bases,
+            binary_path=rust_aggregator,
+        )
+
     views_by_wiki: dict[str, dict[str, int]] = {}
-    for dump_path in paths:
-        prev_wiki_b: bytes | None = None
-        prev_raw_title_b: bytes | None = None
-        prev_wiki_str = ""
-        prev_targets: tuple[str, ...] = ()
-        for raw_line in _stream_dump_lines(dump_path, target_wikis):
-            parts = raw_line.rstrip(b"\r\n").split(b" ")
-            n_parts = len(parts)
-            if n_parts != 6 and n_parts != 5:
-                continue
-            wiki_b = parts[0].lower()
-            if wiki_b not in target_wikis_bytes:
-                continue
-            if parts[-3] not in valid_access_bytes:
-                continue
-            raw_title_b = parts[1]
-            if wiki_b != prev_wiki_b or raw_title_b != prev_raw_title_b:
-                prev_wiki_b = wiki_b
-                prev_raw_title_b = raw_title_b
-                prev_wiki_str = wiki_b.decode("ascii")
-                prev_targets = _resolve_dump_targets(
-                    prev_wiki_str, raw_title_b, allowed_norm_bases
-                )
-            if not prev_targets:
-                continue
-            try:
-                views = int(parts[-2])
-            except ValueError:
-                continue
-            if views <= 0:
-                continue
-            bucket = views_by_wiki.get(prev_wiki_str)
-            if bucket is None:
-                bucket = {}
-                views_by_wiki[prev_wiki_str] = bucket
-            for target in prev_targets:
-                bucket[target] = bucket.get(target, 0) + views
+    for dump_path in path_list:
+        _aggregate_lines_python(
+            _stream_dump_lines(dump_path, target_wikis),
+            target_wikis,
+            allowed_norm_bases,
+            views_by_wiki,
+            label=f"Aggregating {dump_path.name}",
+        )
     return views_by_wiki
+
+
+def stream_and_aggregate_monthly_dumps(
+    months: list[tuple[int, int]],
+    dumps_dir: Path,
+    target_wikis: set[str],
+    *,
+    allowed_norm_bases: set[str] | None = None,
+    rust_aggregator: Path | None = None,
+    user_agent: str = USER_AGENT,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    opener: Callable[..., object] = urllib.request.urlopen,
+    max_retries: int = 5,
+) -> dict[str, dict[str, int]]:
+    """Streams monthly `.bz2` dumps directly into decompressor + aggregator.
+
+    Reuses already-cached `.bz2` files in ``dumps_dir`` when present, otherwise
+    never saves the multi-GB compressed archive to disk.
+    """
+    decomp_tool = shutil.which("lbzip2") or shutil.which("bzip2")
+    if not decomp_tool:
+        raise RuntimeError(
+            "Neither lbzip2 nor bzip2 found on PATH; required for --stream-dumps."
+        )
+
+    views_by_wiki: dict[str, dict[str, int]] = {}
+    for year, month in months:
+        filename = f"pageviews-{year:04d}{month:02d}-user.bz2"
+        cached = dumps_dir / filename
+        if cached.is_file() and cached.stat().st_size > 0:
+            print(f"Using cached dump {cached}...", file=sys.stderr)
+            month_views = aggregate_dump_files(
+                [cached],
+                target_wikis,
+                allowed_norm_bases=allowed_norm_bases,
+                rust_aggregator=rust_aggregator,
+            )
+            _merge_views(views_by_wiki, month_views)
+            continue
+
+        url = dump_url_for_month(year, month)
+        attempt = 0
+        while True:
+            req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+            try:
+                month_views = _stream_one_bz2_url(
+                    req,
+                    filename=filename,
+                    decomp_tool=decomp_tool,
+                    target_wikis=target_wikis,
+                    allowed_norm_bases=allowed_norm_bases,
+                    rust_aggregator=rust_aggregator,
+                    opener=opener,
+                )
+                _merge_views(views_by_wiki, month_views)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (429, 503) and attempt < max_retries:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    try:
+                        delay = (
+                            max(float(retry_after), 5.0)
+                            if retry_after
+                            else 5.0 * (2**attempt)
+                        )
+                    except ValueError:
+                        delay = 5.0 * (2**attempt)
+                    sleep_fn(delay)
+                    attempt += 1
+                    continue
+                raise
+            except (OSError, RuntimeError):
+                if attempt < max_retries:
+                    sleep_fn(5.0 * (2**attempt))
+                    attempt += 1
+                    continue
+                raise
+
+    return views_by_wiki
+
+
+def _stream_one_bz2_url(
+    req: urllib.request.Request,
+    *,
+    filename: str,
+    decomp_tool: str,
+    target_wikis: set[str],
+    allowed_norm_bases: set[str] | None,
+    rust_aggregator: Path | None,
+    opener: Callable[..., object],
+) -> dict[str, dict[str, int]]:
+    import threading
+
+    with opener(req, timeout=120) as response:  # type: ignore[attr-defined]
+        total = _response_content_length(response)
+        progress = _ProgressReporter(f"Streaming {filename}", total=total)
+        decomp_proc = subprocess.Popen(
+            [decomp_tool, "-dc"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=1024 * 1024,
+        )
+        assert decomp_proc.stdin is not None and decomp_proc.stdout is not None
+        feed_error: list[BaseException] = []
+
+        def _feed_http() -> None:
+            downloaded = 0
+            try:
+                assert decomp_proc.stdin is not None
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    try:
+                        decomp_proc.stdin.write(chunk)
+                    except BrokenPipeError:
+                        break
+                    downloaded += len(chunk)
+                    progress.update(downloaded)
+                progress.finish(downloaded)
+            except BaseException as exc:  # noqa: BLE001
+                feed_error.append(exc)
+            finally:
+                try:
+                    if decomp_proc.stdin is not None:
+                        decomp_proc.stdin.close()
+                except OSError:
+                    pass
+
+        feeder = threading.Thread(target=_feed_http, daemon=True)
+        feeder.start()
+
+        month_views: dict[str, dict[str, int]] = {}
+        try:
+            if rust_aggregator is not None and rust_aggregator.is_file():
+                with tempfile.TemporaryDirectory(prefix="mneme-pv-stream-") as tmp:
+                    tmp_dir = Path(tmp)
+                    output_json = tmp_dir / "views.json"
+                    cmd = [str(rust_aggregator)]
+                    for wiki in sorted(target_wikis):
+                        cmd.extend(["--wiki", wiki])
+                    if allowed_norm_bases is not None:
+                        allowed_file = tmp_dir / "allowed.txt"
+                        _write_allowed_bases_file(allowed_file, allowed_norm_bases)
+                        cmd.extend(["--allowed-bases-file", str(allowed_file)])
+                    cmd.extend(["--label", f"Parsing {filename}", "--output", str(output_json), "-"])
+                    agg_proc = subprocess.Popen(cmd, stdin=decomp_proc.stdout)
+                    decomp_proc.stdout.close()
+                    agg_rc = agg_proc.wait()
+                    if agg_rc != 0:
+                        raise RuntimeError(
+                            f"{rust_aggregator.name} failed on stream {filename} (exit {agg_rc})"
+                        )
+                    raw = json.loads(output_json.read_text(encoding="utf-8"))
+                    month_views = {
+                        str(wiki): {str(title): int(views) for title, views in titles.items()}
+                        for wiki, titles in raw.items()
+                    }
+            else:
+                _aggregate_lines_python(
+                    decomp_proc.stdout,
+                    target_wikis,
+                    allowed_norm_bases,
+                    month_views,
+                    label=f"Parsing {filename}",
+                )
+                decomp_proc.stdout.close()
+        finally:
+            feeder.join(timeout=30)
+            decomp_err = decomp_proc.stderr.read() if decomp_proc.stderr is not None else b""
+            if decomp_proc.stderr is not None:
+                decomp_proc.stderr.close()
+            decomp_rc = decomp_proc.wait()
+
+        if feed_error:
+            raise feed_error[0]
+        if decomp_rc != 0:
+            raise RuntimeError(
+                f"{decomp_tool} failed on stream {filename} (exit {decomp_rc}): "
+                f"{decomp_err.decode('utf-8', errors='replace').strip()}"
+            )
+        return month_views
 
 
 def _author_name_variants(name: str) -> set[str]:
@@ -1248,6 +1657,25 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional Markdown file path to append popularity summary (e.g. $GITHUB_STEP_SUMMARY).",
     )
     parser.add_argument(
+        "--stream-dumps",
+        action="store_true",
+        help=(
+            "Stream monthly .bz2 dumps directly through decompressor and aggregator "
+            "without saving multi-GB archives to disk (reuses cached local files if present)."
+        ),
+    )
+    parser.add_argument(
+        "--rust-aggregator",
+        type=Path,
+        default=None,
+        help="Explicit path to compiled pageview_aggregator binary (auto-detected if present).",
+    )
+    parser.add_argument(
+        "--no-rust",
+        action="store_true",
+        help="Force pure-Python dump aggregation even when pageview_aggregator is available.",
+    )
+    parser.add_argument(
         "--user-agent",
         default=USER_AGENT,
         help="HTTP User-Agent complying with Wikimedia User-Agent Policy.",
@@ -1264,6 +1692,12 @@ def main(argv: list[str] | None = None) -> int:
         if lang not in SUPPORTED_LANGUAGES:
             parser.error(f"Unsupported language: {lang}")
 
+    rust_bin = None if args.no_rust else find_rust_aggregator(args.rust_aggregator)
+    if rust_bin is not None:
+        print(f"Using Rust aggregator: {rust_bin}", file=sys.stderr)
+
+    dump_paths: list[Path] | None = None
+    months: list[tuple[int, int]] = []
     if args.dump_files.strip():
         dump_paths = [Path(p.strip()) for p in args.dump_files.split(",") if p.strip()]
         if args.months.strip():
@@ -1276,11 +1710,6 @@ def main(argv: list[str] | None = None) -> int:
     elif args.months.strip():
         month_specs = [m.strip() for m in args.months.split(",") if m.strip()]
         months = [parse_month_spec(m) for m in month_specs]
-        dump_paths = download_monthly_dumps(
-            months,
-            args.dumps_dir,
-            user_agent=args.user_agent,
-        )
         month_labels = month_specs
     else:
         parser.error("Provide either --months or --dump-files.")
@@ -1297,15 +1726,36 @@ def main(argv: list[str] | None = None) -> int:
             user_agent=args.user_agent,
         )
         allowed_norm_bases = collect_allowed_norm_bases(prepared[2].values())
-        print(
-            f"Loaded {len(allowed_norm_bases):,} candidate keys; "
-            f"streaming {len(dump_paths)} dump file(s) for {sorted(target_wikis)}..."
-        )
-        views_by_wiki = aggregate_dump_files(
-            dump_paths,
-            target_wikis,
-            allowed_norm_bases=allowed_norm_bases,
-        )
+        if dump_paths is None and args.stream_dumps:
+            print(
+                f"Loaded {len(allowed_norm_bases):,} candidate keys; "
+                f"streaming {len(months)} monthly dump(s) for {sorted(target_wikis)}..."
+            )
+            views_by_wiki = stream_and_aggregate_monthly_dumps(
+                months,
+                args.dumps_dir,
+                target_wikis,
+                allowed_norm_bases=allowed_norm_bases,
+                rust_aggregator=rust_bin,
+                user_agent=args.user_agent,
+            )
+        else:
+            if dump_paths is None:
+                dump_paths = download_monthly_dumps(
+                    months,
+                    args.dumps_dir,
+                    user_agent=args.user_agent,
+                )
+            print(
+                f"Loaded {len(allowed_norm_bases):,} candidate keys; "
+                f"aggregating {len(dump_paths)} dump file(s) for {sorted(target_wikis)}..."
+            )
+            views_by_wiki = aggregate_dump_files(
+                dump_paths,
+                target_wikis,
+                allowed_norm_bases=allowed_norm_bases,
+                rust_aggregator=rust_bin,
+            )
         enrich_release_pack(
             source_base_url=args.source_base_url.strip(),
             target_version=args.target_version.strip(),
@@ -1322,15 +1772,36 @@ def main(argv: list[str] | None = None) -> int:
 
     local_dbs = [args.db_dir / f"{lang}.db" for lang in languages]
     allowed_norm_bases = collect_allowed_norm_bases(local_dbs)
-    print(
-        f"Loaded {len(allowed_norm_bases):,} candidate keys; "
-        f"streaming {len(dump_paths)} dump file(s) for {sorted(target_wikis)}..."
-    )
-    views_by_wiki = aggregate_dump_files(
-        dump_paths,
-        target_wikis,
-        allowed_norm_bases=allowed_norm_bases,
-    )
+    if dump_paths is None and args.stream_dumps:
+        print(
+            f"Loaded {len(allowed_norm_bases):,} candidate keys; "
+            f"streaming {len(months)} monthly dump(s) for {sorted(target_wikis)}..."
+        )
+        views_by_wiki = stream_and_aggregate_monthly_dumps(
+            months,
+            args.dumps_dir,
+            target_wikis,
+            allowed_norm_bases=allowed_norm_bases,
+            rust_aggregator=rust_bin,
+            user_agent=args.user_agent,
+        )
+    else:
+        if dump_paths is None:
+            dump_paths = download_monthly_dumps(
+                months,
+                args.dumps_dir,
+                user_agent=args.user_agent,
+            )
+        print(
+            f"Loaded {len(allowed_norm_bases):,} candidate keys; "
+            f"aggregating {len(dump_paths)} dump file(s) for {sorted(target_wikis)}..."
+        )
+        views_by_wiki = aggregate_dump_files(
+            dump_paths,
+            target_wikis,
+            allowed_norm_bases=allowed_norm_bases,
+            rust_aggregator=rust_bin,
+        )
 
     for lang in languages:
         db_path = args.db_dir / f"{lang}.db"

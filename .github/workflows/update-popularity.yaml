@@ -80,7 +80,16 @@ jobs:
             exit 1
           fi
 
-      - name: 📊 Download dumps and enrich corpus pack
+      - name: 🦀 Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 📦 Cache Cargo & extractor build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "tool/wikisource_extractor -> target"
+          shared-key: "wikisource-extractor-release"
+
+      - name: 📊 Stream dumps and enrich corpus pack
         env:
           SOURCE_RELEASE: ${{ inputs.source_release }}
           TARGET_VERSION: ${{ inputs.target_version }}
@@ -89,11 +98,13 @@ jobs:
           R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
         run: |
           set -euo pipefail
+          cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
           python3 tool/build_popularity.py \
             --source-base-url="${R2_BASE_URL%/}/${SOURCE_RELEASE}" \
             --target-version="$TARGET_VERSION" \
             --languages="$LANGUAGES" \
             --months="$MONTHS" \
+            --stream-dumps \
             --pack-dir=/tmp/mneme-popularity-pack \
             --output-dir=tool/popularity \
             --summary-file="$GITHUB_STEP_SUMMARY"
