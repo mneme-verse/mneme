@@ -218,6 +218,79 @@ void main() {
       expect(result, isNotNull);
       expect(result!['body'], 'Line 1\nLine 2\nLine 3\nLine 4');
     });
+
+    test('normalizes typography in title, body, and first_line', () {
+      final consuela = extractPoemData({
+        'id': 'ru-1',
+        'title': '«Консуэла! -- Утешенье!..»',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': 'Консуэла! -- Утешенье!..'},
+          {'text': 'Вторая   строка...'},
+        ],
+      }, 'ru');
+      expect(consuela, isNotNull);
+      expect(consuela!['title'], 'Консуэла! — Утешенье!');
+      expect(consuela['first_line'], isNull);
+      expect(consuela['body'], 'Консуэла! — Утешенье!..\nВторая строка…');
+
+      final window = extractPoemData({
+        'id': 'ru-2',
+        'title': '«...И снова подхожу к окну...»',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': '...И снова подхожу к окну,'},
+          {'text': 'Смотрю на небо -- тишина...'},
+        ],
+      }, 'ru');
+      expect(window, isNotNull);
+      expect(window!['title'], '…И снова подхожу к окну');
+      expect(window['first_line'], isNull);
+      expect(
+        window['body'],
+        '…И снова подхожу к окну,\nСмотрю на небо — тишина…',
+      );
+
+      final straightQuoted = extractPoemData({
+        'id': 'ru-3',
+        'title': '"Тоска" | "Но зачем же -- увы..."',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': 'Но зачем же -- увы!'},
+          {'text': 'Вторая строка'},
+        ],
+      }, 'ru');
+      expect(straightQuoted, isNotNull);
+      expect(straightQuoted!['title'], '«Тоска»');
+      expect(straightQuoted['first_line'], 'Но зачем же — увы!');
+    });
+
+    test('normalizes and deduplicates alt_titles', () {
+      final result = extractPoemData(
+        {
+          'id': 'ru-alt',
+          'title': 'Стихотворение',
+          'author': {'name': 'Author'},
+          'body': [
+            {'text': 'Строка -- раз'},
+          ],
+        },
+        'ru',
+        [
+          'Вариант -- один...',
+          'Вариант — один…',
+          '  ',
+          '\u200B',
+          'Другой "вариант"',
+        ],
+      );
+
+      expect(result, isNotNull);
+      expect(
+        jsonDecode(result!['alt_titles'] as String),
+        ['Вариант — один…', 'Другой «вариант»'],
+      );
+    });
   });
 
   group('PoeTreeBuilder', () {
@@ -559,6 +632,74 @@ void main() {
 
       await db.close();
     });
+
+    test(
+      'persists normalized typography into poems, poems_fts, and passages',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          minPoemsForStanzaCheck: 1,
+        );
+        const lang = 'ru';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+
+        File(path.join(langDir.path, 'poem1.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'ru-typo-1',
+            'title': '«Осенний вечер -- тишина...»',
+            'author': {'name': 'Author'},
+            'body': [
+              {'stanza_id': 0, 'text': 'Листва кружится -- тишина...'},
+              {'stanza_id': 1, 'text': '-- "Смотри, как светят звезды?.."'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, [lang], {});
+
+        final dbFile = File(path.join(tempDir.path, 'ru.db'));
+        final db = AppDatabase(NativeDatabase(dbFile));
+        addTearDown(db.close);
+
+        final poem = await db.poems.select().getSingle();
+        expect(poem.title, '«Осенний вечер — тишина…»');
+        expect(poem.firstLine, 'Листва кружится — тишина…');
+        expect(
+          poem.body,
+          'Листва кружится — тишина…\n\n— «Смотри, как светят звезды?..»',
+        );
+
+        final ftsRows = await db
+            .customSelect(
+              'SELECT title, body, first_line FROM poems_fts '
+              'WHERE poems_fts MATCH ?',
+              variables: [drift.Variable.withString('тишина')],
+            )
+            .get();
+        expect(ftsRows, hasLength(1));
+        expect(
+          ftsRows.single.read<String>('title'),
+          '«Осенний вечер — тишина…»',
+        );
+        expect(
+          ftsRows.single.read<String>('first_line'),
+          'Листва кружится — тишина…',
+        );
+        expect(
+          ftsRows.single.read<String>('body'),
+          'Листва кружится — тишина…\n\n— «Смотри, как светят звезды?..»',
+        );
+
+        final passageRows = await db
+            .customSelect('SELECT search_text FROM poem_passages')
+            .get();
+        expect(passageRows, hasLength(1));
+        expect(
+          passageRows.single.read<String>('search_text'),
+          'листва кружится тишина смотри как светят звезды',
+        );
+      },
+    );
 
     test('builds database correctly handling multiple authors', () async {
       // Setup

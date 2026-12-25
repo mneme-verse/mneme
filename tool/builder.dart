@@ -20,6 +20,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'author_names.dart';
 import 'r2_cache.dart';
+import 'typography.dart';
 
 export 'r2_cache.dart' show CorpusArchiveCache;
 
@@ -1846,8 +1847,10 @@ Map<String, dynamic>? extractPoemData(
   List<String>? altTitles,
 ]) {
   try {
-    final title = data['title'] as String?;
-    if (title == null || title.isEmpty) return null;
+    final rawTitle = data['title'] as String?;
+    if (rawTitle == null || rawTitle.isEmpty) return null;
+    final title = normalizePoemTypography(rawTitle, langCode: langCode);
+    if (title.isEmpty) return null;
 
     final authorData = data['author'];
     final List<String> authors;
@@ -1867,8 +1870,14 @@ Map<String, dynamic>? extractPoemData(
       return null;
     }
 
-    final altTitlesJson = altTitles != null && altTitles.isNotEmpty
-        ? json.encode(altTitles)
+    final normalizedAltTitles = altTitles
+        ?.map((t) => normalizePoemTypography(t, langCode: langCode))
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList();
+    final altTitlesJson =
+        normalizedAltTitles != null && normalizedAltTitles.isNotEmpty
+        ? json.encode(normalizedAltTitles)
         : null;
 
     final bodyData = data['body'] as List<dynamic>?;
@@ -1883,8 +1892,9 @@ Map<String, dynamic>? extractPoemData(
     var hasPreviousStanzaId = false;
     for (final line in bodyData) {
       if (line is! Map<String, dynamic>) continue;
-      final text = line['text'] as String?;
-      if (text == null) continue;
+      final rawText = line['text'] as String?;
+      if (rawText == null) continue;
+      final text = normalizePoemTypography(rawText, langCode: langCode);
       final stanzaId = _readStanzaId(line);
       if (hasPreviousStanzaId &&
           stanzaId != null &&
