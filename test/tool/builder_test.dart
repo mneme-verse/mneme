@@ -15,6 +15,7 @@ import 'package:test/test.dart';
 
 // Import the builder tool file.
 // Note: Since it's in tool/, we import it via relative path.
+import '../../tool/author_names.dart';
 import '../../tool/builder.dart';
 import 'builder_test.mocks.dart';
 
@@ -217,6 +218,76 @@ void main() {
 
       expect(result, isNotNull);
       expect(result!['body'], 'Line 1\nLine 2\nLine 3\nLine 4');
+    });
+
+    test('defaults poemKey prefix to poetree when source_corpus is absent', () {
+      final json = {
+        'id': 'pu-123',
+        'title': 'Classic',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+      };
+
+      final result = extractPoemData(json, 'ru');
+
+      expect(result, isNotNull);
+      expect(result!['poemKey'], 'poetree:ru:pu-123');
+    });
+
+    test('uses source_corpus as poemKey prefix when provided', () {
+      final json = {
+        'id': 'ws-42',
+        'source_corpus': 'wikisource',
+        'title': 'Письмо матери',
+        'author': {'name': 'Сергей Александрович Есенин'},
+        'body': [
+          {'stanza_id': 1, 'text': 'Ты жива ещё, моя старушка?'},
+          {'stanza_id': 2, 'text': 'Пишут мне, что ты, тая тревогу,'},
+        ],
+      };
+
+      final result = extractPoemData(json, 'ru');
+
+      expect(result, isNotNull);
+      expect(result!['poemKey'], 'wikisource:ru:ws-42');
+      expect(result['raw_authors'], ['Сергей Александрович Есенин']);
+      expect(
+        result['body'],
+        'Ты жива ещё, моя старушка?\n\nПишут мне, что ты, тая тревогу,',
+      );
+    });
+
+    test('merges inline alt_titles with harvested titles without dupes', () {
+      final json = {
+        'id': 'ws-99',
+        'source_corpus': 'wikisource',
+        'title': 'З. Н. Гиппиус',
+        'alt_titles': ['З. Н. Гиппиус (ранняя)', '  Дубль  ', ''],
+        'author': {'name': 'Валерий Яковлевич Брюсов'},
+        'body': [
+          {'text': 'Твои стихи поют'},
+        ],
+      };
+
+      final result = extractPoemData(json, 'ru', ['Дубль', 'Собранное']);
+
+      expect(result, isNotNull);
+      expect(jsonDecode(result!['alt_titles'] as String), [
+        'З. Н. Гиппиус (ранняя)',
+        'Дубль',
+        'Собранное',
+      ]);
+    });
+
+    test('resolves Cyrillic Wikisource author names without snapshot hit', () {
+      const resolver = AuthorNameResolver(langCode: 'ru');
+
+      expect(
+        resolver.resolve('Сергей Александрович Есенин'),
+        'Сергей Александрович Есенин',
+      );
     });
 
     test('normalizes typography in title, body, and first_line', () {
@@ -576,6 +647,84 @@ void main() {
         expect(cache.uploadedKeys, [poetreeCacheKey('sl')]);
         expect(utf8.decode(cache.stored[poetreeCacheKey('sl')]!), 'sl-zip');
         expect(File(path.join(tempDir.path, 'sl.zip')).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus overlays cached Russian Wikisource archive',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('ru'): utf8.encode('poetree-ru-zip'),
+            wikisourceCacheKey('ru'): utf8.encode('wikisource-ru-zip'),
+          },
+        );
+        final extractedZips = <String>[];
+        final builder = PoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+          zipExtractor: (zipPath, outDir) async {
+            extractedZips.add(path.basename(zipPath));
+            final ruDir = Directory(path.join(outDir, 'ru'))
+              ..createSync(recursive: true);
+            if (path.basename(zipPath).startsWith('wikisource_')) {
+              File(path.join(ruDir.path, 'ws_1.json')).writeAsStringSync('{}');
+            } else {
+              File(path.join(ruDir.path, 'p_1.json')).writeAsStringSync('{}');
+            }
+          },
+        );
+
+        await builder.downloadAndExtractCorpus(
+          'ru',
+          'http://example.com',
+          tempDir,
+        );
+
+        expect(cache.downloadedKeys, [
+          poetreeCacheKey('ru'),
+          wikisourceCacheKey('ru'),
+        ]);
+        expect(extractedZips, ['ru.zip', 'wikisource_ru.zip']);
+        expect(
+          File(path.join(tempDir.path, 'ru', 'ws_1.json')).existsSync(),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus ignores missing Russian Wikisource overlay',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('ru'): utf8.encode('poetree-ru-zip'),
+          },
+        );
+        final extractedZips = <String>[];
+        final builder = PoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+          zipExtractor: (zipPath, outDir) async {
+            extractedZips.add(path.basename(zipPath));
+            Directory(path.join(outDir, 'ru')).createSync(recursive: true);
+            File(path.join(outDir, 'ru', 'p_1.json')).writeAsStringSync('{}');
+          },
+        );
+
+        await builder.downloadAndExtractCorpus(
+          'ru',
+          'http://example.com',
+          tempDir,
+        );
+
+        expect(cache.downloadedKeys, [
+          poetreeCacheKey('ru'),
+          wikisourceCacheKey('ru'),
+        ]);
+        expect(extractedZips, ['ru.zip']);
       },
     );
 
@@ -1009,6 +1158,7 @@ void main() {
       expect(enEntry.containsKey('license'), isTrue);
       final licenseParam = enEntry['license'] as Map<String, dynamic>;
       expect(licenseParam['text'], contains('CC BY-SA 4.0'));
+      expect(licenseParam['text'], contains('10.5281/zenodo.17414036'));
       expect(
         licenseParam['url'],
         'https://creativecommons.org/licenses/by-sa/4.0/',
@@ -1034,6 +1184,67 @@ void main() {
         expect(enEntry['uncompressed_size'], 10);
       },
     );
+
+    test(
+      'buildDatabases and generateManifest record Russian Wikisource license',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          authorNamesDir: path.join(tempDir.path, 'missing_snapshots'),
+          authorOverridesPath: path.join(
+            tempDir.path,
+            'missing_overrides.json',
+          ),
+        );
+        final langDir = Directory(path.join(tempDir.path, 'ru'))..createSync();
+        File(path.join(langDir.path, 'ws_42.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'ws-42',
+            'source_corpus': 'wikisource',
+            'title': 'Берёза',
+            'author': {'name': 'Сергей Александрович Есенин'},
+            'body': [
+              {'text': 'Белая берёза'},
+              {'text': 'Под моим окном'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, ['ru'], const {});
+        await builder.compressDatabases(['ru']);
+        await builder.generateManifest();
+
+        final ruDb = File(path.join(tempDir.path, 'ru.db'));
+        expect(
+          PoeTreeBuilder.readCorpusLicense(ruDb),
+          'CC BY-SA 4.0 / PoeTree & Russian Wikisource',
+        );
+
+        final manifestFile = File(path.join(tempDir.path, 'manifest.json'));
+        final json =
+            jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+        final ruEntry = json['ru'] as Map<String, dynamic>;
+        final licenseObj = ruEntry['license'] as Map<String, dynamic>;
+        expect(licenseObj['text'], contains('Russian Wikisource'));
+        expect(licenseObj['text'], contains('Wikimedia Foundation'));
+        expect(
+          licenseObj['url'],
+          'https://creativecommons.org/licenses/by-sa/4.0/',
+        );
+      },
+    );
+
+    test('readCorpusLicense returns null for missing or corrupt db', () {
+      expect(
+        PoeTreeBuilder.readCorpusLicense(
+          File(path.join(tempDir.path, 'does_not_exist.db')),
+        ),
+        isNull,
+      );
+      final corrupt = File(path.join(tempDir.path, 'corrupt.db'))
+        ..writeAsStringSync('not a sqlite database');
+      expect(PoeTreeBuilder.readCorpusLicense(corrupt), isNull);
+    });
 
     test('compressDatabases only compresses selected languages', () async {
       // Track which files were compressed

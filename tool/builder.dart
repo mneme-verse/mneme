@@ -31,6 +31,9 @@ const zenodoBaseUrl = 'https://zenodo.org/records/$zenodoRecordId/files';
 /// Object key for a cached PoeTree corpus archive in private R2 storage.
 String poetreeCacheKey(String lang) => 'poetree/$zenodoRecordId/$lang.zip';
 
+/// Object key for a cached Wikisource overlay archive in private R2 storage.
+String wikisourceCacheKey(String lang) => 'wikisource/latest/$lang.zip';
+
 const _filesPerHarvestIsolate = 500;
 const _dbInsertBatchSize = 2500;
 
@@ -510,6 +513,21 @@ class PoeTreeBuilder {
     Directory tempDir, {
     Future<void> Function(Duration)? waitForRetry,
   }) async {
+    await _downloadAndExtractPoeTree(
+      lang,
+      baseUrl,
+      tempDir,
+      waitForRetry: waitForRetry,
+    );
+    await _downloadAndExtractWikisourceOverlay(lang, tempDir);
+  }
+
+  Future<void> _downloadAndExtractPoeTree(
+    String lang,
+    String baseUrl,
+    Directory tempDir, {
+    Future<void> Function(Duration)? waitForRetry,
+  }) async {
     final langDir = Directory(path.join(tempDir.path, lang));
     final zipFile = File(path.join(tempDir.path, '$lang.zip'));
 
@@ -633,6 +651,73 @@ class PoeTreeBuilder {
         print('     ⚠️  [$lang] Error: $e ($attempt/$maxAttempts)...');
       }
       await (waitForRetry ?? Future.delayed)(Duration(seconds: 30 * attempt));
+    }
+  }
+
+  /// Overlays the cached Russian Wikisource archive (`wikisource/latest/ru.zip`)
+  /// into `<tempDir>/ru/` when present locally or in the private R2 cache.
+  ///
+  /// Missing archives or cache read errors are non-fatal so PoeTree-only builds
+  /// keep working offline and without Wikisource credentials.
+  Future<void> _downloadAndExtractWikisourceOverlay(
+    String lang,
+    Directory tempDir,
+  ) async {
+    if (lang != 'ru') return;
+    final langDir = Directory(path.join(tempDir.path, lang));
+    if (langDir.existsSync()) {
+      final hasWsJson = langDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any(
+            (f) =>
+                path.basename(f.path).startsWith('ws_') &&
+                f.path.endsWith('.json'),
+          );
+      if (hasWsJson) {
+        print('  ✓ [$lang] Using existing Wikisource overlay');
+        return;
+      }
+    }
+
+    final wsZip = File(path.join(tempDir.path, 'wikisource_$lang.zip'));
+    if (wsZip.existsSync()) {
+      print('  📦 [$lang] Extracting existing Wikisource overlay...');
+      try {
+        await zipExtractor(wsZip.path, tempDir.path);
+        print('     ✓ [$lang] Wikisource overlay extracted');
+        return;
+      } catch (e) {
+        print('     ⚠️  [$lang] Existing Wikisource overlay failed ($e)');
+        wsZip.deleteSync();
+      }
+    }
+
+    final cache = archiveCache;
+    if (cache == null) return;
+    final cacheKey = wikisourceCacheKey(lang);
+    print('  ☁️  [$lang] Checking Wikisource R2 cache ($cacheKey)...');
+    try {
+      final hit = await cache.download(cacheKey, wsZip);
+      if (!hit) {
+        print('     ℹ️  [$lang] No Wikisource overlay in R2 cache');
+        return;
+      }
+      print('     📦 [$lang] Extracting Wikisource overlay...');
+      try {
+        await zipExtractor(wsZip.path, tempDir.path);
+        print('     ✓ [$lang] Wikisource overlay restored from private R2');
+      } catch (e) {
+        print('     ⚠️  [$lang] Wikisource overlay extraction failed ($e)');
+        if (wsZip.existsSync()) {
+          wsZip.deleteSync();
+        }
+      }
+    } catch (e) {
+      print('     ⚠️  [$lang] Wikisource R2 cache read failed ($e)');
+      if (wsZip.existsSync()) {
+        wsZip.deleteSync();
+      }
     }
   }
 
@@ -929,6 +1014,7 @@ class PoeTreeBuilder {
       // Chunk files into batches for efficient bulk insert
       var langPoems = 0; // Initialize counter for this language
       var langStanzaPoems = 0;
+      var hasWikisourcePoems = false;
       final batches = <List<File>>[];
       for (var i = 0; i < uniqueJsonFiles.length; i += _dbInsertBatchSize) {
         batches.add(uniqueJsonFiles.skip(i).take(_dbInsertBatchSize).toList());
@@ -959,9 +1045,13 @@ class PoeTreeBuilder {
             // Process the batch result on main thread to assign IDs
             // and manage relations.
             for (final p in poemsData) {
-              if (!seenPoemKeys.add(p['poemKey'] as String)) {
+              final poemKey = p['poemKey'] as String;
+              if (!seenPoemKeys.add(poemKey)) {
                 skippedPoems++;
                 continue;
+              }
+              if (poemKey.startsWith('wikisource:')) {
+                hasWikisourcePoems = true;
               }
               final poemId = nextPoemId++;
               p['id'] = poemId; // Assign manual ID
@@ -1092,12 +1182,15 @@ class PoeTreeBuilder {
 
       // Insert Metadata
       print('  📝 Inserting metadata...');
+      final licenseMetadata = hasWikisourcePoems
+          ? 'CC BY-SA 4.0 / PoeTree & Russian Wikisource'
+          : 'CC BY-SA 4.0 / PoeTree';
       await db
           .into(db.metadata)
           .insert(
             MetadataCompanion.insert(
               key: 'license',
-              value: 'CC BY-SA 4.0 / PoeTree',
+              value: licenseMetadata,
             ),
           );
       // Completion marker: reuse checks require it, so an interrupted
@@ -1139,6 +1232,26 @@ class PoeTreeBuilder {
       return rows.single['value'] as String?;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Reads the `license` metadata value from a corpus database without drift.
+  ///
+  /// Returns `null` when [dbFile] is missing, unreadable, or lacks a license
+  /// entry.
+  static String? readCorpusLicense(File dbFile) {
+    if (!dbFile.existsSync()) return null;
+    final probe = sqlite3.open(dbFile.path);
+    try {
+      final rows = probe.select(
+        "SELECT value FROM metadata WHERE key = 'license'",
+      );
+      if (rows.isEmpty) return null;
+      return rows.single['value'] as String?;
+    } catch (_) {
+      return null;
+    } finally {
+      probe.close();
     }
   }
 
@@ -1592,13 +1705,25 @@ class PoeTreeBuilder {
 
     final manifest = <String, dynamic>{};
 
-    // PoeTree attribution text
-    const licenseText =
-        'This dataset is derived from the PoeTree corpus (CC BY-SA 4.0). '
+    // PoeTree attribution text (default when no Wikisource entries exist).
+    const poeTreeLicenseText =
+        'This dataset is adapted from the PoeTree corpus (Plecháč et al., '
+        '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0. '
+        'Mneme is not affiliated with the PoeTree team. '
         'See README for full attribution.';
+    const combinedWikisourceLicenseText =
+        'This dataset is adapted from the PoeTree corpus (Plecháč et al., '
+        '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0 '
+        'and Russian Wikisource (CC BY-SA 4.0 / Public Domain, accessed via '
+        'Wikimedia Enterprise). Mneme is not affiliated with the Wikimedia '
+        'Foundation or the PoeTree team. See README for full attribution.';
 
-    const licenseObj = {
-      'text': licenseText,
+    const poeTreeLicenseObj = {
+      'text': poeTreeLicenseText,
+      'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
+    };
+    const combinedWikisourceLicenseObj = {
+      'text': combinedWikisourceLicenseText,
       'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
     };
 
@@ -1648,6 +1773,11 @@ class PoeTreeBuilder {
       // Uncompressed size, from the sibling .db when it still exists
       final rawDb = File(path.withoutExtension(file.path));
       final uncompressedSize = rawDb.existsSync() ? rawDb.lengthSync() : size;
+      final corpusLicense = readCorpusLicense(rawDb);
+      final licenseObj =
+          corpusLicense != null && corpusLicense.contains('Wikisource')
+          ? combinedWikisourceLicenseObj
+          : poeTreeLicenseObj;
 
       final modules = await _buildModulesManifestEntry(
         dbDir,
@@ -1870,14 +2000,28 @@ Map<String, dynamic>? extractPoemData(
       return null;
     }
 
-    final normalizedAltTitles = altTitles
-        ?.map((t) => normalizePoemTypography(t, langCode: langCode))
-        .where((t) => t.isNotEmpty)
-        .toSet()
-        .toList();
-    final altTitlesJson =
-        normalizedAltTitles != null && normalizedAltTitles.isNotEmpty
-        ? json.encode(normalizedAltTitles)
+    final mergedAltTitles = <String>[];
+    final seenAltTitles = <String>{};
+    void addAltTitle(Object? raw) {
+      if (raw is! String) return;
+      final normalized = normalizePoemTypography(
+        raw.trim(),
+        langCode: langCode,
+      );
+      if (normalized.isNotEmpty && seenAltTitles.add(normalized)) {
+        mergedAltTitles.add(normalized);
+      }
+    }
+
+    final inlineAltTitles = data['alt_titles'];
+    if (inlineAltTitles is List) {
+      inlineAltTitles.forEach(addAltTitle);
+    }
+    if (altTitles != null) {
+      altTitles.forEach(addAltTitle);
+    }
+    final altTitlesJson = mergedAltTitles.isNotEmpty
+        ? json.encode(mergedAltTitles)
         : null;
 
     final bodyData = data['body'] as List<dynamic>?;
@@ -1937,13 +2081,18 @@ Map<String, dynamic>? extractPoemData(
         ? sha256.convert(utf8.encode('${cleaned.title}\n$body')).toString()
         : sourceId;
 
+    final sourceCorpus = (data['source_corpus'] as String?)?.trim();
+    final keyPrefix = sourceCorpus != null && sourceCorpus.isNotEmpty
+        ? sourceCorpus
+        : 'poetree';
+
     return {
       'title': cleaned.title,
       'raw_authors': authors,
       'body': body,
       'year': year,
       'alt_titles': altTitlesJson,
-      'poemKey': 'poetree:$langCode:$identity',
+      'poemKey': '$keyPrefix:$langCode:$identity',
       'language': langCode,
       'contentHash': contentHash,
       'first_line': cleaned.firstLine,

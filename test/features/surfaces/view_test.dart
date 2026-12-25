@@ -253,6 +253,105 @@ void main() {
       await tester.pump();
       expect(changed, 1);
     });
+
+    testWidgets('shows PoeTree attribution and Zenodo DOI URL', (
+      tester,
+    ) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
+        poemKey: 'poetree:en:1',
+      );
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem),
+      );
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: const ReaderView(reviewMode: false),
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('reader-source-attribution')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Source: PoeTree corpus · CC BY-SA 4.0'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('https://doi.org/10.5281/zenodo.17414036'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('ru.wikisource.org'), findsNothing);
+    });
+
+    testWidgets('shows Russian Wikisource attribution and curid URL', (
+      tester,
+    ) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
+        poemKey: 'wikisource:ru:ws-42',
+        language: 'ru',
+      );
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem),
+      );
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: const ReaderView(reviewMode: false),
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('reader-source-attribution')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Source: Russian Wikisource · CC BY-SA 4.0 / Public Domain'),
+        findsOneWidget,
+      );
+      expect(find.text('https://ru.wikisource.org/?curid=42'), findsOneWidget);
+    });
+
+    testWidgets('hides source attribution for user-imported poems', (
+      tester,
+    ) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
+        poemKey: 'user:deadbeef',
+      );
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem),
+      );
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: const ReaderView(reviewMode: false),
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('reader-source-attribution')),
+        findsNothing,
+      );
+    });
   });
 
   group('StudyView', () {

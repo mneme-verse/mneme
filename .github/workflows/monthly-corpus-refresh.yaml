@@ -1,0 +1,472 @@
+name: Monthly Corpus & Popularity Refresh
+
+on:
+  schedule:
+    # 3rd of each month at 04:00 UTC (after WME's 1st-of-month snapshot refresh).
+    - cron: '0 4 3 * *'
+  workflow_dispatch:
+    inputs:
+      force_wikisource:
+        description: 'Re-extract Russian Wikisource even if snapshot date matches cache'
+        required: false
+        default: false
+        type: boolean
+      skip_wikisource:
+        description: 'Skip Wikisource extraction and reuse cached wikisource/latest/ru.zip'
+        required: false
+        default: false
+        type: boolean
+      languages:
+        description: 'Comma-separated corpus languages to rebuild'
+        required: false
+        default: 'ru,en'
+        type: string
+      months:
+        description: 'Override pageview_complete month(s) YYYY-MM (default: previous month)'
+        required: false
+        default: ''
+        type: string
+      target_version:
+        description: 'Override target corpus version X.Y+Z (default: auto-bump +1)'
+        required: false
+        default: ''
+        type: string
+      publish_r2:
+        description: 'Upload rebuilt corpus release to Cloudflare R2'
+        required: false
+        default: true
+        type: boolean
+      publish_github_release:
+        description: 'Upload rebuilt corpus release to GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+      open_pr:
+        description: 'Open a PR bumping corpusDataVersion, fallback sizes, and snapshots'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: corpus-data-publish
+  cancel-in-progress: false
+
+jobs:
+  refresh-corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🔧 Resolve version and month parameters
+        id: params
+        env:
+          INPUT_TARGET: ${{ inputs.target_version }}
+          INPUT_MONTHS: ${{ inputs.months }}
+          INPUT_LANGS: ${{ inputs.languages }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          prev_version=$(python3 - <<'EOF'
+          import re
+          from pathlib import Path
+          text = Path("lib/resources/corpus_manifest.dart").read_text(encoding="utf-8")
+          m = re.search(r"const corpusDataVersion = '([^']+)';", text)
+          if not m:
+              raise SystemExit("Could not find corpusDataVersion")
+          print(m.group(1))
+          EOF
+          )
+          if [ -n "${INPUT_TARGET:-}" ]; then
+            target_version="$INPUT_TARGET"
+          else
+            target_version=$(python3 -c '
+          import sys
+          v = sys.argv[1]
+          base, build = v.split("+")
+          print(f"{base}+{int(build) + 1}")
+          ' "$prev_version")
+          fi
+          if [[ ! "$target_version" =~ ^[0-9]+\.[0-9]+\+[0-9]+$ ]]; then
+            echo "::error::Invalid target_version: $target_version (expected X.Y+Z)"
+            exit 1
+          fi
+          if [ -n "${INPUT_MONTHS:-}" ]; then
+            months="$INPUT_MONTHS"
+          else
+            months=$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y-%m)
+          fi
+          languages="${INPUT_LANGS:-ru,en}"
+          if [ -z "${R2_BASE_URL:-}" ]; then
+            echo "::error::MNEME_CORPUS_BASE_URL repository variable is empty"
+            exit 1
+          fi
+          echo "prev_version=$prev_version" >> "$GITHUB_OUTPUT"
+          echo "target_version=$target_version" >> "$GITHUB_OUTPUT"
+          echo "months=$months" >> "$GITHUB_OUTPUT"
+          echo "languages=$languages" >> "$GITHUB_OUTPUT"
+          echo "Resolved: prev=$prev_version target=$target_version months=$months languages=$languages"
+
+      - name: ⚡ Install lbzip2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lbzip2
+
+      - name: 🔍 Check if Russian Wikisource snapshot has updated
+        id: ws_check
+        env:
+          SKIP_WS: ${{ inputs.skip_wikisource }}
+          FORCE_WS: ${{ inputs.force_wikisource }}
+          WME_USERNAME: ${{ secrets.WME_USERNAME }}
+          WME_PASSWORD: ${{ secrets.WME_PASSWORD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          set -euo pipefail
+          if [ "${SKIP_WS:-false}" = "true" ]; then
+            echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Wikisource refresh (skip_wikisource=true)."
+            exit 0
+          fi
+          if [ -z "${WME_USERNAME:-}" ] || [ -z "${WME_PASSWORD:-}" ]; then
+            echo "::warning::WME_USERNAME/WME_PASSWORD not set; reusing cached wikisource/latest/ru.zip."
+            echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          token=$(python3 - <<'EOF' | curl -fsSL -X POST -H "Content-Type: application/json" --data-binary @- https://auth.enterprise.wikimedia.com/v1/login | jq -r '.access_token // empty'
+          import json, os
+          print(json.dumps({"username": os.environ["WME_USERNAME"], "password": os.environ["WME_PASSWORD"]}))
+          EOF
+          )
+          if [ -z "$token" ]; then
+            echo "::error::Failed to obtain Wikimedia Enterprise access token."
+            exit 1
+          fi
+          remote_date=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
+            curl -fsSL -K - "https://api.enterprise.wikimedia.com/v2/snapshots/ruwikisource_namespace_0" | \
+            jq -r '.date_modified[0:10] // empty')
+          cached_date=""
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CACHE_BUCKET:-}" ]; then
+            cached_date=$(curl -sfS \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}/objects/wikisource/latest/meta.json" \
+              | jq -r '.snapshot_date // empty' || true)
+          fi
+          echo "remote_date=$remote_date" >> "$GITHUB_OUTPUT"
+          echo "cached_date=$cached_date" >> "$GITHUB_OUTPUT"
+          if [ "${FORCE_WS:-false}" = "true" ] || [ -z "$cached_date" ] || [ "$remote_date" != "$cached_date" ]; then
+            echo "needs_refresh=true" >> "$GITHUB_OUTPUT"
+            echo "Wikisource refresh needed (remote=$remote_date, cached=${cached_date:-none}, force=${FORCE_WS:-false})."
+          else
+            echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
+            echo "Wikisource cache is already up to date ($cached_date)."
+          fi
+
+      - name: 🦀 Setup Rust toolchain
+        if: steps.ws_check.outputs.needs_refresh == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 📦 Cache Cargo & extractor build
+        if: steps.ws_check.outputs.needs_refresh == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "tool/wikisource_extractor -> target"
+          shared-key: "wikisource-extractor-release"
+
+      - name: 📜 Stream and refresh Russian Wikisource cache
+        if: steps.ws_check.outputs.needs_refresh == 'true'
+        env:
+          WME_USERNAME: ${{ secrets.WME_USERNAME }}
+          WME_PASSWORD: ${{ secrets.WME_PASSWORD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path tool/wikisource_extractor/Cargo.toml
+
+          r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+          echo "Downloading PoeTree ru.zip for cross-corpus deduplication..."
+          curl -fsSL \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "${r2_base}/objects/poetree/17414036/ru.zip" \
+            -o /tmp/poetree_ru.zip
+
+          rm -rf /tmp/ws_extracted /tmp/ws_chunks /tmp/ws_ru.zip
+          ./tool/wikisource_extractor/target/release/wikisource_extractor extract-enterprise \
+            --snapshot ruwikisource_namespace_0 \
+            --poetree-ru /tmp/poetree_ru.zip \
+            --output-dir /tmp/ws_extracted/ru \
+            --report /tmp/ws_report.json \
+            --meta-out /tmp/ws_meta.json \
+            --temp-dir /tmp/ws_chunks
+
+          (cd /tmp/ws_extracted && zip -qr /tmp/ws_ru.zip ru)
+          ws_date=$(jq -r '.snapshot_date' /tmp/ws_meta.json)
+          echo "Uploading Wikisource snapshot ${ws_date} to R2 cache..."
+          for prefix in "wikisource/${ws_date}" "wikisource/latest"; do
+            curl -fsS -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: application/zip" \
+              --upload-file /tmp/ws_ru.zip \
+              "${r2_base}/objects/${prefix}/ru.zip" > /dev/null
+            curl -fsS -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --upload-file /tmp/ws_report.json \
+              "${r2_base}/objects/${prefix}/report.json" > /dev/null
+            curl -fsS -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --upload-file /tmp/ws_meta.json \
+              "${r2_base}/objects/${prefix}/meta.json" > /dev/null
+          done
+          rm -rf /tmp/ws_extracted /tmp/ws_chunks /tmp/ws_ru.zip /tmp/poetree_ru.zip
+
+      - name: 🐦 Setup Flutter
+        uses: ./.github/actions/setup-flutter
+
+      - name: 🔖 Stamp target corpusDataVersion for build
+        env:
+          TARGET_VERSION: ${{ steps.params.outputs.target_version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import os, re
+          from pathlib import Path
+          target = os.environ["TARGET_VERSION"]
+          p = Path("lib/resources/corpus_manifest.dart")
+          text = p.read_text(encoding="utf-8")
+          text, n = re.subn(
+              r"const corpusDataVersion = '[^']+';",
+              f"const corpusDataVersion = '{target}';",
+              text,
+              count=1,
+          )
+          if n != 1:
+              raise SystemExit("Failed to update corpusDataVersion")
+          text = re.sub(
+              r"/// Release tag for a corpus data version, e\.g\. `data-v[^`]+`\.",
+              f"/// Release tag for a corpus data version, e.g. `data-v{target}`.",
+              text,
+              count=1,
+          )
+          p.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: 🌳 Build fresh corpus databases (PoeTree + Wikisource overlay)
+        env:
+          LANGUAGES: ${{ steps.params.outputs.languages }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          set -euo pipefail
+          dart run tool/builder.dart --languages="$LANGUAGES" --clean-before=db,gz
+
+      - name: 📊 Enrich databases with Wikimedia pageview_complete popularity
+        env:
+          LANGUAGES: ${{ steps.params.outputs.languages }}
+          MONTHS: ${{ steps.params.outputs.months }}
+        run: |
+          set -euo pipefail
+          python3 tool/build_popularity.py \
+            --languages="$LANGUAGES" \
+            --months="$MONTHS" \
+            --db-dir=assets/database \
+            --output-dir=tool/popularity \
+            --apply-db \
+            --summary-file="$GITHUB_STEP_SUMMARY"
+
+      - name: 📦 Carry over vector/embedding assets and finalize modular packs
+        env:
+          PREV_VERSION: ${{ steps.params.outputs.prev_version }}
+          LANGUAGES: ${{ steps.params.outputs.languages }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          rm -f assets/database/*.gz \
+                assets/database/*.catalog.db \
+                assets/database/*.shard.*.db \
+                assets/database/*.fts.db \
+                assets/database/manifest.json \
+                /tmp/prev_manifest.json
+          python3 - <<'EOF'
+          import json, os, subprocess
+          from pathlib import Path
+
+          base = os.environ["R2_BASE_URL"].rstrip("/") + "/data-v" + os.environ["PREV_VERSION"]
+          out_dir = Path("assets/database")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          prev_manifest_path = Path("/tmp/prev_manifest.json")
+          try:
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--max-time", "60",
+                   f"{base}/manifest.json", "-o", str(prev_manifest_path)],
+                  check=True,
+              )
+              manifest = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"::warning::Could not fetch previous manifest ({base}/manifest.json): {exc}")
+              raise SystemExit(0)
+
+          def fetch(filename):
+              dest = out_dir / filename
+              print(f"Carrying over {filename} from {base}...")
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--max-time", "300",
+                   f"{base}/{filename}", "-o", str(dest)],
+                  check=True,
+              )
+
+          emb = manifest.get("embedding_model")
+          if isinstance(emb, dict) and emb.get("file"):
+              fetch(emb["file"])
+          for lang in os.environ["LANGUAGES"].split(","):
+              lang = lang.strip()
+              vec = (manifest.get(lang) or {}).get("modules", {}).get("vectors")
+              if isinstance(vec, dict) and vec.get("file"):
+                  fetch(vec["file"])
+          EOF
+          dart run tool/builder.dart --languages="$LANGUAGES" --modular --clean-after=poetree,db
+          python3 - <<'EOF'
+          import json, os
+          from pathlib import Path
+
+          out_dir = Path("assets/database")
+          manifest_path = out_dir / "manifest.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          prev_manifest_path = Path("/tmp/prev_manifest.json")
+          if prev_manifest_path.exists():
+              prev = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+              emb = prev.get("embedding_model")
+              if isinstance(emb, dict) and emb.get("file"):
+                  emb_file = out_dir / emb["file"]
+                  if emb_file.exists() and emb_file.stat().st_size == emb.get("size"):
+                      manifest["embedding_model"] = emb
+              for lang in [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]:
+                  prev_vec = (prev.get(lang) or {}).get("modules", {}).get("vectors")
+                  if isinstance(prev_vec, dict) and prev_vec.get("file"):
+                      vec_file = out_dir / prev_vec["file"]
+                      if vec_file.exists() and vec_file.stat().st_size == prev_vec.get("size"):
+                          manifest.setdefault(lang, {}).setdefault("modules", {})["vectors"] = prev_vec
+              manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          langs = [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]
+          assert "embedding_model" in manifest, "manifest.json missing embedding_model"
+          for lang in langs:
+              assert (manifest.get(lang) or {}).get("modules", {}).get("catalog"), (
+                  f"manifest.json missing {lang}.modules.catalog"
+              )
+          if "ru" in langs:
+              ru_license = ((manifest.get("ru") or {}).get("license") or {}).get("text", "")
+              assert "Wikisource" in ru_license, (
+                  f"manifest.json ru.license.text missing Wikisource attribution: {ru_license!r}"
+              )
+          print("Verified manifest.json integrity (embedding_model, catalog modules, Wikisource attribution).")
+          EOF
+          rm -f /tmp/prev_manifest.json
+          ls -lh assets/database/
+
+      - name: ☁️ Upload refreshed corpus release to Cloudflare R2
+        if: inputs.publish_r2 != false && vars.CLOUDFLARE_R2_BUCKET != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+          TARGET_VERSION: ${{ steps.params.outputs.target_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::warning::Skipping Cloudflare R2 upload: credentials missing."
+            exit 0
+          fi
+          bash tool/sync_r2_assets.sh \
+            --corpora "data-v${TARGET_VERSION}" \
+            --from-dir assets/database
+
+      - name: 🏷️ Publish refreshed corpus release to GitHub Releases
+        if: inputs.publish_github_release != false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_VERSION: ${{ steps.params.outputs.target_version }}
+          MONTHS: ${{ steps.params.outputs.months }}
+        run: |
+          set -euo pipefail
+          tag="data-v${TARGET_VERSION}"
+          notes="Monthly data release v${TARGET_VERSION} (PoeTree + Russian Wikisource + typography + Wikimedia pageview_complete popularity for ${MONTHS})."
+          gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1 || \
+            gh release create "$tag" --repo "$GH_REPO" --title "Data Release v${TARGET_VERSION}" --notes "$notes"
+          files=(assets/database/*)
+          batch_size=40
+          for ((i = 0; i < ${#files[@]}; i += batch_size)); do
+            gh release upload "$tag" "${files[@]:i:batch_size}" --repo "$GH_REPO" --clobber
+          done
+
+      - name: 🔁 Update fallback pack sizes in corpus_manifest.dart
+        if: inputs.open_pr != false
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import json, re
+          from pathlib import Path
+          manifest = json.loads(Path("assets/database/manifest.json").read_text(encoding="utf-8"))
+          path = Path("lib/resources/corpus_manifest.dart")
+          text = path.read_text(encoding="utf-8")
+          for lang in ("ru", "en"):
+              if lang not in manifest:
+                  continue
+              full_size = manifest[lang]["size"]
+              cat_size = manifest[lang]["modules"]["catalog"]["size"]
+              text = re.sub(
+                  rf"(fallbackCorpusPackBytes = \{{[^}}]*?'{lang}': )\d+,",
+                  rf"\g<1>{full_size},",
+                  text,
+                  count=1,
+                  flags=re.DOTALL,
+              )
+              text = re.sub(
+                  rf"(fallbackCatalogPackBytes = \{{[^}}]*?'{lang}': )\d+,",
+                  rf"\g<1>{cat_size},",
+                  text,
+                  count=1,
+                  flags=re.DOTALL,
+              )
+          path.write_text(text, encoding="utf-8")
+          EOF
+          dart format lib/resources/corpus_manifest.dart
+          git diff --stat
+
+      - name: 📬 Create Pull Request
+        if: inputs.open_pr != false
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: chore/monthly-corpus-data-v${{ steps.params.outputs.target_version }}
+          delete-branch: true
+          commit-message: "feat: publish data-v${{ steps.params.outputs.target_version }} with wikisource and popularity refresh"
+          title: "feat: publish data-v${{ steps.params.outputs.target_version }} with wikisource and popularity refresh"
+          body: |
+            ## Description
+
+            Automated monthly refresh of the corpus release to `data-v${{ steps.params.outputs.target_version }}` (Russian Wikisource snapshot `${{ steps.ws_check.outputs.remote_date || steps.ws_check.outputs.cached_date || 'cached' }}` + PoeTree + typography normalization + Wikimedia `pageview_complete` popularity for `${{ steps.params.outputs.months }}`).
+
+            Updated files:
+            - `lib/resources/corpus_manifest.dart` (`corpusDataVersion`, `fallbackCorpusPackBytes`, `fallbackCatalogPackBytes`)
+            - `tool/popularity/*.json`
+
+            ## Type of Change
+
+            - [x] ✨ New feature (non-breaking change which adds functionality)
+            - [ ] 🛠️ Bug fix (non-breaking change which fixes an issue)
+            - [ ] ❌ Breaking change (fix or feature that would cause existing functionality to change)
+            - [ ] 🧹 Code refactor
+            - [ ] ✅ Build configuration change
+            - [ ] 📝 Documentation
+            - [ ] 🗑️ Chore
+            - [ ] 🧪 Test

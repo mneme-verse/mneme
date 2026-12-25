@@ -489,5 +489,57 @@ void main() {
       );
       expect(find.text('WebAssembly'), findsOneWidget);
     });
+
+    testWidgets('displays data sources & attribution section', (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        RepositoryProvider<ResourceRepository>.value(
+          value: resources,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SettingsPage(language: 'en', prefs: prefs),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final card = find.byKey(const ValueKey('settings-data-sources'));
+      await tester.scrollUntilVisible(
+        card,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(card, findsOneWidget);
+      expect(find.text('Data sources & attribution'), findsOneWidget);
+      expect(
+        find.text(
+          'PoeTree corpus (Plecháč et al., 2025) — CC BY-SA 4.0 · '
+          'https://doi.org/10.5281/zenodo.17414036',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Russian Wikisource contributors — CC BY-SA 4.0 / Public Domain · '
+          'https://ru.wikisource.org (accessed via Wikimedia Enterprise)',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Texts are adapted and indexed for offline study. License: '
+          'https://creativecommons.org/licenses/by-sa/4.0/',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Mneme is an independent project and is not affiliated with or '
+          'endorsed by the Wikimedia Foundation or the PoeTree team.',
+        ),
+        findsOneWidget,
+      );
+    });
   });
 }

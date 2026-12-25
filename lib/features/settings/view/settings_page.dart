@@ -542,6 +542,50 @@ class _SettingsViewState extends State<SettingsView> {
                             context.read<SettingsCubit>().cancelDownload(),
                       ),
                   ],
+                  const SizedBox(height: 28),
+                  Text(
+                    l10n.dataSourcesTitle,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Card(
+                    key: const ValueKey('settings-data-sources'),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: SelectionArea(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l10n.dataSourcesPoeTree,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              l10n.dataSourcesRussianWikisource,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              l10n.dataSourcesLicenseNote,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              l10n.dataSourcesAffiliationNote,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
