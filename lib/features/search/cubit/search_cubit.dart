@@ -364,6 +364,11 @@ class SearchCubit extends Cubit<SearchState> {
 
   static bool _matchesPoem(Poem poem, String normalizedQuery) {
     if (normalizeForSearch(poem.title).contains(normalizedQuery)) return true;
+    final firstLine = poem.firstLine;
+    if (firstLine != null &&
+        normalizeForSearch(firstLine).contains(normalizedQuery)) {
+      return true;
+    }
     if (normalizeForSearch(poem.authorNames).contains(normalizedQuery)) {
       return true;
     }

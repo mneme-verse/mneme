@@ -12,6 +12,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
 import 'package:http/http.dart' as http;
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/poem_first_line.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:path/path.dart' as path;
@@ -708,8 +709,10 @@ class PoeTreeBuilder {
       // Rebuild FTS
       print('\n  🏗️  Building FTS index...');
       await db.customStatement(
-        'INSERT INTO poems_fts (rowid, title, author_names, body, alt_titles) '
-        'SELECT id, title, author_names, body, alt_titles FROM poems',
+        'INSERT INTO poems_fts '
+        '(rowid, title, author_names, body, alt_titles, first_line) '
+        'SELECT id, title, author_names, body, alt_titles, first_line '
+        'FROM poems',
       );
 
       // Restore triggers
@@ -901,7 +904,8 @@ class PoeTreeBuilder {
 
         final poemRows = source.select(
           'SELECT id, title, author_names, body, year, alt_titles, '
-          'poem_key, language, content_hash FROM poems ORDER BY id ASC',
+          'poem_key, language, content_hash, first_line '
+          'FROM poems ORDER BY id ASC',
         );
 
         for (final row in poemRows) {
@@ -927,7 +931,7 @@ class PoeTreeBuilder {
           }
         }
 
-        // 1. Build L0 catalog database (schema v3 via AppDatabase).
+        // 1. Build L0 catalog database (schema v4 via AppDatabase).
         final catalogFile = File(path.join(dbDir.path, '$lang.catalog.db'));
         if (catalogFile.existsSync()) catalogFile.deleteSync();
         final catalogDb = AppDatabase(NativeDatabase(catalogFile));
@@ -977,6 +981,7 @@ class PoeTreeBuilder {
                 'contentHash': r['content_hash'],
                 'shard_id': shardByPoemId[r['id'] as int],
                 'body_downloaded': 0,
+                'first_line': r['first_line'],
               },
           ];
           for (var i = 0; i < catalogPoems.length; i += _dbInsertBatchSize) {
@@ -1095,12 +1100,13 @@ class PoeTreeBuilder {
                 year INTEGER,
                 alt_titles TEXT,
                 shard_id TEXT,
-                content_hash TEXT NOT NULL
+                content_hash TEXT NOT NULL,
+                first_line TEXT
               )
             ''')
             ..execute('''
               CREATE VIRTUAL TABLE poems_fts USING fts5(
-                title, author_names, body, alt_titles,
+                title, author_names, body, alt_titles, first_line,
                 prefix='2 3', tokenize='unicode61 remove_diacritics 2'
               )
             ''')
@@ -1124,12 +1130,13 @@ class PoeTreeBuilder {
           final insertIdx = ftsDb.prepare(
             'INSERT INTO poems_index '
             '(poem_id, poem_key, title, author_names, year, alt_titles, '
-            'shard_id, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            'shard_id, content_hash, first_line) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           );
           final insertFts = ftsDb.prepare(
             'INSERT INTO poems_fts '
-            '(rowid, title, author_names, body, alt_titles) '
-            'VALUES (?, ?, ?, ?, ?)',
+            '(rowid, title, author_names, body, alt_titles, first_line) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
           );
           for (final r in poemRows) {
             final id = r['id'] as int;
@@ -1142,6 +1149,7 @@ class PoeTreeBuilder {
               r['alt_titles'],
               shardByPoemId[id],
               r['content_hash'],
+              r['first_line'],
             ]);
             insertFts.execute([
               id,
@@ -1149,6 +1157,7 @@ class PoeTreeBuilder {
               r['author_names'],
               r['body'],
               r['alt_titles'],
+              r['first_line'],
             ]);
           }
           insertIdx.close();
@@ -1291,7 +1300,7 @@ class PoeTreeBuilder {
         'sha256': sha256Hash,
         'uncompressed_size': uncompressedSize,
         'version': versionObj,
-        'schema_version': modules == null ? 2 : 3,
+        'schema_version': corpusSchemaVersion,
         'license': licenseObj,
       };
       if (modules != null) {
@@ -1530,6 +1539,7 @@ Map<String, dynamic>? extractPoemData(
     if (lines.isEmpty) return null;
 
     final body = lines.join('\n');
+    final cleaned = cleanPoemTitleAndFirstLine(rawTitle: title, body: body);
 
     String? year;
     final yearCreated = data['year_created'];
@@ -1550,11 +1560,11 @@ Map<String, dynamic>? extractPoemData(
     // keep distinct keys; byte-identical duplicates still share a key and
     // are dropped as duplicates before insert instead of failing the build.
     final identity = sourceId == null || sourceId.isEmpty
-        ? sha256.convert(utf8.encode('$title\n$body')).toString()
+        ? sha256.convert(utf8.encode('${cleaned.title}\n$body')).toString()
         : sourceId;
 
     return {
-      'title': title,
+      'title': cleaned.title,
       'raw_authors': authors,
       'body': body,
       'year': year,
@@ -1562,6 +1572,7 @@ Map<String, dynamic>? extractPoemData(
       'poemKey': 'poetree:$langCode:$identity',
       'language': langCode,
       'contentHash': contentHash,
+      'first_line': cleaned.firstLine,
     };
   } catch (_) {
     // Skip malformed poems

@@ -586,5 +586,132 @@ void main() {
         expect(find.byType(ChunkReviewPage), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'displays deduplicated italic first line across global search, '
+      'author filter, catalog poems, and user poems',
+      (tester) async {
+        final testRuDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(testRuDb.close);
+        await testRuDb.batchInsertAuthors([
+          {'id': 1, 'name': 'Test Poet', 'poem_count': 3},
+        ]);
+        await testRuDb.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Winter Morning',
+            'author_names': 'Test Poet',
+            'body': 'Frost and sun\nA marvelous day',
+            'year': '1829',
+            'alt_titles': null,
+            'poemKey': 'poetree:ru:wm',
+            'language': 'ru',
+            'contentHash': 'a' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 1,
+            'first_line': 'Frost and sun',
+          },
+          {
+            'id': 2,
+            'title': 'I loved you',
+            'author_names': 'Test Poet',
+            'body': 'I loved you\nSecond line',
+            'year': '1829',
+            'alt_titles': null,
+            'poemKey': 'poetree:ru:ily',
+            'language': 'ru',
+            'contentHash': 'b' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 1,
+            'first_line': null,
+          },
+          {
+            'id': 3,
+            'title': 'Catalog Only',
+            'author_names': 'Test Poet',
+            'body': '',
+            'year': '1830',
+            'alt_titles': null,
+            'poemKey': 'poetree:ru:cat',
+            'language': 'ru',
+            'contentHash': 'c' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 0,
+            'first_line': 'Opening line from catalog',
+          },
+        ]);
+        await testRuDb.batchInsertPoemAuthors([
+          {'poem_id': 1, 'author_id': 1},
+          {'poem_id': 2, 'author_id': 1},
+          {'poem_id': 3, 'author_id': 1},
+        ]);
+
+        await study.createUserPoem(
+          title: 'My Draft',
+          authorNames: 'Test Poet',
+          body: 'User opening line\nUser second line',
+          language: 'ru',
+        );
+
+        final repo = PoetryRepository.multi(
+          {'ru': testRuDb},
+          userPoemsDb: studyDb,
+        );
+
+        tester.view.physicalSize = const Size(390, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          buildSubject(
+            language: 'ru',
+            languages: const ['ru'],
+            overridePoetry: repo,
+            size: const Size(390, 1200),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1) Global search: author + italic first line for distinct title,
+        //    no duplicate when first_line is null, and fallback for user poem.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Test Poet',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Frost and sun'), findsOneWidget);
+        final firstLineWidget = tester.widget<Text>(find.text('Frost and sun'));
+        expect(firstLineWidget.style?.fontStyle, FontStyle.italic);
+
+        expect(find.text('Opening line from catalog'), findsOneWidget);
+        expect(find.text('User opening line'), findsWidgets);
+        // Deduplicated title "I loved you" should appear only once (no repeat).
+        expect(find.text('I loved you'), findsOneWidget);
+
+        // 2) Tap author chip to enter author filter.
+        await tester.tap(
+          find.byKey(const ValueKey('search-author-result-Test Poet')),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Opening line from catalog'), findsOneWidget);
+        expect(find.text('Frost and sun'), findsOneWidget);
+        expect(find.text('I loved you'), findsOneWidget);
+
+        // 3) Search inside author for a word in downloaded body shows snippet.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'marvelous',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(find.text('A marvelous day'), findsOneWidget);
+      },
+    );
   });
 }

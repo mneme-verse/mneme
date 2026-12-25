@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/poem_first_line.dart';
 import 'package:mneme/features/import/share_intent_service.dart';
 import 'package:mneme/features/import/text_import_parser.dart';
 import 'package:mneme/features/import/url_importer.dart';
@@ -773,7 +774,12 @@ class _HomeViewState extends State<HomeView> {
                         for (final poem in studyPoems)
                           _PoemResultCard(
                             poem: poem,
-                            subtitle: _poemSubtitle(poem),
+                            authorLine:
+                                _authorFilter == null &&
+                                    poem.authorNames.isNotEmpty
+                                ? poem.authorNames
+                                : null,
+                            firstLine: _poemFirstLineOrSnippet(poem),
                             selected:
                                 isDesktop &&
                                 _resolveSearchSelection(state).$2?.poemKey ==
@@ -840,7 +846,12 @@ class _HomeViewState extends State<HomeView> {
                         for (final poem in poems)
                           _PoemResultCard(
                             poem: poem,
-                            subtitle: _poemSubtitle(poem),
+                            authorLine:
+                                _authorFilter == null &&
+                                    poem.authorNames.isNotEmpty
+                                ? poem.authorNames
+                                : null,
+                            firstLine: _poemFirstLineOrSnippet(poem),
                             selected:
                                 isDesktop &&
                                 _resolveSearchSelection(state).$2?.poemKey ==
@@ -865,23 +876,24 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  String _poemSubtitle(Poem poem) {
-    if (_authorFilter == null) return poem.authorNames;
-    final normalizedQuery = normalizeForSearch(_query.trim());
-    final lines = poem.body
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .toList();
-    if (lines.isEmpty) return '';
-    if (normalizedQuery.isNotEmpty) {
-      for (final line in lines) {
-        if (normalizeForSearch(line).contains(normalizedQuery)) {
-          return line;
+  String? _poemFirstLineOrSnippet(Poem poem) {
+    if (_authorFilter != null) {
+      final normalizedQuery = normalizeForSearch(_query.trim());
+      if (normalizedQuery.isNotEmpty && poem.body.isNotEmpty) {
+        for (final rawLine in poem.body.split('\n')) {
+          final line = rawLine.trim();
+          if (line.isNotEmpty &&
+              normalizeForSearch(line).contains(normalizedQuery)) {
+            return line;
+          }
         }
       }
     }
-    return lines.first;
+    return resolveDisplayFirstLine(
+      title: poem.title,
+      storedFirstLine: poem.firstLine,
+      body: poem.body,
+    );
   }
 
   (StudyChunkItem?, Poem?) _resolveSearchSelection(SearchLoaded state) {
@@ -1009,15 +1021,17 @@ class _SectionHeader extends StatelessWidget {
 class _PoemResultCard extends StatelessWidget {
   const _PoemResultCard({
     required this.poem,
-    required this.subtitle,
     required this.selected,
     required this.showLangBadge,
     required this.onTap,
+    this.authorLine,
+    this.firstLine,
     this.leadingIcon,
   });
 
   final Poem poem;
-  final String subtitle;
+  final String? authorLine;
+  final String? firstLine;
   final bool selected;
   final bool showLangBadge;
   final VoidCallback onTap;
@@ -1025,7 +1039,50 @@ class _PoemResultCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasAuthor = authorLine != null && authorLine!.isNotEmpty;
+    final hasFirstLine = firstLine != null && firstLine!.isNotEmpty;
+    final firstLineStyle = theme.textTheme.bodySmall?.copyWith(
+      fontStyle: FontStyle.italic,
+      color: scheme.onSurfaceVariant,
+    );
+    final Widget? subtitleWidget;
+    if (hasAuthor && hasFirstLine) {
+      subtitleWidget = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            authorLine!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          Text(
+            firstLine!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: firstLineStyle,
+          ),
+        ],
+      );
+    } else if (hasAuthor) {
+      subtitleWidget = Text(
+        authorLine!,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+    } else if (hasFirstLine) {
+      subtitleWidget = Text(
+        firstLine!,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: firstLineStyle,
+      );
+    } else {
+      subtitleWidget = null;
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Card(
@@ -1040,13 +1097,7 @@ class _PoemResultCard extends StatelessWidget {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          subtitle: subtitle.isEmpty
-              ? null
-              : Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+          subtitle: subtitleWidget,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
