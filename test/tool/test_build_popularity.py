@@ -226,46 +226,150 @@ class BuildPopularityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "mixed.db"
             _create_sample_corpus_db(db_path)
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executemany(
+                    """
+                    INSERT INTO poems (
+                        title, author_names, body, year, alt_titles, poem_key, language, content_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            "К ***",
+                            "Александр Сергеевич Пушкин",
+                            "Уникальная первая строка стиха",
+                            "1825",
+                            None,
+                            "ru:k-stars",
+                            "ru",
+                            "1" * 64,
+                        ),
+                        (
+                            "Евгений Онегин / Глава первая",
+                            "Александр Сергеевич Пушкин",
+                            "Мой дядя самых честных правил в главе",
+                            "1825",
+                            None,
+                            "ru:onegin-ch1",
+                            "ru",
+                            "2" * 64,
+                        ),
+                        (
+                            "Неустроенность | «Знаки Зодиака...»",
+                            "Александр Сергеевич Пушкин",
+                            "Короткая строка",
+                            "1826",
+                            None,
+                            "ru:pipe-title",
+                            "ru",
+                            "3" * 64,
+                        ),
+                        (
+                            "Blue",
+                            "Edgar Allan Poe",
+                            "A color poem",
+                            "1840",
+                            None,
+                            "en:blue",
+                            "en",
+                            "4" * 64,
+                        ),
+                        (
+                            "Vision",
+                            "Edgar Allan Poe",
+                            "A dream vision",
+                            "1841",
+                            None,
+                            "en:vision",
+                            "en",
+                            "5" * 64,
+                        ),
+                        (
+                            "United States",
+                            "Unknown Poet",
+                            "A country ode",
+                            "1851",
+                            None,
+                            "en:us",
+                            "en",
+                            "6" * 64,
+                        ),
+                        (
+                            "Don Quixote",
+                            "Unknown Poet",
+                            "Knight poem",
+                            "1852",
+                            None,
+                            "en:quixote",
+                            "en",
+                            "7" * 64,
+                        ),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
             views = {
                 "ru.wikipedia": {
                     "Пушкин, Александр Сергеевич": 5000,
-                    "Евгений Онегин": 2000,
-                    "Сон": 999999,  # short single word -> must be ignored!
+                    "Евгений Онегин": 2000,  # undisambiguated WP exact -> ignored for poems!
+                    "Евгений Онегин (роман в стихах)": 900,  # multi-word literary marker -> counted
+                    "Сон": 999999,  # short single word -> ignored
                     "Зимнее утро (стихотворение)": 700,
+                    "К (Пушкин)": 5150,  # cand length < 4 -> ignored
+                    "Неустроенность (Пушкин)": 400,  # pipe-split prefix -> counted
+                    "Знаки Зодиака": 50000,  # undisambiguated WP exact -> ignored
                 },
                 "ru.wikisource": {
                     "Автор:Александр Сергеевич Пушкин": 1000,
                     "Евгений Онегин (Пушкин)": 3500,
+                    "Евгений Онегин": 120,  # WS exact -> counted for winning owner
                     "Я помню чудное мгновенье (Пушкин)": 1200,
-                    "Сон": 99999,  # length 3 (< 4) -> must be ignored!
+                    "Сон": 99999,  # length 3 (< 4) -> ignored
                 },
                 "en.wikipedia": {
                     "Edgar Allan Poe": 8000,
-                    "The Raven": 4000,
-                    "May": 500000,  # short single word -> must be ignored!
+                    "The Raven": 4000,  # undisambiguated WP exact -> ignored for poems!
+                    "United States": 918000,  # undisambiguated WP exact -> ignored!
+                    "Blue (episode)": 31000,  # 'ode' inside 'episode' -> MUST NOT match
+                    "Vision (Marvel Cinematic Universe)": 32000,  # 'vers' inside 'Universe' -> MUST NOT match
+                    "May": 500000,  # short single word -> ignored
                 },
                 "en.wikisource": {
                     "Author:Edgar Allan Poe": 500,
                     "The Raven (Poe)": 1500,
+                    "The Raven": 300,  # WS exact -> counted
                 },
             }
 
             ru_res = bp.match_corpus_popularity(db_path, views, "ru")
             self.assertEqual(ru_res["authors"]["Александр Сергеевич Пушкин"], 6000)
-            # Author-disambiguated P1 wins over bare title.
-            self.assertEqual(ru_res["poems"]["ru:onegin"], 3500)
+            # P1 (WS author-disambig 3500) + P2 (WP multi-word literary 900) + P3 (WS exact 120);
+            # undisambiguated ru.wikipedia "Евгений Онегин" (2000) is NOT counted.
+            self.assertEqual(ru_res["poems"]["ru:onegin"], 4520)
+            # Chapter title shares P1 author-disambiguated hits via " / " prefix.
+            self.assertEqual(ru_res["poems"]["ru:onegin-ch1"], 3500)
+            # Pipe-split prefix matched P1; undisambiguated "Знаки Зодиака" ignored.
+            self.assertEqual(ru_res["poems"]["ru:pipe-title"], 400)
             # First-line matching for "* * *" poem.
             self.assertEqual(ru_res["poems"]["ru:chudnoe"], 1200)
             # Literary form disambiguator P2.
             self.assertEqual(ru_res["poems"]["ru:zimnee"], 700)
-            # Short generic word "Сон" ignored.
+            # Short generic word "Сон" and "К ***" -> "к" ignored.
             self.assertNotIn("ru:son", ru_res["poems"])
+            self.assertNotIn("ru:k-stars", ru_res["poems"])
 
             en_res = bp.match_corpus_popularity(db_path, views, "en")
             self.assertEqual(en_res["authors"]["Edgar Allan Poe"], 8500)
-            self.assertEqual(en_res["poems"]["en:raven"], 1500)
+            # P1 (WS author-disambig 1500) + P3 (WS exact 300); undisambiguated WP exact ignored.
+            self.assertEqual(en_res["poems"]["en:raven"], 1800)
             self.assertNotIn("en:may", en_res["poems"])
+            self.assertNotIn("en:us", en_res["poems"])
+            self.assertNotIn("en:blue", en_res["poems"])
+            self.assertNotIn("en:vision", en_res["poems"])
+            self.assertNotIn("en:quixote", en_res["poems"])
 
     def test_write_snapshot_and_apply_db(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -291,8 +395,10 @@ class BuildPopularityTest(unittest.TestCase):
                 author_pop = conn.execute(
                     "SELECT popularity FROM authors WHERE name = 'Александр Сергеевич Пушкин'"
                 ).fetchone()[0]
+                user_version = conn.execute("PRAGMA user_version").fetchone()[0]
                 self.assertEqual(poem_pop, 3500)
                 self.assertEqual(author_pop, 6000)
+                self.assertEqual(user_version, 4)
             finally:
                 conn.close()
 
@@ -360,6 +466,204 @@ class BuildPopularityTest(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             data = json.loads((out_dir / "ru.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["poems"], {"ru:onegin": 300})
+
+    def test_enrich_release_pack_updates_full_catalog_manifest_and_summary(self) -> None:
+        import gzip
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "src"
+            pack_dir = root / "pack"
+            out_dir = root / "pop"
+            summary_path = root / "summary.md"
+            src_dir.mkdir()
+
+            full_db = src_dir / "ru.db"
+            cat_db = src_dir / "ru.catalog.db"
+            _create_sample_corpus_db(full_db, with_popularity_col=False)
+            _create_sample_corpus_db(cat_db, with_popularity_col=False)
+
+            full_gz_bytes = gzip.compress(full_db.read_bytes(), mtime=0)
+            cat_gz_bytes = gzip.compress(cat_db.read_bytes(), mtime=0)
+            shard_bytes = gzip.compress(b"shard", mtime=0)
+
+            assets = {
+                "ru.db.gz": full_gz_bytes,
+                "ru.catalog.db.gz": cat_gz_bytes,
+                "ru.shard.b001.db.gz": shard_bytes,
+            }
+            manifest = {
+                "ru": {
+                    "file": "ru.db.gz",
+                    "size": len(full_gz_bytes),
+                    "uncompressed_size": full_db.stat().st_size,
+                    "sha256": hashlib.sha256(full_gz_bytes).hexdigest(),
+                    "version": "1.0+7",
+                    "schema_version": 3,
+                    "modules": {
+                        "catalog": {
+                            "file": "ru.catalog.db.gz",
+                            "size": len(cat_gz_bytes),
+                            "sha256": hashlib.sha256(cat_gz_bytes).hexdigest(),
+                        },
+                        "shards": {
+                            "b001": {
+                                "file": "ru.shard.b001.db.gz",
+                                "size": len(shard_bytes),
+                                "sha256": hashlib.sha256(shard_bytes).hexdigest(),
+                            }
+                        },
+                    },
+                }
+            }
+            assets["manifest.json"] = json.dumps(manifest).encode("utf-8")
+
+            def fake_opener(req: object, timeout: int = 180) -> _FakeResponse:
+                self.assertIn("mneme-corpus-builder", req.get_header("User-agent"))  # type: ignore[attr-defined]
+                name = req.full_url.rsplit("/", 1)[-1]  # type: ignore[attr-defined]
+                return _FakeResponse(assets[name])
+
+            updated = bp.enrich_release_pack(
+                source_base_url="https://example.r2.dev/data-v1.0+7",
+                target_version="1.0+8",
+                languages=["ru"],
+                views_by_wiki={
+                    "ru.wikisource": {"Евгений Онегин (Пушкин)": 500},
+                    "ru.wikipedia": {"Пушкин, Александр Сергеевич": 900},
+                },
+                month_labels=["2026-11"],
+                pack_dir=pack_dir,
+                output_dir=out_dir,
+                summary_file=summary_path,
+                opener=fake_opener,
+            )
+
+            ru_entry = updated["ru"]
+            self.assertEqual(ru_entry["version"], "1.0+8")  # type: ignore[index]
+            self.assertEqual(ru_entry["schema_version"], 4)  # type: ignore[index]
+            # Unmodified shard metadata stays identical.
+            self.assertEqual(
+                ru_entry["modules"]["shards"]["b001"]["sha256"],  # type: ignore[index]
+                hashlib.sha256(shard_bytes).hexdigest(),
+            )
+            # Full and catalog DBs both got schema v4 + popularity score.
+            for gz_name in ("ru.db.gz", "ru.catalog.db.gz"):
+                raw = gzip.decompress((pack_dir / gz_name).read_bytes())
+                check_db = root / f"check_{gz_name}.db"
+                check_db.write_bytes(raw)
+                conn = sqlite3.connect(str(check_db))
+                try:
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT popularity FROM poems WHERE poem_key = 'ru:onegin'"
+                        ).fetchone()[0],
+                        500,
+                    )
+                finally:
+                    conn.close()
+            self.assertIn("data-v1.0+8", summary_path.read_text(encoding="utf-8"))
+            self.assertIn("Евгений Онегин", summary_path.read_text(encoding="utf-8"))
+
+    def test_collect_allowed_norm_bases_and_prefiltered_aggregation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ru.db"
+            _create_sample_corpus_db(db_path)
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO poems (
+                        title, author_names, body, year, alt_titles, poem_key, language, content_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "Don Quixote",
+                        "Unknown Poet",
+                        "Knight poem",
+                        "1852",
+                        None,
+                        "en:quixote",
+                        "en",
+                        "7" * 64,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            allowed = bp.collect_allowed_norm_bases([db_path])
+            self.assertIn("евгений онегин", allowed)
+            self.assertIn("пушкин, александр сергеевич", allowed)
+            self.assertIn("the raven", allowed)
+
+            dump = Path(tmp) / "pageviews.txt"
+            dump.write_text(
+                "\n".join(
+                    [
+                        # First row for title has invalid access; second valid row MUST count.
+                        "ru.wikisource Евгений_Онегин_(Пушкин) 1 spider 999 A999",
+                        "ru.wikisource Евгений_Онегин_(Пушкин) 1 desktop 100 A100",
+                        # First row has 0 views; second valid row MUST count.
+                        "ru.wikisource Евгений_Онегин_(Пушкин)/Глава_первая 2 desktop 0 A0",
+                        "ru.wikisource Евгений_Онегин_(Пушкин)/Глава_первая 2 mobile-web 250 A250",
+                        # Author namespace match.
+                        "ru.wikisource Автор:Александр_Сергеевич_Пушкин 3 desktop 80 A80",
+                        "ru.wikisource Автор:Александр_Сергеевич_Пушкин/Стихи 4 desktop 20 A20",
+                        # Bare unqualified book subpage MUST NOT roll up into Don Quixote.
+                        "en.wikisource Don_Quixote/Chapter_1 9 desktop 5000 A5000",
+                        # Unrelated articles MUST be dropped before aggregation.
+                        "ru.wikipedia Случайная_статья 5 desktop 50000 A50000",
+                        "en.wikipedia Unrelated_Article_(2026) 6 desktop 10000 A10000",
+                        # Exact + disambiguated allowed matches.
+                        "en.wikipedia The_Raven 7 desktop 400 A400",
+                        "en.wikipedia The_Raven_(poem) 8 mobile-app 50 A50",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            views = bp.aggregate_dump_files(
+                [dump],
+                {"ru.wikisource", "ru.wikipedia", "en.wikisource", "en.wikipedia"},
+                allowed_norm_bases=allowed,
+            )
+            # Parent title got both direct + subpage rollup; subpage itself is not in allowed.
+            self.assertEqual(views["ru.wikisource"]["Евгений Онегин (Пушкин)"], 350)
+            self.assertNotIn("Евгений Онегин (Пушкин)/Глава первая", views["ru.wikisource"])
+            self.assertEqual(views["ru.wikisource"]["Автор:Александр Сергеевич Пушкин"], 100)
+            self.assertNotIn("en.wikisource", views)
+            self.assertNotIn("ru.wikipedia", views)
+            self.assertEqual(views["en.wikipedia"]["The Raven"], 400)
+            self.assertEqual(views["en.wikipedia"]["The Raven (poem)"], 50)
+            self.assertNotIn("Unrelated Article (2026)", views["en.wikipedia"])
+
+    def test_main_with_dump_files_and_months_uses_month_labels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_dir = root / "dbs"
+            out_dir = root / "out"
+            db_dir.mkdir()
+            _create_sample_corpus_db(db_dir / "ru.db")
+            dump = root / "filtered-202611-ru-en.txt"
+            dump.write_text(
+                "ru.wikisource Евгений_Онегин_(Пушкин) 1 desktop 300 A300\n"
+                "ru.wikipedia Unrelated_Page 2 desktop 99999 A99999\n",
+                encoding="utf-8",
+            )
+            code = bp.main(
+                [
+                    "--languages=ru",
+                    "--months=2026-11",
+                    f"--dump-files={dump}",
+                    f"--db-dir={db_dir}",
+                    f"--output-dir={out_dir}",
+                ]
+            )
+            self.assertEqual(code, 0)
+            data = json.loads((out_dir / "ru.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["months"], ["2026-11"])
             self.assertEqual(data["poems"], {"ru:onegin": 300})
 
 

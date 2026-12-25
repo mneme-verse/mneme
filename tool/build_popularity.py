@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import argparse
 import bz2
+import concurrent.futures
 import gzip
+import hashlib
 import json
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import unicodedata
@@ -31,6 +35,7 @@ USER_AGENT = "mneme-corpus-builder/1.0 (https://github.com/mneme-verse/mneme)"
 PROVENANCE = "Wikimedia Foundation pageview_complete monthly dumps (CC0 1.0)"
 SUPPORTED_LANGUAGES = ("cs", "de", "en", "hu", "no", "pt", "ru", "sl")
 VALID_ACCESS_METHODS = frozenset({"desktop", "mobile-web", "mobile-app"})
+VALID_ACCESS_METHODS_BYTES = frozenset(m.encode("ascii") for m in VALID_ACCESS_METHODS)
 
 _SKIP_NAMESPACE_PREFIXES = frozenset(
     {
@@ -155,30 +160,31 @@ _AUTHOR_NAMESPACE_PREFIXES = frozenset(
     }
 )
 
-_LITERARY_DISAMBIGUATORS = (
-    "стихотворение",
-    "поэма",
-    "баллада",
-    "роман в стихах",
-    "сонет",
-    "песня",
-    "ода",
-    "элегия",
-    "poem",
-    "sonnet",
-    "ballad",
-    "ode",
-    "elegy",
-    "verse",
-    "gedicht",
-    "ballade",
-    "báseň",
-    "vers",
-    "költemény",
-    "dikt",
-    "poema",
-    "pesem",
-)
+_LITERARY_DISAMBIGUATORS_BY_LANG: dict[str, tuple[str, ...]] = {
+    "ru": ("стихотворение", "поэма", "баллада", "роман в стихах", "сонет", "ода", "элегия"),
+    "en": ("poem", "sonnet", "ballad", "ode", "elegy"),
+    "de": ("gedicht", "ballade", "sonett", "ode", "elegie"),
+    "cs": ("báseň", "balada", "sonet", "óda"),
+    "hu": ("vers", "költemény", "ballada", "szonett", "óda"),
+    "no": ("dikt", "ballade", "sonett", "ode"),
+    "pt": ("poema", "soneto", "balada", "ode", "elegia"),
+    "sl": ("pesem", "balada", "sonet", "oda"),
+}
+
+
+def _has_literary_marker(qual: str, lang: str) -> bool:
+    markers = _LITERARY_DISAMBIGUATORS_BY_LANG.get(lang, ())
+    if not markers:
+        return False
+    words = set(qual.split(" "))
+    padded = f" {qual} "
+    for marker in markers:
+        if " " in marker:
+            if f" {marker} " in padded:
+                return True
+        elif marker in words:
+            return True
+    return False
 
 _EDGE_PUNCT_RE = re.compile(r"^[\s\W_]+|[\s\W_]+$", re.UNICODE)
 _WHITESPACE_RE = re.compile(r"\s+", re.UNICODE)
@@ -355,41 +361,217 @@ def parse_pageview_line(
     return wiki, decoded_title, views
 
 
-def _open_dump_text(path: Path) -> TextIO:
+def _fast_normalize(text: str) -> str:
+    if text.isascii():
+        s = text.strip()
+        if (
+            s
+            and "  " not in s
+            and "_" not in s
+            and "\t" not in s
+            and "\n" not in s
+            and "\r" not in s
+            and s[0].isalnum()
+            and s[-1].isalnum()
+        ):
+            return s.lower()
+    return normalize_title(text)
+
+
+def _title_matches_allowed(title: str, allowed_norm_bases: set[str]) -> bool:
+    if ":" in title:
+        ns, rest = _split_namespace(title)
+        if ns in _AUTHOR_NAMESPACE_PREFIXES:
+            return _fast_normalize(rest) in allowed_norm_bases
+    if _fast_normalize(title) in allowed_norm_bases:
+        return True
+    if title.endswith(")"):
+        paren_idx = title.rfind("(")
+        if paren_idx > 0:
+            qual = title[paren_idx + 1 : -1]
+            if (
+                "(" not in qual
+                and ")" not in qual
+                and _fast_normalize(title[:paren_idx]) in allowed_norm_bases
+            ):
+                return True
+    return False
+
+
+def _stream_dump_lines(
+    path: Path,
+    target_wikis: set[str] | None = None,
+) -> Iterable[bytes]:
     suffix = path.suffix.lower()
     if suffix == ".bz2":
-        return bz2.open(path, "rt", encoding="utf-8", errors="replace")
+        tool = shutil.which("lbzip2") or shutil.which("bzip2")
+        if tool:
+            grep_tool = shutil.which("grep")
+            use_grep = (
+                bool(target_wikis)
+                and grep_tool is not None
+                and path.stat().st_size >= 1024 * 1024
+            )
+            decomp_proc = subprocess.Popen(
+                [tool, "-dc", str(path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=1024 * 1024,
+            )
+            assert decomp_proc.stdout is not None
+            if use_grep:
+                assert grep_tool is not None and target_wikis
+                wiki_alt = "|".join(re.escape(w.lower()) for w in sorted(target_wikis))
+                pattern = f"^({wiki_alt}) "
+                grep_proc = subprocess.Popen(
+                    [grep_tool, "-E", pattern],
+                    stdin=decomp_proc.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env={"LC_ALL": "C"},
+                    bufsize=1024 * 1024,
+                )
+                decomp_proc.stdout.close()
+                assert grep_proc.stdout is not None
+                try:
+                    yield from grep_proc.stdout
+                finally:
+                    grep_proc.stdout.close()
+                    grep_err = grep_proc.stderr.read() if grep_proc.stderr is not None else b""
+                    if grep_proc.stderr is not None:
+                        grep_proc.stderr.close()
+                    grep_rc = grep_proc.wait()
+                    decomp_err = (
+                        decomp_proc.stderr.read() if decomp_proc.stderr is not None else b""
+                    )
+                    if decomp_proc.stderr is not None:
+                        decomp_proc.stderr.close()
+                    decomp_rc = decomp_proc.wait()
+                    if grep_rc >= 2:
+                        raise RuntimeError(
+                            f"{grep_tool} failed on {path} (exit {grep_rc}): "
+                            f"{grep_err.decode('utf-8', errors='replace').strip()}"
+                        )
+                    if decomp_rc != 0:
+                        raise RuntimeError(
+                            f"{tool} failed on {path} (exit {decomp_rc}): "
+                            f"{decomp_err.decode('utf-8', errors='replace').strip()}"
+                        )
+                return
+
+            try:
+                yield from decomp_proc.stdout
+            finally:
+                decomp_proc.stdout.close()
+                err = decomp_proc.stderr.read() if decomp_proc.stderr is not None else b""
+                if decomp_proc.stderr is not None:
+                    decomp_proc.stderr.close()
+                rc = decomp_proc.wait()
+                if rc != 0:
+                    raise RuntimeError(
+                        f"{tool} failed on {path} (exit {rc}): "
+                        f"{err.decode('utf-8', errors='replace').strip()}"
+                    )
+            return
+        with bz2.open(path, "rb") as handle:
+            yield from handle
+        return
     if suffix == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
-    return path.open("rt", encoding="utf-8", errors="replace")
+        with gzip.open(path, "rb") as handle:
+            yield from handle
+        return
+    with path.open("rb") as handle:
+        yield from handle
+
+
+def _resolve_dump_targets(
+    wiki_str: str,
+    raw_title_b: bytes,
+    allowed_norm_bases: set[str] | None,
+) -> tuple[str, ...]:
+    raw_title_str = raw_title_b.decode("utf-8", errors="replace")
+    if "%" in raw_title_str:
+        raw_title_str = urllib.parse.unquote(raw_title_str)
+    title = raw_title_str.replace("_", " ").strip()
+    if not title or title == "-":
+        return ()
+
+    ns, _rest = _split_namespace(title)
+    if ns is not None and ns in _SKIP_NAMESPACE_PREFIXES:
+        return ()
+
+    targets: list[str] = []
+    if allowed_norm_bases is None or _title_matches_allowed(title, allowed_norm_bases):
+        targets.append(title)
+    if wiki_str.endswith(".wikisource") and "/" in title:
+        parent = title.split("/", 1)[0].strip()
+        if parent:
+            p_ns, p_rest = _split_namespace(parent)
+            # Only roll up author pages or parenthesized work pages (e.g. Title (Author)).
+            if (p_ns in _AUTHOR_NAMESPACE_PREFIXES and p_rest) or (
+                p_ns is None and parent.endswith(")")
+            ):
+                if allowed_norm_bases is None or _title_matches_allowed(
+                    parent, allowed_norm_bases
+                ):
+                    targets.append(parent)
+    return tuple(targets)
 
 
 def aggregate_dump_files(
     paths: Iterable[Path],
     target_wikis: set[str],
+    *,
+    allowed_norm_bases: set[str] | None = None,
 ) -> dict[str, dict[str, int]]:
     """Streams dump files and aggregates total human views by wiki and title.
 
+    Filters binary lines by ``wiki_code`` prefix and access method before UTF-8
+    decoding, optionally filters against pre-loaded corpus candidate bases, and
+    caches title resolution across consecutive dump rows.
     For Wikisource subpages (e.g. ``Title (Author)/Chapter 1``), views are also
     rolled up into the parent work title (``Title (Author)``).
     """
+    target_wikis_bytes = {w.lower().encode("ascii") for w in target_wikis}
+    valid_access_bytes = VALID_ACCESS_METHODS_BYTES
     views_by_wiki: dict[str, dict[str, int]] = {}
     for dump_path in paths:
-        with _open_dump_text(dump_path) as handle:
-            for line in handle:
-                parsed = parse_pageview_line(line, target_wikis)
-                if parsed is None:
-                    continue
-                wiki, title, views = parsed
-                bucket = views_by_wiki.setdefault(wiki, {})
-                bucket[title] = bucket.get(title, 0) + views
-                if wiki.endswith(".wikisource") and "/" in title:
-                    parent = title.split("/", 1)[0].strip()
-                    if parent:
-                        ns, rest = _split_namespace(parent)
-                        # Only roll up non-namespace root or author pages with name.
-                        if ns is None or (ns in _AUTHOR_NAMESPACE_PREFIXES and rest):
-                            bucket[parent] = bucket.get(parent, 0) + views
+        prev_wiki_b: bytes | None = None
+        prev_raw_title_b: bytes | None = None
+        prev_wiki_str = ""
+        prev_targets: tuple[str, ...] = ()
+        for raw_line in _stream_dump_lines(dump_path, target_wikis):
+            parts = raw_line.rstrip(b"\r\n").split(b" ")
+            n_parts = len(parts)
+            if n_parts != 6 and n_parts != 5:
+                continue
+            wiki_b = parts[0].lower()
+            if wiki_b not in target_wikis_bytes:
+                continue
+            if parts[-3] not in valid_access_bytes:
+                continue
+            raw_title_b = parts[1]
+            if wiki_b != prev_wiki_b or raw_title_b != prev_raw_title_b:
+                prev_wiki_b = wiki_b
+                prev_raw_title_b = raw_title_b
+                prev_wiki_str = wiki_b.decode("ascii")
+                prev_targets = _resolve_dump_targets(
+                    prev_wiki_str, raw_title_b, allowed_norm_bases
+                )
+            if not prev_targets:
+                continue
+            try:
+                views = int(parts[-2])
+            except ValueError:
+                continue
+            if views <= 0:
+                continue
+            bucket = views_by_wiki.get(prev_wiki_str)
+            if bucket is None:
+                bucket = {}
+                views_by_wiki[prev_wiki_str] = bucket
+            for target in prev_targets:
+                bucket[target] = bucket.get(target, 0) + views
     return views_by_wiki
 
 
@@ -453,10 +635,18 @@ def _poem_candidates(
         candidates.append(norm)
 
     add(title)
+    if "|" in title:
+        for seg in title.split("|"):
+            if len(normalize_title(seg)) >= 4:
+                add(seg)
+    if " / " in title:
+        left = title.split(" / ", 1)[0]
+        if len(normalize_title(left)) >= 4:
+            add(left)
     if alt_titles:
         for alt in re.split(r"[|;\n]+", alt_titles):
             add(alt)
-    if not normalize_title(title):
+    if len(normalize_title(title)) < 4:
         add(_extract_first_line(body))
     else:
         # Also allow matching untitled-style or subtitle variants via first line.
@@ -464,6 +654,25 @@ def _poem_candidates(
         if first_line and len(normalize_title(first_line)) >= 8:
             add(first_line)
     return candidates
+
+
+def collect_allowed_norm_bases(db_paths: Iterable[Path]) -> set[str]:
+    """Collects normalized author variants and poem title candidates from SQLite DBs."""
+    allowed: set[str] = set()
+    for db_path in db_paths:
+        if not db_path.is_file():
+            continue
+        conn = sqlite3.connect(str(db_path))
+        try:
+            for (name,) in conn.execute("SELECT name FROM authors"):
+                allowed.update(_author_name_variants(name))
+            for title, alt_titles, body in conn.execute(
+                "SELECT title, alt_titles, body FROM poems"
+            ):
+                allowed.update(_poem_candidates(title, alt_titles, body))
+        finally:
+            conn.close()
+    return allowed
 
 
 def _build_norm_index(
@@ -515,11 +724,6 @@ def _build_disambiguated_index(
             if base and qual:
                 index.setdefault(base, []).append((qual, views))
     return index
-
-
-def _is_safe_wikipedia_exact(cand: str) -> bool:
-    words = cand.split(" ")
-    return len(words) >= 2 or len(cand) >= 8
 
 
 def match_corpus_popularity(
@@ -582,9 +786,12 @@ def match_corpus_popularity(
             if normalize_title(a)
         ]
         a_score = best_author_score(author_names)
-        poem_records.append((poem_key, author_names, cands, surnames + full_authors, a_score))
+        poem_records.append(
+            (poem_key, author_names, cands, surnames + full_authors, a_score)
+        )
         for cand in cands:
-            exact_owners.setdefault(cand, []).append((poem_key, a_score))
+            if len(cand) >= 4:
+                exact_owners.setdefault(cand, []).append((poem_key, a_score))
 
     winning_exact_owner: dict[str, str] = {}
     for cand, owners in exact_owners.items():
@@ -598,42 +805,35 @@ def match_corpus_popularity(
     for poem_key, _author_names, cands, author_hints, _a_score in poem_records:
         total = 0
         for cand in cands:
+            if len(cand) < 4:
+                continue
             disambig_hits = all_disambig.get(cand, [])
-            # Priority 1: author-disambiguated titles.
+            # Priority 1: author-disambiguated titles (Wikipedia + Wikisource).
             p1 = sum(
                 views
                 for qual, views in disambig_hits
                 if any(hint == qual or hint in qual.split(" ") for hint in author_hints)
             )
-            if p1 > 0:
-                total = max(total, p1)
-                continue
-
-            # Priority 2: literary form disambiguator.
-            p2 = sum(
-                views
-                for qual, views in disambig_hits
-                if any(marker in qual for marker in _LITERARY_DISAMBIGUATORS)
-            )
-            if p2 > 0:
-                total = max(total, p2)
-                continue
-
-            # Priority 3: exact title (guarded against short/author Wikipedia hits).
-            if winning_exact_owner.get(cand) != poem_key:
-                continue
-            ws_hit = ws_exact.get(cand, 0) if len(cand) >= 4 else 0
-            wp_hit = (
-                wp_exact.get(cand, 0)
-                if (
-                    cand not in author_name_norms
-                    and _is_safe_wikipedia_exact(cand)
+            # Priority 2 & 3 only awarded to the winning exact owner to avoid
+            # duplicate attribution across poems sharing a title.
+            p2 = 0
+            p3 = 0
+            if winning_exact_owner.get(cand) == poem_key:
+                # Priority 2: language-scoped whole-word literary disambiguator.
+                p2 = sum(
+                    views
+                    for qual, views in disambig_hits
+                    if not any(
+                        hint == qual or hint in qual.split(" ") for hint in author_hints
+                    )
+                    and _has_literary_marker(qual, lang)
                 )
-                else 0
-            )
-            p3 = ws_hit + wp_hit
-            if p3 > 0:
-                total = max(total, p3)
+                # Priority 3: Wikisource exact title only (no undisambiguated Wikipedia).
+                if cand not in author_name_norms:
+                    p3 = ws_exact.get(cand, 0)
+            cand_total = p1 + p2 + p3
+            if cand_total > 0:
+                total = max(total, cand_total)
         if total > 0:
             poem_scores[poem_key] = total
 
@@ -678,6 +878,8 @@ def apply_popularity_to_db(db_path: Path, result: dict[str, dict[str, int]]) -> 
         with conn:
             _ensure_popularity_column(conn, "poems")
             _ensure_popularity_column(conn, "authors")
+            conn.execute("UPDATE poems SET popularity = NULL")
+            conn.execute("UPDATE authors SET popularity = NULL")
             conn.executemany(
                 "UPDATE poems SET popularity = ? WHERE poem_key = ?",
                 [(score, key) for key, score in result["poems"].items()],
@@ -686,8 +888,282 @@ def apply_popularity_to_db(db_path: Path, result: dict[str, dict[str, int]]) -> 
                 "UPDATE authors SET popularity = ? WHERE name = ?",
                 [(score, name) for name, score in result["authors"].items()],
             )
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if user_version < 4:
+                conn.execute("PRAGMA user_version = 4")
+        conn.execute("VACUUM")
     finally:
         conn.close()
+
+
+def _sha256_file(file_path: Path) -> str:
+    digest = hashlib.sha256()
+    with file_path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _gzip_deterministic(src: Path, dst: Path) -> tuple[int, int, str]:
+    """Compresses [src] to [dst] with mtime=0, level=9; returns (gz_size, raw_size, gz_sha256)."""
+    raw_size = src.stat().st_size
+    tmp = dst.with_suffix(dst.suffix + ".part")
+    with src.open("rb") as fin, tmp.open("wb") as raw_out:
+        with gzip.GzipFile(
+            filename="",
+            mode="wb",
+            fileobj=raw_out,
+            compresslevel=9,
+            mtime=0,
+        ) as gz_out:
+            shutil.copyfileobj(fin, gz_out, length=1024 * 1024)
+    tmp.replace(dst)
+    return dst.stat().st_size, raw_size, _sha256_file(dst)
+
+
+def _download_bytes_with_ua(
+    url: str,
+    *,
+    user_agent: str = USER_AGENT,
+    opener: Callable[..., object] = urllib.request.urlopen,
+    timeout: int = 180,
+    retries: int = 4,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bytes:
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+        try:
+            with opener(req, timeout=timeout) as resp:  # type: ignore[attr-defined]
+                return resp.read()
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            if attempt + 1 < retries:
+                sleep_fn(2.0**attempt)
+    raise RuntimeError(f"Failed to download {url}: {last_err}")
+
+
+def _collect_manifest_files(
+    manifest: dict[str, object],
+) -> list[tuple[str, str, int]]:
+    items: list[tuple[str, str, int]] = []
+    emb = manifest.get("embedding_model")
+    if isinstance(emb, dict):
+        items.append((emb["file"], emb["sha256"], emb["size"]))
+    for key, entry in manifest.items():
+        if key in ("license", "embedding_model") or not isinstance(entry, dict):
+            continue
+        items.append((entry["file"], entry["sha256"], entry["size"]))
+        modules = entry.get("modules")
+        if isinstance(modules, dict):
+            for mod_key in ("catalog", "fts", "vectors"):
+                mod = modules.get(mod_key)
+                if isinstance(mod, dict):
+                    items.append((mod["file"], mod["sha256"], mod["size"]))
+            shards = modules.get("shards")
+            if isinstance(shards, dict):
+                for shard in shards.values():
+                    if isinstance(shard, dict):
+                        items.append((shard["file"], shard["sha256"], shard["size"]))
+    return items
+
+
+def _build_markdown_summary(
+    lang: str,
+    db_path: Path,
+    result: dict[str, dict[str, int]],
+    *,
+    month_labels: list[str],
+    target_version: str | None = None,
+) -> str:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        total_authors = conn.execute("SELECT COUNT(*) FROM authors").fetchone()[0]
+        total_poems = conn.execute("SELECT COUNT(*) FROM poems").fetchone()[0]
+        top_authors = conn.execute(
+            "SELECT name, poem_count, popularity FROM authors "
+            "WHERE popularity IS NOT NULL ORDER BY popularity DESC LIMIT 15"
+        ).fetchall()
+        top_poems = conn.execute(
+            "SELECT title, author_names, popularity FROM poems "
+            "WHERE popularity IS NOT NULL ORDER BY popularity DESC LIMIT 20"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    author_pct = (len(result["authors"]) / total_authors * 100.0) if total_authors else 0.0
+    poem_pct = (len(result["poems"]) / total_poems * 100.0) if total_poems else 0.0
+    version_note = f" (`data-v{target_version}`)" if target_version else ""
+    lines = [
+        f"### Popularity `{lang}`{version_note}",
+        f"- Months: `{', '.join(month_labels)}`",
+        f"- Matched authors: **{len(result['authors'])} / {total_authors}** ({author_pct:.1f}%)",
+        f"- Matched poems: **{len(result['poems'])} / {total_poems}** ({poem_pct:.1f}%)",
+        "",
+        "| # | Author | Poems | Views |",
+        "|---:|---|---:|---:|",
+    ]
+    for idx, (name, cnt, pop) in enumerate(top_authors, 1):
+        lines.append(f"| {idx} | {name} | {cnt} | {pop:,} |")
+    lines.extend(["", "| # | Poem | Author | Views |", "|---:|---|---|---:|"])
+    for idx, (title, author_names, pop) in enumerate(top_poems, 1):
+        safe_title = title.replace("|", "\\|")
+        safe_author = author_names.replace("|", "\\|")
+        lines.append(f"| {idx} | {safe_title} | {safe_author} | {pop:,} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _prepare_release_pack(
+    *,
+    source_base_url: str,
+    languages: list[str],
+    pack_dir: Path,
+    user_agent: str = USER_AGENT,
+    opener: Callable[..., object] = urllib.request.urlopen,
+    max_workers: int = 8,
+) -> tuple[dict[str, object], Path, dict[str, Path]]:
+    base = source_base_url.rstrip("/")
+    pack_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = pack_dir.parent / f"{pack_dir.name}_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest_bytes = _download_bytes_with_ua(
+        f"{base}/manifest.json",
+        user_agent=user_agent,
+        opener=opener,
+    )
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    items = _collect_manifest_files(manifest)
+
+    def fetch_item(item: tuple[str, str, int]) -> str:
+        fname, expected_sha, expected_size = item
+        dest = pack_dir / fname
+        if dest.is_file() and dest.stat().st_size == expected_size:
+            if _sha256_file(dest) == expected_sha:
+                return fname
+        data = _download_bytes_with_ua(
+            f"{base}/{fname}",
+            user_agent=user_agent,
+            opener=opener,
+        )
+        if len(data) != expected_size:
+            raise RuntimeError(f"{fname}: size {len(data)} != expected {expected_size}")
+        got_sha = hashlib.sha256(data).hexdigest()
+        if got_sha != expected_sha:
+            raise RuntimeError(f"{fname}: sha256 {got_sha} != expected {expected_sha}")
+        dest.write_bytes(data)
+        return fname
+
+    print(f"Downloading/verifying {len(items)} asset(s) from {base}...")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        list(pool.map(fetch_item, items))
+
+    full_dbs: dict[str, Path] = {}
+    for lang in languages:
+        entry = manifest.get(lang)
+        if not isinstance(entry, dict):
+            print(f"  ! Skipping {lang}: missing from source manifest", file=sys.stderr)
+            continue
+        full_gz = pack_dir / f"{lang}.db.gz"
+        full_db = work_dir / f"{lang}.db"
+        with gzip.open(full_gz, "rb") as fin, full_db.open("wb") as fout:
+            shutil.copyfileobj(fin, fout, length=1024 * 1024)
+        full_dbs[lang] = full_db
+
+    return manifest, work_dir, full_dbs
+
+
+def enrich_release_pack(
+    *,
+    source_base_url: str,
+    target_version: str,
+    languages: list[str],
+    views_by_wiki: dict[str, dict[str, int]],
+    month_labels: list[str],
+    pack_dir: Path,
+    output_dir: Path,
+    summary_file: Path | None = None,
+    user_agent: str = USER_AGENT,
+    opener: Callable[..., object] = urllib.request.urlopen,
+    max_workers: int = 8,
+    _prepared: tuple[dict[str, object], Path, dict[str, Path]] | None = None,
+) -> dict[str, object]:
+    """Downloads a release pack, enriches selected languages, and writes v4 manifest."""
+    if _prepared is None:
+        manifest, work_dir, full_dbs = _prepare_release_pack(
+            source_base_url=source_base_url,
+            languages=languages,
+            pack_dir=pack_dir,
+            user_agent=user_agent,
+            opener=opener,
+            max_workers=max_workers,
+        )
+    else:
+        manifest, work_dir, full_dbs = _prepared
+
+    summaries: list[str] = []
+    for lang in languages:
+        entry = manifest.get(lang)
+        full_db = full_dbs.get(lang)
+        if not isinstance(entry, dict) or full_db is None:
+            continue
+
+        full_gz = pack_dir / f"{lang}.db.gz"
+        result = match_corpus_popularity(full_db, views_by_wiki, lang)
+        out_path = output_dir / f"{lang}.json"
+        write_popularity_snapshot(out_path, lang, month_labels, result)
+        apply_popularity_to_db(full_db, result)
+
+        gz_size, raw_size, gz_sha = _gzip_deterministic(full_db, full_gz)
+        entry["version"] = target_version
+        entry["schema_version"] = 4
+        entry["size"] = gz_size
+        entry["uncompressed_size"] = raw_size
+        entry["sha256"] = gz_sha
+
+        modules = entry.get("modules")
+        if isinstance(modules, dict) and isinstance(modules.get("catalog"), dict):
+            cat_info = modules["catalog"]
+            cat_gz = pack_dir / cat_info["file"]
+            cat_db = work_dir / f"{lang}.catalog.db"
+            with gzip.open(cat_gz, "rb") as fin, cat_db.open("wb") as fout:
+                shutil.copyfileobj(fin, fout, length=1024 * 1024)
+            apply_popularity_to_db(cat_db, result)
+            cat_gz_size, _cat_raw_size, cat_gz_sha = _gzip_deterministic(cat_db, cat_gz)
+            cat_info["size"] = cat_gz_size
+            cat_info["sha256"] = cat_gz_sha
+
+        print(
+            f"  ✓ {lang}: {len(result['authors'])} authors, "
+            f"{len(result['poems'])} poems -> {out_path} "
+            f"(full={gz_size:,}B)"
+        )
+        summaries.append(
+            _build_markdown_summary(
+                lang,
+                full_db,
+                result,
+                month_labels=month_labels,
+                target_version=target_version,
+            )
+        )
+
+    manifest_path = pack_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    if summaries:
+        summary_text = "\n".join(summaries)
+        print(summary_text)
+        if summary_file is not None:
+            summary_file.parent.mkdir(parents=True, exist_ok=True)
+            with summary_file.open("a", encoding="utf-8") as handle:
+                handle.write(summary_text + "\n")
+
+    return manifest
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -736,6 +1212,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Also write popularity columns directly into <db-dir>/<lang>.db.",
     )
     parser.add_argument(
+        "--source-base-url",
+        default="",
+        help="Optional release base URL (e.g. R2 data-v1.0+7 URL) to enrich in place.",
+    )
+    parser.add_argument(
+        "--target-version",
+        default="",
+        help="New corpus data version for --source-base-url manifest (e.g. 1.0+8).",
+    )
+    parser.add_argument(
+        "--pack-dir",
+        type=Path,
+        default=Path("/tmp/mneme-popularity-pack"),
+        help="Output directory for enriched release pack when using --source-base-url.",
+    )
+    parser.add_argument(
+        "--summary-file",
+        type=Path,
+        default=None,
+        help="Optional Markdown file path to append popularity summary (e.g. $GITHUB_STEP_SUMMARY).",
+    )
+    parser.add_argument(
         "--user-agent",
         default=USER_AGENT,
         help="HTTP User-Agent complying with Wikimedia User-Agent Policy.",
@@ -754,7 +1252,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dump_files.strip():
         dump_paths = [Path(p.strip()) for p in args.dump_files.split(",") if p.strip()]
-        month_labels = [p.name for p in dump_paths]
+        if args.months.strip():
+            month_specs = [m.strip() for m in args.months.split(",") if m.strip()]
+            for spec in month_specs:
+                parse_month_spec(spec)
+            month_labels = month_specs
+        else:
+            month_labels = [p.name for p in dump_paths]
     elif args.months.strip():
         month_specs = [m.strip() for m in args.months.split(",") if m.strip()]
         months = [parse_month_spec(m) for m in month_specs]
@@ -768,8 +1272,51 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Provide either --months or --dump-files.")
 
     target_wikis = all_target_wikis(languages)
-    print(f"Streaming {len(dump_paths)} dump file(s) for {sorted(target_wikis)}...")
-    views_by_wiki = aggregate_dump_files(dump_paths, target_wikis)
+
+    if args.source_base_url.strip():
+        if not args.target_version.strip():
+            parser.error("--target-version is required when using --source-base-url.")
+        prepared = _prepare_release_pack(
+            source_base_url=args.source_base_url.strip(),
+            languages=languages,
+            pack_dir=args.pack_dir,
+            user_agent=args.user_agent,
+        )
+        allowed_norm_bases = collect_allowed_norm_bases(prepared[2].values())
+        print(
+            f"Loaded {len(allowed_norm_bases):,} candidate keys; "
+            f"streaming {len(dump_paths)} dump file(s) for {sorted(target_wikis)}..."
+        )
+        views_by_wiki = aggregate_dump_files(
+            dump_paths,
+            target_wikis,
+            allowed_norm_bases=allowed_norm_bases,
+        )
+        enrich_release_pack(
+            source_base_url=args.source_base_url.strip(),
+            target_version=args.target_version.strip(),
+            languages=languages,
+            views_by_wiki=views_by_wiki,
+            month_labels=month_labels,
+            pack_dir=args.pack_dir,
+            output_dir=args.output_dir,
+            summary_file=args.summary_file,
+            user_agent=args.user_agent,
+            _prepared=prepared,
+        )
+        return 0
+
+    local_dbs = [args.db_dir / f"{lang}.db" for lang in languages]
+    allowed_norm_bases = collect_allowed_norm_bases(local_dbs)
+    print(
+        f"Loaded {len(allowed_norm_bases):,} candidate keys; "
+        f"streaming {len(dump_paths)} dump file(s) for {sorted(target_wikis)}..."
+    )
+    views_by_wiki = aggregate_dump_files(
+        dump_paths,
+        target_wikis,
+        allowed_norm_bases=allowed_norm_bases,
+    )
 
     for lang in languages:
         db_path = args.db_dir / f"{lang}.db"
