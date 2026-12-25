@@ -333,6 +333,179 @@ void main() {
       expect(builder.extractedZips, hasLength(1));
     });
 
+    test(
+      'downloadAndExtractCorpus restores from R2 hit without Zenodo',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('en'): utf8.encode('cached-zip'),
+          },
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verifyNever(mockClient.get(any));
+        expect(cache.downloadedKeys, [poetreeCacheKey('en')]);
+        expect(cache.uploadedKeys, isEmpty);
+        expect(builder.extractedZips, hasLength(1));
+        expect(
+          File(path.join(tempDir.path, 'en.zip')).readAsStringSync(),
+          'cached-zip',
+        );
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus writes through to R2 on cache miss',
+      () async {
+        final cache = FakeCorpusArchiveCache();
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('fresh-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(cache.downloadedKeys, [poetreeCacheKey('en')]);
+        expect(cache.uploadedKeys, [poetreeCacheKey('en')]);
+        expect(
+          utf8.decode(cache.stored[poetreeCacheKey('en')]!),
+          'fresh-zip',
+        );
+        expect(builder.extractedZips, hasLength(1));
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus falls back to Zenodo when R2 read throws',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          downloadError: Exception('R2 down'),
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('zenodo-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(builder.extractedZips, hasLength(1));
+        expect(
+          File(path.join(tempDir.path, 'en.zip')).readAsStringSync(),
+          'zenodo-zip',
+        );
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus ignores R2 upload failure after download',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          uploadError: Exception('R2 write failed'),
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('zenodo-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(builder.extractedZips, hasLength(1));
+        expect(File(path.join(tempDir.path, 'en.zip')).existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus re-fetches and re-uploads corrupt R2 zip',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('en'): utf8.encode('corrupt-bytes'),
+          },
+        );
+        var extractCalls = 0;
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+          onExtract: (zipPath) async {
+            extractCalls++;
+            if (extractCalls == 1) {
+              throw const FormatException('bad zip');
+            }
+          },
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('good-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(extractCalls, 2);
+        expect(cache.uploadedKeys, [poetreeCacheKey('en')]);
+        expect(
+          utf8.decode(cache.stored[poetreeCacheKey('en')]!),
+          'good-zip',
+        );
+      },
+    );
+
+    test(
+      'warmR2Cache skips existing keys and uploads missing archives',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('no'): utf8.encode('already-there'),
+          },
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        final downloadedUrls = <String>[];
+
+        await builder.warmR2Cache(
+          tempDir,
+          ['no', 'sl'],
+          cleanZipAfter: true,
+          waitForRetry: (_) async {},
+          archiveDownloader: (url, dest) async {
+            downloadedUrls.add(url);
+            await dest.writeAsString('sl-zip');
+            return true;
+          },
+          zipValidator: (_) => true,
+        );
+
+        expect(downloadedUrls, ['$zenodoBaseUrl/sl.zip']);
+        expect(cache.uploadedKeys, [poetreeCacheKey('sl')]);
+        expect(utf8.decode(cache.stored[poetreeCacheKey('sl')]!), 'sl-zip');
+        expect(File(path.join(tempDir.path, 'sl.zip')).existsSync(), isFalse);
+      },
+    );
+
     test('builds database from json files', () async {
       // Setup
       final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
@@ -949,15 +1122,24 @@ void main() {
 }
 
 class TestPoeTreeBuilder extends PoeTreeBuilder {
-  factory TestPoeTreeBuilder({http.Client? client, String? dbOutputDir}) {
+  factory TestPoeTreeBuilder({
+    http.Client? client,
+    String? dbOutputDir,
+    CorpusArchiveCache? archiveCache,
+    Future<void> Function(String zipPath)? onExtract,
+  }) {
     final extractedZips = <String>[];
     return TestPoeTreeBuilder._(
       extractedZips: extractedZips,
       zipExtractor: (zipPath, destPath) async {
         extractedZips.add(zipPath);
+        if (onExtract != null) {
+          await onExtract(zipPath);
+        }
       },
       client: client,
       dbOutputDir: dbOutputDir ?? 'assets/database',
+      archiveCache: archiveCache,
     );
   }
 
@@ -966,7 +1148,49 @@ class TestPoeTreeBuilder extends PoeTreeBuilder {
     required super.zipExtractor,
     super.client,
     super.dbOutputDir,
+    super.archiveCache,
   });
 
   final List<String> extractedZips;
+}
+
+class FakeCorpusArchiveCache implements CorpusArchiveCache {
+  FakeCorpusArchiveCache({
+    Map<String, List<int>>? stored,
+    this.downloadError,
+    this.uploadError,
+  }) : stored = stored ?? <String, List<int>>{};
+
+  final Map<String, List<int>> stored;
+  final Exception? downloadError;
+  final Exception? uploadError;
+  final List<String> downloadedKeys = <String>[];
+  final List<String> uploadedKeys = <String>[];
+
+  @override
+  Future<bool> download(String key, File destination) async {
+    downloadedKeys.add(key);
+    if (downloadError != null) {
+      throw downloadError!;
+    }
+    final bytes = stored[key];
+    if (bytes == null) return false;
+    await destination.writeAsBytes(bytes);
+    return true;
+  }
+
+  @override
+  Future<bool> exists(String key) async => stored.containsKey(key);
+
+  @override
+  Future<void> upload(String key, File source) async {
+    uploadedKeys.add(key);
+    if (uploadError != null) {
+      throw uploadError!;
+    }
+    stored[key] = await source.readAsBytes();
+  }
+
+  @override
+  void close() {}
 }
