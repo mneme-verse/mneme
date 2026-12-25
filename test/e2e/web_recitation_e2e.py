@@ -754,16 +754,14 @@ def run_e2e(
 
             page.reload(wait_until="load", timeout=60000)
             enable_semantics(page)
-            wait_for_text(page, "Due", timeout_s=30)
+            wait_for_text(page, "GigaAM v4", timeout_s=30)
+            wait_for_text(page, "WebAssembly", timeout_s=10)
             assert not any("Select Language" == s for s in all_labels(page)), (
                 "Reloading returned to onboarding!"
             )
-            click_semantic(page, "Settings", role="button")
-            wait_for_text(page, "GigaAM v4", timeout_s=10)
-            wait_for_text(page, "WebAssembly", timeout_s=10)
             click_semantic(page, "Back", role="button")
             wait_for_text(page, "Due", timeout_s=10)
-            print("  PASS: Settings persisted across reload")
+            print("  PASS: Settings route and state persisted across reload")
 
             # 3) Main-screen free recitation (HomePage -> Recite header button)
             print("Step 3: Main-screen free recitation with real sherpa-onnx WASM & FTS5 lookup")

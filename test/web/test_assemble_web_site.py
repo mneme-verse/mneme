@@ -183,6 +183,100 @@ class AssembleWebSiteTest(unittest.TestCase):
                 ["v1.0.0", "main"],
             )
 
+            for version in ("main", "v1.0.0"):
+                build_meta = json.loads(
+                    (output_dir / version / "build_id.json").read_text(encoding="utf-8")
+                )
+                build_id = build_meta["buildId"]
+                self.assertEqual(len(build_id), 16)
+                html = (output_dir / version / "index.html").read_text(encoding="utf-8")
+                self.assertIn(f'<meta name="mneme-build-id" content="{build_id}">', html)
+
+            headers = (output_dir / "_headers").read_text(encoding="utf-8")
+            self.assertIn("/:version/build_id.json\n  Cache-Control: no-store", headers)
+            self.assertIn("/:version/index.html\n  Cache-Control: no-cache", headers)
+            self.assertIn("/:version/flutter_bootstrap.js\n  Cache-Control: no-cache", headers)
+            self.assertIn("/:version/main.dart.js\n  Cache-Control: no-cache", headers)
+            self.assertIn("/:version/mneme_web_updater.js\n  Cache-Control: no-cache", headers)
+            self.assertIn("/build_id.json\n  Cache-Control: no-store", headers)
+
+            switcher_js = (output_dir / "switcher.js").read_text(encoding="utf-8")
+            self.assertIn("flushBeforeNavigation", switcher_js)
+
+    def test_build_id_is_deterministic_and_sensitive_to_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pr_a = root / "pr-a"
+            pr_b = root / "pr-b"
+            out1 = root / "out1"
+            out2 = root / "out2"
+            make_web_build(pr_a, "same content")
+            make_web_build(pr_b, "changed content")
+
+            assemble_web_site.assemble_staging(
+                build_dir=pr_a,
+                output_dir=out1,
+                pr_number="10",
+                prod_url=None,
+            )
+            assemble_web_site.assemble_staging(
+                build_dir=pr_a,
+                output_dir=out2,
+                pr_number="10",
+                prod_url=None,
+            )
+
+            id1 = json.loads((out1 / "pr-10" / "build_id.json").read_text(encoding="utf-8"))["buildId"]
+            id2 = json.loads((out2 / "pr-10" / "build_id.json").read_text(encoding="utf-8"))["buildId"]
+            self.assertEqual(id1, id2)
+
+            assemble_web_site.assemble_staging(
+                build_dir=pr_b,
+                output_dir=out2,
+                pr_number="10",
+                prod_url=None,
+            )
+            id3 = json.loads((out2 / "pr-10" / "build_id.json").read_text(encoding="utf-8"))["buildId"]
+            self.assertNotEqual(id1, id3)
+
+            # Unrelated PR directory keeps its exact build ID across reassembly.
+            pr_other_dir = root / "pr-builds"
+            make_web_build(pr_other_dir / "pr-7", "untouched pr")
+            assemble_web_site.assemble_staging(
+                build_dir=pr_a,
+                output_dir=out1,
+                pr_number="10",
+                prod_url=None,
+                pr_builds_dir=pr_other_dir,
+            )
+            assemble_web_site.assemble_staging(
+                build_dir=pr_b,
+                output_dir=out2,
+                pr_number="10",
+                prod_url=None,
+                pr_builds_dir=pr_other_dir,
+            )
+            pr7_1 = json.loads((out1 / "pr-7" / "build_id.json").read_text(encoding="utf-8"))["buildId"]
+            pr7_2 = json.loads((out2 / "pr-7" / "build_id.json").read_text(encoding="utf-8"))["buildId"]
+            self.assertEqual(pr7_1, pr7_2)
+
+    def test_inject_build_id_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            index_file = pathlib.Path(tmp) / "index.html"
+            index_file.write_text("<head>\n  <title>Test</title>\n</head>\n", encoding="utf-8")
+            assemble_web_site.inject_build_id(index_file, "aaaa1111bbbb2222")
+            assemble_web_site.inject_build_id(index_file, "cccc3333dddd4444")
+            html = index_file.read_text(encoding="utf-8")
+            self.assertEqual(html.count("mneme-build-id"), 1)
+            self.assertIn('content="cccc3333dddd4444"', html)
+            self.assertNotIn("aaaa1111bbbb2222", html)
+
+            # Hashing ignores an existing mneme-build-id meta tag.
+            first_hash = assemble_web_site.compute_build_id(pathlib.Path(tmp))
+            assemble_web_site.inject_build_id(index_file, "eeee5555ffff6666")
+            second_hash = assemble_web_site.compute_build_id(pathlib.Path(tmp))
+            self.assertEqual(first_hash, second_hash)
+
 
 if __name__ == "__main__":
     unittest.main()

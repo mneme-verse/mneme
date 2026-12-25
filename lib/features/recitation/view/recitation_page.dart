@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
@@ -78,21 +80,51 @@ class RecitationPage extends StatefulWidget {
 }
 
 class _RecitationPageState extends State<RecitationPage> {
+  static const _busyReason = 'recitation_active';
+
   late final RecitationCubit _cubit;
   late RecitationDriver _driver;
   late final RecordingPlayer _player;
+  WebSessionController? _webSession;
+  Object? _routeToken;
   late String? _activeLanguage;
   StudyRepository? _study;
   String? _error;
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
   bool _starting = false;
+  int _pendingSaves = 0;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
   int? _boostedPoemId;
   int _boostedFrontier = 0;
   int _savedCompletedCount = 0;
   int _savedPoemsCount = 0;
   Future<void> _saveChain = Future<void>.value();
+
+  SavedRecitationRoute get _savedRoute => SavedRecitationRoute(
+    language: _activeLanguage,
+    targetPoemId: widget.target?.poemId,
+    targetPoemKey: widget.target?.poemKey,
+    targetLanguage: widget.target != null ? widget.language : null,
+    startToken: widget.target?.startToken,
+    endToken: widget.target?.endToken,
+  );
+
+  void _syncSessionRoute() {
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.updateRoute(token, _savedRoute);
+    }
+  }
+
+  void _syncSessionBusy() {
+    final busy =
+        _starting ||
+        _driver.isListening ||
+        _prepareProgress != null ||
+        _pendingSaves > 0;
+    _webSession?.setBusy(_busyReason, busy: busy);
+  }
 
   @override
   void initState() {
@@ -109,10 +141,13 @@ class _RecitationPageState extends State<RecitationPage> {
       language: _activeLanguage,
       injectDriver: widget.driver,
     );
+    _webSession = maybeReadWebSession(context);
+    _routeToken = _webSession?.registerRoute(_savedRoute);
     if (widget.autoStart) {
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
       );
+      _syncSessionBusy();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_start());
       });
@@ -234,10 +269,14 @@ class _RecitationPageState extends State<RecitationPage> {
             _error = '$error';
             _prepareProgress = null;
           });
+          _syncSessionBusy();
         }
       }
       ..onPrepareProgress = (progress) {
-        if (mounted) setState(() => _prepareProgress = progress);
+        if (mounted) {
+          setState(() => _prepareProgress = progress);
+          _syncSessionBusy();
+        }
       }
       ..onAudioLevel = (level) {
         if (!mounted) return;
@@ -254,6 +293,7 @@ class _RecitationPageState extends State<RecitationPage> {
     if (language == _activeLanguage) return;
     if (widget.driver != null) {
       setState(() => _activeLanguage = language);
+      _syncSessionRoute();
       return;
     }
     final shouldRestart = _driver.isListening || _starting;
@@ -271,6 +311,8 @@ class _RecitationPageState extends State<RecitationPage> {
       _prepareProgress = null;
       _driver = _buildDriver(language: language);
     });
+    _syncSessionRoute();
+    _syncSessionBusy();
     if (shouldRestart) {
       unawaited(_start());
     }
@@ -313,6 +355,11 @@ class _RecitationPageState extends State<RecitationPage> {
 
   @override
   void dispose() {
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.unregisterRoute(token);
+    }
+    _webSession?.setBusy(_busyReason, busy: false);
     _driver
       ..onPrepareProgress = null
       ..onAudioLevel = null;
@@ -340,6 +387,7 @@ class _RecitationPageState extends State<RecitationPage> {
   Future<void> _start() async {
     if (_starting || _driver.isListening) return;
     _starting = true;
+    _syncSessionBusy();
     final driver = _driver;
     _audioLevel.value = 0;
     await _player.clear();
@@ -417,9 +465,11 @@ class _RecitationPageState extends State<RecitationPage> {
         _error = startError;
         _prepareProgress = null;
       });
+      _syncSessionBusy();
       return;
     }
     setState(() => _prepareProgress = null);
+    _syncSessionBusy();
   }
 
   Future<void> _stop() async {
@@ -430,6 +480,7 @@ class _RecitationPageState extends State<RecitationPage> {
     }
     if (!mounted) return;
     _cubit.stop();
+    _syncSessionBusy();
     final recording = _driver.lastRecording;
     if (recording != null) {
       await _player.load(recording);
@@ -466,6 +517,8 @@ class _RecitationPageState extends State<RecitationPage> {
   ) async {
     final study = _study;
     if (study == null || located.poemKey.isEmpty) return;
+    _pendingSaves++;
+    _syncSessionBusy();
     try {
       final summary = await study.recordRecitation(
         poemKey: located.poemKey,
@@ -487,6 +540,9 @@ class _RecitationPageState extends State<RecitationPage> {
       setState(() {});
     } on Object catch (e) {
       if (mounted) _error = '$e';
+    } finally {
+      _pendingSaves--;
+      if (mounted) _syncSessionBusy();
     }
   }
 
