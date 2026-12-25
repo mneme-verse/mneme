@@ -946,7 +946,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('home-import-button')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('study-filter-my')));
+      await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('picker-option-status-all')));
+      await tester.pumpAndSettle();
+      final sourceChip = find.byKey(const ValueKey('filter-chip-source'));
+      await tester.ensureVisible(sourceChip);
+      await tester.tap(sourceChip);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('picker-option-source-my')));
       await tester.pumpAndSettle();
 
       expect(find.text('My Custom Ode'), findsOneWidget);
@@ -1010,13 +1018,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(HomePage), findsOneWidget);
 
-        // Search mode 'My' filter chip
+        // Search mode 'My' filter via Source picker
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'query',
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('search-filter-my')));
+        final searchSourceChip = find.byKey(
+          const ValueKey('filter-chip-source'),
+        );
+        await tester.ensureVisible(searchSourceChip);
+        await tester.tap(searchSourceChip);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('picker-option-source-my')));
         await tester.pumpAndSettle();
       },
     );

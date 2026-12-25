@@ -216,7 +216,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Two Stanzas'), findsOneWidget);
 
-        await tester.tap(find.text('Two Stanzas'));
+        await tester.tap(find.text('Alpha beta gamma'));
         await tester.pumpAndSettle();
 
         // Starts in mistakes mode for a chunk with mistakes.

@@ -1,0 +1,228 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mneme/db/database.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/study/cubit/study_cubit.dart';
+import 'package:mneme/recitation/poem_chunker.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+
+Poem _poem({
+  required int id,
+  required String key,
+  required String title,
+  String author = 'Author',
+  String? year,
+  String lang = 'ru',
+}) {
+  return Poem(
+    id: id,
+    title: title,
+    authorNames: author,
+    body: 'Line one\nLine two',
+    year: year,
+    poemKey: key,
+    language: lang,
+    contentHash: 'a' * 64,
+    bodyDownloaded: true,
+  );
+}
+
+StudyChunkItem _chunk({
+  required int id,
+  required String poemKey,
+  String title = 'Poem',
+  String author = 'Pushkin',
+  int wrongWords = 0,
+}) {
+  return StudyChunkItem(
+    chunkId: id,
+    poemId: 1,
+    poemKey: poemKey,
+    poemTitle: title,
+    authorNames: author,
+    language: 'ru',
+    poemBody: 'Line one\nLine two',
+    chunkIndex: id,
+    startToken: 0,
+    endToken: 2,
+    startLine: 0,
+    endLine: 1,
+    excerpt: 'Excerpt $id',
+    status: wrongWords > 0
+        ? StudyChunkStatus.mistake
+        : StudyChunkStatus.mastered,
+    wrongWordsCount: wrongWords,
+    totalWordsCount: 2,
+    lastScore: wrongWords > 0 ? 0.5 : 1,
+    mistakes: const [],
+  );
+}
+
+void main() {
+  group('PoemFilterState', () {
+    test('copyWith, equality, hashCode, restrictsLibrary, isModifiedFrom', () {
+      const defaults = PoemFilterState();
+      expect(defaults.status, PoemStatusFilter.due);
+      expect(defaults.status.isChunkQueue, isTrue);
+      expect(PoemStatusFilter.mistakes.isChunkQueue, isTrue);
+      expect(PoemStatusFilter.unlearned.isChunkQueue, isTrue);
+      expect(PoemStatusFilter.all.isChunkQueue, isFalse);
+      expect(PoemStatusFilter.inStudy.isChunkQueue, isFalse);
+      expect(defaults.restrictsLibrary, isTrue);
+      expect(defaults.isModifiedFrom(defaults), isFalse);
+
+      final all = defaults.copyWith(status: PoemStatusFilter.all);
+      expect(all.restrictsLibrary, isFalse);
+      expect(all.isModifiedFrom(defaults), isTrue);
+
+      final withFilters = all.copyWith(
+        author: 'Pushkin',
+        source: PoemSourceFilter.my,
+        language: 'ru',
+        sort: PoemSortOrder.yearAsc,
+      );
+      expect(withFilters.restrictsLibrary, isTrue);
+      expect(withFilters.author, 'Pushkin');
+      expect(withFilters.language, 'ru');
+      expect(
+        withFilters,
+        equals(
+          const PoemFilterState(
+            status: PoemStatusFilter.all,
+            author: 'Pushkin',
+            source: PoemSourceFilter.my,
+            language: 'ru',
+            sort: PoemSortOrder.yearAsc,
+          ),
+        ),
+      );
+      expect(
+        withFilters.hashCode,
+        equals(
+          const PoemFilterState(
+            status: PoemStatusFilter.all,
+            author: 'Pushkin',
+            source: PoemSourceFilter.my,
+            language: 'ru',
+            sort: PoemSortOrder.yearAsc,
+          ).hashCode,
+        ),
+      );
+
+      final cleared = withFilters.copyWith(
+        clearAuthor: true,
+        clearLanguage: true,
+      );
+      expect(cleared.author, isNull);
+      expect(cleared.language, isNull);
+    });
+  });
+
+  group('groupStudyItemsByPoem', () {
+    test('groups chunks preserving order and applies <= 3 collapse rule', () {
+      final groups = groupStudyItemsByPoem(
+        chunks: [
+          _chunk(id: 1, poemKey: 'ru:onegin', title: 'Onegin', wrongWords: 1),
+          _chunk(id: 2, poemKey: 'ru:short', title: 'Short'),
+          _chunk(id: 3, poemKey: 'ru:onegin', title: 'Onegin', wrongWords: 2),
+          _chunk(id: 4, poemKey: 'ru:onegin', title: 'Onegin'),
+          _chunk(id: 5, poemKey: 'ru:onegin', title: 'Onegin'),
+        ],
+        wholePoemDue: const [
+          (
+            poemId: 9,
+            title: 'Winter',
+            authorNames: 'Pushkin',
+            poemKey: 'user:abc',
+            language: 'ru',
+          ),
+        ],
+      );
+
+      expect(groups.map((g) => g.poemKey), [
+        'ru:onegin',
+        'ru:short',
+        'user:abc',
+      ]);
+      expect(groups[0].chunks, hasLength(4));
+      expect(groups[0].itemCount, 4);
+      expect(groups[0].defaultExpanded, isFalse);
+      expect(groups[0].totalWrongWords, 3);
+      expect(groups[0].isCustom, isFalse);
+
+      expect(groups[1].chunks, hasLength(1));
+      expect(groups[1].defaultExpanded, isTrue);
+
+      expect(groups[2].chunks, isEmpty);
+      expect(groups[2].itemCount, 1);
+      expect(groups[2].isCustom, isTrue);
+      expect(groups[2].wholePoemDue?.title, 'Winter');
+    });
+  });
+
+  group('sortPoems', () {
+    test('sorts by default, titleAsc (ё/е), yearAsc, and studyProgress', () {
+      final p1 = _poem(id: 1, key: 'k1', title: 'Зимнее утро', year: '1829');
+      final p2 = _poem(id: 2, key: 'k2', title: 'Берёза', year: '1820');
+      final p3 = _poem(id: 3, key: 'k3', title: 'Ай');
+      final p4 = _poem(id: 4, key: 'k4', title: 'Бал', year: 'bad');
+      final p5 = _poem(id: 5, key: 'k5', title: 'Век', year: '1820');
+      final list = [p1, p2, p3, p4, p5];
+
+      expect(
+        sortPoems(list, PoemSortOrder.defaultOrder).map((p) => p.poemKey),
+        ['k1', 'k2', 'k3', 'k4', 'k5'],
+      );
+      expect(
+        sortPoems([p1], PoemSortOrder.titleAsc).map((p) => p.poemKey),
+        ['k1'],
+      );
+      expect(
+        sortPoems(list, PoemSortOrder.titleAsc).map((p) => p.poemKey),
+        ['k3', 'k4', 'k2', 'k5', 'k1'],
+      );
+      expect(
+        sortPoems(list, PoemSortOrder.yearAsc).map((p) => p.poemKey),
+        ['k2', 'k5', 'k1', 'k3', 'k4'],
+      );
+      expect(
+        sortPoems(
+          list,
+          PoemSortOrder.studyProgress,
+          progressByKey: const {'k1': 0.5, 'k2': 1.0, 'k3': 0.5},
+        ).map((p) => p.poemKey),
+        ['k2', 'k3', 'k1', 'k4', 'k5'],
+      );
+    });
+  });
+
+  group('isStrongAuthorQuery', () {
+    const authors = [
+      AuthorListItem(
+        author: Author(id: 1, name: 'Александр Пушкин', poemCount: 10),
+        language: 'ru',
+      ),
+      AuthorListItem(
+        author: Author(id: 2, name: '   ', poemCount: 1),
+        language: 'ru',
+      ),
+    ];
+
+    test('detects prefix and full author queries only', () {
+      expect(isStrongAuthorQuery('', authors), isFalse);
+      expect(isStrongAuthorQuery('Пушкин', authors), isTrue);
+      expect(isStrongAuthorQuery('александр пуш', authors), isTrue);
+      expect(isStrongAuthorQuery('Пушкин зима', authors), isFalse);
+      expect(isStrongAuthorQuery('Пушкин', const []), isFalse);
+    });
+  });
+
+  group('splitAuthorNames', () {
+    test('splits, trims, and ignores blanks', () {
+      expect(splitAuthorNames(' Pushkin , , Lermontov '), [
+        'Pushkin',
+        'Lermontov',
+      ]);
+      expect(splitAuthorNames('  '), isEmpty);
+    });
+  });
+}

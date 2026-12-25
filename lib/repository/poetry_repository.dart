@@ -602,6 +602,37 @@ class PoetryRepository {
     return result;
   }
 
+  /// Returns all authors across [activeLanguages] (combining built-in corpus
+  /// authors and user-imported work authors), deduplicated by name and sorted
+  /// by poem count descending.
+  Future<List<AuthorListItem>> getAllAuthorItems(
+    List<String> activeLanguages,
+  ) async {
+    final corpusAuthors = await _indexedAuthorsSorted(activeLanguages);
+    final userAuthors = await _userPoemAuthors(activeLanguages);
+    final byName = <String, AuthorListItem>{};
+    for (final entry in corpusAuthors) {
+      byName[entry.item.author.name] = entry.item;
+    }
+    for (final item in userAuthors) {
+      final existing = byName[item.author.name];
+      if (existing == null) {
+        byName[item.author.name] = item;
+      } else {
+        byName[item.author.name] = AuthorListItem(
+          author: Author(
+            id: existing.author.id,
+            name: existing.author.name,
+            poemCount: existing.author.poemCount + item.author.poemCount,
+          ),
+          language: existing.language,
+        );
+      }
+    }
+    return byName.values.toList()
+      ..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
+  }
+
   /// Detects an author name (including inflected Russian surname cases and
   /// English possessives) inside a multi-word free-text [query].
   ///

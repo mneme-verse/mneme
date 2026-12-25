@@ -15,6 +15,7 @@ import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -555,15 +556,15 @@ void main() {
       testWidgets(
         'HomeView renders hybrid search chip and undownloaded cloud icon',
         (tester) async {
+          registerFallbackValue(const PoemFilterState());
           final cubit = _MockSearchCubit();
           when(() => cubit.stream).thenAnswer((_) => const Stream.empty());
           when(
-            () => cubit.query(
-              any(),
-              any(),
-              studyOnly: any(named: 'studyOnly'),
-              authorFilter: any(named: 'authorFilter'),
-              languageFilter: any(named: 'languageFilter'),
+            () => cubit.load(
+              query: any(named: 'query'),
+              activeLanguages: any(named: 'activeLanguages'),
+              filters: any(named: 'filters'),
+              poemLimit: any(named: 'poemLimit'),
               immediate: any(named: 'immediate'),
             ),
           ).thenReturn(null);
@@ -571,6 +572,7 @@ void main() {
             SearchLoaded(
               [_samplePoem()],
               queryText: 'moon',
+              filters: const PoemFilterState(status: PoemStatusFilter.all),
               semanticActive: true,
             ),
           );

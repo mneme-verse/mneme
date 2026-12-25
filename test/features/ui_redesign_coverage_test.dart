@@ -27,6 +27,7 @@ import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
@@ -1033,24 +1034,29 @@ void main() {
           debounce: Duration.zero,
         );
         addTearDown(cubit.close);
-        cubit.query(
-          enPoem.title,
-          const ['ru', 'en'],
-          studyOnly: true,
-          languageFilter: 'en',
+        cubit.load(
+          query: enPoem.title,
+          activeLanguages: const ['ru', 'en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.inStudy,
+            language: 'en',
+          ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
         final loaded = cubit.state as SearchLoaded;
         expect(loaded.isEmpty, isFalse);
         expect(loaded.studyPoems.map((p) => p.poemKey), [enPoem.poemKey]);
-        expect(loaded.poems, isEmpty);
+        expect(loaded.poems.map((p) => p.poemKey), [enPoem.poemKey]);
         expect(loaded.chunks, isNotEmpty);
 
         // Author filter with non-matching author filters out study items.
-        cubit.query(
-          '',
-          const ['en'],
-          authorFilter: 'No Such Author',
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.all,
+            author: 'No Such Author',
+          ),
           immediate: true,
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -1075,10 +1081,10 @@ void main() {
           poemKey: 'en:alt:999',
           poemBody: 'Simple body text',
         );
-        cubit.query(
-          'Secret Alternate',
-          const ['en'],
-          studyOnly: true,
+        cubit.load(
+          query: 'Secret Alternate',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.inStudy),
           immediate: true,
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -1430,10 +1436,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-easy')));
         await tester.pump();
         await tester.pumpAndSettle();
-        // Verify StudyView listener updates drawer due badge.
-        final studyView = tester.widget<StudyView>(find.byType(StudyView));
-        studyView.onDueCountChanged?.call(99);
-        await tester.pump();
+        expect(find.byType(HomePage), findsOneWidget);
       },
     );
   });

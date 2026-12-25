@@ -1,0 +1,269 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/widgets/author_links.dart';
+import 'package:mneme/db/database.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+
+/// Compact flat GitHub-style row representing a poem in Home, Search, and
+/// Author lists.
+class PoemListTile extends StatelessWidget {
+  const PoemListTile({
+    required this.poem,
+    required this.onTap,
+    this.showAuthor = true,
+    this.inStudy = false,
+    this.showLangBadge = false,
+    this.selected = false,
+    this.onAuthorTap,
+    super.key,
+  });
+
+  final Poem poem;
+  final VoidCallback onTap;
+  final bool showAuthor;
+  final bool inStudy;
+  final bool showLangBadge;
+  final bool selected;
+  final ValueChanged<String>? onAuthorTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final l10n = context.l10n;
+    final isCustom = isUserPoemKey(poem.poemKey);
+    final year = poem.year?.trim();
+
+    final leadingIcon = inStudy
+        ? Icon(Icons.school_outlined, size: 20, color: scheme.primary)
+        : isCustom
+        ? Icon(Icons.edit_note, size: 20, color: scheme.secondary)
+        : Icon(
+            Icons.menu_book_outlined,
+            size: 20,
+            color: scheme.onSurfaceVariant,
+          );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          color: selected
+              ? scheme.secondaryContainer.withValues(alpha: 0.45)
+              : Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: leadingIcon,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          poem.title,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 3),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (showAuthor &&
+                                poem.authorNames.trim().isNotEmpty)
+                              AuthorLinks(
+                                authorNames: poem.authorNames,
+                                onAuthorTap: onAuthorTap,
+                                keyPrefix: 'poem-author-link-${poem.poemKey}',
+                              ),
+                            if (year != null && year.isNotEmpty)
+                              Text(
+                                year,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            if (inStudy)
+                              _CompactBadge(
+                                label: l10n.inStudy,
+                                background: scheme.primaryContainer,
+                                foreground: scheme.onPrimaryContainer,
+                              ),
+                            if (isCustom)
+                              _CompactBadge(
+                                key: ValueKey('poem-my-badge-${poem.poemKey}'),
+                                label: l10n.myWorkBadge,
+                                background: scheme.secondaryContainer,
+                                foreground: scheme.onSecondaryContainer,
+                              ),
+                            if (showLangBadge)
+                              _CompactBadge(
+                                label: poem.language.toUpperCase(),
+                                background: scheme.surfaceContainerHighest,
+                                foreground: scheme.onSurfaceVariant,
+                              ),
+                            if (!poem.bodyDownloaded)
+                              Icon(
+                                Icons.cloud_download_outlined,
+                                size: 15,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 4),
+                    child: Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+      ],
+    );
+  }
+}
+
+/// Compact flat GitHub-style row representing an author in search results.
+class AuthorListTile extends StatelessWidget {
+  const AuthorListTile({
+    required this.item,
+    required this.onTap,
+    this.studiedCount = 0,
+    super.key,
+  });
+
+  final AuthorListItem item;
+  final int studiedCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final l10n = context.l10n;
+    final name = item.author.name;
+    final parts = name
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .take(2)
+        .map((p) => p[0].toUpperCase())
+        .join();
+    final subtitle = studiedCount > 0
+        ? '${l10n.poemsCount(item.author.poemCount)} · '
+              '${l10n.authorStudiedCount(studiedCount)}'
+        : l10n.poemsCount(item.author.poemCount);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          key: ValueKey('search-author-result-$name'),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: scheme.primaryContainer,
+                  foregroundColor: scheme.onPrimaryContainer,
+                  child: Text(
+                    parts,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+      ],
+    );
+  }
+}
+
+class _CompactBadge extends StatelessWidget {
+  const _CompactBadge({
+    required this.label,
+    required this.background,
+    required this.foreground,
+    super.key,
+  });
+
+  final String label;
+  final Color background;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: foreground,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
