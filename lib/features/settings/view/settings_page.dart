@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/widgets/theme_style_picker.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
@@ -262,6 +263,19 @@ class _SettingsViewState extends State<SettingsView> {
                             onSelectionChanged: (selection) => unawaited(
                               prefsCubit.setThemeMode(selection.first),
                             ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            l10n.themeStyle,
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ThemeStylePicker(
+                            selected: prefsState.themeStyle,
+                            onChanged: (style) =>
+                                unawaited(prefsCubit.setThemeStyle(style)),
                           ),
                           const SizedBox(height: 24),
                           Row(

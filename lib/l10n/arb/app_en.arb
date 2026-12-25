@@ -553,6 +553,18 @@
     "@themeDark": {
         "description": "Dark theme mode option"
     },
+    "themeStyle": "Theme style",
+    "@themeStyle": {
+        "description": "Label for selecting between visual theme styles"
+    },
+    "themeStyleModern": "Modern",
+    "@themeStyleModern": {
+        "description": "Modern Material 3 theme style option"
+    },
+    "themeStyleClassic": "Classic",
+    "@themeStyleClassic": {
+        "description": "Classic bookish theme style option"
+    },
     "readingFontSize": "Reading font size",
     "@readingFontSize": {
         "description": "Settings section for poem reading font size"

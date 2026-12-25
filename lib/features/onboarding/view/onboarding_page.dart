@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
+import 'package:mneme/app/widgets/theme_style_picker.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
@@ -171,12 +173,21 @@ class _LanguageSelector extends StatelessWidget {
         'model ~$modelMb MB (~$total MB)';
   }
 
+  AppPreferencesCubit? _maybeReadPrefs(BuildContext context) {
+    try {
+      return context.read<AppPreferencesCubit>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final cubit = context.read<OnboardingCubit>();
+    final prefsCubit = _maybeReadPrefs(context);
     final selected = state.selectedLanguages;
     final totalMb = estimateOnboardingDownloadMb(
       languages: selected,
@@ -206,6 +217,29 @@ class _LanguageSelector extends StatelessWidget {
             ],
           ),
         ),
+        if (prefsCubit != null) ...[
+          const SizedBox(height: 16),
+          BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
+            bloc: prefsCubit,
+            builder: (context, prefsState) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  l10n.themeStyle,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ThemeStylePicker(
+                  selected: prefsState.themeStyle,
+                  onChanged: (style) =>
+                      unawaited(prefsCubit.setThemeStyle(style)),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         Text(
           l10n.selectLanguage,
