@@ -870,13 +870,10 @@ class _HomeViewState extends State<HomeView> {
                     },
                   ),
                 if (state.hasMorePoems)
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: OutlinedButton(
-                      key: const ValueKey('home-load-more'),
-                      onPressed: context.read<SearchCubit>().loadMore,
-                      child: Text(context.l10n.loadMore),
-                    ),
+                  LoadMoreButton(
+                    buttonKey: const ValueKey('home-load-more'),
+                    loading: state.isLoadingMore,
+                    onPressed: context.read<SearchCubit>().loadMore,
                   ),
               ],
       SearchResultCategory.passages =>
@@ -978,13 +975,10 @@ class _HomeViewState extends State<HomeView> {
             },
           ),
         if (state.hasMorePoems)
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: OutlinedButton(
-              key: const ValueKey('home-load-more'),
-              onPressed: context.read<SearchCubit>().loadMore,
-              child: Text(l10n.loadMore),
-            ),
+          LoadMoreButton(
+            buttonKey: const ValueKey('home-load-more'),
+            loading: state.isLoadingMore,
+            onPressed: context.read<SearchCubit>().loadMore,
           ),
       ],
     );

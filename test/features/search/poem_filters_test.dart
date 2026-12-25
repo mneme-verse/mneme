@@ -193,6 +193,69 @@ void main() {
         ['k2', 'k3', 'k1', 'k4', 'k5'],
       );
     });
+
+    test('sorts embedded numbers naturally without overflow', () {
+      final titles = [
+        'Сонет 100',
+        'Сонет 2',
+        'Сонет 10',
+        'Сонет 1',
+        'Глава 1.10',
+        'Глава 1.2',
+        '19 октября',
+        '2 ноября',
+      ];
+      final sorted = [...titles]..sort(compareNatural);
+      expect(sorted, [
+        '2 ноября',
+        '19 октября',
+        'Глава 1.2',
+        'Глава 1.10',
+        'Сонет 1',
+        'Сонет 2',
+        'Сонет 10',
+        'Сонет 100',
+      ]);
+
+      expect(compareNatural('02', '2'), lessThan(0));
+      expect(compareNatural('2', '02'), greaterThan(0));
+      expect(compareNatural('000', '0'), greaterThan(0));
+      expect(compareNatural('Сонет 02', 'Сонет 2'), lessThan(0));
+      expect(compareNatural('Сонет 2', 'Сонет 2а'), lessThan(0));
+      expect(
+        compareNatural('100000000000000000000', '99999999999999999999'),
+        greaterThan(0),
+      );
+      expect(
+        compareNatural('100000000000000000001', '100000000000000000002'),
+        lessThan(0),
+      );
+    });
+
+    test('ignores edge punctuation, folds ё/е, and breaks ties stably', () {
+      final titles = [
+        '«Я помню чудное мгновенье»',
+        '*** («Арион»)',
+        '***',
+        'Берёза',
+        'Анчар',
+        '«Анчар»',
+      ];
+      final sorted = [...titles]..sort(compareNatural);
+      expect(sorted, [
+        '***',
+        '«Анчар»',
+        'Анчар',
+        '*** («Арион»)',
+        'Берёза',
+        '«Я помню чудное мгновенье»',
+      ]);
+
+      // Normalized tie-breaker and raw tie-breaker.
+      expect(compareNatural('Береза', 'Берёза'), lessThan(0));
+      expect(compareNatural('а', 'А'), greaterThan(0));
+      expect(compareNatural('Сонет 2', 'Сонет 2'), 0);
+    });
   });
 
   group('isStrongAuthorQuery', () {

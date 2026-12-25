@@ -213,12 +213,89 @@ List<StudyPoemGroup> groupStudyItemsByPoem({
 
 final RegExp _yearPattern = RegExp(r'\b(\d{4})\b');
 final RegExp _tokenSplitPattern = RegExp(r'\s+');
+final RegExp _edgePunctuationPattern = RegExp(
+  r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+  unicode: true,
+);
 
 int? _parseYear(String? raw) {
   if (raw == null || raw.isEmpty) return null;
   final match = _yearPattern.firstMatch(raw);
   if (match == null) return null;
   return int.tryParse(match.group(1)!);
+}
+
+bool _isAsciiDigit(int codeUnit) => codeUnit >= 0x30 && codeUnit <= 0x39;
+
+String _naturalSortKey(String value) {
+  final normalized = normalizeForSearch(value.trim());
+  final stripped = normalized.replaceAll(_edgePunctuationPattern, '');
+  return stripped.isEmpty ? normalized : stripped;
+}
+
+int _compareNaturalRaw(String a, String b) {
+  var ia = 0;
+  var ib = 0;
+  final lenA = a.length;
+  final lenB = b.length;
+
+  while (ia < lenA && ib < lenB) {
+    final ca = a.codeUnitAt(ia);
+    final cb = b.codeUnitAt(ib);
+    if (_isAsciiDigit(ca) && _isAsciiDigit(cb)) {
+      var endA = ia;
+      while (endA < lenA && _isAsciiDigit(a.codeUnitAt(endA))) {
+        endA++;
+      }
+      var endB = ib;
+      while (endB < lenB && _isAsciiDigit(b.codeUnitAt(endB))) {
+        endB++;
+      }
+
+      var sigA = ia;
+      while (sigA < endA - 1 && a.codeUnitAt(sigA) == 0x30) {
+        sigA++;
+      }
+      var sigB = ib;
+      while (sigB < endB - 1 && b.codeUnitAt(sigB) == 0x30) {
+        sigB++;
+      }
+
+      final sigLenCmp = (endA - sigA).compareTo(endB - sigB);
+      if (sigLenCmp != 0) return sigLenCmp;
+
+      for (var k = 0; k < endA - sigA; k++) {
+        final digitCmp = a
+            .codeUnitAt(sigA + k)
+            .compareTo(b.codeUnitAt(sigB + k));
+        if (digitCmp != 0) return digitCmp;
+      }
+
+      ia = endA;
+      ib = endB;
+      continue;
+    }
+
+    if (ca != cb) return ca.compareTo(cb);
+    ia++;
+    ib++;
+  }
+
+  return (lenA - ia).compareTo(lenB - ib);
+}
+
+/// Compares [a] and [b] in natural human order: case-insensitive with `ё`
+/// folded to `е`, ignoring leading/trailing punctuation when possible, and
+/// comparing embedded Arabic digit runs numerically without integer overflow.
+int compareNatural(String a, String b) {
+  final keyCmp = _compareNaturalRaw(_naturalSortKey(a), _naturalSortKey(b));
+  if (keyCmp != 0) return keyCmp;
+  final normCmp = _compareNaturalRaw(
+    normalizeForSearch(a),
+    normalizeForSearch(b),
+  );
+  if (normCmp != 0) return normCmp;
+  return a.compareTo(b);
 }
 
 /// Returns a new list of [poems] ordered according to [sort].
@@ -235,27 +312,19 @@ List<Poem> sortPoems(
     case PoemSortOrder.defaultOrder:
       break;
     case PoemSortOrder.titleAsc:
-      result.sort(
-        (a, b) => normalizeForSearch(
-          a.title,
-        ).compareTo(normalizeForSearch(b.title)),
-      );
+      result.sort((a, b) => compareNatural(a.title, b.title));
     case PoemSortOrder.yearAsc:
       result.sort((a, b) {
         final ya = _parseYear(a.year);
         final yb = _parseYear(b.year);
         if (ya == null && yb == null) {
-          return normalizeForSearch(
-            a.title,
-          ).compareTo(normalizeForSearch(b.title));
+          return compareNatural(a.title, b.title);
         }
         if (ya == null) return 1;
         if (yb == null) return -1;
         final cmp = ya.compareTo(yb);
         if (cmp != 0) return cmp;
-        return normalizeForSearch(
-          a.title,
-        ).compareTo(normalizeForSearch(b.title));
+        return compareNatural(a.title, b.title);
       });
     case PoemSortOrder.studyProgress:
       result.sort((a, b) {
@@ -263,9 +332,7 @@ List<Poem> sortPoems(
         final pb = progressByKey[b.poemKey] ?? -1;
         final cmp = pb.compareTo(pa);
         if (cmp != 0) return cmp;
-        return normalizeForSearch(
-          a.title,
-        ).compareTo(normalizeForSearch(b.title));
+        return compareNatural(a.title, b.title);
       });
   }
   return result;

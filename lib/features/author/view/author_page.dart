@@ -646,13 +646,10 @@ class _AuthorViewState extends State<AuthorView> {
             onTap: () => unawaited(_openPoem(poem)),
           ),
         if (state.hasMorePoems)
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: OutlinedButton(
-              key: const ValueKey('author-load-more'),
-              onPressed: _cubit.loadMore,
-              child: Text(l10n.loadMore),
-            ),
+          LoadMoreButton(
+            buttonKey: const ValueKey('author-load-more'),
+            loading: state.isLoadingMore,
+            onPressed: _cubit.loadMore,
           ),
       ],
     );

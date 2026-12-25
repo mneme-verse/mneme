@@ -235,6 +235,37 @@ class AuthorListTile extends StatelessWidget {
   }
 }
 
+class LoadMoreButton extends StatelessWidget {
+  const LoadMoreButton({
+    required this.loading,
+    required this.onPressed,
+    this.buttonKey,
+    super.key,
+  });
+
+  final Key? buttonKey;
+  final bool loading;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: OutlinedButton(
+        key: buttonKey,
+        onPressed: loading ? null : onPressed,
+        child: loading
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Text(context.l10n.loadMore),
+      ),
+    );
+  }
+}
+
 class _CompactBadge extends StatelessWidget {
   const _CompactBadge({
     required this.label,

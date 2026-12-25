@@ -489,11 +489,12 @@ class _AuthorPickerBodyState extends State<_AuthorPickerBody> {
         [
           for (final item in filtered)
             if ((widget.studiedCountByAuthor[item.author.name] ?? 0) > 0) item,
-        ]..sort(
-          (a, b) => (widget.studiedCountByAuthor[b.author.name] ?? 0).compareTo(
-            widget.studiedCountByAuthor[a.author.name] ?? 0,
-          ),
-        );
+        ]..sort((a, b) {
+          final countCmp = (widget.studiedCountByAuthor[b.author.name] ?? 0)
+              .compareTo(widget.studiedCountByAuthor[a.author.name] ?? 0);
+          if (countCmp != 0) return countCmp;
+          return compareNatural(a.author.name, b.author.name);
+        });
     final others = [
       for (final item in filtered)
         if ((widget.studiedCountByAuthor[item.author.name] ?? 0) == 0) item,

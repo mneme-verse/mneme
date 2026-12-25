@@ -42,6 +42,7 @@ class SearchLoaded extends SearchState {
     this.hasMorePoems = false,
     this.pausedCount = 0,
     this.wholeLibraryCounts,
+    this.isLoadingMore = false,
   });
 
   /// Matching poems for the active filters and sort order.
@@ -88,12 +89,36 @@ class SearchLoaded extends SearchState {
   /// [filters] restricts status or source.
   final ({int authors, int poems})? wholeLibraryCounts;
 
+  /// True while fetching an additional page of poems via `loadMore()`.
+  final bool isLoadingMore;
+
   bool get isEmpty =>
       poems.isEmpty && studyGroups.isEmpty && chunks.isEmpty && authors.isEmpty;
 
   /// Total items across all [studyGroups].
   int get totalStudyItems =>
       studyGroups.fold<int>(0, (sum, group) => sum + group.itemCount);
+
+  /// Returns a copy preserving all results while updating [isLoadingMore].
+  SearchLoaded copyWith({required bool isLoadingMore}) {
+    return SearchLoaded(
+      poems,
+      studyPoems: studyPoems,
+      studiedPoemKeys: studiedPoemKeys,
+      studyProgressByKey: studyProgressByKey,
+      chunks: chunks,
+      studyGroups: studyGroups,
+      authors: authors,
+      studiedCountByAuthor: studiedCountByAuthor,
+      queryText: queryText,
+      filters: filters,
+      semanticActive: semanticActive,
+      hasMorePoems: hasMorePoems,
+      pausedCount: pausedCount,
+      wholeLibraryCounts: wholeLibraryCounts,
+      isLoadingMore: isLoadingMore,
+    );
+  }
 }
 
 /// The latest query or filter load failed.
@@ -136,6 +161,8 @@ class SearchCubit extends Cubit<SearchState> {
     required PoemFilterState filters,
     int poemLimit = pageSize,
     bool immediate = false,
+    bool loadingMore = false,
+    bool preserveState = false,
   }) {
     _timer?.cancel();
     _lastQuery = query;
@@ -149,7 +176,12 @@ class SearchCubit extends Cubit<SearchState> {
         ? <String>[filters.language!]
         : activeLanguages;
 
-    emit(const SearchLoading());
+    final current = state;
+    if (loadingMore && current is SearchLoaded) {
+      emit(current.copyWith(isLoadingMore: true));
+    } else if (!preserveState || current is! SearchLoaded) {
+      emit(const SearchLoading());
+    }
     final ticket = ++_request;
 
     Future<void> run() => _execute(
@@ -169,18 +201,22 @@ class SearchCubit extends Cubit<SearchState> {
     }
   }
 
-  /// Increases the poem page limit by [pageSize] and reloads immediately.
+  /// Increases the poem page limit by [pageSize] and reloads immediately
+  /// while keeping the current list mounted to preserve scroll position.
   void loadMore() {
+    if (state case SearchLoaded(isLoadingMore: true)) return;
     load(
       query: _lastQuery,
       activeLanguages: _lastActiveLanguages,
       filters: _lastFilters,
       poemLimit: _lastPoemLimit + pageSize,
       immediate: true,
+      loadingMore: true,
     );
   }
 
-  /// Re-runs the latest query and filters immediately.
+  /// Re-runs the latest query and filters immediately while preserving the
+  /// currently displayed list when already loaded.
   void reload() {
     load(
       query: _lastQuery,
@@ -188,6 +224,7 @@ class SearchCubit extends Cubit<SearchState> {
       filters: _lastFilters,
       poemLimit: _lastPoemLimit,
       immediate: true,
+      preserveState: true,
     );
   }
 
@@ -407,7 +444,7 @@ class SearchCubit extends Cubit<SearchState> {
 
       if (ticket != _request) return;
 
-      final studyGroups = groupStudyItemsByPoem(
+      var studyGroups = groupStudyItemsByPoem(
         chunks: matchedChunks,
         wholePoemDue: matchedWholeDue,
       );
@@ -429,6 +466,12 @@ class SearchCubit extends Cubit<SearchState> {
           filters.sort,
           progressByKey: studyProgressByKey,
         );
+        if (filters.sort != PoemSortOrder.defaultOrder) {
+          final byKey = {for (final g in studyGroups) g.poemKey: g};
+          studyGroups = [
+            for (final poem in poems) ?byKey[poem.poemKey],
+          ];
+        }
       } else if (filters.status == PoemStatusFilter.inStudy) {
         poems = sortPoems(
           matchedStudyPoems,
@@ -528,13 +571,13 @@ class SearchCubit extends Cubit<SearchState> {
           ];
         }
 
-        hasMorePoems = fetched.length > poemLimit;
-        final paged = hasMorePoems ? fetched.sublist(0, poemLimit) : fetched;
-        poems = sortPoems(
-          paged,
+        final sorted = sortPoems(
+          fetched,
           filters.sort,
           progressByKey: studyProgressByKey,
         );
+        hasMorePoems = sorted.length > poemLimit;
+        poems = hasMorePoems ? sorted.sublist(0, poemLimit) : sorted;
       }
 
       if (ticket != _request) return;
