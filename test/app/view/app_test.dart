@@ -371,9 +371,11 @@ void main() {
         await tester.pump();
         await tester.tap(find.text('English'));
         await tester.pump();
-        await tester.tap(
-          find.byKey(const ValueKey('onboarding-continue-button')),
+        final continueBtn = find.byKey(
+          const ValueKey('onboarding-continue-button'),
         );
+        await tester.ensureVisible(continueBtn);
+        await tester.tap(continueBtn);
         for (var i = 0; i < 30 && harness.openedLanguages.isEmpty; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 200)),
@@ -537,7 +539,10 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('home-settings-button')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
+        final ruCheckbox = find.byKey(const ValueKey('settings-lang-ru'));
+        await tester.scrollUntilVisible(ruCheckbox, 200);
+        await tester.pumpAndSettle();
+        await tester.tap(ruCheckbox);
         await tester.pumpAndSettle();
         await tester.pageBack();
         await tester.pumpAndSettle();

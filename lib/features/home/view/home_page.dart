@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
@@ -12,6 +14,7 @@ import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
@@ -23,6 +26,7 @@ import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
@@ -150,9 +154,198 @@ class _HomeViewState extends State<HomeView> {
   late PoemFilterState _filters;
   String _query = '';
   SearchResultCategory? _manualCategory;
+  WebSessionController? _webSession;
   Poem? _selectedPoem;
   List<StudyChunkItem>? _selectedChunks;
   int _selectedChunkIndex = 0;
+  String? _pendingPoemKey;
+  int? _pendingChunkId;
+  ChunkDisplayMode? _embeddedChunkDisplayMode;
+  int _embeddedChunkBeforeContext = 0;
+  int _embeddedChunkAfterContext = 0;
+
+  static ChunkDisplayMode? _parseChunkDisplayMode(String? raw) => switch (raw) {
+    'hidden' => ChunkDisplayMode.hidden,
+    'mistakes' => ChunkDisplayMode.mistakes,
+    'revealed' => ChunkDisplayMode.revealed,
+    _ => null,
+  };
+
+  String get _studyTabName => switch (_filters.status) {
+    PoemStatusFilter.mistakes => 'mistakes',
+    PoemStatusFilter.unlearned => 'unlearned',
+    _ => 'due',
+  };
+
+  void _syncHomeSession() {
+    final session = _webSession;
+    if (session == null) return;
+    final selChunks = _selectedChunks;
+    final chunkId = selChunks != null && selChunks.isNotEmpty
+        ? selChunks[_selectedChunkIndex.clamp(0, selChunks.length - 1)].chunkId
+        : _pendingChunkId;
+    final poemKey = _selectedPoem?.poemKey ?? _pendingPoemKey;
+    session.updateHome(
+      (_) => HomeSessionState(
+        searchQuery: _query,
+        studyOnly: _filters.status == PoemStatusFilter.inStudy,
+        customOnly: _filters.source == PoemSourceFilter.my,
+        authorFilter: _filters.author,
+        languageFilter: _filters.language,
+        studyTab: _studyTabName,
+        selectedSearchPoemKey: poemKey,
+        selectedSearchChunkId: chunkId,
+        selectedStudyChunkId: chunkId,
+        selectedStudyPoemKey: poemKey,
+        embeddedChunkDisplayMode: _embeddedChunkDisplayMode?.name,
+        embeddedChunkBeforeContext: _embeddedChunkBeforeContext,
+        embeddedChunkAfterContext: _embeddedChunkAfterContext,
+      ),
+    );
+  }
+
+  Future<void> _restoreSavedRoutes(List<SavedRouteState> routes) async {
+    if (routes.isEmpty) return;
+    final poetry = context.read<PoetryRepository>();
+    final study = _maybeReadStudy();
+    for (final saved in routes) {
+      if (!mounted) return;
+      switch (saved) {
+        case SavedSettingsRoute():
+          _openSettings();
+        case SavedReaderRoute():
+          _openReaderRoute(
+            poemId: saved.poemId,
+            poemKey: saved.poemKey,
+            language: saved.language,
+            reviewMode: saved.reviewMode,
+          );
+        case SavedChunkReviewRoute():
+          if (study == null) continue;
+          final items = <StudyChunkItem>[];
+          for (final id in saved.chunkIds) {
+            final row = await study.getChunkById(id);
+            if (row == null) continue;
+            final poem = await poetry.getPoemByKey(row.poemKey);
+            if (poem == null) continue;
+            items.add(
+              StudyChunkItem(
+                chunkId: row.id,
+                poemId: poem.id,
+                poemKey: poem.poemKey,
+                poemTitle: poem.title,
+                authorNames: poem.authorNames,
+                language: poem.language,
+                poemBody: poem.body,
+                chunkIndex: row.chunkIndex,
+                startToken: row.startToken,
+                endToken: row.endToken,
+                startLine: row.startLine,
+                endLine: row.endLine,
+                excerpt: row.excerpt,
+                status: StudyChunkStatus.fromValue(row.status),
+                wrongWordsCount: row.wrongWordsCount,
+                totalWordsCount: row.totalWordsCount,
+                lastScore: row.lastScore,
+                mistakes: decodeMistakesJson(row.lastMistakesJson),
+              ),
+            );
+          }
+          if (!mounted || items.isEmpty) continue;
+          final clampedIndex = saved.index.clamp(0, items.length - 1);
+          unawaited(
+            Navigator.of(context)
+                .push(
+                  ChunkReviewPage.route(
+                    chunks: items,
+                    initialIndex: clampedIndex,
+                    speechModelId: widget.speechModelId,
+                    onAuthorTap: (author) =>
+                        _openAuthor(author, isDesktop: false),
+                    initialDisplayMode: _parseChunkDisplayMode(
+                      saved.displayMode,
+                    ),
+                    initialBeforeContext: saved.beforeContext,
+                    initialAfterContext: saved.afterContext,
+                  ),
+                )
+                .then((_) {
+                  if (mounted) _refreshAfterChange();
+                }),
+          );
+        case SavedRecitationRoute():
+          RecitationTarget? target;
+          if (saved.targetPoemKey != null || saved.targetPoemId != null) {
+            final poem = saved.targetPoemKey != null
+                ? await poetry.getPoemByKey(
+                    saved.targetPoemKey!,
+                    language: saved.targetLanguage,
+                  )
+                : await poetry.getPoemById(
+                    saved.targetPoemId!,
+                    language: saved.targetLanguage,
+                  );
+            if (!mounted) return;
+            if (poem != null) {
+              final resolvedPoem = poem.bodyDownloaded
+                  ? poem
+                  : (await poetry.ensurePoemBodyLoaded(
+                          poem,
+                          language: saved.targetLanguage,
+                        ) ??
+                        poem);
+              if (!mounted) return;
+              target = RecitationTarget(
+                poemId: resolvedPoem.id,
+                poemKey: resolvedPoem.poemKey,
+                poemTitle: resolvedPoem.title,
+                poemAuthorNames: resolvedPoem.authorNames,
+                poemBody: resolvedPoem.body,
+                startToken: saved.startToken,
+                endToken: saved.endToken,
+              );
+            }
+          }
+          unawaited(
+            Navigator.of(context)
+                .push(
+                  RecitationPage.route(
+                    language: saved.language ?? _activeLanguages.first,
+                    availableLanguages: _activeLanguages,
+                    modelId: widget.speechModelId,
+                    target: target,
+                    autoStart: false,
+                  ),
+                )
+                .then((_) {
+                  if (mounted) _refreshAfterChange();
+                }),
+          );
+        case SavedImportPoemRoute():
+          Poem? editingPoem;
+          if (saved.editingPoemKey != null) {
+            editingPoem = await poetry.getPoemByKey(
+              saved.editingPoemKey!,
+              language: saved.editingPoemLanguage,
+            );
+            if (!mounted) return;
+          }
+          unawaited(
+            Navigator.of(context)
+                .push(
+                  ImportPoemPage.route(
+                    editingPoem: editingPoem,
+                    restoredState: saved,
+                  ),
+                )
+                .then((result) {
+                  if (!mounted || result == null) return;
+                  _refreshAfterChange();
+                }),
+          );
+      }
+    }
+  }
 
   bool get _hasStudy => _maybeReadStudy() != null;
 
@@ -176,7 +369,54 @@ class _HomeViewState extends State<HomeView> {
       status: _hasStudy ? PoemStatusFilter.due : PoemStatusFilter.all,
     );
     _filters = _defaultFilters;
+    _webSession = maybeReadWebSession(context);
+    final pending = _webSession?.peekPendingRestore();
+    if (pending != null) {
+      _webSession!.beginRestore();
+      final home = pending.home;
+      _query = home.searchQuery;
+      _searchController.text = _query;
+      var status = _defaultFilters.status;
+      if (home.studyOnly) {
+        status = PoemStatusFilter.inStudy;
+      } else if (home.studyTab == 'mistakes') {
+        status = PoemStatusFilter.mistakes;
+      } else if (home.studyTab == 'unlearned') {
+        status = PoemStatusFilter.unlearned;
+      }
+      final validLang =
+          home.languageFilter != null &&
+              _activeLanguages.contains(home.languageFilter)
+          ? home.languageFilter
+          : null;
+      _filters = _defaultFilters.copyWith(
+        status: status,
+        source: home.customOnly ? PoemSourceFilter.my : PoemSourceFilter.all,
+        author: home.authorFilter,
+        clearAuthor: home.authorFilter == null,
+        language: validLang,
+        clearLanguage: validLang == null,
+      );
+      _pendingPoemKey = home.selectedSearchPoemKey ?? home.selectedStudyPoemKey;
+      _pendingChunkId = home.selectedSearchChunkId ?? home.selectedStudyChunkId;
+      _embeddedChunkDisplayMode = _parseChunkDisplayMode(
+        home.embeddedChunkDisplayMode,
+      );
+      _embeddedChunkBeforeContext = home.embeddedChunkBeforeContext;
+      _embeddedChunkAfterContext = home.embeddedChunkAfterContext;
+    }
     _load(immediate: true);
+    if (pending != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        try {
+          if (mounted) {
+            await _restoreSavedRoutes(pending.routes);
+          }
+        } finally {
+          _webSession?.finishRestore();
+        }
+      });
+    }
     if (widget.pendingShare != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _consumePendingShare();
@@ -192,6 +432,7 @@ class _HomeViewState extends State<HomeView> {
       if (_filters.language != null &&
           !_activeLanguages.contains(_filters.language)) {
         _filters = _filters.copyWith(clearLanguage: true);
+        _syncHomeSession();
       }
       _load(immediate: true);
     }
@@ -229,7 +470,10 @@ class _HomeViewState extends State<HomeView> {
       _manualCategory = null;
       _selectedPoem = null;
       _selectedChunks = null;
+      _pendingPoemKey = null;
+      _pendingChunkId = null;
     });
+    _syncHomeSession();
     _load(immediate: true);
   }
 
@@ -238,7 +482,10 @@ class _HomeViewState extends State<HomeView> {
       _filters = next;
       _selectedPoem = null;
       _selectedChunks = null;
+      _pendingPoemKey = null;
+      _pendingChunkId = null;
     });
+    _syncHomeSession();
     _load(immediate: true);
   }
 
@@ -251,7 +498,10 @@ class _HomeViewState extends State<HomeView> {
       _manualCategory = null;
       _selectedPoem = null;
       _selectedChunks = null;
+      _pendingPoemKey = null;
+      _pendingChunkId = null;
     });
+    _syncHomeSession();
     _load(immediate: true);
   }
 
@@ -382,21 +632,28 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  void _openReaderMobile(Poem poem) {
+  void _openReaderRoute({
+    required int poemId,
+    String? poemKey,
+    String? language,
+    bool reviewMode = false,
+  }) {
     unawaited(
       Navigator.of(context)
           .push(
             ReaderPage.route(
-              poemId: poem.id,
-              poemKey: poem.poemKey,
-              language: poem.language,
+              poemId: poemId,
+              poemKey: poemKey,
+              language: language,
+              reviewMode: reviewMode,
               onAuthorTap: (author) {
                 _openAuthor(author, isDesktop: false);
               },
               onPoemChanged: _refreshAfterChange,
               onPoemDeleted: () {
-                if (_selectedPoem?.poemKey == poem.poemKey) {
+                if (_selectedPoem?.poemKey == poemKey) {
                   setState(() => _selectedPoem = null);
+                  _syncHomeSession();
                 }
                 _refreshAfterChange();
               },
@@ -405,6 +662,14 @@ class _HomeViewState extends State<HomeView> {
           .then((_) {
             if (mounted) _refreshAfterChange();
           }),
+    );
+  }
+
+  void _openReaderMobile(Poem poem) {
+    _openReaderRoute(
+      poemId: poem.id,
+      poemKey: poem.poemKey,
+      language: poem.language,
     );
   }
 
@@ -420,7 +685,10 @@ class _HomeViewState extends State<HomeView> {
       setState(() {
         _selectedPoem = poem;
         _selectedChunks = null;
+        _pendingPoemKey = null;
+        _pendingChunkId = null;
       });
+      _syncHomeSession();
     } else {
       _openReaderMobile(poem);
     }
@@ -437,7 +705,10 @@ class _HomeViewState extends State<HomeView> {
         _selectedChunks = chunks;
         _selectedChunkIndex = index;
         _selectedPoem = null;
+        _pendingPoemKey = null;
+        _pendingChunkId = null;
       });
+      _syncHomeSession();
       return;
     }
     unawaited(
@@ -504,9 +775,23 @@ class _HomeViewState extends State<HomeView> {
         return (live, selChunks, safeIdx, null);
       }
     }
+    if (_pendingChunkId != null) {
+      final idx = state.chunks.indexWhere((c) => c.chunkId == _pendingChunkId);
+      if (idx >= 0) {
+        return (state.chunks[idx], state.chunks, idx, null);
+      }
+    }
     final selPoem = _selectedPoem;
     if (selPoem != null) {
       return (null, const <StudyChunkItem>[], 0, selPoem);
+    }
+    if (_pendingPoemKey != null) {
+      final pending = state.poems
+          .where((p) => p.poemKey == _pendingPoemKey)
+          .firstOrNull;
+      if (pending != null) {
+        return (null, const <StudyChunkItem>[], 0, pending);
+      }
     }
     if (_query.trim().isEmpty && _filters.status.isChunkQueue) {
       if (state.chunks.isNotEmpty) {
@@ -747,7 +1032,10 @@ class _HomeViewState extends State<HomeView> {
           _manualCategory = null;
           _selectedPoem = null;
           _selectedChunks = null;
+          _pendingPoemKey = null;
+          _pendingChunkId = null;
         });
+        _syncHomeSession();
         _load();
       },
     );
@@ -1138,6 +1426,15 @@ class _HomeViewState extends State<HomeView> {
               embedded: true,
               onAuthorTap: (author) => _openAuthor(author, isDesktop: true),
               onCompleted: _refreshAfterChange,
+              initialDisplayMode: _embeddedChunkDisplayMode,
+              initialBeforeContext: _embeddedChunkBeforeContext,
+              initialAfterContext: _embeddedChunkAfterContext,
+              onViewStateChanged: (mode, before, after) {
+                _embeddedChunkDisplayMode = mode;
+                _embeddedChunkBeforeContext = before;
+                _embeddedChunkAfterContext = after;
+                _syncHomeSession();
+              },
             );
           }
           if (poem != null) {

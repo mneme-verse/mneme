@@ -889,8 +889,8 @@ def apply_popularity_to_db(db_path: Path, result: dict[str, dict[str, int]]) -> 
                 [(score, name) for name, score in result["authors"].items()],
             )
             user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if user_version < 4:
-                conn.execute("PRAGMA user_version = 4")
+            if user_version < 5:
+                conn.execute("PRAGMA user_version = 5")
         conn.execute("VACUUM")
     finally:
         conn.close()
@@ -1120,7 +1120,7 @@ def enrich_release_pack(
 
         gz_size, raw_size, gz_sha = _gzip_deterministic(full_db, full_gz)
         entry["version"] = target_version
-        entry["schema_version"] = 4
+        entry["schema_version"] = 5
         entry["size"] = gz_size
         entry["uncompressed_size"] = raw_size
         entry["sha256"] = gz_sha

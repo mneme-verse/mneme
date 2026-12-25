@@ -398,7 +398,7 @@ class BuildPopularityTest(unittest.TestCase):
                 user_version = conn.execute("PRAGMA user_version").fetchone()[0]
                 self.assertEqual(poem_pop, 3500)
                 self.assertEqual(author_pop, 6000)
-                self.assertEqual(user_version, 4)
+                self.assertEqual(user_version, 5)
             finally:
                 conn.close()
 
@@ -542,20 +542,20 @@ class BuildPopularityTest(unittest.TestCase):
 
             ru_entry = updated["ru"]
             self.assertEqual(ru_entry["version"], "1.0+8")  # type: ignore[index]
-            self.assertEqual(ru_entry["schema_version"], 4)  # type: ignore[index]
+            self.assertEqual(ru_entry["schema_version"], 5)  # type: ignore[index]
             # Unmodified shard metadata stays identical.
             self.assertEqual(
                 ru_entry["modules"]["shards"]["b001"]["sha256"],  # type: ignore[index]
                 hashlib.sha256(shard_bytes).hexdigest(),
             )
-            # Full and catalog DBs both got schema v4 + popularity score.
+            # Full and catalog DBs both got schema v5 + popularity score.
             for gz_name in ("ru.db.gz", "ru.catalog.db.gz"):
                 raw = gzip.decompress((pack_dir / gz_name).read_bytes())
                 check_db = root / f"check_{gz_name}.db"
                 check_db.write_bytes(raw)
                 conn = sqlite3.connect(str(check_db))
                 try:
-                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
                     self.assertEqual(
                         conn.execute(
                             "SELECT popularity FROM poems WHERE poem_key = 'ru:onegin'"

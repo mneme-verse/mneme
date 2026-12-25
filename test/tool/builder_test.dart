@@ -847,7 +847,7 @@ void main() {
     });
 
     test(
-      'buildModularArtifacts generates catalog, shards, fts, and v3 manifest',
+      'buildModularArtifacts generates catalog, shards, fts, and v4 manifest',
       () async {
         final popDir = Directory(path.join(tempDir.path, 'pop'))..createSync();
         File(path.join(popDir.path, 'en.json')).writeAsStringSync(
@@ -897,7 +897,7 @@ void main() {
           File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
         ) as Map<String, dynamic>;
         final en = manifestJson['en'] as Map<String, dynamic>;
-        expect(en['schema_version'], 3);
+        expect(en['schema_version'], 4);
         final modules = en['modules'] as Map<String, dynamic>;
         expect(modules['catalog'], isNotNull);
         expect(modules['fts'], isNotNull);
@@ -916,6 +916,26 @@ void main() {
         expect(before.body, isEmpty);
         expect(before.popularity, 1234);
         expect(catalogAuthor.popularity, 4200);
+        expect(before.firstLine, 'Waves roll across the deep blue sea');
+
+        // Verify L2 standalone FTS contains 5-column poems_fts with first_line.
+        final ftsProbe = sqlite3.open(
+          path.join(tempDir.path, 'en.fts.db'),
+          mode: OpenMode.readOnly,
+        );
+        try {
+          final ftsCols = ftsProbe
+              .select('PRAGMA table_info(poems_fts)')
+              .map((r) => r['name'] as String)
+              .toList();
+          expect(ftsCols, contains('first_line'));
+          final idxRow = ftsProbe
+              .select('SELECT first_line FROM poems_index WHERE poem_id = 1')
+              .single;
+          expect(idxRow['first_line'], 'Waves roll across the deep blue sea');
+        } finally {
+          ftsProbe.close();
+        }
 
         final shardEntry = shards.values.first as Map<String, dynamic>;
         final shardGz = File(
@@ -934,6 +954,7 @@ void main() {
         final after = (await catalogDb.select(catalogDb.poems).get()).single;
         expect(after.bodyDownloaded, isTrue);
         expect(after.body, contains('Waves roll across the deep blue sea'));
+        expect(after.firstLine, 'Waves roll across the deep blue sea');
       },
     );
   });

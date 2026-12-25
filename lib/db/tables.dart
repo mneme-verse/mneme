@@ -14,6 +14,7 @@ class Poems extends Table {
   TextColumn get shardId => text().nullable()();
   BoolColumn get bodyDownloaded =>
       boolean().withDefault(const Constant(true))();
+  TextColumn get firstLine => text().nullable()();
   IntColumn get popularity => integer().nullable()();
 
   @override

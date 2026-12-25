@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/poem_first_line.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -34,6 +35,11 @@ class PoemListTile extends StatelessWidget {
     final l10n = context.l10n;
     final isCustom = isUserPoemKey(poem.poemKey);
     final year = poem.year?.trim();
+    final firstLine = resolveDisplayFirstLine(
+      title: poem.title,
+      body: poem.body,
+      storedFirstLine: poem.firstLine,
+    );
 
     final leadingIcon = inStudy
         ? Icon(Icons.school_outlined, size: 20, color: scheme.primary)
@@ -76,6 +82,19 @@ class PoemListTile extends StatelessWidget {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
+                        if (firstLine != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              firstLine,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontStyle: FontStyle.italic,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         const SizedBox(height: 3),
                         Wrap(
                           spacing: 6,

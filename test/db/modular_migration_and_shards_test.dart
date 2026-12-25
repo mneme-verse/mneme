@@ -456,5 +456,188 @@ void main() {
         expect(await repo.downloadAuthorPoems('Author A', language: 'en'), 0);
       },
     );
+
+    test(
+      'migrates v3 database non-destructively to v4 and rebuilds FTS',
+      () async {
+        final file = File(p.join(tempDir.path, 'ru_v3.db'));
+        sqlite3.open(file.path)
+          ..execute('''
+          CREATE TABLE poems (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author_names TEXT NOT NULL,
+            body TEXT NOT NULL,
+            year INTEGER,
+            alt_titles TEXT,
+            poem_key TEXT NOT NULL UNIQUE,
+            language TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            shard_id TEXT,
+            body_downloaded INTEGER NOT NULL DEFAULT 1
+          )
+        ''')
+          ..execute('''
+          CREATE TABLE authors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            poem_count INTEGER NOT NULL DEFAULT 0
+          )
+        ''')
+          ..execute('''
+          CREATE TABLE poem_authors (
+            poem_id INTEGER NOT NULL,
+            author_id INTEGER NOT NULL,
+            PRIMARY KEY (poem_id, author_id)
+          )
+        ''')
+          ..execute('''
+          CREATE TABLE metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''')
+          ..execute('''
+          CREATE TABLE poem_passages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poem_id INTEGER NOT NULL,
+            start_token INTEGER NOT NULL,
+            end_token INTEGER NOT NULL,
+            search_text TEXT NOT NULL
+          )
+        ''')
+          ..execute(
+            'CREATE VIRTUAL TABLE poems_fts USING fts5( '
+            'title, author_names, body, alt_titles, '
+            "content='poems', content_rowid='id', prefix='2 3', "
+            "tokenize='unicode61 remove_diacritics 2')",
+          )
+          ..execute(
+            'INSERT INTO poems (title, author_names, body, poem_key, language, '
+            "content_hash, body_downloaded) VALUES ('Winter', 'Pushkin', "
+            "'Frost and sun', 'ru:1', 'ru', '${'a' * 64}', 1)",
+          )
+          ..execute('PRAGMA user_version = 3')
+          ..close();
+
+        final db = AppDatabase(NativeDatabase(file));
+        addTearDown(db.close);
+
+        final poems = await db.select(db.poems).get();
+        expect(poems, hasLength(1));
+        expect(poems.single.poemKey, 'ru:1');
+        expect(poems.single.firstLine, isNull);
+
+        final version =
+            (await db.customSelect('PRAGMA user_version').getSingle())
+                .read<int>('user_version');
+        expect(version, corpusSchemaVersion);
+
+        final ftsCols = await db
+            .customSelect('PRAGMA table_info(poems_fts)')
+            .get();
+        expect(
+          ftsCols.map((r) => r.read<String>('name')),
+          contains('first_line'),
+        );
+
+        final repo = PoetryRepository(db);
+        final hits = await repo.searchPoems('frost', ['ru']);
+        expect(hits.single.poemKey, 'ru:1');
+      },
+    );
+
+    test(
+      'PoetryRepository indexes first_line in L0 catalog and supports v4 5-col '
+      'L2 FTS BM25 ranking',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        await db.batchInsertAuthors([
+          {'id': 1, 'name': 'Author A', 'poem_count': 2},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Alpha',
+            'author_names': 'Author A',
+            'body': '',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'en:1',
+            'language': 'en',
+            'contentHash': 'a' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 0,
+            'first_line': 'Nightingale sings at dawn',
+          },
+          {
+            'id': 2,
+            'title': 'Beta',
+            'author_names': 'Author A',
+            'body': 'Filler line\nFiller line\nAnd then a nightingale flew',
+            'year': null,
+            'alt_titles': null,
+            'poemKey': 'en:2',
+            'language': 'en',
+            'contentHash': 'b' * 64,
+            'shard_id': 'a1',
+            'body_downloaded': 1,
+            'first_line': 'Filler line',
+          },
+        ]);
+
+        // Local catalog FTS search finds en:1 (empty body) and ranks it above
+        // en:2 (mid-body match) because first_line has BM25 weight 8.0 vs 1.0.
+        final localRepo = PoetryRepository(db, language: 'en');
+        final localHits = await localRepo.searchPoems('nightingale', ['en']);
+        expect(localHits.map((p) => p.poemKey).toList(), ['en:1', 'en:2']);
+
+        // 5-column L2 FTS DB also ranks first_line match above body match.
+        final ftsRaw = sqlite3.openInMemory()
+          ..execute(
+            'CREATE TABLE poems_index (poem_id INTEGER PRIMARY KEY, '
+            'poem_key TEXT NOT NULL, title TEXT NOT NULL, '
+            'author_names TEXT NOT NULL, year INTEGER, alt_titles TEXT, '
+            'shard_id TEXT, content_hash TEXT NOT NULL, first_line TEXT)',
+          )
+          ..execute('''
+            CREATE VIRTUAL TABLE poems_fts USING fts5(
+              title, author_names, body, alt_titles, first_line,
+              prefix='2 3', tokenize='unicode61 remove_diacritics 2'
+            )
+          ''')
+          ..execute(
+            "INSERT INTO poems_index VALUES (1, 'en:1', 'Alpha', 'Author A', "
+            "NULL, NULL, 'a1', '${'a' * 64}', 'Nightingale sings at dawn')",
+          )
+          ..execute(
+            'INSERT INTO poems_fts (rowid, title, author_names, body, '
+            "alt_titles, first_line) VALUES (1, 'Alpha', 'Author A', "
+            "'Nightingale sings at dawn', NULL, 'Nightingale sings at dawn')",
+          )
+          ..execute(
+            "INSERT INTO poems_index VALUES (2, 'en:2', 'Beta', 'Author A', "
+            "NULL, NULL, 'a1', '${'b' * 64}', 'Filler line')",
+          )
+          ..execute(
+            'INSERT INTO poems_fts (rowid, title, author_names, body, '
+            "alt_titles, first_line) VALUES (2, 'Beta', 'Author A', "
+            "'Filler line one two three four five six seven eight "
+            "nightingale', NULL, 'Filler line')",
+          );
+        final ftsDb = SqliteFtsDatabase(ftsRaw);
+        addTearDown(ftsDb.close);
+
+        final ftsRepo = PoetryRepository(
+          db,
+          language: 'en',
+          ftsDatabases: {'en': ftsDb},
+        );
+        final ftsHits = await ftsRepo.searchPoems('nightingale', ['en']);
+        expect(ftsHits.map((p) => p.poemKey).toList(), ['en:1', 'en:2']);
+      },
+    );
   });
 }

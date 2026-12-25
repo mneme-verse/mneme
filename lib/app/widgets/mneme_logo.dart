@@ -1,36 +1,39 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
 
 /// Vector brand mark ("Rhythm M") for Mneme.
 ///
-/// Renders five vertically centered white pill bars over a rounded
-/// Deep Ink Indigo (`#253668`) container matching the launcher and web icons.
+/// Renders five vertically centered pill bars over a rounded container matching
+/// the active [MnemeBrandTheme] palette (Deep Ink Indigo `#253668` in Modern,
+/// burgundy binding in Classic).
 class MnemeLogo extends StatelessWidget {
   /// Creates a [MnemeLogo].
   const MnemeLogo({
     this.size = 40,
-    this.backgroundColor = const Color(0xFF253668),
-    this.foregroundColor = Colors.white,
+    this.backgroundColor,
+    this.foregroundColor,
     super.key,
   });
 
   /// Square width and height in logical pixels.
   final double size;
 
-  /// Background fill color of the rounded badge.
-  final Color backgroundColor;
+  /// Optional override for the background fill color of the rounded badge.
+  final Color? backgroundColor;
 
-  /// Fill color of the five vertical rhythm bars.
-  final Color foregroundColor;
+  /// Optional override for the fill color of the five vertical rhythm bars.
+  final Color? foregroundColor;
 
   @override
   Widget build(BuildContext context) {
+    final brand = MnemeBrandTheme.of(context);
     return ExcludeSemantics(
       child: SizedBox.square(
         dimension: size,
         child: CustomPaint(
           painter: _RhythmMPainter(
-            backgroundColor: backgroundColor,
-            foregroundColor: foregroundColor,
+            backgroundColor: backgroundColor ?? brand.logoBackground,
+            foregroundColor: foregroundColor ?? brand.logoForeground,
           ),
         ),
       ),
@@ -71,12 +74,7 @@ class _RhythmMPainter extends CustomPainter {
     for (final (x, height) in _bars) {
       final y = (_viewBox - height) / 2;
       final rect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(
-          x * scale,
-          y * scale,
-          _barWidth * scale,
-          height * scale,
-        ),
+        Rect.fromLTWH(x * scale, y * scale, _barWidth * scale, height * scale),
         barRadius,
       );
       canvas.drawRRect(rect, fgPaint);

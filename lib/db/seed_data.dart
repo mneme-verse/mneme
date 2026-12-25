@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/poem_first_line.dart';
 
 Future<void> seedDatabase(AppDatabase db, {String? language}) async {
   final allPoems = {
@@ -72,8 +73,13 @@ Future<void> seedDatabase(AppDatabase db, {String? language}) async {
       : [...allPoems['en']!, ...allPoems['ru']!];
 
   for (final poem in poems) {
+    final title = poem['title']! as String;
     final body = poem['body']! as String;
     poem['contentHash'] = sha256.convert(utf8.encode(body)).toString();
+    final firstLine = resolveDisplayFirstLine(title: title, body: body);
+    if (firstLine != null) {
+      poem['first_line'] = firstLine;
+    }
   }
 
   await db.batchInsertPoems(poems);

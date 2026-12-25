@@ -68,6 +68,7 @@ class PoetryRepository {
   final StudyDatabase? userPoemsDb;
   final Map<String, List<_IndexedAuthor>> _indexedAuthorsCache =
       <String, List<_IndexedAuthor>>{};
+  final Map<FtsDatabase, bool> _ftsHasFirstLineCache = <FtsDatabase, bool>{};
 
   static final RegExp _edgePunctPattern = RegExp(
     r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
@@ -332,6 +333,15 @@ class PoetryRepository {
     return result;
   }
 
+  Future<bool> _ftsHasFirstLine(FtsDatabase ftsDb) async {
+    final cached = _ftsHasFirstLineCache[ftsDb];
+    if (cached != null) return cached;
+    final rows = await ftsDb.select('PRAGMA table_info(poems_fts)');
+    final hasFirstLine = rows.any((row) => row['name'] == 'first_line');
+    _ftsHasFirstLineCache[ftsDb] = hasFirstLine;
+    return hasFirstLine;
+  }
+
   Future<List<Poem>> _searchInDb(
     String language,
     AppDatabase db,
@@ -347,11 +357,15 @@ class PoetryRepository {
 
     final ftsDb = _ftsDatabases[language];
     if (ftsDb != null) {
+      final hasFirstLine = await _ftsHasFirstLine(ftsDb);
+      final bm25Expr = hasFirstLine
+          ? 'bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0)'
+          : 'bm25(poems_fts, 10.0, 5.0, 1.0, 5.0)';
       final ftsRows = await ftsDb.select(
         'SELECT pi.poem_key FROM poems_fts '
         'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
         'WHERE poems_fts MATCH ? '
-        'ORDER BY bm25(poems_fts, 10.0, 5.0, 1.0, 5.0), pi.poem_id '
+        'ORDER BY $bm25Expr, pi.poem_id '
         'LIMIT ? OFFSET ?',
         [searchTerm, limit, offset],
       );
@@ -374,7 +388,7 @@ class PoetryRepository {
       FROM poems
       JOIN poems_fts ON poems.id = poems_fts.rowid
       WHERE poems_fts MATCH ?
-      ORDER BY bm25(poems_fts, 10.0, 5.0, 1.0, 5.0), poems.id
+      ORDER BY bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0), poems.id
       LIMIT ? OFFSET ?
     ''';
 
@@ -1564,6 +1578,11 @@ bool _matchesSurname(String token, String surname) {
 
 bool _matchesPoemText(Poem poem, String normalizedQuery) {
   if (normalizeForSearch(poem.title).contains(normalizedQuery)) return true;
+  final firstLine = poem.firstLine;
+  if (firstLine != null &&
+      normalizeForSearch(firstLine).contains(normalizedQuery)) {
+    return true;
+  }
   final alt = poem.altTitles;
   if (alt != null && normalizeForSearch(alt).contains(normalizedQuery)) {
     return true;

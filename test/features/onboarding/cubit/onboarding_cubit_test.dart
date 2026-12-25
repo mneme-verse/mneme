@@ -995,8 +995,14 @@ void main() {
     );
 
     test('estimatedCorpusPackMbFor prefers live sizes and falls back', () {
-      expect(estimatedCorpusPackMbFor('ru'), 109);
-      expect(estimatedCorpusPackMbFor('en'), 142);
+      expect(
+        estimatedCorpusPackMbFor('ru'),
+        (fallbackCorpusPackBytes['ru']! / (1024 * 1024)).round(),
+      );
+      expect(
+        estimatedCorpusPackMbFor('en'),
+        (fallbackCorpusPackBytes['en']! / (1024 * 1024)).round(),
+      );
       expect(estimatedCorpusPackMbFor('fr'), 120);
       expect(
         estimatedCorpusPackMbFor(

@@ -626,7 +626,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Uninstalled English shows Install button, catalog-only description,
-      // and fallback catalog size (5.3 MB).
+      // and fallback catalog size.
       expect(
         find.byKey(const ValueKey('settings-lang-install-en')),
         findsOneWidget,
@@ -635,7 +635,9 @@ void main() {
         find.text('Catalog index only · poem texts download on demand'),
         findsOneWidget,
       );
-      expect(find.text('5.3 MB'), findsOneWidget);
+      final enBytes = fallbackCatalogPackBytes['en']!;
+      final expectedEnMb = '${(enBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+      expect(find.text(expectedEnMb), findsOneWidget);
 
       // Tap Install with pending Completer -> indeterminate -> determinate ->
       // cancel without error SnackBar.

@@ -4,6 +4,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/features/author/view/author_page.dart';
@@ -23,7 +25,7 @@ import 'package:mneme/repository/study_repository.dart';
 /// action row (`Recite` + `Add to study` or `Practice` + `In study` badge),
 /// overflow menu (`Edit` / `Delete` for custom works and `Remove from study`),
 /// and pinned `FsrsGradeBar` when embedded or opened in review mode.
-class ReaderPage extends StatelessWidget {
+class ReaderPage extends StatefulWidget {
   const ReaderPage({
     required this.poemId,
     this.poemKey,
@@ -69,6 +71,37 @@ class ReaderPage extends StatelessWidget {
     );
   }
 
+  @override
+  State<ReaderPage> createState() => _ReaderPageState();
+}
+
+class _ReaderPageState extends State<ReaderPage> {
+  WebSessionController? _webSession;
+  Object? _routeToken;
+
+  SavedReaderRoute get _savedRoute => SavedReaderRoute(
+    poemId: widget.poemId,
+    poemKey: widget.poemKey,
+    language: widget.language,
+    reviewMode: widget.reviewMode,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _webSession = maybeReadWebSession(context);
+    _routeToken = _webSession?.registerRoute(_savedRoute);
+  }
+
+  @override
+  void dispose() {
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.unregisterRoute(token);
+    }
+    super.dispose();
+  }
+
   StudyRepository? _maybeReadStudy(BuildContext context) {
     try {
       return context.read<StudyRepository>();
@@ -80,17 +113,24 @@ class ReaderPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      create: (context) => ReaderCubit(
-        context.read<PoetryRepository>(),
-        reviewMode ? context.read<StudyRepository>() : _maybeReadStudy(context),
-        // ignore: discarded_futures -- fire and forget
-      )..load(poemId, language: language, poemKey: poemKey),
+      create: (context) =>
+          ReaderCubit(
+            context.read<PoetryRepository>(),
+            widget.reviewMode
+                ? context.read<StudyRepository>()
+                : _maybeReadStudy(context),
+            // ignore: discarded_futures -- fire and forget
+          )..load(
+            widget.poemId,
+            language: widget.language,
+            poemKey: widget.poemKey,
+          ),
       child: ReaderView(
-        reviewMode: reviewMode,
-        onAuthorTap: onAuthorTap,
-        onStudyChanged: onStudyChanged,
-        onPoemChanged: onPoemChanged,
-        onPoemDeleted: onPoemDeleted,
+        reviewMode: widget.reviewMode,
+        onAuthorTap: widget.onAuthorTap,
+        onStudyChanged: widget.onStudyChanged,
+        onPoemChanged: widget.onPoemChanged,
+        onPoemDeleted: widget.onPoemDeleted,
       ),
     );
   }

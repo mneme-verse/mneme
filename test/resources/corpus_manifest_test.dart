@@ -329,25 +329,45 @@ void main() {
       );
     });
 
-    test('accepts schema_version 4 manifest entries', () async {
-      final hash = 'b' * 64;
-      final client = clientFor({
-        'ru': {
-          'file': 'ru.catalog.db.gz',
-          'sha256': hash,
-          'size': 2048,
-          'schema_version': 4,
-          'modules': {
-            'catalog': {
-              'file': 'ru.catalog.db.gz',
-              'sha256': hash,
-              'size': 2048,
+    test(
+      'accepts schema_version 4 and 5 and rejects schema_version 6',
+      () async {
+      final hash = 'd' * 64;
+      for (final version in [4, 5]) {
+        final client = clientFor({
+          'ru': {
+            'file': 'ru.catalog.db.gz',
+            'sha256': hash,
+            'size': 2048,
+            'version': corpusDataVersion,
+            'schema_version': version,
+            'modules': {
+              'catalog': {
+                'file': 'ru.catalog.db.gz',
+                'sha256': hash,
+                'size': 2048,
+              },
             },
           },
+        });
+        final pack = await client.packFor('ru');
+        expect(pack.schemaVersion, version);
+        expect(pack.isModular, isTrue);
+      }
+
+      final v6Client = clientFor({
+        'ru': {
+          'file': 'ru.db.gz',
+          'sha256': hash,
+          'size': 2048,
+          'version': corpusDataVersion,
+          'schema_version': 6,
         },
       });
-      final pack = await client.packFor('ru');
-      expect(pack.schemaVersion, 4);
+      await expectLater(
+        v6Client.packFor('ru'),
+        throwsA(isA<CorpusManifestException>()),
+      );
     });
   });
 }
