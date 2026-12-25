@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
+import 'package:mneme/app/widgets/author_links.dart';
+import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
@@ -42,6 +44,7 @@ class RecitationPage extends StatefulWidget {
     this.target,
     this.player,
     this.autoStart = true,
+    this.onAuthorTap,
     super.key,
   });
 
@@ -52,6 +55,7 @@ class RecitationPage extends StatefulWidget {
   final RecitationTarget? target;
   final RecordingPlayer? player;
   final bool autoStart;
+  final ValueChanged<String>? onAuthorTap;
 
   static Route<bool> route({
     String? language,
@@ -61,6 +65,7 @@ class RecitationPage extends StatefulWidget {
     RecitationTarget? target,
     RecordingPlayer? player,
     bool autoStart = true,
+    ValueChanged<String>? onAuthorTap,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => RecitationPage(
@@ -71,6 +76,7 @@ class RecitationPage extends StatefulWidget {
         target: target,
         player: player,
         autoStart: autoStart,
+        onAuthorTap: onAuthorTap,
       ),
     );
   }
@@ -546,6 +552,33 @@ class _RecitationPageState extends State<RecitationPage> {
     }
   }
 
+  Future<void> _handleAuthorTap(String authorName) async {
+    unawaited(_player.pause());
+    if (_driver.isListening) {
+      try {
+        await _driver.stop();
+      } on Object catch (_) {}
+      _cubit.stop();
+    }
+    if (!mounted) return;
+    final callback = widget.onAuthorTap;
+    if (callback != null) {
+      callback(authorName);
+      return;
+    }
+    final langs = widget.availableLanguages;
+    final activeLangs = langs != null && langs.isNotEmpty
+        ? langs
+        : <String>[?_activeLanguage];
+    await Navigator.of(context).push(
+      AuthorPage.route(
+        authorName: authorName,
+        activeLanguages: activeLangs,
+        speechModelId: widget.modelId,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final languages = widget.availableLanguages ?? const <String>[];
@@ -567,6 +600,7 @@ class _RecitationPageState extends State<RecitationPage> {
         onStart: _start,
         onStop: _stop,
         onNextPoem: _nextPoem,
+        onAuthorTap: (author) => unawaited(_handleAuthorTap(author)),
       ),
     );
   }
@@ -588,6 +622,7 @@ class _RecitationView extends StatelessWidget {
     required this.onStart,
     required this.onStop,
     required this.onNextPoem,
+    required this.onAuthorTap,
   });
 
   final String? error;
@@ -604,6 +639,7 @@ class _RecitationView extends StatelessWidget {
   final Future<void> Function() onStart;
   final Future<void> Function() onStop;
   final VoidCallback onNextPoem;
+  final ValueChanged<String> onAuthorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -709,11 +745,11 @@ class _RecitationView extends StatelessWidget {
                 ),
                 if (located.poemAuthorNames.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(
-                    located.poemAuthorNames,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                  AuthorLinks(
+                    authorNames: located.poemAuthorNames,
+                    onAuthorTap: onAuthorTap,
+                    style: theme.textTheme.titleMedium,
+                    keyPrefix: 'recitation-located-author-link',
                   ),
                 ],
                 const SizedBox(height: 12),
@@ -749,11 +785,11 @@ class _RecitationView extends StatelessWidget {
                 ),
                 if (target!.poemAuthorNames.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(
-                    target!.poemAuthorNames,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                  AuthorLinks(
+                    authorNames: target!.poemAuthorNames,
+                    onAuthorTap: onAuthorTap,
+                    style: theme.textTheme.titleMedium,
+                    keyPrefix: 'recitation-target-author-link',
                   ),
                 ],
               ] else if (state.completed.isNotEmpty) ...[
@@ -765,6 +801,7 @@ class _RecitationView extends StatelessWidget {
                 _CompletedRecitationsSection(
                   completed: state.completed,
                   expandLatest: located == null && !isListening,
+                  onAuthorTap: onAuthorTap,
                 ),
               ],
             ],
@@ -853,10 +890,12 @@ class _CompletedRecitationsSection extends StatelessWidget {
   const _CompletedRecitationsSection({
     required this.completed,
     required this.expandLatest,
+    required this.onAuthorTap,
   });
 
   final List<CompletedRecitation> completed;
   final bool expandLatest;
+  final ValueChanged<String> onAuthorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -903,10 +942,11 @@ class _CompletedRecitationsSection extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: item.passage.poemAuthorNames.isNotEmpty
-                        ? Text(
-                            item.passage.poemAuthorNames,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        ? AuthorLinks(
+                            authorNames: item.passage.poemAuthorNames,
+                            onAuthorTap: onAuthorTap,
+                            style: theme.textTheme.bodySmall,
+                            keyPrefix: 'completed-author-link-$i',
                           )
                         : null,
                     trailing: Chip(

@@ -7,6 +7,7 @@ import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
@@ -492,11 +493,14 @@ void main() {
         addTearDown(cubit.close);
 
         final loadedFuture = cubit.stream.firstWhere((s) => s is SearchLoaded);
-        cubit.query(
-          '',
-          const ['en'],
-          customOnly: true,
-          authorFilter: 'Another Writer',
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.all,
+            source: PoemSourceFilter.my,
+            author: 'Another Writer',
+          ),
           immediate: true,
         );
         final loaded = await loadedFuture as SearchLoaded;

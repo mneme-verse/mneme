@@ -6,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
+import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
+import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
@@ -339,6 +341,7 @@ class ReaderView extends StatelessWidget {
           poemAuthorNames: poem.authorNames,
           poemBody: poem.body,
         ),
+        onAuthorTap: onAuthorTap,
       ),
     );
   }
@@ -384,7 +387,9 @@ class ReaderView extends StatelessWidget {
           mistakes: decodeMistakesJson(row.lastMistakesJson),
         ),
     ];
-    await Navigator.of(context).push(ChunkReviewPage.route(chunks: items));
+    await Navigator.of(
+      context,
+    ).push(ChunkReviewPage.route(chunks: items, onAuthorTap: onAuthorTap));
   }
 
   Future<void> _addToStudy(BuildContext context) async {
@@ -525,19 +530,23 @@ class _ReaderBody extends StatelessWidget {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (onAuthorTap != null &&
-                        poem.authorNames.trim().isNotEmpty)
-                      ..._buildAuthorLinks(
-                        context,
-                        poem.authorNames,
-                        onAuthorTap!,
-                      )
-                    else
-                      Text(
-                        poem.authorNames,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+                    if (poem.authorNames.trim().isNotEmpty)
+                      AuthorLinks(
+                        authorNames: poem.authorNames,
+                        onAuthorTap: (author) {
+                          if (onAuthorTap != null) {
+                            onAuthorTap!(author);
+                            return;
+                          }
+                          Navigator.of(context).push(
+                            AuthorPage.route(
+                              authorName: author,
+                              activeLanguages: [poem.language],
+                            ),
+                          );
+                        },
+                        style: theme.textTheme.titleMedium,
+                        keyPrefix: 'reader-author-link',
                       ),
                     if (poem.year != null && poem.year!.trim().isNotEmpty)
                       Text(
@@ -613,44 +622,5 @@ class _ReaderBody extends StatelessWidget {
         ),
       ),
     };
-  }
-
-  List<Widget> _buildAuthorLinks(
-    BuildContext context,
-    String authorNames,
-    ValueChanged<String> onTap,
-  ) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final authors = authorNames
-        .split(',')
-        .map((part) => part.trim())
-        .where((part) => part.isNotEmpty)
-        .toList();
-    return [
-      for (var i = 0; i < authors.length; i++)
-        Semantics(
-          button: true,
-          label: authors[i],
-          child: InkWell(
-            key: ValueKey(
-              i == 0 ? 'reader-author-link' : 'reader-author-link-$i',
-            ),
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => onTap(authors[i]),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-              child: Text(
-                authors[i],
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: scheme.primary,
-                  decoration: TextDecoration.underline,
-                  decorationColor: scheme.primary.withValues(alpha: 0.4),
-                ),
-              ),
-            ),
-          ),
-        ),
-    ];
   }
 }

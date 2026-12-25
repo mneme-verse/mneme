@@ -775,10 +775,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Annabel Lee'), findsOneWidget);
         expect(vocabCalls.last, contains('many'));
-        expect(
-          find.byKey(const ValueKey('recitation-completed-section')),
-          findsOneWidget,
+        final completedSection = find.byKey(
+          const ValueKey('recitation-completed-section'),
         );
+        await tester.scrollUntilVisible(
+          completedSection,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(completedSection, findsOneWidget);
         expect(find.text('1 poem recited'), findsOneWidget);
 
         // Expand completed Poem 1 card and check feedback + text.

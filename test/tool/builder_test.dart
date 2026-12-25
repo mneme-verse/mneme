@@ -1022,8 +1022,16 @@ void main() {
     test(
       'buildModularArtifacts generates catalog, shards, fts, and v4 manifest',
       () async {
+        final popDir = Directory(path.join(tempDir.path, 'pop'))..createSync();
+        File(path.join(popDir.path, 'en.json')).writeAsStringSync(
+          jsonEncode({
+            'authors': {'Sailor': 4200},
+            'poems': {'poetree:en:m1': 1234},
+          }),
+        );
         final builder = PoeTreeBuilder(
           dbOutputDir: tempDir.path,
+          popularityDir: popDir.path,
           compressor: (filePath) async {
             final src = File(filePath);
             File(path.setExtension(filePath, '.db.gz'))
@@ -1062,7 +1070,7 @@ void main() {
           File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
         ) as Map<String, dynamic>;
         final en = manifestJson['en'] as Map<String, dynamic>;
-        expect(en['schema_version'], 4);
+        expect(en['schema_version'], 5);
         final modules = en['modules'] as Map<String, dynamic>;
         expect(modules['catalog'], isNotNull);
         expect(modules['fts'], isNotNull);
@@ -1075,8 +1083,12 @@ void main() {
         );
         addTearDown(catalogDb.close);
         final before = (await catalogDb.select(catalogDb.poems).get()).single;
+        final catalogAuthor =
+            (await catalogDb.select(catalogDb.authors).get()).single;
         expect(before.bodyDownloaded, isFalse);
         expect(before.body, isEmpty);
+        expect(before.popularity, 1234);
+        expect(catalogAuthor.popularity, 4200);
         expect(before.firstLine, 'Waves roll across the deep blue sea');
 
         // Verify L2 standalone FTS contains 5-column poems_fts with first_line.

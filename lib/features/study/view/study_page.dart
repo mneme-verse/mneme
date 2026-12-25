@@ -2,14 +2,15 @@ import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mneme/app/theme/mneme_theme.dart';
-import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
+import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
-import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
@@ -157,6 +158,7 @@ class StudyDetailPane extends StatelessWidget {
         speechModelId: speechModelId,
         embedded: true,
         onCompleted: onCompleted,
+        onAuthorTap: onAuthorTap,
         initialDisplayMode: initialChunkDisplayMode,
         initialBeforeContext: initialChunkBeforeContext,
         initialAfterContext: initialChunkAfterContext,
@@ -285,6 +287,22 @@ class _StudyLoadedBody extends StatefulWidget {
 
 class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
   StudySelection? _selection;
+  final Map<String, bool> _expandedGroups = <String, bool>{};
+
+  void _handleAuthorTap(BuildContext context, String author, String lang) {
+    final cb = widget.onAuthorTap;
+    if (cb != null) {
+      cb(author);
+      return;
+    }
+    Navigator.of(context).push(
+      AuthorPage.route(
+        authorName: author,
+        activeLanguages: [lang],
+        speechModelId: widget.speechModelId,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -301,6 +319,15 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
     final activePoems = state.activeTab == StudyTab.due
         ? state.due
         : const <DueReview>[];
+    final groups = groupStudyItemsByPoem(
+      chunks: activeChunks,
+      wholePoemDue: activePoems,
+    );
+    final statusFilter = switch (state.activeTab) {
+      StudyTab.due => PoemStatusFilter.due,
+      StudyTab.mistakes => PoemStatusFilter.mistakes,
+      StudyTab.unlearned => PoemStatusFilter.unlearned,
+    };
 
     final effectiveSelection = resolveStudySelection(
       state,
@@ -319,10 +346,11 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
             widget.desktopMasterOnly || constraints.maxWidth >= 840;
 
         final queueList = ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.only(top: 10, bottom: 24),
           children: [
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 key: const ValueKey('study-tab-selector'),
                 children: [
@@ -359,65 +387,81 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                 ],
               ),
             ),
-            if (state.pausedCount > 0) ...[
-              const SizedBox(height: 12),
-              Card(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.pause_circle_outline,
-                        size: 18,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          l10n.pausedLanguagesNote(state.pausedCount),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
+            if (state.pausedCount > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Card(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.pause_circle_outline,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            l10n.pausedLanguagesNote(state.pausedCount),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                      ),
-                      if (widget.onOpenSettings != null)
-                        TextButton(
-                          onPressed: widget.onOpenSettings,
-                          child: Text(l10n.openSettings),
-                        ),
-                    ],
+                        if (widget.onOpenSettings != null)
+                          TextButton(
+                            onPressed: widget.onOpenSettings,
+                            child: Text(l10n.openSettings),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ],
-            if (activeChunks.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                key: const ValueKey('study-practice-all'),
-                onPressed: () => _openChunkReview(context, activeChunks, 0),
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(l10n.startPractice(activeChunks.length)),
-              ),
-            ],
-            const SizedBox(height: 12),
-            if (activeChunks.isEmpty && activePoems.isEmpty)
+            if (activeChunks.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: FilledButton.icon(
+                  key: const ValueKey('study-practice-all'),
+                  onPressed: () => _openChunkReview(context, activeChunks, 0),
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: Text(l10n.startPractice(activeChunks.length)),
+                ),
+              )
+            else
+              const SizedBox(height: 8),
+            const Divider(height: 1),
+            if (groups.isEmpty)
               _EmptyTabState(tab: state.activeTab, onImport: widget.onImport)
-            else ...[
-              for (var i = 0; i < activeChunks.length; i++)
-                _ChunkCard(
-                  item: activeChunks[i],
-                  selected:
-                      isMasterDetail &&
-                      selectedChunkId == activeChunks[i].chunkId,
-                  onTap: () {
+            else
+              for (final group in groups)
+                StudyPoemGroupTile(
+                  group: group,
+                  statusFilter: statusFilter,
+                  expanded:
+                      _expandedGroups[group.poemKey] ?? group.defaultExpanded,
+                  selectedChunkId: isMasterDetail ? selectedChunkId : null,
+                  selectedWholePoemKey: isMasterDetail ? selectedPoemKey : null,
+                  onToggleExpanded: () {
+                    setState(() {
+                      final current =
+                          _expandedGroups[group.poemKey] ??
+                          group.defaultExpanded;
+                      _expandedGroups[group.poemKey] = !current;
+                    });
+                  },
+                  onAuthorTap: (author) =>
+                      _handleAuthorTap(context, author, group.language),
+                  onChunkTap: (chunks, idx) {
                     if (isMasterDetail) {
                       final next = StudyChunkSelection(
-                        chunks: activeChunks,
-                        index: i,
+                        chunks: chunks,
+                        index: idx,
                       );
                       if (widget.desktopMasterOnly) {
                         widget.onSelectionChanged?.call(next);
@@ -425,88 +469,37 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                         setState(() => _selection = next);
                       }
                     } else {
-                      unawaited(_openChunkReview(context, activeChunks, i));
+                      unawaited(_openChunkReview(context, chunks, idx));
                     }
                   },
-                  onRemoveChunk: () =>
-                      _confirmRemoveChunk(context, activeChunks[i]),
+                  onPoemTap: () {
+                    final whole = group.wholePoemDue;
+                    if (isMasterDetail && whole != null) {
+                      final next = StudyPoemSelection(whole);
+                      if (widget.desktopMasterOnly) {
+                        widget.onSelectionChanged?.call(next);
+                      } else {
+                        setState(() => _selection = next);
+                      }
+                    } else {
+                      unawaited(
+                        _openPoemReview(
+                          context,
+                          group.poemId,
+                          poemKey: group.poemKey,
+                          language: group.language,
+                          reviewMode: whole != null,
+                        ),
+                      );
+                    }
+                  },
+                  onPracticePoem: () =>
+                      unawaited(_openChunkReview(context, group.chunks, 0)),
+                  onRemoveChunk: (item) =>
+                      unawaited(_confirmRemoveChunk(context, item)),
                   onRemovePoem: () =>
-                      _confirmRemovePoem(context, activeChunks[i].poemKey),
+                      unawaited(_confirmRemovePoem(context, group.poemKey)),
                 ),
-              for (final poem in activePoems)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Card(
-                    clipBehavior: Clip.antiAlias,
-                    color: (isMasterDetail && selectedPoemKey == poem.poemKey)
-                        ? scheme.secondaryContainer.withValues(alpha: 0.45)
-                        : null,
-                    child: ListTile(
-                      leading: Icon(
-                        Icons.menu_book_outlined,
-                        color: scheme.primary,
-                      ),
-                      title: Text(
-                        poem.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        [
-                          if (isUserPoemKey(poem.poemKey)) l10n.myWorkBadge,
-                          if (poem.authorNames.isNotEmpty) poem.authorNames,
-                          l10n.wholePoemDue,
-                        ].join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: PopupMenuButton<String>(
-                        key: ValueKey('poem-card-menu-${poem.poemKey}'),
-                        tooltip: l10n.moreOptions,
-                        onSelected: (value) {
-                          if (value == 'remove_poem') {
-                            _confirmRemovePoem(context, poem.poemKey).ignore();
-                          }
-                        },
-                        itemBuilder: (context) => [
-                          PopupMenuItem<String>(
-                            value: 'remove_poem',
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.bookmark_remove_outlined,
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                                const SizedBox(width: 12),
-                                Flexible(child: Text(l10n.removeFromStudy)),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      onTap: () {
-                        if (isMasterDetail) {
-                          final next = StudyPoemSelection(poem);
-                          if (widget.desktopMasterOnly) {
-                            widget.onSelectionChanged?.call(next);
-                          } else {
-                            setState(() => _selection = next);
-                          }
-                        } else {
-                          unawaited(
-                            _openPoemReview(
-                              context,
-                              poem.poemId,
-                              poemKey: poem.poemKey,
-                              language: poem.language,
-                            ),
-                          );
-                        }
-                      },
-                    ),
-                  ),
-                ),
-            ],
           ],
         );
 
@@ -551,6 +544,7 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
         chunks: chunks,
         initialIndex: initialIndex,
         speechModelId: widget.speechModelId,
+        onAuthorTap: widget.onAuthorTap,
       ),
     );
     if (updated == true && context.mounted) {
@@ -563,13 +557,14 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
     int poemId, {
     String? poemKey,
     String? language,
+    bool reviewMode = true,
   }) async {
     final graded = await Navigator.of(context).push(
       ReaderPage.route(
         poemId: poemId,
         poemKey: poemKey,
         language: language,
-        reviewMode: true,
+        reviewMode: reviewMode,
         onAuthorTap: widget.onAuthorTap == null
             ? null
             : (author) {
@@ -588,28 +583,8 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
     StudyChunkItem item,
   ) async {
     final l10n = context.l10n;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.removeChunkFromStudyTitle),
-        content: Text(l10n.removeChunkFromStudyBody),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(dialogContext).colorScheme.error,
-              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
-            ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.remove),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
+    final confirmed = await confirmRemoveChunkFromStudy(context);
+    if (!confirmed || !context.mounted) return;
     final removed = await context.read<StudyCubit>().removeChunk(item.chunkId);
     if (removed && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -620,28 +595,8 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
 
   Future<void> _confirmRemovePoem(BuildContext context, String poemKey) async {
     final l10n = context.l10n;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.removeFromStudyTitle),
-        content: Text(l10n.removeFromStudyBody),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(dialogContext).colorScheme.error,
-              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
-            ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.remove),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
+    final confirmed = await confirmRemovePoemFromStudy(context);
+    if (!confirmed || !context.mounted) return;
     await context.read<StudyCubit>().removePoem(poemKey);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -756,173 +711,6 @@ class _EmptyTabState extends StatelessWidget {
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _ChunkCard extends StatelessWidget {
-  const _ChunkCard({
-    required this.item,
-    required this.selected,
-    required this.onTap,
-    required this.onRemoveChunk,
-    required this.onRemovePoem,
-  });
-
-  final StudyChunkItem item;
-  final bool selected;
-  final VoidCallback onTap;
-  final VoidCallback onRemoveChunk;
-  final VoidCallback onRemovePoem;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final semantics = MnemeSemanticColors.of(context);
-    final l10n = context.l10n;
-    final lineLabel = l10n.linesRange(item.startLine + 1, item.endLine + 1);
-    final (badgeLabel, badgeBg, badgeFg) = switch (item.status) {
-      StudyChunkStatus.mistake => (
-        '${l10n.mistakesCount(item.wrongWordsCount)} · '
-            '${(item.lastScore * 100).round()}%',
-        scheme.errorContainer,
-        scheme.onErrorContainer,
-      ),
-      StudyChunkStatus.unlearned => (
-        l10n.studyTabUnlearned,
-        scheme.secondaryContainer,
-        scheme.onSecondaryContainer,
-      ),
-      StudyChunkStatus.mastered => (
-        l10n.studyTabDue,
-        semantics.successContainer,
-        semantics.onSuccessContainer,
-      ),
-    };
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        color: selected
-            ? scheme.secondaryContainer.withValues(alpha: 0.45)
-            : null,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.poemTitle,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: badgeBg,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        child: Text(
-                          badgeLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: badgeFg,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    PopupMenuButton<String>(
-                      key: ValueKey('chunk-card-menu-${item.chunkId}'),
-                      tooltip: l10n.moreOptions,
-                      icon: const Icon(Icons.more_vert, size: 20),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 36,
-                        minHeight: 36,
-                      ),
-                      onSelected: (value) {
-                        if (value == 'remove_chunk') {
-                          onRemoveChunk();
-                        } else if (value == 'remove_poem') {
-                          onRemovePoem();
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        PopupMenuItem<String>(
-                          value: 'remove_chunk',
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.delete_outline,
-                                color: scheme.error,
-                              ),
-                              const SizedBox(width: 12),
-                              Flexible(
-                                child: Text(l10n.removeChunkFromStudy),
-                              ),
-                            ],
-                          ),
-                        ),
-                        PopupMenuItem<String>(
-                          value: 'remove_poem',
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.bookmark_remove_outlined,
-                                color: scheme.error,
-                              ),
-                              const SizedBox(width: 12),
-                              Flexible(
-                                child: Text(l10n.removePoemFromStudy),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (isUserPoemKey(item.poemKey)) l10n.myWorkBadge,
-                    if (item.authorNames.isNotEmpty) item.authorNames,
-                    lineLabel,
-                  ].join(' · '),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                if (item.excerpt.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    item.excerpt,
-                    style: theme.textTheme.bodyMedium,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }

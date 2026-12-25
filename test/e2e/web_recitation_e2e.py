@@ -626,6 +626,14 @@ def complete_english_onboarding(page: Page) -> None:
     wait_for_text(page, "Due", timeout_s=30)
 
 
+def select_status(page: Page, status_name: str) -> None:
+    """Opens the Status filter picker and selects the given status label."""
+    click_semantic(page, "Status:")
+    wait_for_text(page, "Not started", timeout_s=10)
+    click_semantic(page, status_name, exact=True)
+    wait_for_text(page, f"Status: {status_name}", timeout_s=10)
+
+
 def run_e2e(
     build_dir: Path,
     models_dir: Path,
@@ -740,9 +748,11 @@ def run_e2e(
             complete_english_onboarding(page)
             wait_for_text(page, "Due", timeout_s=20)
             type_in_search(page, "Autumn")
+            wait_for_text(page, "Search everywhere", timeout_s=15)
+            click_semantic(page, "Search everywhere", role="button")
             wait_for_text(page, LONG_POEM_AUTHOR, timeout_s=15)
             click_semantic(page, "Clear search", role="button")
-            wait_for_text(page, "Due", timeout_s=10)
+            select_status(page, "Due")
             print("  PASS: Onboarding completed")
 
             # 2) Settings: verify GigaAM v4 / WebAssembly and reload persistence
@@ -837,10 +847,11 @@ def run_e2e(
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
             print("Step 4: Poem-targeted RecitationPage with cached sherpa-onnx model")
+            select_status(page, "In study")
             type_in_search(page, "The Raven")
-            wait_for_text(page, "The Raven", timeout_s=10)
-            click_semantic(page, "The Raven\nEdgar Allan Poe")
-            wait_for_text(page, "Once upon a midnight", timeout_s=10)
+            wait_for_text(page, "Edgar Allan Poe", timeout_s=10)
+            click_semantic(page, "Once upon a midnight")
+            wait_for_text(page, "Over many a quaint", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
             click_semantic(page, "Recite", role="button", min_x=396)
@@ -893,20 +904,32 @@ def run_e2e(
             click_semantic(page, "Back", role="button")
             page.wait_for_timeout(300)
             click_semantic(page, "Clear search", role="button")
-            wait_for_text(page, "Due", timeout_s=10)
+            wait_for_text(page, "Status:", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).
             opened_practice = False
-            for tab in ("Mistakes", "Unlearned"):
-                labels_now = all_labels(page)
-                if any(tab in s and "(0)" not in s for s in labels_now):
-                    click_semantic(page, tab)
-                    wait_for_text(page, "Practice all", timeout_s=10)
-                    click_semantic(page, "Practice all", role="button")
-                    opened_practice = True
+            for status_name, empty_text in (
+                ("Mistakes", "No chunks with mistakes"),
+                ("Unlearned", "No unlearned chunks"),
+                ("Due", "Nothing due"),
+            ):
+                select_status(page, status_name)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    labels_now = [s.lower() for s in all_labels(page)]
+                    if any("practice all" in s for s in labels_now):
+                        click_semantic(page, "Practice all", role="button")
+                        opened_practice = True
+                        break
+                    if any(empty_text.lower() in s for s in labels_now):
+                        break
+                    page.wait_for_timeout(200)
+                if opened_practice:
                     break
-            if not opened_practice:
-                click_semantic(page, "Practice all", role="button")
+            assert opened_practice, (
+                "Could not find 'Practice all' button in Mistakes, Unlearned, or Due. "
+                f"Visible semantics: {all_labels(page)[:25]}"
+            )
             wait_for_text(page, "Check by voice", timeout_s=10)
             # Let the MaterialPageRoute push animation settle before clicking.
             page.wait_for_timeout(450)

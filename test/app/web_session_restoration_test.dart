@@ -258,15 +258,16 @@ void main() {
       await tester.pumpWidget(wrapHome(session: session));
       await tester.pumpAndSettle();
 
-      // Switch study tab to Unlearned.
-      final unlearnedChip = find.text('Unlearned (1)');
-      await tester.ensureVisible(unlearnedChip);
+      // Switch study status to Unlearned via FilterBar.
+      await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
       await tester.pumpAndSettle();
-      await tester.tap(unlearnedChip);
+      await tester.tap(
+        find.byKey(const ValueKey('picker-option-status-unlearned')),
+      );
       await tester.pumpAndSettle();
       expect(session.state.home.studyTab, 'unlearned');
 
-      // Type in search and toggle chips.
+      // Type in search and toggle Status, Source, and Language filters.
       await tester.enterText(
         find.byKey(const ValueKey('home-search-input')),
         poem.title.split(' ').first,
@@ -275,25 +276,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.state.home.searchQuery, isNotEmpty);
 
-      await tester.tap(find.byKey(const ValueKey('search-filter-study')));
+      await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('picker-option-status-inStudy')),
+      );
       await tester.pumpAndSettle();
       expect(session.state.home.studyOnly, isTrue);
 
-      await tester.tap(find.byKey(const ValueKey('search-filter-my')));
+      final filterScroll = find
+          .ancestor(
+            of: find.byKey(const ValueKey('filter-chip-status')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.drag(filterScroll, const Offset(-260, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('filter-chip-source')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('picker-option-source-my')));
       await tester.pumpAndSettle();
       expect(session.state.home.customOnly, isTrue);
 
-      final langEn = find.byKey(const ValueKey('search-lang-en'));
-      await tester.ensureVisible(langEn);
+      await tester.drag(filterScroll, const Offset(-260, 0));
       await tester.pumpAndSettle();
-      await tester.tap(langEn);
+      await tester.tap(find.byKey(const ValueKey('filter-chip-language')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('picker-option-lang-en')));
       await tester.pumpAndSettle();
       expect(session.state.home.languageFilter, 'en');
 
-      final langAll = find.byKey(const ValueKey('search-lang-all'));
-      await tester.ensureVisible(langAll);
+      await tester.tap(find.byKey(const ValueKey('filter-chip-language')));
       await tester.pumpAndSettle();
-      await tester.tap(langAll);
+      await tester.tap(find.byKey(const ValueKey('picker-option-lang-all')));
       await tester.pumpAndSettle();
       expect(session.state.home.languageFilter, isNull);
     });
@@ -370,6 +385,15 @@ void main() {
           await tester.pumpWidget(
             wrapHome(session: session, languages: const ['en']),
           );
+          await tester.pumpAndSettle();
+          final restoredChunkPage = tester.widget<ChunkReviewPage>(
+            find.byType(ChunkReviewPage),
+          );
+          restoredChunkPage.onAuthorTap?.call(customPoem.authorNames);
+          await tester.pumpAndSettle();
+          Navigator.of(
+            tester.element(find.byType(Scaffold).last),
+          ).pop();
           await tester.pumpAndSettle();
           expect(find.byType(ChunkReviewPage), findsOneWidget);
           session.dispose();
@@ -942,8 +966,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(session.state.home.languageFilter, 'en');
 
-        // Tap the chunk card to trigger StudyChunkSelection sync.
-        await tester.tap(find.text('Chunk Study Poem').first);
+        // Tap the chunk row directly (expand group header only if collapsed).
+        final chunkRow = find.byKey(
+          ValueKey('study-chunk-row-${chunks.first.id}'),
+        );
+        if (chunkRow.evaluate().isEmpty) {
+          await tester.tap(find.text('Chunk Study Poem').first);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(chunkRow.first);
         await tester.pumpAndSettle();
         expect(session.state.home.selectedStudyChunkId, chunks.first.id);
 

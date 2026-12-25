@@ -103,6 +103,81 @@ void main() {
       expect(poems.single.poemKey, 'ru:1');
       expect(poems.single.shardId, isNull);
       expect(poems.single.bodyDownloaded, isTrue);
+      expect(poems.single.popularity, isNull);
+
+      final version = (await db.customSelect('PRAGMA user_version').getSingle())
+          .read<int>('user_version');
+      expect(version, corpusSchemaVersion);
+    });
+
+    test('migrates v3 database non-destructively to v4', () async {
+      final file = File(p.join(tempDir.path, 'en.db'));
+      sqlite3.open(file.path)
+        ..execute('''
+          CREATE TABLE poems (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author_names TEXT NOT NULL,
+            body TEXT NOT NULL,
+            year TEXT,
+            alt_titles TEXT,
+            poem_key TEXT NOT NULL UNIQUE,
+            language TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            shard_id TEXT,
+            body_downloaded INTEGER NOT NULL DEFAULT 1
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE authors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            poem_count INTEGER NOT NULL DEFAULT 0
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE poem_authors (
+            poem_id INTEGER NOT NULL,
+            author_id INTEGER NOT NULL,
+            PRIMARY KEY (poem_id, author_id)
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE poem_passages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poem_id INTEGER NOT NULL,
+            start_token INTEGER NOT NULL,
+            end_token INTEGER NOT NULL,
+            search_text TEXT NOT NULL
+          )
+        ''')
+        ..execute(
+          'INSERT INTO authors (id, name, poem_count) '
+          "VALUES (1, 'Poe', 1)",
+        )
+        ..execute(
+          'INSERT INTO poems (title, author_names, body, poem_key, language, '
+          "content_hash, shard_id, body_downloaded) VALUES ('Raven', 'Poe', "
+          "'Nevermore', 'en:1', 'en', '${'b' * 64}', 'b001', 1)",
+        )
+        ..execute('PRAGMA user_version = 3')
+        ..close();
+
+      final db = AppDatabase(NativeDatabase(file));
+      addTearDown(db.close);
+
+      final poems = await db.select(db.poems).get();
+      final authors = await db.select(db.authors).get();
+      expect(poems.single.poemKey, 'en:1');
+      expect(poems.single.popularity, isNull);
+      expect(authors.single.name, 'Poe');
+      expect(authors.single.popularity, isNull);
 
       final version = (await db.customSelect('PRAGMA user_version').getSingle())
           .read<int>('user_version');

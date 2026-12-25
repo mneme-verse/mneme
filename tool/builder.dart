@@ -88,7 +88,10 @@ void main(List<String> args) async {
             bucketOverride: results['r2-cache-bucket'] as String?,
           );
 
-    final builder = PoeTreeBuilder(archiveCache: archiveCache);
+    final builder = PoeTreeBuilder(
+      popularityDir: results['popularity-dir'] as String,
+      archiveCache: archiveCache,
+    );
 
     try {
       // Clean specified targets before starting
@@ -235,6 +238,11 @@ ArgParser _buildArgParser() {
       defaultsTo: '500',
       help: 'Target poem count for grouped bucket shards.',
     )
+    ..addOption(
+      'popularity-dir',
+      defaultsTo: 'tool/popularity',
+      help: 'Directory containing optional <lang>.json popularity snapshots.',
+    )
     ..addMultiOption(
       'clean-before',
       allowed: ['poetree', 'db', 'gz'],
@@ -333,6 +341,7 @@ class PoeTreeBuilder {
     this.dbOutputDir = 'assets/database',
     this.authorNamesDir = defaultAuthorNamesDir,
     this.authorOverridesPath = defaultAuthorOverridesPath,
+    this.popularityDir = 'tool/popularity',
     this.minPoemsForStanzaCheck = 100,
     this.archiveCache,
     Future<void> Function(String, String)? zipExtractor,
@@ -345,6 +354,7 @@ class PoeTreeBuilder {
   final String dbOutputDir;
   final String authorNamesDir;
   final String authorOverridesPath;
+  final String popularityDir;
 
   /// Optional private archive cache (e.g. Cloudflare R2) for raw ZIPs.
   final CorpusArchiveCache? archiveCache;
@@ -355,6 +365,32 @@ class PoeTreeBuilder {
   final int minPoemsForStanzaCheck;
   final Future<void> Function(String, String) zipExtractor;
   final Future<void> Function(String) compressor;
+
+  ({Map<String, int> poems, Map<String, int> authors}) _loadPopularitySnapshot(
+    String langCode,
+  ) {
+    final file = File(path.join(popularityDir, '$langCode.json'));
+    if (!file.existsSync()) {
+      return (poems: const <String, int>{}, authors: const <String, int>{});
+    }
+    final decoded = json.decode(file.readAsStringSync());
+    if (decoded is! Map<String, dynamic>) {
+      return (poems: const <String, int>{}, authors: const <String, int>{});
+    }
+    Map<String, int> readIntMap(String key) {
+      final raw = decoded[key];
+      if (raw is! Map) return const <String, int>{};
+      return {
+        for (final entry in raw.entries)
+          if (entry.key is String &&
+              entry.value is int &&
+              (entry.value as int) > 0)
+            entry.key as String: entry.value as int,
+      };
+    }
+
+    return (poems: readIntMap('poems'), authors: readIntMap('authors'));
+  }
 
   static Future<void> _defaultCompressor(String path) {
     return Isolate.run(() => compressFile(path));
@@ -874,6 +910,7 @@ class PoeTreeBuilder {
         snapshotDir: authorNamesDir,
         overridesPath: authorOverridesPath,
       );
+      final popularitySnapshot = _loadPopularitySnapshot(langCode);
       final authorNameToId = <String, int>{};
       final authorIdToCount = <int, int>{};
       var nextAuthorId = 1;
@@ -927,6 +964,10 @@ class PoeTreeBuilder {
               }
               final poemId = nextPoemId++;
               p['id'] = poemId; // Assign manual ID
+              final poemPop = popularitySnapshot.poems[p['poemKey'] as String];
+              if (poemPop != null) {
+                p['popularity'] = poemPop;
+              }
 
               final rawAuthors = p['raw_authors'] as List<String>;
               final resolvedAuthors = <String>[];
@@ -997,10 +1038,12 @@ class PoeTreeBuilder {
       print('\n  👥 Inserting ${authorNameToId.length} authors...');
       // Prepare authors for batch insert
       final authorsList = authorNameToId.entries.map((entry) {
+        final authorPop = popularitySnapshot.authors[entry.key];
         return {
           'id': entry.value,
           'name': entry.key,
           'poem_count': authorIdToCount[entry.value] ?? 0,
+          'popularity': ?authorPop,
         };
       }).toList();
 
@@ -1208,9 +1251,15 @@ class PoeTreeBuilder {
         final shardByPoemId = <int, String>{};
         final shardAuthors = <String, Set<int>>{};
 
+        final poemCols = {
+          for (final r in source.select('PRAGMA table_info(poems)'))
+            r['name'] as String,
+        };
+        final hasPoemPop = poemCols.contains('popularity');
         final poemRows = source.select(
           'SELECT id, title, author_names, body, year, alt_titles, '
-          'poem_key, language, content_hash, first_line '
+          'poem_key, language, content_hash, first_line'
+          '${hasPoemPop ? ', popularity' : ''} '
           'FROM poems ORDER BY id ASC',
         );
 
@@ -1245,8 +1294,15 @@ class PoeTreeBuilder {
           await catalogDb.customStatement('SELECT 1'); // Ensure schema created.
           await _dropFtsTriggers(catalogDb);
 
+          final authorCols = {
+            for (final r in source.select('PRAGMA table_info(authors)'))
+              r['name'] as String,
+          };
+          final hasAuthorPop = authorCols.contains('popularity');
           final authors = source.select(
-            'SELECT id, name, poem_count FROM authors ORDER BY id ASC',
+            'SELECT id, name, poem_count'
+            '${hasAuthorPop ? ', popularity' : ''} '
+            'FROM authors ORDER BY id ASC',
           );
           await catalogDb.batchInsertAuthors([
             for (final r in authors)
@@ -1254,6 +1310,7 @@ class PoeTreeBuilder {
                 'id': r['id'],
                 'name': r['name'],
                 'poem_count': r['poem_count'],
+                if (hasAuthorPop) 'popularity': r['popularity'],
               },
           ]);
 
@@ -1288,6 +1345,7 @@ class PoeTreeBuilder {
                 'shard_id': shardByPoemId[r['id'] as int],
                 'body_downloaded': 0,
                 'first_line': r['first_line'],
+                if (hasPoemPop) 'popularity': r['popularity'],
               },
           ];
           for (var i = 0; i < catalogPoems.length; i += _dbInsertBatchSize) {

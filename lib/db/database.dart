@@ -8,11 +8,14 @@ part 'database.g.dart';
 /// Minimum schema version that can migrate in place without deleting the file.
 const minMigratableCorpusSchemaVersion = 2;
 
-/// Corpus schema version. v4 adds nullable `first_line` to `poems` and
-/// indexes it in `poems_fts` so L0 catalogs can display and search opening
-/// lines without downloading poem bodies. Upgrading from v3 runs a
-/// non-destructive `ALTER TABLE` and rebuilds `poems_fts`.
-const corpusSchemaVersion = 4;
+/// Corpus schema version. v3 adds `shard_id` and `body_downloaded` to `poems`
+/// so catalog packs can be installed first and shards merged progressively.
+/// v4 adds nullable `first_line` to `poems` and indexes it in `poems_fts` so
+/// L0 catalogs can display and search opening lines without downloading poem
+/// bodies. v5 adds nullable `popularity` to `poems` and `authors` for offline
+/// Wikimedia pageview popularity ranking. Upgrading from v2/v3/v4 runs
+/// non-destructive `ALTER TABLE` statements (and rebuilds `poems_fts` for v4).
+const corpusSchemaVersion = 5;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {
@@ -73,6 +76,14 @@ class AppDatabase extends _$AppDatabase {
             "INSERT INTO poems_fts(poems_fts) VALUES('rebuild')",
           );
           await createFtsTriggers();
+        }
+        if (from < 5) {
+          await customStatement(
+            'ALTER TABLE poems ADD COLUMN popularity INTEGER',
+          );
+          await customStatement(
+            'ALTER TABLE authors ADD COLUMN popularity INTEGER',
+          );
         }
       },
     );
@@ -139,7 +150,7 @@ class AppDatabase extends _$AppDatabase {
       r'''
       INSERT INTO poems (
         id, title, author_names, body, year, alt_titles, poem_key, language,
-        content_hash, shard_id, body_downloaded, first_line
+        content_hash, shard_id, body_downloaded, first_line, popularity
       )
       SELECT
         json_extract(value, '$.id'),
@@ -153,7 +164,8 @@ class AppDatabase extends _$AppDatabase {
         json_extract(value, '$.contentHash'),
         json_extract(value, '$.shard_id'),
         COALESCE(json_extract(value, '$.body_downloaded'), 1),
-        json_extract(value, '$.first_line')
+        json_extract(value, '$.first_line'),
+        json_extract(value, '$.popularity')
       FROM json_each(?)
       ''',
       [jsonString],
@@ -168,11 +180,12 @@ class AppDatabase extends _$AppDatabase {
 
     await customStatement(
       r'''
-      INSERT INTO authors (id, name, poem_count)
+      INSERT INTO authors (id, name, poem_count, popularity)
       SELECT
         json_extract(value, '$.id'),
         json_extract(value, '$.name'),
-        json_extract(value, '$.poem_count')
+        json_extract(value, '$.poem_count'),
+        json_extract(value, '$.popularity')
       FROM json_each(?)
       ''',
       [jsonString],

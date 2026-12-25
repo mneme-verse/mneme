@@ -1153,5 +1153,188 @@
     "importUrlPersonalUseNote": "URL import fetches a single page on your device for personal study. Respect copyright and site terms.",
     "@importUrlPersonalUseNote": {
         "description": "Subtle compliance note shown inside the URL import dialog"
+    },
+    "filterStatus": "Status",
+    "@filterStatus": {
+        "description": "Label for the status filter chip"
+    },
+    "filterStatusAll": "All",
+    "@filterStatusAll": {
+        "description": "Status filter option showing all poems"
+    },
+    "filterStatusInStudy": "In study",
+    "@filterStatusInStudy": {
+        "description": "Status filter option showing enrolled study poems"
+    },
+    "filterStatusNotStarted": "Not started",
+    "@filterStatusNotStarted": {
+        "description": "Status filter option showing poems not yet enrolled in study"
+    },
+    "filterAuthor": "Author",
+    "@filterAuthor": {
+        "description": "Label for the author filter chip"
+    },
+    "filterAllAuthors": "All authors",
+    "@filterAllAuthors": {
+        "description": "Option clearing the author filter in the author picker"
+    },
+    "filterStudiedAuthors": "Studied authors",
+    "@filterStudiedAuthors": {
+        "description": "Section header for authors the user is studying in the author picker"
+    },
+    "filterAuthorSearchHint": "Find author…",
+    "@filterAuthorSearchHint": {
+        "description": "Search field hint inside the author picker"
+    },
+    "filterSource": "Source",
+    "@filterSource": {
+        "description": "Label for the source filter chip"
+    },
+    "filterSourceAll": "All",
+    "@filterSourceAll": {
+        "description": "Source filter option showing both library and custom works"
+    },
+    "filterSourceLibrary": "Library",
+    "@filterSourceLibrary": {
+        "description": "Source filter option showing only built-in library works"
+    },
+    "filterLanguage": "Language",
+    "@filterLanguage": {
+        "description": "Label for the language filter chip"
+    },
+    "filterSort": "Sort",
+    "@filterSort": {
+        "description": "Label for the sort chip"
+    },
+    "sortDefault": "Default",
+    "@sortDefault": {
+        "description": "Default relevance sort order"
+    },
+    "sortTitleAsc": "Title A–Z",
+    "@sortTitleAsc": {
+        "description": "Sort poems alphabetically by title"
+    },
+    "sortYearAsc": "Year",
+    "@sortYearAsc": {
+        "description": "Sort poems chronologically by year"
+    },
+    "sortStudyProgress": "Study progress",
+    "@sortStudyProgress": {
+        "description": "Sort poems by study progress descending"
+    },
+    "filterReset": "Reset",
+    "@filterReset": {
+        "description": "Button resetting filters to defaults"
+    },
+    "searchTabAuthors": "Authors",
+    "@searchTabAuthors": {
+        "description": "Search category tab for authors"
+    },
+    "searchTabPoems": "Poems",
+    "@searchTabPoems": {
+        "description": "Search category tab for poems"
+    },
+    "searchTabPassages": "Passages",
+    "@searchTabPassages": {
+        "description": "Search category tab for study passages"
+    },
+    "searchFilterRestrictedBanner": "Filters limit this search",
+    "@searchFilterRestrictedBanner": {
+        "description": "Banner title when active filters narrow text search results"
+    },
+    "searchWholeLibraryCounts": "{authors, plural, =1{1 author} other{{authors} authors}} · {poems, plural, =1{1 poem} other{{poems} poems}} in library",
+    "@searchWholeLibraryCounts": {
+        "description": "Counts of matches in the whole library shown in the fallback banner",
+        "placeholders": {
+            "authors": {
+                "type": "int"
+            },
+            "poems": {
+                "type": "int"
+            }
+        }
+    },
+    "searchEverywhere": "Search everywhere",
+    "@searchEverywhere": {
+        "description": "One-tap action resetting status and source filters while keeping the search query"
+    },
+    "groupDueCount": "{count, plural, =1{1 due} other{{count} due}}",
+    "@groupDueCount": {
+        "description": "Due chunk count badge on a study poem group header",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "groupMistakesCount": "{chunks} · {errors, plural, =1{1 mistake} other{{errors} mistakes}}",
+    "@groupMistakesCount": {
+        "description": "Mistake chunk and error word count badge on a study poem group header",
+        "placeholders": {
+            "chunks": {
+                "type": "int"
+            },
+            "errors": {
+                "type": "int"
+            }
+        }
+    },
+    "groupUnlearnedCount": "{count, plural, =1{1 unlearned} other{{count} unlearned}}",
+    "@groupUnlearnedCount": {
+        "description": "Unlearned chunk count badge on a study poem group header",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "groupPracticeTooltip": "Practice poem",
+    "@groupPracticeTooltip": {
+        "description": "Tooltip for the quick play button on a study poem group header"
+    },
+    "showAllLibrary": "Show all library",
+    "@showAllLibrary": {
+        "description": "Button in empty study state switching status filter to All"
+    },
+    "authorStudiedCount": "{count} in study",
+    "@authorStudiedCount": {
+        "description": "Count of poems by an author enrolled in study",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "offlineDownloadStatus": "Offline: {downloaded} / {total}",
+    "@offlineDownloadStatus": {
+        "description": "Offline poem body download progress for an author",
+        "placeholders": {
+            "downloaded": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
+    },
+    "offlineReady": "Offline ready",
+    "@offlineReady": {
+        "description": "Badge shown when all poems for an author are downloaded locally"
+    },
+    "downloadAll": "Download all",
+    "@downloadAll": {
+        "description": "Button to download all remaining poems for an author"
+    },
+    "downloadingProgress": "Downloading {completed}/{total}",
+    "@downloadingProgress": {
+        "description": "Progress label while downloading an author's offline shards",
+        "placeholders": {
+            "completed": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
     }
 }

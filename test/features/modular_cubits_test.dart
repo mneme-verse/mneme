@@ -12,6 +12,7 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
@@ -142,7 +143,12 @@ void main() {
 
       final search = SearchCubit(repo, debounce: Duration.zero);
       addTearDown(search.close);
-      search.query('Verse', const ['en'], immediate: true);
+      search.load(
+        query: 'Verse',
+        activeLanguages: const ['en'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        immediate: true,
+      );
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(search.state, isA<SearchLoaded>());
       expect((search.state as SearchLoaded).semanticActive, isTrue);
@@ -815,10 +821,13 @@ void main() {
       addTearDown(cubit.close);
 
       // Explicit author filter with non-empty query runs hybrid search.
-      cubit.query(
-        'море',
-        const ['ru'],
-        authorFilter: 'Михаил Юрьевич Лермонтов',
+      cubit.load(
+        query: 'море',
+        activeLanguages: const ['ru'],
+        filters: const PoemFilterState(
+          status: PoemStatusFilter.all,
+          author: 'Михаил Юрьевич Лермонтов',
+        ),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -827,7 +836,12 @@ void main() {
       expect(explicit.poems.map((p) => p.poemKey), ['ru:lerm:sail']);
 
       // Implicit author recognition prepends author chip and scopes results.
-      cubit.query('море Лермонтов', const ['ru'], immediate: true);
+      cubit.load(
+        query: 'море Лермонтов',
+        activeLanguages: const ['ru'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        immediate: true,
+      );
       await Future<void>.delayed(const Duration(milliseconds: 20));
       final implicit = cubit.state as SearchLoaded;
       expect(implicit.semanticActive, isTrue);
@@ -838,9 +852,12 @@ void main() {
       expect(implicit.poems.map((p) => p.poemKey), ['ru:lerm:sail']);
 
       // Fallback to global searchPoems when author-scoped query has no matches.
-      cubit.query('Лермонтов несуществующееслово', const [
-        'ru',
-      ], immediate: true);
+      cubit.load(
+        query: 'Лермонтов несуществующееслово',
+        activeLanguages: const ['ru'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        immediate: true,
+      );
       await Future<void>.delayed(const Duration(milliseconds: 20));
       final fallback = cubit.state as SearchLoaded;
       expect(

@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
@@ -602,7 +603,8 @@ void main() {
 
   group('HomePage inline in-author search', () {
     testWidgets(
-      'filters by title, altTitles, body line, and е/ё equivalence',
+      'navigates to AuthorPage and filters by title, altTitles, body line, '
+      'and е/ё equivalence',
       (tester) async {
         final seeded = await _seedAuthorDb();
         addTearDown(seeded.db.close);
@@ -618,7 +620,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Type partial author name -> tap author chip to activate filter.
+        // Type partial author name -> Authors tab opens automatically.
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'пуш',
@@ -626,8 +628,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
 
-        // Note: SQLite FTS5 matches Cyrillic case-insensitively on full/prefix
-        // tokens; searchAuthors uses Dart-side lowercasing + ё->е folding.
         await tester.tap(
           find.byKey(const ValueKey('search-author-result-Александр Пушкин')),
         );
@@ -639,7 +639,7 @@ void main() {
 
         // Search by е matching ё in title ("Берёза").
         await tester.enterText(
-          find.byKey(const ValueKey('home-search-input')),
+          find.byKey(const ValueKey('author-search-input')),
           'Береза',
         );
         await tester.pump(const Duration(milliseconds: 300));
@@ -649,17 +649,16 @@ void main() {
 
         // Search by body line ("теплая" matching "Вторая тёплая строка").
         await tester.enterText(
-          find.byKey(const ValueKey('home-search-input')),
+          find.byKey(const ValueKey('author-search-input')),
           'теплая',
         );
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(find.text('Берёза'), findsOneWidget);
-        expect(find.text('Вторая тёплая строка'), findsOneWidget);
 
         // Search by altTitles.
         await tester.enterText(
-          find.byKey(const ValueKey('home-search-input')),
+          find.byKey(const ValueKey('author-search-input')),
           'Мороз и солнце',
         );
         await tester.pump(const Duration(milliseconds: 300));
@@ -669,20 +668,20 @@ void main() {
 
         // Empty state + clear button.
         await tester.enterText(
-          find.byKey(const ValueKey('home-search-input')),
+          find.byKey(const ValueKey('author-search-input')),
           'нет такого',
         );
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(find.text('No matches found'), findsOneWidget);
-        await tester.tap(find.text('Clear search'));
+        await tester.tap(find.byTooltip('Clear search'));
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('search-author-chip')), findsNothing);
+        expect(find.text('Зимнее утро'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'works in Desktop HomePage two-pane layout with author preview',
+      'works in Desktop HomePage two-pane layout with embedded AuthorView',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1;
@@ -716,17 +715,31 @@ void main() {
         expect(find.text('Search in Александр Пушкин…'), findsOneWidget);
 
         await tester.enterText(
-          find.byKey(const ValueKey('home-search-input')),
+          find.byKey(const ValueKey('author-search-input')),
           'чудесный',
         );
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-        expect(find.text('Зимнее утро'), findsAtLeastNWidgets(1));
-        expect(find.text('Берёза'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(AuthorView),
+            matching: find.text('Зимнее утро'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AuthorView),
+            matching: find.text('Берёза'),
+          ),
+          findsNothing,
+        );
       },
     );
 
-    testWidgets('empty poem body omits subtitle cleanly', (tester) async {
+    testWidgets('empty poem body renders cleanly inside AuthorPage', (
+      tester,
+    ) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       final authorId = await db

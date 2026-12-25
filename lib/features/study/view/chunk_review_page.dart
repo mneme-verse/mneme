@@ -7,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
+import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
+import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
@@ -53,6 +55,7 @@ class ChunkReviewPage extends StatefulWidget {
     this.recordingPlayer,
     this.embedded = false,
     this.onCompleted,
+    this.onAuthorTap,
     this.initialDisplayMode,
     this.initialBeforeContext = 0,
     this.initialAfterContext = 0,
@@ -72,6 +75,9 @@ class ChunkReviewPage extends StatefulWidget {
 
   /// Called when a review completes or updates in [embedded] mode.
   final VoidCallback? onCompleted;
+
+  /// Optional callback invoked when the learner taps an author name.
+  final ValueChanged<String>? onAuthorTap;
 
   /// Optional restored display mode.
   final ChunkDisplayMode? initialDisplayMode;
@@ -97,6 +103,7 @@ class ChunkReviewPage extends StatefulWidget {
     String? speechModelId,
     RecitationDriver? recitationDriver,
     RecordingPlayer? recordingPlayer,
+    ValueChanged<String>? onAuthorTap,
     ChunkDisplayMode? initialDisplayMode,
     int initialBeforeContext = 0,
     int initialAfterContext = 0,
@@ -108,6 +115,7 @@ class ChunkReviewPage extends StatefulWidget {
         speechModelId: speechModelId,
         recitationDriver: recitationDriver,
         recordingPlayer: recordingPlayer,
+        onAuthorTap: onAuthorTap,
         initialDisplayMode: initialDisplayMode,
         initialBeforeContext: initialBeforeContext,
         initialAfterContext: initialAfterContext,
@@ -513,6 +521,30 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         poemId: item.poemId,
         poemKey: item.poemKey,
         language: item.language,
+        onAuthorTap: widget.onAuthorTap,
+      ),
+    );
+  }
+
+  Future<void> _handleAuthorTap(String authorName) async {
+    unawaited(_player.pause());
+    if (_driver?.isListening ?? false) {
+      try {
+        await _driver?.stop();
+      } on Object catch (_) {}
+      _recitationCubit.stop();
+    }
+    if (!mounted) return;
+    final callback = widget.onAuthorTap;
+    if (callback != null) {
+      callback(authorName);
+      return;
+    }
+    await Navigator.of(context).push(
+      AuthorPage.route(
+        authorName: authorName,
+        activeLanguages: [_current.language],
+        speechModelId: widget.speechModelId,
       ),
     );
   }
@@ -713,11 +745,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                           ),
                           if (item.authorNames.isNotEmpty) ...[
                             const SizedBox(height: 4),
-                            Text(
-                              item.authorNames,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
+                            AuthorLinks(
+                              authorNames: item.authorNames,
+                              onAuthorTap: (author) =>
+                                  unawaited(_handleAuthorTap(author)),
+                              style: theme.textTheme.titleMedium,
+                              keyPrefix: 'chunk-author-link',
                             ),
                           ],
                           const SizedBox(height: 12),

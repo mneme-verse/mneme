@@ -378,7 +378,10 @@ void main() {
         expect(find.byKey(const ValueKey('nav-study')), findsNothing);
         expect(find.byKey(const ValueKey('nav-library')), findsNothing);
         expect(find.text('Nothing due'), findsOneWidget);
-        expect(find.text('Select a chunk or poem to review'), findsOneWidget);
+        expect(
+          find.text('Type a title, author, or line to search.'),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       },
     );
