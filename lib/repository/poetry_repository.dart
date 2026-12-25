@@ -434,8 +434,16 @@ class PoetryRepository {
     return [for (final item in items) item.author];
   }
 
-  /// Get authors tagged with their source corpus language, sorted by poem
-  /// count descending.
+  static int _compareAuthorsByPopularity(AuthorListItem a, AuthorListItem b) {
+    final popCmp = (b.author.popularity ?? 0).compareTo(
+      a.author.popularity ?? 0,
+    );
+    if (popCmp != 0) return popCmp;
+    return b.author.poemCount.compareTo(a.author.poemCount);
+  }
+
+  /// Get authors tagged with their source corpus language, sorted by popularity
+  /// descending and then poem count descending.
   Future<List<AuthorListItem>> getAuthorItems({
     int limit = 20,
     int offset = 0,
@@ -449,6 +457,10 @@ class PoetryRepository {
       final rows =
           await (db.select(db.authors)
                 ..orderBy([
+                  (t) => OrderingTerm(
+                    expression: t.popularity,
+                    mode: OrderingMode.desc,
+                  ),
                   (t) => OrderingTerm(
                     expression: t.poemCount,
                     mode: OrderingMode.desc,
@@ -471,6 +483,10 @@ class PoetryRepository {
               await (db.select(db.authors)
                     ..orderBy([
                       (t) => OrderingTerm(
+                        expression: t.popularity,
+                        mode: OrderingMode.desc,
+                      ),
+                      (t) => OrderingTerm(
                         expression: t.poemCount,
                         mode: OrderingMode.desc,
                       ),
@@ -484,7 +500,7 @@ class PoetryRepository {
         }(),
     ]);
     final merged = [for (final list in lists) ...list]
-      ..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
+      ..sort(_compareAuthorsByPopularity);
     if (offset >= merged.length) return const <AuthorListItem>[];
     final end = offset + limit;
     return merged.sublist(offset, end > merged.length ? merged.length : end);
@@ -510,6 +526,10 @@ class PoetryRepository {
           final rows =
               await (db.select(db.authors)..orderBy([
                     (t) => OrderingTerm(
+                      expression: t.popularity,
+                      mode: OrderingMode.desc,
+                    ),
+                    (t) => OrderingTerm(
                       expression: t.poemCount,
                       mode: OrderingMode.desc,
                     ),
@@ -523,7 +543,7 @@ class PoetryRepository {
     ]);
 
     final merged = [for (final list in lists) ...list]
-      ..sort((a, b) => b.author.poemCount.compareTo(a.author.poemCount));
+      ..sort(_compareAuthorsByPopularity);
 
     final seen = <String>{};
     final indexed = <_IndexedAuthor>[];
@@ -614,6 +634,37 @@ class PoetryRepository {
       }
     }
     return result;
+  }
+
+  /// Returns all authors across [activeLanguages] (combining built-in corpus
+  /// authors and user-imported work authors), deduplicated by name and sorted
+  /// by poem count descending.
+  Future<List<AuthorListItem>> getAllAuthorItems(
+    List<String> activeLanguages,
+  ) async {
+    final corpusAuthors = await _indexedAuthorsSorted(activeLanguages);
+    final userAuthors = await _userPoemAuthors(activeLanguages);
+    final byName = <String, AuthorListItem>{};
+    for (final entry in corpusAuthors) {
+      byName[entry.item.author.name] = entry.item;
+    }
+    for (final item in userAuthors) {
+      final existing = byName[item.author.name];
+      if (existing == null) {
+        byName[item.author.name] = item;
+      } else {
+        byName[item.author.name] = AuthorListItem(
+          author: Author(
+            id: existing.author.id,
+            name: existing.author.name,
+            poemCount: existing.author.poemCount + item.author.poemCount,
+            popularity: existing.author.popularity,
+          ),
+          language: existing.language,
+        );
+      }
+    }
+    return byName.values.toList()..sort(_compareAuthorsByPopularity);
   }
 
   /// Detects an author name (including inflected Russian surname cases and
@@ -1315,7 +1366,131 @@ class PoetryRepository {
     }
     return result;
   }
+
+  /// Lightweight metadata across active databases and [userPoemsDb] so callers
+  /// can sort the entire library before hydrating a single page of [Poem] rows.
+  Future<List<PoemSortEntry>> getPoemSortEntries(
+    List<String> activeLanguages, {
+    bool includeLibrary = true,
+    bool includeUser = true,
+  }) async {
+    final seen = <String>{};
+    final result = <PoemSortEntry>[];
+
+    final userDb = userPoemsDb;
+    if (includeUser && userDb != null) {
+      final hasLang = activeLanguages.isNotEmpty;
+      final placeholders = List.filled(activeLanguages.length, '?').join(', ');
+      final langClause = hasLang ? 'WHERE language IN ($placeholders)' : '';
+      final rows = await userDb
+          .customSelect(
+            'SELECT poem_key, title, year, language FROM user_poems '
+            '$langClause',
+            variables: [
+              if (hasLang)
+                for (final lang in activeLanguages) Variable.withString(lang),
+            ],
+            readsFrom: {userDb.userPoems},
+          )
+          .get();
+      for (final row in rows) {
+        final key = row.read<String>('poem_key');
+        if (seen.add(key)) {
+          result.add((
+            poemKey: key,
+            title: row.read<String>('title'),
+            year: row.readNullable<String>('year'),
+            language: row.read<String>('language'),
+            popularity: 0,
+          ));
+        }
+      }
+    }
+
+    if (includeLibrary) {
+      final entries = _entriesFor(
+        activeLanguages,
+        restrictToExisting: _databases.length > 1,
+      );
+      for (final entry in entries) {
+        final db = entry.value;
+        final rows = await db
+            .customSelect(
+              'SELECT poem_key, title, year, language, '
+              'COALESCE(popularity, 0) AS popularity FROM poems',
+              readsFrom: {db.poems},
+            )
+            .get();
+        for (final row in rows) {
+          final key = row.read<String>('poem_key');
+          if (seen.add(key)) {
+            result.add((
+              poemKey: key,
+              title: row.read<String>('title'),
+              year: row.readNullable<String>('year'),
+              language: row.read<String>('language'),
+              popularity: row.read<int>('popularity'),
+            ));
+          }
+        }
+      }
+    }
+
+    return result;
+  }
+
+  /// Hydrates full [Poem] rows for [poemKeys] across active databases and
+  /// [userPoemsDb], preserving the exact order of [poemKeys].
+  Future<List<Poem>> getPoemsByKeysOrdered(
+    List<String> poemKeys,
+    List<String> activeLanguages,
+  ) async {
+    if (poemKeys.isEmpty) return const <Poem>[];
+
+    final userKeys = <String>[];
+    final corpusKeys = <String>[];
+    for (final key in poemKeys) {
+      if (isUserPoemKey(key)) {
+        userKeys.add(key);
+      } else {
+        corpusKeys.add(key);
+      }
+    }
+
+    final byKey = <String, Poem>{};
+    final userDb = userPoemsDb;
+    if (userKeys.isNotEmpty && userDb != null) {
+      final rows = await (userDb.select(
+        userDb.userPoems,
+      )..where((t) => t.poemKey.isIn(userKeys))).get();
+      for (final row in rows) {
+        byKey[row.poemKey] = userPoemToPoem(row);
+      }
+    }
+
+    if (corpusKeys.isNotEmpty) {
+      final entries = _entriesFor(
+        activeLanguages,
+        restrictToExisting: _databases.length > 1,
+      ).toList();
+      if (entries.isNotEmpty) {
+        byKey.addAll(await _loadPoemsByKeys(entries, corpusKeys));
+      }
+    }
+
+    return [for (final key in poemKeys) ?byKey[key]];
+  }
 }
+
+/// Lightweight poem metadata used to sort across the full library before
+/// hydrating a single page of full [Poem] rows.
+typedef PoemSortEntry = ({
+  String poemKey,
+  String title,
+  String? year,
+  String language,
+  int popularity,
+});
 
 /// Lowercases [value] and folds Russian `ё` to `е` for case- and
 /// diaresis-insensitive matching.

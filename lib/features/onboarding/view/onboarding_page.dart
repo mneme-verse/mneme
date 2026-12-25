@@ -169,7 +169,7 @@ class _LanguageSelector extends StatelessWidget {
   final OnboardingState state;
   final bool isWeb;
 
-  String _languageSubtitle(String language) {
+  String _languageSubtitle(AppLocalizations l10n, String language) {
     final corpusMb = state.fastStart
         ? ((state.catalogPackBytes[language] ??
                       fallbackCatalogPackBytes[language] ??
@@ -181,21 +181,23 @@ class _LanguageSelector extends StatelessWidget {
             corpusPackBytes: state.corpusPackBytes,
           );
     if (isWeb) {
-      return state.fastStart ? 'Catalog ~$corpusMb MB' : 'Corpus ~$corpusMb MB';
+      return state.fastStart
+          ? l10n.onboardingCatalogSize(corpusMb)
+          : l10n.onboardingCorpusSize(corpusMb);
     }
     if (state.deferSpeechModel) {
       return state.fastStart
-          ? 'Catalog ~$corpusMb MB · voice model later'
-          : 'Corpus ~$corpusMb MB · voice model later';
+          ? l10n.onboardingCatalogDeferred(corpusMb)
+          : l10n.onboardingCorpusDeferred(corpusMb);
     }
     final model = speechModelForLanguage(language);
     final vad = requiredVadModelFor(model.id);
     final modelMb = ((model.sizeBytes + (vad?.sizeBytes ?? 0)) / (1024 * 1024))
         .round();
     final total = corpusMb + modelMb;
-    final label = state.fastStart ? 'Catalog' : 'Corpus';
-    return '$label ~$corpusMb MB + '
-        'model ~$modelMb MB (~$total MB)';
+    return state.fastStart
+        ? l10n.onboardingCatalogWithModel(corpusMb, modelMb, total)
+        : l10n.onboardingCorpusWithModel(corpusMb, modelMb, total);
   }
 
   AppPreferencesCubit? _maybeReadPrefs(BuildContext context) {
@@ -286,7 +288,7 @@ class _LanguageSelector extends StatelessWidget {
             label: language == 'ru'
                 ? l10n.languageRussian
                 : l10n.languageEnglish,
-            subtitle: _languageSubtitle(language),
+            subtitle: _languageSubtitle(l10n, language),
             selected: selected.contains(language),
             onChanged: (_) => cubit.toggleLanguage(language),
           ),
@@ -366,7 +368,12 @@ class _LanguageSelector extends StatelessWidget {
           key: const ValueKey('onboarding-continue-button'),
           onPressed: selected.isEmpty
               ? null
-              : () => cubit.installLanguages(selected).ignore(),
+              : () {
+                  cubit
+                    ..corpusNotificationText = l10n.installingCorpus
+                    ..modelNotificationText = l10n.installingModel;
+                  cubit.installLanguages(selected).ignore();
+                },
           child: Text(
             selected.isEmpty
                 ? l10n.selectLanguage
@@ -544,6 +551,9 @@ class _InstallFailure extends StatelessWidget {
                 ? state.selectedLanguages
                 : [?state.language];
             if (langs.isNotEmpty) {
+              cubit
+                ..corpusNotificationText = l10n.installingCorpus
+                ..modelNotificationText = l10n.installingModel;
               cubit.installLanguages(langs).ignore();
             }
           },

@@ -43,6 +43,11 @@ on:
         required: false
         default: ''
         type: string
+      warm_poetree_cache:
+        description: 'Populate private R2 cache with missing PoeTree Zenodo archives'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -206,6 +211,10 @@ jobs:
         uses: ./.github/actions/setup-flutter
 
       - name: 🌳 Build corpus pack
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
         run: |
           set +e
           dart run tool/builder.dart --languages=${{ inputs.corpus_language }} --clean-after=poetree,db > /tmp/builder.log 2>&1
@@ -401,3 +410,20 @@ jobs:
               )
               print(f"Mirrored {len(downloaded) + 1} verified assets to GitHub release {tag}.")
           EOF
+
+  warm-poetree-cache:
+    if: inputs.warm_poetree_cache == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🐦 Setup Flutter
+        uses: ./.github/actions/setup-flutter
+
+      - name: ☁️ Warm private R2 PoeTree cache
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: dart run tool/builder.dart --warm-r2-cache --clean-after=poetree

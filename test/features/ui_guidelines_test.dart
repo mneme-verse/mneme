@@ -58,11 +58,17 @@ void main() {
       await cubit.load();
       expect(cubit.state.themeMode, ThemeMode.system);
       expect(cubit.state.poemFontSize, MnemeTypography.defaultPoemFontSize);
+      expect(cubit.state.appLanguage, AppLanguage.system);
+      expect(AppLanguage.system.locale, isNull);
+      expect(AppLanguage.english.locale, const Locale('en'));
+      expect(AppLanguage.russian.locale, const Locale('ru'));
 
       await cubit.setThemeMode(ThemeMode.dark);
       await cubit.setPoemFontSize(30);
+      await cubit.setAppLanguage(AppLanguage.russian);
       expect(cubit.state.themeMode, ThemeMode.dark);
       expect(cubit.state.poemFontSize, MnemeTypography.maxPoemFontSize);
+      expect(cubit.state.appLanguage, AppLanguage.russian);
 
       await cubit.setPoemFontSize(8);
       expect(cubit.state.poemFontSize, MnemeTypography.minPoemFontSize);
@@ -71,9 +77,27 @@ void main() {
       await reloaded.load();
       expect(reloaded.state.themeMode, ThemeMode.dark);
       expect(reloaded.state.poemFontSize, MnemeTypography.minPoemFontSize);
+      expect(reloaded.state.appLanguage, AppLanguage.russian);
+      expect(reloaded.state, cubit.state);
+      expect(reloaded.state.hashCode, cubit.state.hashCode);
+
+      await reloaded.setAppLanguage(AppLanguage.english);
+      expect(reloaded.state.appLanguage, AppLanguage.english);
+      expect(reloaded.state, isNot(cubit.state));
+
+      final reloadedEn = AppPreferencesCubit(prefs: Future.value(prefs));
+      await reloadedEn.load();
+      expect(reloadedEn.state.appLanguage, AppLanguage.english);
+
+      await reloadedEn.setAppLanguage(AppLanguage.system);
+      final reloadedSys = AppPreferencesCubit(prefs: Future.value(prefs));
+      await reloadedSys.load();
+      expect(reloadedSys.state.appLanguage, AppLanguage.system);
 
       await cubit.close();
       await reloaded.close();
+      await reloadedEn.close();
+      await reloadedSys.close();
     });
   });
 
@@ -378,7 +402,10 @@ void main() {
         expect(find.byKey(const ValueKey('nav-study')), findsNothing);
         expect(find.byKey(const ValueKey('nav-library')), findsNothing);
         expect(find.text('Nothing due'), findsOneWidget);
-        expect(find.text('Select a chunk or poem to review'), findsOneWidget);
+        expect(
+          find.text('Type a title, author, or line to search.'),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       },
     );
@@ -420,9 +447,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(prefsCubit.state.themeMode, ThemeMode.dark);
 
-      final tileNode = tester.getSemantics(
-        find.byKey(const ValueKey('speech-model-$russianSpeechModelId')),
+      final modelTile = find.byKey(
+        const ValueKey('speech-model-$russianSpeechModelId'),
       );
+      await tester.scrollUntilVisible(
+        modelTile,
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      final tileNode = tester.getSemantics(modelTile);
       expect(tileNode.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
       expect(tileNode.flagsCollection.isSelected, Tristate.isTrue);
       semantics.dispose();

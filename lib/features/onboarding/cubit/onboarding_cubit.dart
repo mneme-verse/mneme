@@ -191,7 +191,15 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   _OnboardingRun? _run;
 
   static const _notificationTitle = 'Mneme';
+  static const _defaultCorpusNotificationText = 'Downloading poem corpus';
+  static const _defaultModelNotificationText = 'Downloading speech model';
   static const _notificationThrottle = Duration(milliseconds: 500);
+
+  /// Notification body shown while downloading corpus packs.
+  String corpusNotificationText = _defaultCorpusNotificationText;
+
+  /// Notification body shown while downloading speech recognition models.
+  String modelNotificationText = _defaultModelNotificationText;
 
   LockedResource _modelFor(String language) =>
       _speechModelOverride ?? speechModelForLanguage(language);
@@ -570,8 +578,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
 
   String _resourceNotificationText(OnboardingResource resource) {
     return resource == OnboardingResource.speechModel
-        ? 'Downloading speech model'
-        : 'Downloading poem corpus';
+        ? modelNotificationText
+        : corpusNotificationText;
   }
 }
 

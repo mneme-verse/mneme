@@ -329,41 +329,46 @@ void main() {
       );
     });
 
-    test('accepts schema_version 4 and rejects schema_version 5', () async {
-      final hash = 'd' * 64;
-      final v4Client = clientFor({
-        'ru': {
-          'file': 'ru.catalog.db.gz',
-          'sha256': hash,
-          'size': 2048,
-          'version': corpusDataVersion,
-          'schema_version': 4,
-          'modules': {
-            'catalog': {
+    test(
+      'accepts schema_version 4 and 5 and rejects schema_version 6',
+      () async {
+        final hash = 'd' * 64;
+        for (final version in [4, 5]) {
+          final client = clientFor({
+            'ru': {
               'file': 'ru.catalog.db.gz',
               'sha256': hash,
               'size': 2048,
+              'version': corpusDataVersion,
+              'schema_version': version,
+              'modules': {
+                'catalog': {
+                  'file': 'ru.catalog.db.gz',
+                  'sha256': hash,
+                  'size': 2048,
+                },
+              },
             },
-          },
-        },
-      });
-      final pack = await v4Client.packFor('ru');
-      expect(pack.schemaVersion, 4);
-      expect(pack.isModular, isTrue);
+          });
+          final pack = await client.packFor('ru');
+          expect(pack.schemaVersion, version);
+          expect(pack.isModular, isTrue);
+        }
 
-      final v5Client = clientFor({
-        'ru': {
-          'file': 'ru.db.gz',
-          'sha256': hash,
-          'size': 2048,
-          'version': corpusDataVersion,
-          'schema_version': 5,
-        },
-      });
-      await expectLater(
-        v5Client.packFor('ru'),
-        throwsA(isA<CorpusManifestException>()),
-      );
-    });
+        final v6Client = clientFor({
+          'ru': {
+            'file': 'ru.db.gz',
+            'sha256': hash,
+            'size': 2048,
+            'version': corpusDataVersion,
+            'schema_version': 6,
+          },
+        });
+        await expectLater(
+          v6Client.packFor('ru'),
+          throwsA(isA<CorpusManifestException>()),
+        );
+      },
+    );
   });
 }

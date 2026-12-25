@@ -5,6 +5,25 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Supported UI language override modes.
+enum AppLanguage {
+  /// Follow the device/browser system locale (falls back to English).
+  system,
+
+  /// Force English UI.
+  english,
+
+  /// Force Russian UI.
+  russian;
+
+  /// Explicit [Locale] override for `MaterialApp`, or `null` for system.
+  Locale? get locale => switch (this) {
+    AppLanguage.system => null,
+    AppLanguage.english => const Locale('en'),
+    AppLanguage.russian => const Locale('ru'),
+  };
+}
+
 /// Persisted UI preferences shared across the entire app.
 @immutable
 class AppPreferencesState {
@@ -12,6 +31,7 @@ class AppPreferencesState {
     this.themeMode = ThemeMode.system,
     this.themeStyle = MnemeThemeStyle.modern,
     this.poemFontSize = MnemeTypography.defaultPoemFontSize,
+    this.appLanguage = AppLanguage.system,
   });
 
   /// Selected Material theme mode.
@@ -23,15 +43,20 @@ class AppPreferencesState {
   /// Preferred poem font size in logical pixels (`14..24`).
   final double poemFontSize;
 
+  /// Selected UI language mode (`system` follows device locale).
+  final AppLanguage appLanguage;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
     double? poemFontSize,
+    AppLanguage? appLanguage,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
       themeStyle: themeStyle ?? this.themeStyle,
       poemFontSize: poemFontSize ?? this.poemFontSize,
+      appLanguage: appLanguage ?? this.appLanguage,
     );
   }
 
@@ -41,15 +66,17 @@ class AppPreferencesState {
         other is AppPreferencesState &&
             other.themeMode == themeMode &&
             other.themeStyle == themeStyle &&
-            other.poemFontSize == poemFontSize;
+            other.poemFontSize == poemFontSize &&
+            other.appLanguage == appLanguage;
   }
 
   @override
-  int get hashCode => Object.hash(themeMode, themeStyle, poemFontSize);
+  int get hashCode =>
+      Object.hash(themeMode, themeStyle, poemFontSize, appLanguage);
 }
 
-/// Manages persisted appearance settings (`theme_mode`, `theme_style`,
-/// `poem_font_size`).
+/// Manages persisted appearance and locale settings (`theme_mode`,
+/// `theme_style`, `poem_font_size`, `app_locale`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({Future<SharedPreferences>? prefs})
     : _prefsFuture = prefs ?? SharedPreferences.getInstance(),
@@ -64,6 +91,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   /// SharedPreferences key for serif poem font size.
   static const String poemFontSizeKey = 'poem_font_size';
 
+  /// SharedPreferences key for UI language override (`system`, `en`, `ru`).
+  static const String appLanguageKey = 'app_locale';
+
   final Future<SharedPreferences> _prefsFuture;
 
   /// Loads persisted preferences from storage.
@@ -72,6 +102,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     final rawMode = prefs.getString(themeModeKey);
     final rawStyle = prefs.getString(themeStyleKey);
     final rawSize = prefs.getDouble(poemFontSizeKey);
+    final rawLocale = prefs.getString(appLanguageKey);
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -80,6 +111,11 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     final style = switch (rawStyle) {
       'classic' => MnemeThemeStyle.classic,
       _ => MnemeThemeStyle.modern,
+    };
+    final appLanguage = switch (rawLocale) {
+      'en' => AppLanguage.english,
+      'ru' => AppLanguage.russian,
+      _ => AppLanguage.system,
     };
     final fontSize = (rawSize ?? MnemeTypography.defaultPoemFontSize).clamp(
       MnemeTypography.minPoemFontSize,
@@ -90,6 +126,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         themeMode: mode,
         themeStyle: style,
         poemFontSize: fontSize,
+        appLanguage: appLanguage,
       ),
     );
   }
@@ -126,5 +163,17 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     emit(state.copyWith(poemFontSize: clamped));
     final prefs = await _prefsFuture;
     unawaited(prefs.setDouble(poemFontSizeKey, clamped));
+  }
+
+  /// Updates and persists [appLanguage].
+  Future<void> setAppLanguage(AppLanguage appLanguage) async {
+    emit(state.copyWith(appLanguage: appLanguage));
+    final prefs = await _prefsFuture;
+    final raw = switch (appLanguage) {
+      AppLanguage.english => 'en',
+      AppLanguage.russian => 'ru',
+      AppLanguage.system => 'system',
+    };
+    unawaited(prefs.setString(appLanguageKey, raw));
   }
 }

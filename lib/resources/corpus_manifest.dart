@@ -15,9 +15,9 @@ Uri corpusReleaseBase(String tag) =>
 /// and published by `tool/publish_data.dart` as release `data-v<version>`.
 /// Both tools read this constant, so the client default below can never
 /// drift from the publisher tag.
-const corpusDataVersion = '1.0+8';
+const corpusDataVersion = '1.0+10';
 
-/// Release tag for a corpus data version, e.g. `data-v1.0+8`. App releases
+/// Release tag for a corpus data version, e.g. `data-v1.0+10`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
 /// versioning.
 String corpusReleaseTagFor(String version) => 'data-v$version';
@@ -28,15 +28,15 @@ const corpusReleaseTag = 'data-v$corpusDataVersion';
 /// Fallback compressed pack sizes in bytes for [corpusDataVersion], used for
 /// upfront download estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCorpusPackBytes = {
-  'ru': 137655387,
-  'en': 188663423,
+  'ru': 137675287,
+  'en': 188733350,
 };
 
 /// Fallback compressed L0 catalog pack sizes in bytes for upfront Fast Start
 /// estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCatalogPackBytes = {
-  'ru': 9052642,
-  'en': 8024472,
+  'ru': 9057473,
+  'en': 8059072,
 };
 
 /// Fallback compressed pack size in bytes for languages not listed in
@@ -291,7 +291,10 @@ class CorpusManifestClient {
     }
 
     final schemaVersion = entry['schema_version'];
-    if (schemaVersion != 2 && schemaVersion != 3 && schemaVersion != 4) {
+    if (schemaVersion != 2 &&
+        schemaVersion != 3 &&
+        schemaVersion != 4 &&
+        schemaVersion != 5) {
       throw CorpusManifestException(
         'unsupported schema_version $schemaVersion for "$language"',
       );

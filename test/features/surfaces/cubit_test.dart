@@ -10,6 +10,7 @@ import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
@@ -170,25 +171,33 @@ void main() {
   });
 
   group('SearchCubit', () {
-    late MockPoetryRepository failing;
-
-    setUp(() => failing = MockPoetryRepository());
-
     blocTest<SearchCubit, SearchState>(
-      'empty query resets to initial without touching the repo',
-      build: () => SearchCubit(failing),
-      act: (cubit) => cubit.query('   ', ['en']),
-      expect: () => [const SearchInitial()],
-      verify: (_) {
-        verifyNever(() => failing.searchPoems(any(), any()));
-        verifyNever(() => failing.searchAuthors(any(), any()));
-      },
+      'empty query with all status loads library poems',
+      build: () => SearchCubit(repo, debounce: Duration.zero),
+      act: (cubit) => cubit.load(
+        query: '   ',
+        activeLanguages: const ['en'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+      ),
+      wait: const Duration(milliseconds: 20),
+      expect: () => [
+        const SearchLoading(),
+        isA<SearchLoaded>().having(
+          (state) => state.poems.map((p) => p.title),
+          'titles',
+          contains('The Raven'),
+        ),
+      ],
     );
 
     blocTest<SearchCubit, SearchState>(
       'debounced query settles into poem and author results',
       build: () => SearchCubit(repo, debounce: Duration.zero),
-      act: (cubit) => cubit.query('Poe', ['en']),
+      act: (cubit) => cubit.load(
+        query: 'Poe',
+        activeLanguages: const ['en'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+      ),
       wait: const Duration(milliseconds: 20),
       expect: () => [
         const SearchLoading(),
@@ -211,11 +220,24 @@ void main() {
       build: () {
         final failing = MockPoetryRepository();
         when(
-          () => failing.searchAuthors(any(), any()),
+          () => failing.searchPoems(
+            any(),
+            any(),
+            limit: any(named: 'limit'),
+            offset: any(named: 'offset'),
+            customOnly: any(named: 'customOnly'),
+          ),
         ).thenThrow(Exception('db gone'));
+        when(
+          () => failing.recognizeAuthorInQuery(any(), any()),
+        ).thenAnswer((_) async => null);
         return SearchCubit(failing, debounce: Duration.zero);
       },
-      act: (cubit) => cubit.query('Rav', ['en']),
+      act: (cubit) => cubit.load(
+        query: 'Rav',
+        activeLanguages: const ['en'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+      ),
       wait: const Duration(milliseconds: 20),
       expect: () => [const SearchLoading(), isA<SearchError>()],
     );
@@ -227,8 +249,16 @@ void main() {
         debounce: const Duration(milliseconds: 30),
       ),
       act: (cubit) => cubit
-        ..query('Rav', ['en'])
-        ..query('Annabel', ['en']),
+        ..load(
+          query: 'Rav',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.all),
+        )
+        ..load(
+          query: 'Annabel',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.all),
+        ),
       wait: const Duration(milliseconds: 150),
       expect: () => [
         const SearchLoading(),
@@ -243,10 +273,13 @@ void main() {
     blocTest<SearchCubit, SearchState>(
       'author filter loads poems for author with empty query',
       build: () => SearchCubit(repo, debounce: Duration.zero),
-      act: (cubit) => cubit.query(
-        '',
-        ['en'],
-        authorFilter: 'Edgar Allan Poe',
+      act: (cubit) => cubit.load(
+        query: '',
+        activeLanguages: const ['en'],
+        filters: const PoemFilterState(
+          status: PoemStatusFilter.all,
+          author: 'Edgar Allan Poe',
+        ),
         immediate: true,
       ),
       wait: const Duration(milliseconds: 20),
@@ -275,7 +308,11 @@ void main() {
           language: 'en',
         );
         when(
-          () => mockRepo.searchAuthors(any(), any()),
+          () => mockRepo.searchAuthors(
+            any(),
+            any(),
+            limit: any(named: 'limit'),
+          ),
         ).thenAnswer((_) async => const [other, poe]);
         when(
           () => mockRepo.recognizeAuthorInQuery(any(), any()),
@@ -286,17 +323,33 @@ void main() {
           ),
         );
         when(
-          () => mockRepo.searchPoemsByAuthor(any(), any(), any()),
+          () => mockRepo.searchPoemsByAuthor(
+            any(),
+            any(),
+            any(),
+            limit: any(named: 'limit'),
+          ),
         ).thenAnswer((_) async => const []);
         when(
-          () => mockRepo.searchPoems(any(), any()),
+          () => mockRepo.searchPoems(
+            any(),
+            any(),
+            limit: any(named: 'limit'),
+            offset: any(named: 'offset'),
+            customOnly: any(named: 'customOnly'),
+          ),
         ).thenAnswer((_) async => const []);
         when(
           () => mockRepo.isSemanticSearchReady(any()),
         ).thenReturn(false);
         return SearchCubit(mockRepo, debounce: Duration.zero);
       },
-      act: (cubit) => cubit.query('raven Poe', ['en'], immediate: true),
+      act: (cubit) => cubit.load(
+        query: 'raven Poe',
+        activeLanguages: const ['en'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        immediate: true,
+      ),
       wait: const Duration(milliseconds: 20),
       expect: () => [
         const SearchLoading(),
@@ -317,13 +370,19 @@ void main() {
       ).thenAnswer((_) => studyGate.future);
       when(mockStudy.studiedPoemKeys).thenAnswer((_) async => const <String>{});
       when(
-        () => mockRepo.searchAuthors(any(), any()),
+        () => mockRepo.searchAuthors(any(), any(), limit: any(named: 'limit')),
       ).thenAnswer((_) async => const []);
       when(
         () => mockRepo.recognizeAuthorInQuery(any(), any()),
       ).thenAnswer((_) async => null);
       when(
-        () => mockRepo.searchPoems(any(), any()),
+        () => mockRepo.searchPoems(
+          any(),
+          any(),
+          limit: any(named: 'limit'),
+          offset: any(named: 'offset'),
+          customOnly: any(named: 'customOnly'),
+        ),
       ).thenAnswer((_) async => const []);
       when(() => mockRepo.isSemanticSearchReady(any())).thenReturn(false);
 
@@ -335,25 +394,49 @@ void main() {
       addTearDown(cubit.close);
 
       cubit
-        ..query('first', const ['en'], immediate: true)
-        ..query('', const ['en'], immediate: true);
+        ..load(
+          query: 'first',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          immediate: true,
+        )
+        ..load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.inStudy),
+          immediate: true,
+        );
       studyGate.complete(const []);
       await Future<void>.delayed(Duration.zero);
 
-      verifyNever(() => mockRepo.searchPoems(any(), any()));
+      verifyNever(
+        () => mockRepo.searchPoems(
+          any(),
+          any(),
+          limit: any(named: 'limit'),
+          offset: any(named: 'offset'),
+          customOnly: any(named: 'customOnly'),
+        ),
+      );
     });
 
     test('skips poem search when superseded after author lookup', () async {
       final authorGate = Completer<RecognizedAuthorQuery?>();
       final mockRepo = MockPoetryRepository();
       when(
-        () => mockRepo.searchAuthors(any(), any()),
+        () => mockRepo.searchAuthors(any(), any(), limit: any(named: 'limit')),
       ).thenAnswer((_) async => const []);
       when(
         () => mockRepo.recognizeAuthorInQuery(any(), any()),
       ).thenAnswer((_) => authorGate.future);
       when(
-        () => mockRepo.searchPoems(any(), any()),
+        () => mockRepo.searchPoems(
+          any(),
+          any(),
+          limit: any(named: 'limit'),
+          offset: any(named: 'offset'),
+          customOnly: any(named: 'customOnly'),
+        ),
       ).thenAnswer((_) async => const []);
       when(() => mockRepo.isSemanticSearchReady(any())).thenReturn(false);
 
@@ -361,12 +444,30 @@ void main() {
       addTearDown(cubit.close);
 
       cubit
-        ..query('first query', const ['en'], immediate: true)
-        ..query('', const ['en'], immediate: true);
+        ..load(
+          query: 'first query',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          immediate: true,
+        )
+        ..load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.inStudy),
+          immediate: true,
+        );
       authorGate.complete(null);
       await Future<void>.delayed(Duration.zero);
 
-      verifyNever(() => mockRepo.searchPoems(any(), any()));
+      verifyNever(
+        () => mockRepo.searchPoems(
+          any(),
+          any(),
+          limit: any(named: 'limit'),
+          offset: any(named: 'offset'),
+          customOnly: any(named: 'customOnly'),
+        ),
+      );
     });
   });
 
@@ -389,17 +490,29 @@ void main() {
       final completer = Completer<List<AuthorListItem>>();
       final mockRepo = MockPoetryRepository();
       when(
-        () => mockRepo.searchAuthors(any(), any()),
+        () => mockRepo.searchAuthors(any(), any(), limit: any(named: 'limit')),
       ).thenAnswer((_) => completer.future);
       when(
         () => mockRepo.recognizeAuthorInQuery(any(), any()),
       ).thenAnswer((_) async => null);
       when(
-        () => mockRepo.searchPoems(any(), any()),
+        () => mockRepo.searchPoems(
+          any(),
+          any(),
+          limit: any(named: 'limit'),
+          offset: any(named: 'offset'),
+          customOnly: any(named: 'customOnly'),
+        ),
       ).thenAnswer((_) async => const []);
+      when(() => mockRepo.isSemanticSearchReady(any())).thenReturn(false);
 
       final cubit = SearchCubit(mockRepo, debounce: Duration.zero)
-        ..query('Poe', const ['en'], immediate: true);
+        ..load(
+          query: 'Poe',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          immediate: true,
+        );
       await cubit.close();
       completer.complete(const []);
       await Future<void>.delayed(Duration.zero);

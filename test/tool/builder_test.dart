@@ -289,6 +289,79 @@ void main() {
         'Сергей Александрович Есенин',
       );
     });
+
+    test('normalizes typography in title, body, and first_line', () {
+      final consuela = extractPoemData({
+        'id': 'ru-1',
+        'title': '«Консуэла! -- Утешенье!..»',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': 'Консуэла! -- Утешенье!..'},
+          {'text': 'Вторая   строка...'},
+        ],
+      }, 'ru');
+      expect(consuela, isNotNull);
+      expect(consuela!['title'], 'Консуэла! — Утешенье!');
+      expect(consuela['first_line'], isNull);
+      expect(consuela['body'], 'Консуэла! — Утешенье!..\nВторая строка…');
+
+      final window = extractPoemData({
+        'id': 'ru-2',
+        'title': '«...И снова подхожу к окну...»',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': '...И снова подхожу к окну,'},
+          {'text': 'Смотрю на небо -- тишина...'},
+        ],
+      }, 'ru');
+      expect(window, isNotNull);
+      expect(window!['title'], '…И снова подхожу к окну');
+      expect(window['first_line'], isNull);
+      expect(
+        window['body'],
+        '…И снова подхожу к окну,\nСмотрю на небо — тишина…',
+      );
+
+      final straightQuoted = extractPoemData({
+        'id': 'ru-3',
+        'title': '"Тоска" | "Но зачем же -- увы..."',
+        'author': {'name': 'Author'},
+        'body': [
+          {'text': 'Но зачем же -- увы!'},
+          {'text': 'Вторая строка'},
+        ],
+      }, 'ru');
+      expect(straightQuoted, isNotNull);
+      expect(straightQuoted!['title'], '«Тоска»');
+      expect(straightQuoted['first_line'], 'Но зачем же — увы!');
+    });
+
+    test('normalizes and deduplicates alt_titles', () {
+      final result = extractPoemData(
+        {
+          'id': 'ru-alt',
+          'title': 'Стихотворение',
+          'author': {'name': 'Author'},
+          'body': [
+            {'text': 'Строка -- раз'},
+          ],
+        },
+        'ru',
+        [
+          'Вариант -- один...',
+          'Вариант — один…',
+          '  ',
+          '\u200B',
+          'Другой "вариант"',
+        ],
+      );
+
+      expect(result, isNotNull);
+      expect(
+        jsonDecode(result!['alt_titles'] as String),
+        ['Вариант — один…', 'Другой «вариант»'],
+      );
+    });
   });
 
   group('PoeTreeBuilder', () {
@@ -404,6 +477,179 @@ void main() {
       expect(builder.extractedZips, hasLength(1));
     });
 
+    test(
+      'downloadAndExtractCorpus restores from R2 hit without Zenodo',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('en'): utf8.encode('cached-zip'),
+          },
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verifyNever(mockClient.get(any));
+        expect(cache.downloadedKeys, [poetreeCacheKey('en')]);
+        expect(cache.uploadedKeys, isEmpty);
+        expect(builder.extractedZips, hasLength(1));
+        expect(
+          File(path.join(tempDir.path, 'en.zip')).readAsStringSync(),
+          'cached-zip',
+        );
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus writes through to R2 on cache miss',
+      () async {
+        final cache = FakeCorpusArchiveCache();
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('fresh-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(cache.downloadedKeys, [poetreeCacheKey('en')]);
+        expect(cache.uploadedKeys, [poetreeCacheKey('en')]);
+        expect(
+          utf8.decode(cache.stored[poetreeCacheKey('en')]!),
+          'fresh-zip',
+        );
+        expect(builder.extractedZips, hasLength(1));
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus falls back to Zenodo when R2 read throws',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          downloadError: Exception('R2 down'),
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('zenodo-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(builder.extractedZips, hasLength(1));
+        expect(
+          File(path.join(tempDir.path, 'en.zip')).readAsStringSync(),
+          'zenodo-zip',
+        );
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus ignores R2 upload failure after download',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          uploadError: Exception('R2 write failed'),
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('zenodo-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(builder.extractedZips, hasLength(1));
+        expect(File(path.join(tempDir.path, 'en.zip')).existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'downloadAndExtractCorpus re-fetches and re-uploads corrupt R2 zip',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('en'): utf8.encode('corrupt-bytes'),
+          },
+        );
+        var extractCalls = 0;
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+          onExtract: (zipPath) async {
+            extractCalls++;
+            if (extractCalls == 1) {
+              throw const FormatException('bad zip');
+            }
+          },
+        );
+        const zipUrl = '$zenodoBaseUrl/en.zip';
+        when(mockClient.get(Uri.parse(zipUrl)))
+            .thenAnswer((_) async => http.Response('good-zip', 200));
+
+        await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
+
+        verify(mockClient.get(Uri.parse(zipUrl))).called(1);
+        expect(extractCalls, 2);
+        expect(cache.uploadedKeys, [poetreeCacheKey('en')]);
+        expect(
+          utf8.decode(cache.stored[poetreeCacheKey('en')]!),
+          'good-zip',
+        );
+      },
+    );
+
+    test(
+      'warmR2Cache skips existing keys and uploads missing archives',
+      () async {
+        final cache = FakeCorpusArchiveCache(
+          stored: {
+            poetreeCacheKey('no'): utf8.encode('already-there'),
+          },
+        );
+        final builder = TestPoeTreeBuilder(
+          client: mockClient,
+          dbOutputDir: tempDir.path,
+          archiveCache: cache,
+        );
+        final downloadedUrls = <String>[];
+
+        await builder.warmR2Cache(
+          tempDir,
+          ['no', 'sl'],
+          cleanZipAfter: true,
+          waitForRetry: (_) async {},
+          archiveDownloader: (url, dest) async {
+            downloadedUrls.add(url);
+            await dest.writeAsString('sl-zip');
+            return true;
+          },
+          zipValidator: (_) => true,
+        );
+
+        expect(downloadedUrls, ['$zenodoBaseUrl/sl.zip']);
+        expect(cache.uploadedKeys, [poetreeCacheKey('sl')]);
+        expect(utf8.decode(cache.stored[poetreeCacheKey('sl')]!), 'sl-zip');
+        expect(File(path.join(tempDir.path, 'sl.zip')).existsSync(), isFalse);
+      },
+    );
+
     test('builds database from json files', () async {
       // Setup
       final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
@@ -457,6 +703,74 @@ void main() {
 
       await db.close();
     });
+
+    test(
+      'persists normalized typography into poems, poems_fts, and passages',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          minPoemsForStanzaCheck: 1,
+        );
+        const lang = 'ru';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+
+        File(path.join(langDir.path, 'poem1.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'ru-typo-1',
+            'title': '«Осенний вечер -- тишина...»',
+            'author': {'name': 'Author'},
+            'body': [
+              {'stanza_id': 0, 'text': 'Листва кружится -- тишина...'},
+              {'stanza_id': 1, 'text': '-- "Смотри, как светят звезды?.."'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, [lang], {});
+
+        final dbFile = File(path.join(tempDir.path, 'ru.db'));
+        final db = AppDatabase(NativeDatabase(dbFile));
+        addTearDown(db.close);
+
+        final poem = await db.poems.select().getSingle();
+        expect(poem.title, '«Осенний вечер — тишина…»');
+        expect(poem.firstLine, 'Листва кружится — тишина…');
+        expect(
+          poem.body,
+          'Листва кружится — тишина…\n\n— «Смотри, как светят звезды?..»',
+        );
+
+        final ftsRows = await db
+            .customSelect(
+              'SELECT title, body, first_line FROM poems_fts '
+              'WHERE poems_fts MATCH ?',
+              variables: [drift.Variable.withString('тишина')],
+            )
+            .get();
+        expect(ftsRows, hasLength(1));
+        expect(
+          ftsRows.single.read<String>('title'),
+          '«Осенний вечер — тишина…»',
+        );
+        expect(
+          ftsRows.single.read<String>('first_line'),
+          'Листва кружится — тишина…',
+        );
+        expect(
+          ftsRows.single.read<String>('body'),
+          'Листва кружится — тишина…\n\n— «Смотри, как светят звезды?..»',
+        );
+
+        final passageRows = await db
+            .customSelect('SELECT search_text FROM poem_passages')
+            .get();
+        expect(passageRows, hasLength(1));
+        expect(
+          passageRows.single.read<String>('search_text'),
+          'листва кружится тишина смотри как светят звезды',
+        );
+      },
+    );
 
     test('builds database correctly handling multiple authors', () async {
       // Setup
@@ -982,8 +1296,16 @@ void main() {
     test(
       'buildModularArtifacts generates catalog, shards, fts, and v4 manifest',
       () async {
+        final popDir = Directory(path.join(tempDir.path, 'pop'))..createSync();
+        File(path.join(popDir.path, 'en.json')).writeAsStringSync(
+          jsonEncode({
+            'authors': {'Sailor': 4200},
+            'poems': {'poetree:en:m1': 1234},
+          }),
+        );
         final builder = PoeTreeBuilder(
           dbOutputDir: tempDir.path,
+          popularityDir: popDir.path,
           compressor: (filePath) async {
             final src = File(filePath);
             File(path.setExtension(filePath, '.db.gz'))
@@ -1022,7 +1344,7 @@ void main() {
           File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
         ) as Map<String, dynamic>;
         final en = manifestJson['en'] as Map<String, dynamic>;
-        expect(en['schema_version'], 4);
+        expect(en['schema_version'], 5);
         final modules = en['modules'] as Map<String, dynamic>;
         expect(modules['catalog'], isNotNull);
         expect(modules['fts'], isNotNull);
@@ -1035,8 +1357,12 @@ void main() {
         );
         addTearDown(catalogDb.close);
         final before = (await catalogDb.select(catalogDb.poems).get()).single;
+        final catalogAuthor =
+            (await catalogDb.select(catalogDb.authors).get()).single;
         expect(before.bodyDownloaded, isFalse);
         expect(before.body, isEmpty);
+        expect(before.popularity, 1234);
+        expect(catalogAuthor.popularity, 4200);
         expect(before.firstLine, 'Waves roll across the deep blue sea');
 
         // Verify L2 standalone FTS contains 5-column poems_fts with first_line.
@@ -1082,15 +1408,24 @@ void main() {
 }
 
 class TestPoeTreeBuilder extends PoeTreeBuilder {
-  factory TestPoeTreeBuilder({http.Client? client, String? dbOutputDir}) {
+  factory TestPoeTreeBuilder({
+    http.Client? client,
+    String? dbOutputDir,
+    CorpusArchiveCache? archiveCache,
+    Future<void> Function(String zipPath)? onExtract,
+  }) {
     final extractedZips = <String>[];
     return TestPoeTreeBuilder._(
       extractedZips: extractedZips,
       zipExtractor: (zipPath, destPath) async {
         extractedZips.add(zipPath);
+        if (onExtract != null) {
+          await onExtract(zipPath);
+        }
       },
       client: client,
       dbOutputDir: dbOutputDir ?? 'assets/database',
+      archiveCache: archiveCache,
     );
   }
 
@@ -1099,7 +1434,49 @@ class TestPoeTreeBuilder extends PoeTreeBuilder {
     required super.zipExtractor,
     super.client,
     super.dbOutputDir,
+    super.archiveCache,
   });
 
   final List<String> extractedZips;
+}
+
+class FakeCorpusArchiveCache implements CorpusArchiveCache {
+  FakeCorpusArchiveCache({
+    Map<String, List<int>>? stored,
+    this.downloadError,
+    this.uploadError,
+  }) : stored = stored ?? <String, List<int>>{};
+
+  final Map<String, List<int>> stored;
+  final Exception? downloadError;
+  final Exception? uploadError;
+  final List<String> downloadedKeys = <String>[];
+  final List<String> uploadedKeys = <String>[];
+
+  @override
+  Future<bool> download(String key, File destination) async {
+    downloadedKeys.add(key);
+    if (downloadError != null) {
+      throw downloadError!;
+    }
+    final bytes = stored[key];
+    if (bytes == null) return false;
+    await destination.writeAsBytes(bytes);
+    return true;
+  }
+
+  @override
+  Future<bool> exists(String key) async => stored.containsKey(key);
+
+  @override
+  Future<void> upload(String key, File source) async {
+    uploadedKeys.add(key);
+    if (uploadError != null) {
+      throw uploadError!;
+    }
+    stored[key] = await source.readAsBytes();
+  }
+
+  @override
+  void close() {}
 }

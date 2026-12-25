@@ -214,6 +214,8 @@ void main() {
           200,
           scrollable: find.byType(Scrollable).last,
         );
+        await tester.ensureVisible(modelTile);
+        await tester.pumpAndSettle();
         await tester.tap(modelTile);
         await tester.pumpAndSettle();
         await tester.pageBack();

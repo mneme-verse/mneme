@@ -136,3 +136,6 @@ assets/database/
 # Wikisource extractor cache & build artifacts
 .wikisource/
 tool/wikisource_extractor/target/
+
+# Wikimedia pageviews dumps
+.wikimedia_dumps/

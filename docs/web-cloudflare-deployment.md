@@ -59,3 +59,16 @@ bash tool/build_sherpa_wasm.sh web/sherpa
 # 3. Run or build (demo mode when MNEME_CORPUS_BASE_URL is omitted)
 flutter build web --release -t lib/main_production.dart --base-href /main/
 ```
+
+## Private R2 Cache for PoeTree Corpus Builds
+
+Raw PoeTree ZIP archives from Zenodo (`poetree/17414036/<lang>.zip`, ~1.6 GB across 8 languages; individual files up to ~513 MB) can be cached in a **separate private R2 bucket** (public `r2.dev` access disabled, no CORS) to avoid slow or flaky Zenodo downloads in CI.
+
+- **GitHub Repository Variable:** `CLOUDFLARE_R2_CACHE_BUCKET` (e.g. `mneme-cache`)
+- **Secrets (reused):** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
+- **Automatic read/write-through:** `tool/builder.dart` (and the `corpus-data` job in `.github/workflows/release.yaml`) checks the private R2 bucket before hitting Zenodo and uploads newly downloaded archives via R2's S3-compatible API using short-lived temporary credentials (`AWS4-HMAC-SHA256`, `UNSIGNED-PAYLOAD`). Pass `--no-r2-cache` to bypass it or `--r2-cache-bucket=<name>` to override the bucket name.
+- **Manual warm-up:** run `Actions -> release -> Run workflow` with `warm_poetree_cache` enabled, or run locally:
+  ```sh
+  CLOUDFLARE_ACCOUNT_ID=<account-id> CLOUDFLARE_R2_CACHE_BUCKET=mneme-cache \
+    dart run tool/builder.dart --warm-r2-cache --clean-after=poetree
+  ```

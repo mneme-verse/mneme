@@ -1,0 +1,233 @@
+name: update-popularity
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_release:
+        description: 'Source corpus release tag on R2 to enrich (e.g. data-v1.0+9)'
+        required: true
+        default: 'data-v1.0+9'
+        type: string
+      target_version:
+        description: 'New corpus data version to publish (e.g. 1.0+10)'
+        required: true
+        type: string
+      languages:
+        description: 'Comma-separated corpus languages to enrich'
+        required: false
+        default: 'ru,en'
+        type: string
+      months:
+        description: 'Comma-separated Wikimedia pageview_complete months (YYYY-MM)'
+        required: true
+        default: '2026-11'
+        type: string
+      publish_r2:
+        description: 'Upload enriched release pack to Cloudflare R2'
+        required: false
+        default: true
+        type: boolean
+      publish_github_release:
+        description: 'Create/upload enriched GitHub Release fallback assets'
+        required: false
+        default: true
+        type: boolean
+      open_pr:
+        description: 'Open a PR bumping corpusDataVersion, fallback sizes, and snapshots'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: corpus-data-publish
+  cancel-in-progress: false
+
+jobs:
+  update-popularity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: ⚡ Install lbzip2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lbzip2
+
+      - name: ✅ Validate inputs
+        env:
+          SOURCE_RELEASE: ${{ inputs.source_release }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          LANGUAGES: ${{ inputs.languages }}
+          MONTHS: ${{ inputs.months }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_RELEASE" =~ ^data-v[0-9A-Za-z.+-]+$ ]]; then
+            echo "::error::Invalid source_release: $SOURCE_RELEASE"
+            exit 1
+          fi
+          if [[ ! "$TARGET_VERSION" =~ ^[0-9]+\.[0-9]+\+[0-9]+$ ]]; then
+            echo "::error::Invalid target_version: $TARGET_VERSION (expected X.Y+Z)"
+            exit 1
+          fi
+          if [ -z "$R2_BASE_URL" ]; then
+            echo "::error::MNEME_CORPUS_BASE_URL repository variable is empty"
+            exit 1
+          fi
+
+      - name: 📊 Download dumps and enrich corpus pack
+        env:
+          SOURCE_RELEASE: ${{ inputs.source_release }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          LANGUAGES: ${{ inputs.languages }}
+          MONTHS: ${{ inputs.months }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          python3 tool/build_popularity.py \
+            --source-base-url="${R2_BASE_URL%/}/${SOURCE_RELEASE}" \
+            --target-version="$TARGET_VERSION" \
+            --languages="$LANGUAGES" \
+            --months="$MONTHS" \
+            --pack-dir=/tmp/mneme-popularity-pack \
+            --output-dir=tool/popularity \
+            --summary-file="$GITHUB_STEP_SUMMARY"
+
+      - name: 📦 Upload popularity JSON snapshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: popularity-snapshots-data-v${{ inputs.target_version }}
+          path: tool/popularity/*.json
+
+      - name: ☁️ Upload enriched corpus pack to Cloudflare R2
+        if: inputs.publish_r2 && vars.CLOUDFLARE_R2_BUCKET != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::warning::Skipping Cloudflare R2 upload: credentials missing."
+            exit 0
+          fi
+          bash tool/sync_r2_assets.sh \
+            --corpora "data-v${TARGET_VERSION}" \
+            --from-dir /tmp/mneme-popularity-pack
+
+      - name: 🏷️ Publish enriched corpus pack to GitHub Releases
+        if: inputs.publish_github_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          MONTHS: ${{ inputs.months }}
+        run: |
+          set -euo pipefail
+          tag="data-v${TARGET_VERSION}"
+          notes="Data release v${TARGET_VERSION} with Wikimedia pageview_complete (CC0 1.0) author and poem popularity scores (schema v5, months: ${MONTHS})."
+          gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1 || \
+            gh release create "$tag" --repo "$GH_REPO" --title "Data Release v${TARGET_VERSION}" --notes "$notes"
+          files=(/tmp/mneme-popularity-pack/*)
+          batch_size=40
+          for ((i = 0; i < ${#files[@]}; i += batch_size)); do
+            gh release upload "$tag" "${files[@]:i:batch_size}" --repo "$GH_REPO" --clobber
+          done
+
+      - name: 🔁 Bump corpusDataVersion and fallback pack sizes
+        if: inputs.open_pr
+        env:
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          target = os.environ["TARGET_VERSION"]
+          manifest = json.loads(
+              Path("/tmp/mneme-popularity-pack/manifest.json").read_text(encoding="utf-8")
+          )
+          path = Path("lib/resources/corpus_manifest.dart")
+          text = path.read_text(encoding="utf-8")
+
+          text, n_ver = re.subn(
+              r"const corpusDataVersion = '[^']+';",
+              f"const corpusDataVersion = '{target}';",
+              text,
+              count=1,
+          )
+          if n_ver != 1:
+              raise SystemExit("Failed to update corpusDataVersion")
+
+          text = re.sub(
+              r"/// Release tag for a corpus data version, e\.g\. `data-v[^`]+`\.",
+              f"/// Release tag for a corpus data version, e.g. `data-v{target}`.",
+              text,
+              count=1,
+          )
+
+          for lang in ("ru", "en"):
+              if lang not in manifest:
+                  continue
+              full_size = manifest[lang]["size"]
+              cat_size = manifest[lang]["modules"]["catalog"]["size"]
+              text = re.sub(
+                  rf"(fallbackCorpusPackBytes = \{{[^}}]*?'{lang}': )\d+,",
+                  rf"\g<1>{full_size},",
+                  text,
+                  count=1,
+                  flags=re.DOTALL,
+              )
+              text = re.sub(
+                  rf"(fallbackCatalogPackBytes = \{{[^}}]*?'{lang}': )\d+,",
+                  rf"\g<1>{cat_size},",
+                  text,
+                  count=1,
+                  flags=re.DOTALL,
+              )
+
+          path.write_text(text, encoding="utf-8")
+          EOF
+          git diff --stat
+
+      - name: 📬 Create Pull Request
+        if: inputs.open_pr
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: chore/popularity-data-v${{ inputs.target_version }}
+          delete-branch: true
+          commit-message: "feat: publish data-v${{ inputs.target_version }} with wikimedia popularity scores"
+          title: "feat: publish data-v${{ inputs.target_version }} with wikimedia popularity scores"
+          body: |
+            ## Summary
+
+            Updates the corpus data version to `data-v${{ inputs.target_version }}` enriched from `${{ inputs.source_release }}` using Wikimedia `pageview_complete` monthly dumps (`${{ inputs.months }}`, CC0 1.0).
+
+            Updated files:
+            - `lib/resources/corpus_manifest.dart` (`corpusDataVersion`, `fallbackCorpusPackBytes`, `fallbackCatalogPackBytes`)
+            - `tool/popularity/*.json`
+
+            ## Type of Change
+
+            - [x] ✨ New feature (non-breaking change which adds functionality)
+            - [ ] 🛠️ Bug fix (non-breaking change which fixes an issue)
+            - [ ] ❌ Breaking change (fix or feature that would cause existing functionality to change)
+            - [ ] 🧹 Code refactor
+            - [ ] ✅ Build configuration change
+            - [ ] 📝 Documentation
+            - [ ] 🗑️ Chore
+            - [ ] 🧪 Test
+
+            ## Checklist
+
+            - [x] Popularity computed offline from CC0 1.0 Wikimedia dumps (`tool/build_popularity.py`)
+            - [x] Deterministic gzip & SHA-256 manifest verification passed

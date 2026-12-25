@@ -19,8 +19,18 @@ import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'author_names.dart';
+import 'r2_cache.dart';
+import 'typography.dart';
+
+export 'r2_cache.dart' show CorpusArchiveCache;
 
 const _availableCorpora = ['cs', 'de', 'en', 'hu', 'no', 'pt', 'ru', 'sl'];
+const zenodoRecordId = '17414036';
+const zenodoBaseUrl = 'https://zenodo.org/records/$zenodoRecordId/files';
+
+/// Object key for a cached PoeTree corpus archive in private R2 storage.
+String poetreeCacheKey(String lang) => 'poetree/$zenodoRecordId/$lang.zip';
+
 const _filesPerHarvestIsolate = 500;
 const _dbInsertBatchSize = 2500;
 
@@ -71,82 +81,118 @@ void main(List<String> args) async {
       print('📋 Selected languages: ${selectedLanguages.join(", ")}');
     }
 
-    final builder = PoeTreeBuilder();
+    final noR2Cache = results['no-r2-cache'] as bool;
+    final archiveCache = noR2Cache
+        ? null
+        : R2CacheClient.fromEnvironment(
+            Platform.environment,
+            bucketOverride: results['r2-cache-bucket'] as String?,
+          );
 
-    // Clean specified targets before starting
-    if (cleanBefore.isNotEmpty) {
-      await builder.cleanFiles(cleanBefore, selectedLanguages);
-    }
-
-    final tempDir = Directory('.poetree');
-
-    final manifestOnly = results['manifest-only'] as bool;
-    final modularOnly = results['modular-only'] as bool;
-    final majorAuthorThreshold = int.parse(
-      results['major-author-threshold'] as String,
-    );
-    final bucketTargetPoems = int.parse(
-      results['bucket-target-poems'] as String,
+    final builder = PoeTreeBuilder(
+      popularityDir: results['popularity-dir'] as String,
+      archiveCache: archiveCache,
     );
 
-    if (manifestOnly) {
-      print('\n📜 Generating manifest...');
-      await builder.generateManifest();
-      print('\n✅ Complete! Manifest updated in ${builder.dbOutputDir}/');
-      return;
-    }
-
-    if (modularOnly) {
-      print('\n📦 Preparing existing databases for modular build...');
-      final dbDir = Directory(builder.dbOutputDir);
-      for (final lang in selectedLanguages) {
-        final rawDb = File(path.join(dbDir.path, '$lang.db'));
-        final gzDb = File(path.join(dbDir.path, '$lang.db.gz'));
-        if (!rawDb.existsSync() && gzDb.existsSync()) {
-          print('  ↳ Decompressing ${path.basename(gzDb.path)}...');
-          final compressed = await gzDb.readAsBytes();
-          final decoded = GZipCodec().decode(compressed);
-          await rawDb.writeAsBytes(decoded);
-        }
+    try {
+      // Clean specified targets before starting
+      if (cleanBefore.isNotEmpty) {
+        await builder.cleanFiles(cleanBefore, selectedLanguages);
       }
-      print('\n🧩 Building modular catalog, shard, and FTS packs...');
-      await builder.buildModularArtifacts(
-        selectedLanguages,
-        majorAuthorThreshold: majorAuthorThreshold,
-        bucketTargetPoems: bucketTargetPoems,
+
+      final tempDir = Directory('.poetree');
+
+      if (results['warm-r2-cache'] as bool) {
+        if (archiveCache == null) {
+          stderr.writeln(
+            'Error: --warm-r2-cache requires CLOUDFLARE_R2_CACHE_BUCKET '
+            '(or --r2-cache-bucket), CLOUDFLARE_ACCOUNT_ID, and '
+            'CLOUDFLARE_API_TOKEN (and cannot be combined with --no-r2-cache).',
+          );
+          exit(1);
+        }
+        await builder.warmR2Cache(
+          tempDir,
+          selectedLanguages,
+          cleanZipAfter: cleanAfter.contains('poetree'),
+        );
+        if (cleanAfter.contains('poetree') && tempDir.existsSync()) {
+          await builder.cleanFilesAfter({'poetree'}, tempDir);
+        }
+        print('\n✅ Private R2 cache warming complete.');
+        return;
+      }
+
+      final manifestOnly = results['manifest-only'] as bool;
+      final modularOnly = results['modular-only'] as bool;
+      final majorAuthorThreshold = int.parse(
+        results['major-author-threshold'] as String,
       );
-    } else {
-      // Smart download: automatically detects and skips existing files
-      await builder.downloadCorpora(tempDir, selectedLanguages);
+      final bucketTargetPoems = int.parse(
+        results['bucket-target-poems'] as String,
+      );
 
-      print('\n🗄️  Building databases...');
-      await builder.buildDatabase(tempDir, selectedLanguages, cleanBefore);
+      if (manifestOnly) {
+        print('\n📜 Generating manifest...');
+        await builder.generateManifest();
+        print('\n✅ Complete! Manifest updated in ${builder.dbOutputDir}/');
+        return;
+      }
 
-      print('\n🗜️  Compressing databases...');
-      await builder.compressDatabases(selectedLanguages);
-
-      if (results['modular'] as bool) {
+      if (modularOnly) {
+        print('\n📦 Preparing existing databases for modular build...');
+        final dbDir = Directory(builder.dbOutputDir);
+        for (final lang in selectedLanguages) {
+          final rawDb = File(path.join(dbDir.path, '$lang.db'));
+          final gzDb = File(path.join(dbDir.path, '$lang.db.gz'));
+          if (!rawDb.existsSync() && gzDb.existsSync()) {
+            print('  ↳ Decompressing ${path.basename(gzDb.path)}...');
+            final compressed = await gzDb.readAsBytes();
+            final decoded = GZipCodec().decode(compressed);
+            await rawDb.writeAsBytes(decoded);
+          }
+        }
         print('\n🧩 Building modular catalog, shard, and FTS packs...');
         await builder.buildModularArtifacts(
           selectedLanguages,
           majorAuthorThreshold: majorAuthorThreshold,
           bucketTargetPoems: bucketTargetPoems,
         );
+      } else {
+        // Smart download: automatically detects and skips existing files
+        await builder.downloadCorpora(tempDir, selectedLanguages);
+
+        print('\n🗄️  Building databases...');
+        await builder.buildDatabase(tempDir, selectedLanguages, cleanBefore);
+
+        print('\n🗜️  Compressing databases...');
+        await builder.compressDatabases(selectedLanguages);
+
+        if (results['modular'] as bool) {
+          print('\n🧩 Building modular catalog, shard, and FTS packs...');
+          await builder.buildModularArtifacts(
+            selectedLanguages,
+            majorAuthorThreshold: majorAuthorThreshold,
+            bucketTargetPoems: bucketTargetPoems,
+          );
+        }
       }
-    }
 
-    print('\n📜 Generating manifest...');
-    await builder.generateManifest();
+      print('\n📜 Generating manifest...');
+      await builder.generateManifest();
 
-    print('\n✅ Complete! Databases generated in ${builder.dbOutputDir}/');
+      print('\n✅ Complete! Databases generated in ${builder.dbOutputDir}/');
 
-    // Clean up files after processing if requested
-    if (cleanAfter.isNotEmpty) {
-      await builder.cleanFilesAfter(cleanAfter, tempDir);
-    } else if (tempDir.existsSync()) {
-      print(
-        '\nℹ️  Kept files in .poetree/ (use --clean-after=poetree to remove)',
-      );
+      // Clean up files after processing if requested
+      if (cleanAfter.isNotEmpty) {
+        await builder.cleanFilesAfter(cleanAfter, tempDir);
+      } else if (tempDir.existsSync()) {
+        print(
+          '\nℹ️  Kept files in .poetree/ (use --clean-after=poetree to remove)',
+        );
+      }
+    } finally {
+      archiveCache?.close();
     }
   } on ArgParserException catch (e) {
     stderr.writeln('Error: ${e.message}\n');
@@ -193,6 +239,11 @@ ArgParser _buildArgParser() {
       defaultsTo: '500',
       help: 'Target poem count for grouped bucket shards.',
     )
+    ..addOption(
+      'popularity-dir',
+      defaultsTo: 'tool/popularity',
+      help: 'Directory containing optional <lang>.json popularity snapshots.',
+    )
     ..addMultiOption(
       'clean-before',
       allowed: ['poetree', 'db', 'gz'],
@@ -209,6 +260,26 @@ ArgParser _buildArgParser() {
           'Clean specific files AFTER processing.\n'
           'poetree: Remove .poetree/ directory (save space)\n'
           'db: Remove uncompressed .db files (keep only .gz)',
+    )
+    ..addOption(
+      'r2-cache-bucket',
+      help:
+          'Private Cloudflare R2 bucket used to cache raw PoeTree ZIP '
+          'archives (overrides CLOUDFLARE_R2_CACHE_BUCKET).',
+    )
+    ..addFlag(
+      'no-r2-cache',
+      negatable: false,
+      help:
+          'Disable private Cloudflare R2 archive caching even when '
+          'CLOUDFLARE_R2_CACHE_BUCKET is configured.',
+    )
+    ..addFlag(
+      'warm-r2-cache',
+      negatable: false,
+      help:
+          'Populate missing PoeTree ZIP archives in the private R2 bucket '
+          'from Zenodo without building SQLite databases.',
     )
     ..addMultiOption(
       'languages',
@@ -252,9 +323,14 @@ EXAMPLES:
     # Build and keep only compressed DBs (remove .db files after compression)
     dart run tool/builder.dart --clean-after=db
 
+    # Populate missing PoeTree ZIP archives in private R2 cache
+    dart run tool/builder.dart --warm-r2-cache --r2-cache-bucket=mneme-cache --clean-after=poetree
+
 NOTE:
     Files are kept by default to avoid re-downloads and DB rebuilds.
     Downloads ~1.6 GB of ZIP files. Extracted content uses ~21 GB (~23 GB total).
+    When CLOUDFLARE_R2_CACHE_BUCKET, CLOUDFLARE_ACCOUNT_ID, and
+    CLOUDFLARE_API_TOKEN are set, raw ZIPs are read/written through private R2.
     Use --clean-before to remove files before processing starts.
     Use --clean-after to remove files after processing completes (save space).
 ''');
@@ -266,7 +342,9 @@ class PoeTreeBuilder {
     this.dbOutputDir = 'assets/database',
     this.authorNamesDir = defaultAuthorNamesDir,
     this.authorOverridesPath = defaultAuthorOverridesPath,
+    this.popularityDir = 'tool/popularity',
     this.minPoemsForStanzaCheck = 100,
+    this.archiveCache,
     Future<void> Function(String, String)? zipExtractor,
     Future<void> Function(String)? compressor,
   }) : client = client ?? http.Client(),
@@ -277,6 +355,10 @@ class PoeTreeBuilder {
   final String dbOutputDir;
   final String authorNamesDir;
   final String authorOverridesPath;
+  final String popularityDir;
+
+  /// Optional private archive cache (e.g. Cloudflare R2) for raw ZIPs.
+  final CorpusArchiveCache? archiveCache;
 
   /// Minimum number of poems in a built corpus before requiring at least one
   /// poem with blank-line stanza breaks. Small synthetic test corpora skip the
@@ -284,6 +366,32 @@ class PoeTreeBuilder {
   final int minPoemsForStanzaCheck;
   final Future<void> Function(String, String) zipExtractor;
   final Future<void> Function(String) compressor;
+
+  ({Map<String, int> poems, Map<String, int> authors}) _loadPopularitySnapshot(
+    String langCode,
+  ) {
+    final file = File(path.join(popularityDir, '$langCode.json'));
+    if (!file.existsSync()) {
+      return (poems: const <String, int>{}, authors: const <String, int>{});
+    }
+    final decoded = json.decode(file.readAsStringSync());
+    if (decoded is! Map<String, dynamic>) {
+      return (poems: const <String, int>{}, authors: const <String, int>{});
+    }
+    Map<String, int> readIntMap(String key) {
+      final raw = decoded[key];
+      if (raw is! Map) return const <String, int>{};
+      return {
+        for (final entry in raw.entries)
+          if (entry.key is String &&
+              entry.value is int &&
+              (entry.value as int) > 0)
+            entry.key as String: entry.value as int,
+      };
+    }
+
+    return (poems: readIntMap('poems'), authors: readIntMap('authors'));
+  }
 
   static Future<void> _defaultCompressor(String path) {
     return Isolate.run(() => compressFile(path));
@@ -369,16 +477,15 @@ class PoeTreeBuilder {
     }
   }
 
-  /// Download CC-BY-SA 4.0 licensed corpora from Zenodo
+  /// Download CC-BY-SA 4.0 licensed corpora from private R2 cache or Zenodo.
   Future<void> downloadCorpora(
     Directory tempDir,
     List<String> languages,
   ) async {
-    print('\n📥 Downloading corpora from Zenodo...');
+    print('\n📥 Downloading corpora...');
 
     // Use selected languages
     final corpora = languages;
-    const zenodoBaseUrl = 'https://zenodo.org/records/17414036/files';
 
     if (!tempDir.existsSync()) {
       tempDir.createSync(recursive: true);
@@ -399,7 +506,7 @@ class PoeTreeBuilder {
   /// immediate future to avoid real delays.
   Future<void> downloadAndExtractCorpus(
     String lang,
-    String zenodoBaseUrl,
+    String baseUrl,
     Directory tempDir, {
     Future<void> Function(Duration)? waitForRetry,
   }) async {
@@ -428,15 +535,54 @@ class PoeTreeBuilder {
         return;
       } catch (e) {
         print('     ❌ Extraction failed: $e');
-        // Fall through to re-download
+        // Fall through to cache / re-download
         zipFile.deleteSync();
+      }
+    }
+
+    // Check private R2 cache before hitting Zenodo.
+    final cache = archiveCache;
+    final cacheKey = poetreeCacheKey(lang);
+    if (cache != null) {
+      print('  ☁️  [$lang] Checking private R2 cache ($cacheKey)...');
+      try {
+        final hit = await cache.download(cacheKey, zipFile);
+        if (hit) {
+          print('     📦 [$lang] Extracting cached archive...');
+          try {
+            await zipExtractor(zipFile.path, tempDir.path);
+            print('     ✓ [$lang] Restored from private R2 cache');
+            return;
+          } catch (e) {
+            print(
+              '     ⚠️  [$lang] Cached archive extraction failed ($e); '
+              'falling back to Zenodo...',
+            );
+            if (zipFile.existsSync()) {
+              zipFile.deleteSync();
+            }
+          }
+        } else {
+          print(
+            '     ℹ️  [$lang] Private R2 cache miss; '
+            'downloading from Zenodo...',
+          );
+        }
+      } catch (e) {
+        print(
+          '     ⚠️  [$lang] Private R2 cache read failed ($e); '
+          'falling back to Zenodo...',
+        );
+        if (zipFile.existsSync()) {
+          zipFile.deleteSync();
+        }
       }
     }
 
     // Download and extract, retrying transient failures (Zenodo
     // occasionally answers large files with 504). A missing archive
     // (404) fails fast instead of burning the retry budget.
-    final zipUrl = '$zenodoBaseUrl/$lang.zip';
+    final zipUrl = '$baseUrl/$lang.zip';
     print('  ⬇️  Downloading $lang.zip...');
 
     // Zenodo intermittently answers multi-gigabyte files with 504;
@@ -454,6 +600,19 @@ class PoeTreeBuilder {
           print('     📦 [$lang] Extracting...');
           await zipExtractor(zipFile.path, tempDir.path);
           print('     ✓ [$lang] Extracted');
+
+          // Write through to private R2 cache if configured (non-fatal).
+          if (cache != null) {
+            try {
+              print('     ☁️  [$lang] Uploading to private R2 cache...');
+              await cache.upload(cacheKey, zipFile);
+              print('     ☁️  [$lang] Cached in private R2');
+            } catch (e) {
+              print(
+                '     ⚠️  [$lang] Failed to populate private R2 cache: $e',
+              );
+            }
+          }
 
           // Keep zip file for future use
           return;
@@ -474,6 +633,190 @@ class PoeTreeBuilder {
         print('     ⚠️  [$lang] Error: $e ($attempt/$maxAttempts)...');
       }
       await (waitForRetry ?? Future.delayed)(Duration(seconds: 30 * attempt));
+    }
+  }
+
+  /// Populates missing raw PoeTree ZIP archives in the private R2 cache
+  /// without extracting 21 GB of JSON or building SQLite databases.
+  ///
+  /// Processes languages sequentially to stay gentle on Zenodo and keep peak
+  /// disk usage to one archive at a time when [cleanZipAfter] is `true`.
+  Future<void> warmR2Cache(
+    Directory tempDir,
+    List<String> languages, {
+    bool cleanZipAfter = false,
+    Future<void> Function(Duration)? waitForRetry,
+    Future<bool> Function(String url, File destination)? archiveDownloader,
+    bool Function(File zipFile)? zipValidator,
+  }) async {
+    final cache = archiveCache;
+    if (cache == null) {
+      throw StateError('warmR2Cache requires a configured archiveCache.');
+    }
+
+    if (!tempDir.existsSync()) {
+      tempDir.createSync(recursive: true);
+    }
+
+    final downloader = archiveDownloader ?? _streamDownloadToFile;
+    final validator = zipValidator ?? _isValidCorpusZip;
+    final failed = <String>[];
+
+    print('\n☁️  Warming private R2 cache (${languages.length} languages)...');
+
+    for (final lang in languages) {
+      final cacheKey = poetreeCacheKey(lang);
+      final zipFile = File(path.join(tempDir.path, '$lang.zip'));
+
+      try {
+        if (await cache.exists(cacheKey)) {
+          print('  ✓ [$lang] Already cached in private R2 ($cacheKey)');
+          continue;
+        }
+
+        if (zipFile.existsSync() && !validator(zipFile)) {
+          print(
+            '  ⚠️  [$lang] Existing local $lang.zip is invalid; removing...',
+          );
+          zipFile.deleteSync();
+        }
+
+        if (!zipFile.existsSync()) {
+          final zipUrl = '$zenodoBaseUrl/$lang.zip';
+          print('  ⬇️  [$lang] Downloading from Zenodo...');
+          final downloaded = await _downloadArchiveWithRetry(
+            lang: lang,
+            zipUrl: zipUrl,
+            destination: zipFile,
+            downloader: downloader,
+            validator: validator,
+            waitForRetry: waitForRetry,
+          );
+          if (!downloaded) {
+            failed.add(lang);
+            continue;
+          }
+        } else {
+          print('  📦 [$lang] Reusing valid local $lang.zip');
+        }
+
+        final sizeMB = zipFile.lengthSync() / 1024 / 1024;
+        print(
+          '  ☁️  [$lang] Uploading ${sizeMB.toStringAsFixed(1)} MB to '
+          '$cacheKey...',
+        );
+        await cache.upload(cacheKey, zipFile);
+        print('  ✓ [$lang] Cached in private R2');
+
+        if (cleanZipAfter && zipFile.existsSync()) {
+          zipFile.deleteSync();
+        }
+      } catch (e) {
+        print('  ❌ [$lang] Failed: $e');
+        failed.add(lang);
+        if (cleanZipAfter && zipFile.existsSync()) {
+          zipFile.deleteSync();
+        }
+      }
+    }
+
+    if (failed.isNotEmpty) {
+      throw Exception(
+        'Failed to warm private R2 cache for: ${failed.join(', ')}',
+      );
+    }
+  }
+
+  Future<bool> _downloadArchiveWithRetry({
+    required String lang,
+    required String zipUrl,
+    required File destination,
+    required Future<bool> Function(String url, File destination) downloader,
+    required bool Function(File zipFile) validator,
+    Future<void> Function(Duration)? waitForRetry,
+  }) async {
+    const maxAttempts = 8;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        final ok = await downloader(zipUrl, destination);
+        if (!ok) {
+          print('     ❌ [$lang] Not found on Zenodo (HTTP 404)');
+          return false;
+        }
+        if (!validator(destination)) {
+          if (destination.existsSync()) {
+            destination.deleteSync();
+          }
+          throw const FormatException('Downloaded ZIP contains no JSON files');
+        }
+        final sizeMB = destination.lengthSync() / 1024 / 1024;
+        print('     ✓ [$lang] Downloaded ${sizeMB.toStringAsFixed(1)} MB');
+        return true;
+      } catch (e) {
+        if (attempt == maxAttempts) {
+          print(
+            '     ❌ [$lang] Download failed after $maxAttempts attempts: $e',
+          );
+          return false;
+        }
+        print(
+          '     ⚠️  [$lang] Download error ($attempt/$maxAttempts): $e',
+        );
+      }
+      await (waitForRetry ?? Future.delayed)(Duration(seconds: 30 * attempt));
+    }
+    return false;
+  }
+
+  static Future<bool> _streamDownloadToFile(
+    String url,
+    File destination,
+  ) async {
+    final httpClient = HttpClient();
+    final partFile = File('${destination.path}.part');
+    try {
+      final request = await httpClient.getUrl(Uri.parse(url));
+      final response = await request.close();
+      if (response.statusCode == HttpStatus.notFound) {
+        await response.drain<void>();
+        return false;
+      }
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        throw HttpException('HTTP ${response.statusCode}');
+      }
+
+      final sink = partFile.openWrite();
+      try {
+        await response.pipe(sink);
+      } finally {
+        await sink.close();
+      }
+      if (destination.existsSync()) {
+        destination.deleteSync();
+      }
+      await partFile.rename(destination.path);
+      return true;
+    } catch (_) {
+      if (partFile.existsSync()) {
+        partFile.deleteSync();
+      }
+      rethrow;
+    } finally {
+      httpClient.close(force: true);
+    }
+  }
+
+  static bool _isValidCorpusZip(File zipFile) {
+    InputFileStream? input;
+    try {
+      input = InputFileStream(zipFile.path);
+      final archive = ZipDecoder().decodeStream(input);
+      return archive.files.any((f) => f.name.endsWith('.json'));
+    } catch (_) {
+      return false;
+    } finally {
+      input?.closeSync();
     }
   }
 
@@ -568,6 +911,7 @@ class PoeTreeBuilder {
         snapshotDir: authorNamesDir,
         overridesPath: authorOverridesPath,
       );
+      final popularitySnapshot = _loadPopularitySnapshot(langCode);
       final authorNameToId = <String, int>{};
       final authorIdToCount = <int, int>{};
       var nextAuthorId = 1;
@@ -626,6 +970,10 @@ class PoeTreeBuilder {
               }
               final poemId = nextPoemId++;
               p['id'] = poemId; // Assign manual ID
+              final poemPop = popularitySnapshot.poems[p['poemKey'] as String];
+              if (poemPop != null) {
+                p['popularity'] = poemPop;
+              }
 
               final rawAuthors = p['raw_authors'] as List<String>;
               final resolvedAuthors = <String>[];
@@ -696,10 +1044,12 @@ class PoeTreeBuilder {
       print('\n  👥 Inserting ${authorNameToId.length} authors...');
       // Prepare authors for batch insert
       final authorsList = authorNameToId.entries.map((entry) {
+        final authorPop = popularitySnapshot.authors[entry.key];
         return {
           'id': entry.value,
           'name': entry.key,
           'poem_count': authorIdToCount[entry.value] ?? 0,
+          'popularity': ?authorPop,
         };
       }).toList();
 
@@ -930,9 +1280,15 @@ class PoeTreeBuilder {
         final shardByPoemId = <int, String>{};
         final shardAuthors = <String, Set<int>>{};
 
+        final poemCols = {
+          for (final r in source.select('PRAGMA table_info(poems)'))
+            r['name'] as String,
+        };
+        final hasPoemPop = poemCols.contains('popularity');
         final poemRows = source.select(
           'SELECT id, title, author_names, body, year, alt_titles, '
-          'poem_key, language, content_hash, first_line '
+          'poem_key, language, content_hash, first_line'
+          '${hasPoemPop ? ', popularity' : ''} '
           'FROM poems ORDER BY id ASC',
         );
 
@@ -967,12 +1323,24 @@ class PoeTreeBuilder {
           await catalogDb.customStatement('SELECT 1'); // Ensure schema created.
           await _dropFtsTriggers(catalogDb);
 
+          final authorCols = {
+            for (final r in source.select('PRAGMA table_info(authors)'))
+              r['name'] as String,
+          };
+          final hasAuthorPop = authorCols.contains('popularity');
           final authors = source.select(
-            'SELECT id, name, poem_count FROM authors ORDER BY id ASC',
+            'SELECT id, name, poem_count'
+            '${hasAuthorPop ? ', popularity' : ''} '
+            'FROM authors ORDER BY id ASC',
           );
           await catalogDb.batchInsertAuthors([
             for (final r in authors)
-              {'id': r['id'], 'name': r['name'], 'poem_count': r['poem_count']},
+              {
+                'id': r['id'],
+                'name': r['name'],
+                'poem_count': r['poem_count'],
+                if (hasAuthorPop) 'popularity': r['popularity'],
+              },
           ]);
 
           final poemAuthors = source.select(
@@ -1006,6 +1374,7 @@ class PoeTreeBuilder {
                 'shard_id': shardByPoemId[r['id'] as int],
                 'body_downloaded': 0,
                 'first_line': r['first_line'],
+                if (hasPoemPop) 'popularity': r['popularity'],
               },
           ];
           for (var i = 0; i < catalogPoems.length; i += _dbInsertBatchSize) {
@@ -1523,8 +1892,10 @@ Map<String, dynamic>? extractPoemData(
   List<String>? altTitles,
 ]) {
   try {
-    final title = data['title'] as String?;
-    if (title == null || title.isEmpty) return null;
+    final rawTitle = data['title'] as String?;
+    if (rawTitle == null || rawTitle.isEmpty) return null;
+    final title = normalizePoemTypography(rawTitle, langCode: langCode);
+    if (title.isEmpty) return null;
 
     final authorData = data['author'];
     final List<String> authors;
@@ -1548,9 +1919,9 @@ Map<String, dynamic>? extractPoemData(
     final seenAltTitles = <String>{};
     void addAltTitle(Object? raw) {
       if (raw is! String) return;
-      final trimmed = raw.trim();
-      if (trimmed.isNotEmpty && seenAltTitles.add(trimmed)) {
-        mergedAltTitles.add(trimmed);
+      final normalized = normalizePoemTypography(raw, langCode: langCode);
+      if (normalized.isNotEmpty && seenAltTitles.add(normalized)) {
+        mergedAltTitles.add(normalized);
       }
     }
 
@@ -1577,8 +1948,9 @@ Map<String, dynamic>? extractPoemData(
     var hasPreviousStanzaId = false;
     for (final line in bodyData) {
       if (line is! Map<String, dynamic>) continue;
-      final text = line['text'] as String?;
-      if (text == null) continue;
+      final rawText = line['text'] as String?;
+      if (rawText == null) continue;
+      final text = normalizePoemTypography(rawText, langCode: langCode);
       final stanzaId = _readStanzaId(line);
       if (hasPreviousStanzaId &&
           stanzaId != null &&
