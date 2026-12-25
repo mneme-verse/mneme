@@ -23,6 +23,7 @@ Staging layout produced under --output (shared origin across open PRs):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import re
@@ -33,20 +34,55 @@ from datetime import datetime, timezone
 SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
 PR_DIR_RE = re.compile(r"^pr-(\d+)$")
 BASE_HREF_RE = re.compile(r'<base\s+href="[^"]*"\s*/?>', re.IGNORECASE)
+BUILD_ID_FILENAME = "build_id.json"
+BUILD_ID_META_RE = re.compile(
+    r'[ \t]*<meta\s+name="mneme-build-id"\s+content="[^"]*"\s*/?>\r?\n?',
+    re.IGNORECASE,
+)
 
 HEADERS_CONTENT = """/*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: credentialless
   Cross-Origin-Resource-Policy: cross-origin
 
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/build_id.json
+  Cache-Control: no-store
+
 /versions.json
-  Cache-Control: public, max-age=60
+  Cache-Control: no-cache
 
 /switcher.js
-  Cache-Control: public, max-age=300
+  Cache-Control: no-cache
 
 /switcher.css
-  Cache-Control: public, max-age=300
+  Cache-Control: no-cache
+
+/:version/
+  Cache-Control: no-cache
+
+/:version/index.html
+  Cache-Control: no-cache
+
+/:version/build_id.json
+  Cache-Control: no-store
+
+/:version/flutter_bootstrap.js
+  Cache-Control: no-cache
+
+/:version/flutter_service_worker.js
+  Cache-Control: no-cache
+
+/:version/main.dart.js
+  Cache-Control: no-cache
+
+/:version/mneme_web_updater.js
+  Cache-Control: no-cache
 """
 
 SWITCHER_CSS = """#mneme-version-switcher {
@@ -167,6 +203,11 @@ SWITCHER_JS = """(function () {
 
       select.addEventListener('change', function () {
         if (select.value) {
+          try {
+            if (window.MnemeWebUpdater && typeof window.MnemeWebUpdater.flushBeforeNavigation === 'function') {
+              window.MnemeWebUpdater.flushBeforeNavigation();
+            }
+          } catch (_) {}
           window.location.assign(select.value);
         }
       });
@@ -226,6 +267,51 @@ def set_base_href(index_html: pathlib.Path, base_href: str) -> None:
         else:
             updated = f"{replacement}\n" + html
     index_html.write_text(updated, encoding="utf-8")
+
+
+def compute_build_id(build_dir: pathlib.Path) -> str:
+    """Computes a deterministic 16-hex content hash for an assembled build."""
+    digest = hashlib.sha256()
+    files = sorted(
+        (p for p in build_dir.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(build_dir).as_posix(),
+    )
+    for path in files:
+        rel_posix = path.relative_to(build_dir).as_posix()
+        if rel_posix == BUILD_ID_FILENAME:
+            continue
+        data = path.read_bytes()
+        if rel_posix == "index.html":
+            text = data.decode("utf-8")
+            text = BUILD_ID_META_RE.sub("", text)
+            data = text.encode("utf-8")
+        digest.update(rel_posix.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(len(data)).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(data)
+    return digest.hexdigest()[:16]
+
+
+def write_build_id(build_dir: pathlib.Path, build_id: str) -> None:
+    payload = {"buildId": build_id}
+    (build_dir / BUILD_ID_FILENAME).write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def inject_build_id(index_html: pathlib.Path, build_id: str) -> None:
+    if not index_html.is_file():
+        return
+    html = index_html.read_text(encoding="utf-8")
+    html = BUILD_ID_META_RE.sub("", html)
+    meta = f'  <meta name="mneme-build-id" content="{build_id}">\n'
+    if "</head>" in html:
+        html = html.replace("</head>", f"{meta}</head>", 1)
+    else:
+        html = meta + html
+    index_html.write_text(html, encoding="utf-8")
 
 
 def inject_switcher(index_html: pathlib.Path, staging_pr: str | None = None, prod_url: str | None = None) -> None:
@@ -292,6 +378,9 @@ def assemble_staging(
         dest = output_dir / f"pr-{num}"
         shutil.copytree(pr_sources[num], dest)
         set_base_href(dest / "index.html", f"/pr-{num}/")
+        build_id = compute_build_id(dest)
+        write_build_id(dest, build_id)
+        inject_build_id(dest / "index.html", build_id)
         inject_switcher(dest / "index.html", staging_pr=str(num), prod_url=prod_url)
         versions.append({
             "id": f"pr-{num}",
@@ -329,6 +418,9 @@ def assemble_production(
     # 1. Copy main build into /main/
     main_dest = output_dir / "main"
     shutil.copytree(main_build, main_dest)
+    main_build_id = compute_build_id(main_dest)
+    write_build_id(main_dest, main_build_id)
+    inject_build_id(main_dest / "index.html", main_build_id)
     inject_switcher(main_dest / "index.html")
 
     # 2. Extract each release bundle (named <tag>.tar.gz or mneme-<tag>-web.tar.gz)
@@ -344,6 +436,9 @@ def assemble_production(
                 continue
             dest = output_dir / tag
             extract_tarball(archive, dest)
+            tag_build_id = compute_build_id(dest)
+            write_build_id(dest, tag_build_id)
+            inject_build_id(dest / "index.html", tag_build_id)
             inject_switcher(dest / "index.html")
             release_tags.append(tag)
 

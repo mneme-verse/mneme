@@ -5,6 +5,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
@@ -51,6 +53,10 @@ class ChunkReviewPage extends StatefulWidget {
     this.recordingPlayer,
     this.embedded = false,
     this.onCompleted,
+    this.initialDisplayMode,
+    this.initialBeforeContext = 0,
+    this.initialAfterContext = 0,
+    this.onViewStateChanged,
     super.key,
   });
 
@@ -67,12 +73,33 @@ class ChunkReviewPage extends StatefulWidget {
   /// Called when a review completes or updates in [embedded] mode.
   final VoidCallback? onCompleted;
 
+  /// Optional restored display mode.
+  final ChunkDisplayMode? initialDisplayMode;
+
+  /// Optional restored number of context stanzas shown above the chunk.
+  final int initialBeforeContext;
+
+  /// Optional restored number of context stanzas shown below the chunk.
+  final int initialAfterContext;
+
+  /// Notifies the host (used in [embedded] mode) when display mode or context
+  /// expansion changes.
+  final void Function(
+    ChunkDisplayMode mode,
+    int beforeContext,
+    int afterContext,
+  )?
+  onViewStateChanged;
+
   static Route<bool> route({
     required List<StudyChunkItem> chunks,
     int initialIndex = 0,
     String? speechModelId,
     RecitationDriver? recitationDriver,
     RecordingPlayer? recordingPlayer,
+    ChunkDisplayMode? initialDisplayMode,
+    int initialBeforeContext = 0,
+    int initialAfterContext = 0,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => ChunkReviewPage(
@@ -81,6 +108,9 @@ class ChunkReviewPage extends StatefulWidget {
         speechModelId: speechModelId,
         recitationDriver: recitationDriver,
         recordingPlayer: recordingPlayer,
+        initialDisplayMode: initialDisplayMode,
+        initialBeforeContext: initialBeforeContext,
+        initialAfterContext: initialAfterContext,
       ),
     );
   }
@@ -90,9 +120,13 @@ class ChunkReviewPage extends StatefulWidget {
 }
 
 class _ChunkReviewPageState extends State<ChunkReviewPage> {
+  static const _busyReason = 'chunk_review_voice';
+
   late List<StudyChunkItem> _chunks;
   late final RecitationCubit _recitationCubit;
   late final RecordingPlayer _player;
+  WebSessionController? _webSession;
+  Object? _routeToken;
   RecitationDriver? _driver;
   late int _index;
   late ChunkDisplayMode _mode;
@@ -105,18 +139,55 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   TranscribePrepareProgress? _prepareProgress;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
 
+  SavedChunkReviewRoute get _savedRoute => SavedChunkReviewRoute(
+    chunkIds: [for (final chunk in _chunks) chunk.chunkId],
+    index: _index,
+    displayMode: _mode.name,
+    beforeContext: _beforeContextCount,
+    afterContext: _afterContextCount,
+  );
+
+  void _syncSessionViewState() {
+    if (widget.embedded) {
+      widget.onViewStateChanged?.call(
+        _mode,
+        _beforeContextCount,
+        _afterContextCount,
+      );
+      return;
+    }
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.updateRoute(token, _savedRoute);
+    }
+  }
+
+  void _syncSessionBusy() {
+    final busy =
+        _submitting ||
+        _prepareProgress != null ||
+        (_driver?.isListening ?? false);
+    _webSession?.setBusy(_busyReason, busy: busy);
+  }
+
   @override
   void initState() {
     super.initState();
     _chunks = List<StudyChunkItem>.of(widget.chunks);
     _index = widget.initialIndex.clamp(0, _chunks.length - 1);
-    _mode = _defaultMode(_chunks[_index]);
+    _mode = widget.initialDisplayMode ?? _defaultMode(_chunks[_index]);
+    _beforeContextCount = widget.initialBeforeContext;
+    _afterContextCount = widget.initialAfterContext;
     _recitationCubit = RecitationCubit(
       poetryRepository: context.read<PoetryRepository>(),
       target: _targetFor(_chunks[_index]),
       phonemizer: maybeReadPhonemizer(context),
     );
     _player = widget.recordingPlayer ?? createRecordingPlayer();
+    _webSession = maybeReadWebSession(context);
+    if (!widget.embedded) {
+      _routeToken = _webSession?.registerRoute(_savedRoute);
+    }
   }
 
   @override
@@ -128,9 +199,9 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 widget.chunks.firstOrNull?.chunkId)) {
       _chunks = List<StudyChunkItem>.of(widget.chunks);
       _index = widget.initialIndex.clamp(0, _chunks.length - 1);
-      _mode = _defaultMode(_chunks[_index]);
-      _beforeContextCount = 0;
-      _afterContextCount = 0;
+      _mode = widget.initialDisplayMode ?? _defaultMode(_chunks[_index]);
+      _beforeContextCount = widget.initialBeforeContext;
+      _afterContextCount = widget.initialAfterContext;
       _voiceError = null;
       _studySummary = null;
       _recitationCubit.setTarget(_targetFor(_chunks[_index]));
@@ -139,6 +210,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 
   @override
   void dispose() {
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.unregisterRoute(token);
+    }
+    _webSession?.setBusy(_busyReason, busy: false);
     final driver = _driver;
     if (driver != null) {
       driver
@@ -208,10 +284,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 _voiceError = '$error';
                 _prepareProgress = null;
               });
+              _syncSessionBusy();
             }
           }
           ..onPrepareProgress = (progress) {
-            if (mounted) setState(() => _prepareProgress = progress);
+            if (mounted) {
+              setState(() => _prepareProgress = progress);
+              _syncSessionBusy();
+            }
           }
           ..onAudioLevel = (level) {
             if (!mounted) return;
@@ -249,6 +329,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         stage: TranscribePrepareStage.loading,
       );
     });
+    _syncSessionBusy();
     final RecitationDriver driver;
     try {
       driver = _ensureDriver();
@@ -257,6 +338,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         _voiceError = '$e';
         _prepareProgress = null;
       });
+      _syncSessionBusy();
       return;
     }
     final item = _current;
@@ -277,6 +359,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           _voiceError = 'Microphone permission denied';
           _prepareProgress = null;
         });
+        _syncSessionBusy();
       }
       return;
     } on TranscribeEngineException catch (e) {
@@ -286,6 +369,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           _voiceError = e.message;
           _prepareProgress = null;
         });
+        _syncSessionBusy();
       }
       return;
     } on Object catch (e) {
@@ -295,10 +379,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           _voiceError = '$e';
           _prepareProgress = null;
         });
+        _syncSessionBusy();
       }
       return;
     }
-    if (mounted) setState(() => _prepareProgress = null);
+    if (mounted) {
+      setState(() => _prepareProgress = null);
+      _syncSessionBusy();
+    }
   }
 
   Future<void> _stopVoiceCheck() async {
@@ -309,6 +397,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     }
     if (!mounted) return;
     _recitationCubit.stop();
+    _syncSessionBusy();
     final recording = _driver?.lastRecording;
     if (recording != null) {
       await _player.load(recording);
@@ -324,6 +413,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
               : ChunkDisplayMode.revealed;
         }
       });
+      _syncSessionViewState();
     }
   }
 
@@ -356,6 +446,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (_submitting) return;
     final study = context.read<StudyRepository>();
     setState(() => _submitting = true);
+    _syncSessionBusy();
     await _player.clear();
     if (_driver?.isListening ?? false) {
       try {
@@ -372,6 +463,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       if (!mounted) return;
       if (widget.embedded) {
         setState(() => _submitting = false);
+        _syncSessionBusy();
         widget.onCompleted?.call();
         return;
       }
@@ -386,11 +478,16 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           _submitting = false;
         });
         _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+        _syncSessionBusy();
+        _syncSessionViewState();
       } else {
         Navigator.of(context).pop(true);
       }
     } on Object {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() => _submitting = false);
+        _syncSessionBusy();
+      }
     }
   }
 
@@ -539,6 +636,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _studySummary = null;
     });
     _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+    _syncSessionViewState();
   }
 
   @override
@@ -793,6 +891,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                 selected: {_mode},
                                 onSelectionChanged: (selection) {
                                   setState(() => _mode = selection.first);
+                                  _syncSessionViewState();
                                 },
                               );
                             },
@@ -808,12 +907,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                     isBefore: true,
                                     isExpanded: _beforeContextCount > 0,
                                     hasMore: contextWindow.hasMoreBefore,
-                                    onExpand: () => setState(
-                                      () => _beforeContextCount++,
-                                    ),
-                                    onHide: () => setState(
-                                      () => _beforeContextCount = 0,
-                                    ),
+                                    onExpand: () {
+                                      setState(() => _beforeContextCount++);
+                                      _syncSessionViewState();
+                                    },
+                                    onHide: () {
+                                      setState(() => _beforeContextCount = 0);
+                                      _syncSessionViewState();
+                                    },
                                   ),
                                   if (contextWindow.beforeStanzas.isNotEmpty)
                                     Padding(
@@ -891,12 +992,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                     isBefore: false,
                                     isExpanded: _afterContextCount > 0,
                                     hasMore: contextWindow.hasMoreAfter,
-                                    onExpand: () => setState(
-                                      () => _afterContextCount++,
-                                    ),
-                                    onHide: () => setState(
-                                      () => _afterContextCount = 0,
-                                    ),
+                                    onExpand: () {
+                                      setState(() => _afterContextCount++);
+                                      _syncSessionViewState();
+                                    },
+                                    onHide: () {
+                                      setState(() => _afterContextCount = 0);
+                                      _syncSessionViewState();
+                                    },
                                   ),
                                 ],
                               ],

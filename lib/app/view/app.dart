@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/db/connection/study_connection.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
@@ -57,6 +58,7 @@ class App extends StatefulWidget {
     this.speechModel,
     this.phonemizerOpener,
     this.shareIntentService,
+    this.webSession,
     super.key,
   });
 
@@ -80,6 +82,9 @@ class App extends StatefulWidget {
   /// Optional share-intent bridge for Android `ACTION_SEND` / `ACTION_VIEW`.
   final ShareIntentService? shareIntentService;
 
+  /// Optional web session controller for persisting UI state across deploys.
+  final WebSessionController? webSession;
+
   @override
   State<App> createState() => _AppState();
 }
@@ -94,6 +99,8 @@ class _AppState extends State<App> {
   late final Phonemizer? _phonemizer;
   late final ShareIntentService _shareIntentService;
   late final bool _ownsShareService;
+  late final WebSessionController _webSession;
+  late final bool _ownsWebSession;
   StreamSubscription<IncomingShare>? _shareSubscription;
   IncomingShare? _pendingShare;
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
@@ -108,6 +115,8 @@ class _AppState extends State<App> {
   @override
   void initState() {
     super.initState();
+    _ownsWebSession = widget.webSession == null;
+    _webSession = widget.webSession ?? WebSessionController();
     _preferencesCubit = AppPreferencesCubit(prefs: widget.prefs);
     _semanticSearch = SemanticSearchService(
       isModulePresent: (id) => widget.resources.isModulePresent(
@@ -383,6 +392,9 @@ class _AppState extends State<App> {
     unawaited(_preferencesCubit.close());
     _semanticSearch.dispose();
     _phonemizer?.dispose();
+    if (_ownsWebSession) {
+      _webSession.dispose();
+    }
     super.dispose();
   }
 
@@ -429,9 +441,12 @@ class _AppState extends State<App> {
       },
     );
 
-    final withPreferences = BlocProvider<AppPreferencesCubit>.value(
-      value: _preferencesCubit,
-      child: app,
+    final withPreferences = RepositoryProvider<WebSessionController>.value(
+      value: _webSession,
+      child: BlocProvider<AppPreferencesCubit>.value(
+        value: _preferencesCubit,
+        child: app,
+      ),
     );
 
     if (!hasDatabases) return withPreferences;

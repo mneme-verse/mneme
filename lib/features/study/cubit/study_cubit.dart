@@ -164,12 +164,17 @@ class StudyError extends StudyState {
 /// Loads FSRS due queues, mistake chunks, and unlearned chunks with poem
 /// metadata for display.
 class StudyCubit extends Cubit<StudyState> {
-  StudyCubit(this._study, this._poetry, {this.activeLanguages})
-    : super(const StudyInitial());
+  StudyCubit(
+    this._study,
+    this._poetry, {
+    this.activeLanguages,
+    this.initialTab = StudyTab.due,
+  }) : super(const StudyInitial());
 
   final StudyRepository _study;
   final PoetryRepository _poetry;
   final List<String>? activeLanguages;
+  final StudyTab initialTab;
 
   /// Switches the active filter tab without reloading from disk.
   void selectTab(StudyTab tab) {
@@ -196,7 +201,7 @@ class StudyCubit extends Cubit<StudyState> {
     if (state is StudyLoading) return;
     final previousTab = state is StudyLoaded
         ? (state as StudyLoaded).activeTab
-        : StudyTab.due;
+        : initialTab;
     final filterLangs = languages ?? activeLanguages;
     emit(const StudyLoading());
     try {

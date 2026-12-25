@@ -124,6 +124,10 @@ class StudyDetailPane extends StatelessWidget {
     required this.onCompleted,
     this.speechModelId,
     this.onAuthorTap,
+    this.initialChunkDisplayMode,
+    this.initialChunkBeforeContext = 0,
+    this.initialChunkAfterContext = 0,
+    this.onChunkViewStateChanged,
     super.key,
   });
 
@@ -131,6 +135,15 @@ class StudyDetailPane extends StatelessWidget {
   final String? speechModelId;
   final VoidCallback onCompleted;
   final ValueChanged<String>? onAuthorTap;
+  final ChunkDisplayMode? initialChunkDisplayMode;
+  final int initialChunkBeforeContext;
+  final int initialChunkAfterContext;
+  final void Function(
+    ChunkDisplayMode mode,
+    int beforeContext,
+    int afterContext,
+  )?
+  onChunkViewStateChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -144,6 +157,10 @@ class StudyDetailPane extends StatelessWidget {
         speechModelId: speechModelId,
         embedded: true,
         onCompleted: onCompleted,
+        initialDisplayMode: initialChunkDisplayMode,
+        initialBeforeContext: initialChunkBeforeContext,
+        initialAfterContext: initialChunkAfterContext,
+        onViewStateChanged: onChunkViewStateChanged,
       );
     }
     if (current is StudyPoemSelection) {
@@ -174,6 +191,7 @@ class StudyView extends StatelessWidget {
     this.desktopMasterOnly = false,
     this.externalSelection,
     this.onSelectionChanged,
+    this.onTabChanged,
     this.onOpenSettings,
     this.onDueCountChanged,
     this.onAuthorTap,
@@ -190,6 +208,7 @@ class StudyView extends StatelessWidget {
   final bool desktopMasterOnly;
   final StudySelection? externalSelection;
   final ValueChanged<StudySelection?>? onSelectionChanged;
+  final ValueChanged<StudyTab>? onTabChanged;
   final VoidCallback? onOpenSettings;
   final ValueChanged<int>? onDueCountChanged;
   final ValueChanged<String>? onAuthorTap;
@@ -216,6 +235,7 @@ class StudyView extends StatelessWidget {
             desktopMasterOnly: desktopMasterOnly,
             externalSelection: externalSelection,
             onSelectionChanged: onSelectionChanged,
+            onTabChanged: onTabChanged,
             onOpenSettings: onOpenSettings,
             onAuthorTap: onAuthorTap,
             onImport: onImport,
@@ -241,6 +261,7 @@ class _StudyLoadedBody extends StatefulWidget {
     required this.desktopMasterOnly,
     required this.externalSelection,
     required this.onSelectionChanged,
+    required this.onTabChanged,
     required this.onOpenSettings,
     required this.onAuthorTap,
     required this.onImport,
@@ -252,6 +273,7 @@ class _StudyLoadedBody extends StatefulWidget {
   final bool desktopMasterOnly;
   final StudySelection? externalSelection;
   final ValueChanged<StudySelection?>? onSelectionChanged;
+  final ValueChanged<StudyTab>? onTabChanged;
   final VoidCallback? onOpenSettings;
   final ValueChanged<String>? onAuthorTap;
   final VoidCallback? onImport;
@@ -516,6 +538,7 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
       setState(() => _selection = null);
     }
     context.read<StudyCubit>().selectTab(tab);
+    widget.onTabChanged?.call(tab);
   }
 
   Future<void> _openChunkReview(

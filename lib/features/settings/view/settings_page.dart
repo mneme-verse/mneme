@@ -5,6 +5,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
@@ -159,6 +161,27 @@ class SettingsView extends StatefulWidget {
 }
 
 class _SettingsViewState extends State<SettingsView> {
+  static const _busyReason = 'settings_download';
+  WebSessionController? _webSession;
+  Object? _routeToken;
+
+  @override
+  void initState() {
+    super.initState();
+    _webSession = maybeReadWebSession(context);
+    _routeToken = _webSession?.registerRoute(const SavedSettingsRoute());
+  }
+
+  @override
+  void dispose() {
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.unregisterRoute(token);
+    }
+    _webSession?.setBusy(_busyReason, busy: false);
+    super.dispose();
+  }
+
   AppPreferencesCubit? _maybeReadPrefs(BuildContext context) {
     try {
       return context.read<AppPreferencesCubit>();
@@ -208,7 +231,14 @@ class _SettingsViewState extends State<SettingsView> {
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settings)),
-      body: BlocBuilder<SettingsCubit, SettingsState>(
+      body: BlocConsumer<SettingsCubit, SettingsState>(
+        listener: (context, state) {
+          final isBusy =
+              state.isDownloading ||
+              state.activeModuleId != null ||
+              state.installingLanguage != null;
+          _webSession?.setBusy(_busyReason, busy: isBusy);
+        },
         builder: (context, state) {
           final activeLanguages =
               (state.languages.isEmpty && state.installedLanguages.isEmpty)

@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/import/poem_block_editor.dart';
@@ -47,6 +49,7 @@ class ImportPoemPage extends StatefulWidget {
     this.editingPoem,
     this.initialDraft,
     this.initialUrl,
+    this.restoredState,
     this.filePicker,
     this.urlFetcher,
     this.isWeb = kIsWeb,
@@ -56,6 +59,7 @@ class ImportPoemPage extends StatefulWidget {
   final Poem? editingPoem;
   final ImportedWorkDraft? initialDraft;
   final String? initialUrl;
+  final SavedImportPoemRoute? restoredState;
   final Future<PickedTextFile?> Function()? filePicker;
   final Future<ImportedWorkDraft> Function(String url)? urlFetcher;
   final bool isWeb;
@@ -64,6 +68,7 @@ class ImportPoemPage extends StatefulWidget {
     Poem? editingPoem,
     ImportedWorkDraft? initialDraft,
     String? initialUrl,
+    SavedImportPoemRoute? restoredState,
     Future<PickedTextFile?> Function()? filePicker,
     Future<ImportedWorkDraft> Function(String url)? urlFetcher,
     bool isWeb = kIsWeb,
@@ -73,6 +78,7 @@ class ImportPoemPage extends StatefulWidget {
         editingPoem: editingPoem,
         initialDraft: initialDraft,
         initialUrl: initialUrl,
+        restoredState: restoredState,
         filePicker: filePicker,
         urlFetcher: urlFetcher,
         isWeb: isWeb,
@@ -85,12 +91,17 @@ class ImportPoemPage extends StatefulWidget {
 }
 
 class _ImportPoemPageState extends State<ImportPoemPage> {
+  static const _busyReason = 'import_busy';
+
   final _formKey = GlobalKey<FormState>();
   final _blocksFieldKey = GlobalKey<FormFieldState<String>>();
   late final TextEditingController _titleController;
   late final TextEditingController _authorController;
   late final TextEditingController _yearController;
   late final TextEditingController _bodyController;
+  WebSessionController? _webSession;
+  Object? _routeToken;
+  Timer? _syncTimer;
 
   List<EditablePoemBlock> _blocks = <EditablePoemBlock>[];
   int _nextBlockId = 0;
@@ -111,30 +122,83 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
 
   bool get _isEditing => widget.editingPoem != null;
 
+  SavedImportPoemRoute get _savedRoute => SavedImportPoemRoute(
+    editingPoemKey: widget.editingPoem?.poemKey,
+    editingPoemId: widget.editingPoem?.id,
+    editingPoemLanguage: widget.editingPoem?.language,
+    title: _titleController.text,
+    author: _authorController.text,
+    year: _yearController.text,
+    body: _bodyController.text,
+    editorMode: _editorMode == _EditorMode.blocks ? 'blocks' : 'text',
+    language: _language,
+    languageManuallySet: _languageManuallySet,
+    addToStudy: _addToStudy,
+    sourceUrl: _sourceUrl,
+  );
+
+  void _syncSessionNow() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.updateRoute(token, _savedRoute);
+    }
+  }
+
+  void _scheduleSessionSync() {
+    if (_routeToken == null) return;
+    _syncTimer?.cancel();
+    _syncTimer = Timer(const Duration(milliseconds: 200), _syncSessionNow);
+  }
+
+  void _syncSessionBusy() {
+    _webSession?.setBusy(_busyReason, busy: _saving || _loadingImport);
+  }
+
   @override
   void initState() {
     super.initState();
     final editing = widget.editingPoem;
     final draft = widget.initialDraft;
+    final restored = widget.restoredState;
 
     _titleController = TextEditingController(
-      text: editing?.title ?? draft?.title ?? '',
+      text: restored?.title ?? editing?.title ?? draft?.title ?? '',
     );
     _authorController = TextEditingController(
-      text: editing?.authorNames ?? draft?.author ?? '',
+      text: restored?.author ?? editing?.authorNames ?? draft?.author ?? '',
     );
     _yearController = TextEditingController(
-      text: editing?.year ?? draft?.year ?? '',
+      text: restored?.year ?? editing?.year ?? draft?.year ?? '',
     );
     _bodyController = TextEditingController(
-      text: editing?.body ?? draft?.body ?? '',
+      text: restored?.body ?? editing?.body ?? draft?.body ?? '',
     );
-    _sourceUrl = draft?.sourceUrl;
+    _sourceUrl = restored?.sourceUrl ?? draft?.sourceUrl;
     _hiddenBlocks = List<HiddenImportBlock>.of(
       draft?.hiddenBlocks ?? const <HiddenImportBlock>[],
     );
 
-    if (editing != null) {
+    if (restored != null) {
+      _language = restored.language == 'en' ? 'en' : 'ru';
+      _languageManuallySet = restored.languageManuallySet;
+      _addToStudy = restored.addToStudy;
+      _editorMode = restored.editorMode == 'blocks'
+          ? _EditorMode.blocks
+          : _EditorMode.text;
+      if (_editorMode == _EditorMode.blocks) {
+        _replaceBlocksFromTexts(splitBodyIntoBlocks(_bodyController.text));
+      }
+      if (editing != null) {
+        _originalNormalized = normalizeRecitationText(
+          normalizeImportedBody(editing.body),
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_loadEditingChunks(editing.poemKey));
+        });
+      }
+    } else if (editing != null) {
       _language = editing.language == 'en' ? 'en' : 'ru';
       _languageManuallySet = true;
       _editorMode = _EditorMode.blocks;
@@ -157,10 +221,20 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     }
 
     _chunkCount = _computeChunkCount(_bodyController.text);
+    _titleController.addListener(_scheduleSessionSync);
+    _authorController.addListener(_scheduleSessionSync);
+    _yearController.addListener(_scheduleSessionSync);
     _bodyController.addListener(_onBodyChanged);
 
+    _webSession = maybeReadWebSession(context);
+    _routeToken = _webSession?.registerRoute(_savedRoute);
+    _webSession?.registerFlushCallback(_syncSessionNow);
+
     final initialUrl = widget.initialUrl;
-    if (!_isEditing && initialUrl != null && looksLikeHttpUrl(initialUrl)) {
+    if (restored == null &&
+        !_isEditing &&
+        initialUrl != null &&
+        looksLikeHttpUrl(initialUrl)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_loadFromUrl(initialUrl));
       });
@@ -169,6 +243,17 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
 
   @override
   void dispose() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    _webSession?.unregisterFlushCallback(_syncSessionNow);
+    final token = _routeToken;
+    if (token != null) {
+      _webSession?.unregisterRoute(token);
+    }
+    _webSession?.setBusy(_busyReason, busy: false);
+    _titleController.removeListener(_scheduleSessionSync);
+    _authorController.removeListener(_scheduleSessionSync);
+    _yearController.removeListener(_scheduleSessionSync);
     _bodyController.removeListener(_onBodyChanged);
     _disposeBlocks(_blocks);
     _titleController.dispose();
@@ -232,12 +317,14 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
   void _onBodyChanged() {
     if (_syncingBody) return;
     _updateChunkPreview();
+    _scheduleSessionSync();
     if (!_languageManuallySet && _bodyController.text.trim().isNotEmpty) {
       final detected = detectPoemLanguage(
         '${_titleController.text}\n${_bodyController.text}',
       );
       if (detected != _language && mounted) {
         setState(() => _language = detected);
+        _syncSessionNow();
       }
     }
   }
@@ -267,6 +354,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       }
       _editorMode = mode;
     });
+    _syncSessionNow();
   }
 
   void _applyDraft(ImportedWorkDraft draft) {
@@ -287,6 +375,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       _language = nextLang;
       _updateChunkPreview(notifyState: false);
     });
+    _syncSessionNow();
   }
 
   void _showUndoSnackBar(String message, List<String> snapshot) {
@@ -442,6 +531,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
   Future<void> _loadFromUrl(String url) async {
     final l10n = context.l10n;
     setState(() => _loadingImport = true);
+    _syncSessionBusy();
     try {
       final fetcher =
           widget.urlFetcher ?? (u) => fetchWorkFromUrl(u, isWeb: widget.isWeb);
@@ -459,7 +549,10 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
         SnackBar(content: Text(l10n.importUrlFailed('$error'))),
       );
     } finally {
-      if (mounted) setState(() => _loadingImport = false);
+      if (mounted) {
+        setState(() => _loadingImport = false);
+        _syncSessionBusy();
+      }
     }
   }
 
@@ -497,6 +590,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     final body = normalizeImportedBody(_bodyController.text);
 
     setState(() => _saving = true);
+    _syncSessionBusy();
     try {
       final editing = widget.editingPoem;
       if (editing != null) {
@@ -601,7 +695,10 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       );
       Navigator.of(context).pop(ImportPoemSaved(saved, isEdit: false));
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() => _saving = false);
+        _syncSessionBusy();
+      }
     }
   }
 
@@ -760,6 +857,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
                               _language = selection.first;
                               _languageManuallySet = true;
                             });
+                            _syncSessionNow();
                           },
                         ),
                       ],
@@ -891,6 +989,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
                         value: _addToStudy,
                         onChanged: (value) {
                           setState(() => _addToStudy = value ?? true);
+                          _syncSessionNow();
                         },
                         title: Text(l10n.addToStudyImmediately),
                       ),
