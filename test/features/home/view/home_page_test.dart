@@ -713,5 +713,46 @@ void main() {
         expect(find.text('Catalog Only'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'mobile search bar uses compact 36x48 trailing action buttons',
+      (tester) async {
+        await tester.pumpWidget(buildSubject(languages: const ['en']));
+        await tester.pumpAndSettle();
+
+        final searchBarFinder = find.byKey(const ValueKey('home-search-input'));
+        final importFinder = find.descendant(
+          of: searchBarFinder,
+          matching: find.byKey(const ValueKey('home-import-button')),
+        );
+        final settingsFinder = find.descendant(
+          of: searchBarFinder,
+          matching: find.byKey(const ValueKey('home-settings-button')),
+        );
+
+        expect(importFinder, findsOneWidget);
+        expect(settingsFinder, findsOneWidget);
+
+        final importRect = tester.getRect(importFinder);
+        final settingsRect = tester.getRect(settingsFinder);
+        expect(importRect.width, 36.0);
+        expect(importRect.height, 48.0);
+        expect(settingsRect.width, 36.0);
+        expect(settingsRect.height, 48.0);
+        expect(settingsRect.center.dx - importRect.center.dx, 36.0);
+
+        await tester.enterText(searchBarFinder, 'frost');
+        await tester.pump();
+
+        final clearFinder = find.descendant(
+          of: searchBarFinder,
+          matching: find.byKey(const ValueKey('home-search-clear')),
+        );
+        expect(clearFinder, findsOneWidget);
+        final clearRect = tester.getRect(clearFinder);
+        expect(clearRect.width, 36.0);
+        expect(clearRect.height, 48.0);
+      },
+    );
   });
 }
