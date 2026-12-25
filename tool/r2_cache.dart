@@ -125,7 +125,7 @@ class R2CacheClient implements CorpusArchiveCache {
     required this.accountId,
     required this._apiToken,
     required this.bucket,
-    this.keyPrefix = 'poetree/',
+    this.keyPrefixes = const ['poetree/', 'wikisource/'],
     Uri? cfApiBaseUri,
     Uri? s3EndpointUri,
     http.Client? apiClient,
@@ -151,7 +151,7 @@ class R2CacheClient implements CorpusArchiveCache {
   final String accountId;
   final String _apiToken;
   final String bucket;
-  final String keyPrefix;
+  final List<String> keyPrefixes;
   final Uri _cfApiBaseUri;
   final Uri _s3EndpointUri;
   final http.Client _apiClient;
@@ -295,7 +295,7 @@ class R2CacheClient implements CorpusArchiveCache {
         'parentAccessKeyId': parentAccessKeyId,
         'permission': 'object-read-write',
         'ttlSeconds': _credentialTtlSeconds,
-        'prefixes': <String>[keyPrefix],
+        'prefixes': keyPrefixes,
       }),
     );
 

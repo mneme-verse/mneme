@@ -346,7 +346,7 @@ void main() {
           'parentAccessKeyId': 'parent-acct-token-id',
           'permission': 'object-read-write',
           'ttlSeconds': 3600,
-          'prefixes': ['poetree/'],
+          'prefixes': ['poetree/', 'wikisource/'],
         });
 
         final putReq = s3Requests.firstWhere((r) => r.method == 'PUT');
