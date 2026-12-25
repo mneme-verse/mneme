@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/app/widgets/theme_style_picker.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
@@ -73,7 +74,7 @@ class OnboardingPage extends StatelessWidget {
   }
 }
 
-class OnboardingView extends StatelessWidget {
+class OnboardingView extends StatefulWidget {
   const OnboardingView({
     this.onCompleted,
     this.onLanguagesCompleted,
@@ -86,16 +87,40 @@ class OnboardingView extends StatelessWidget {
   final bool isWeb;
 
   @override
+  State<OnboardingView> createState() => _OnboardingViewState();
+}
+
+class _OnboardingViewState extends State<OnboardingView> {
+  static const _busyReason = 'onboarding_download';
+  WebSessionController? _webSession;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _webSession = maybeReadWebSession(context);
+  }
+
+  @override
+  void dispose() {
+    _webSession?.setBusy(_busyReason, busy: false);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
     return BlocConsumer<OnboardingCubit, OnboardingState>(
       listener: (context, state) {
+        _webSession?.setBusy(
+          _busyReason,
+          busy: state.phase == OnboardingPhase.installing,
+        );
         if (state.phase == OnboardingPhase.completed) {
-          if (onLanguagesCompleted != null) {
-            onLanguagesCompleted!(state.installedLanguages);
+          if (widget.onLanguagesCompleted != null) {
+            widget.onLanguagesCompleted!(state.installedLanguages);
           } else if (state.language != null) {
-            onCompleted?.call(state.language!);
+            widget.onCompleted?.call(state.language!);
           }
         }
       },
@@ -115,7 +140,7 @@ class OnboardingView extends StatelessWidget {
                       child: switch (state.phase) {
                         OnboardingPhase.languageSelection => _LanguageSelector(
                           state: state,
-                          isWeb: isWeb,
+                          isWeb: widget.isWeb,
                         ),
                         OnboardingPhase.installing => _InstallProgress(
                           state: state,
