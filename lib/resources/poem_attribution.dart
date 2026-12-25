@@ -5,15 +5,15 @@ enum PoemSourceKind {
 
   /// Russian Wikisource (`wikisource:ru:...`).
   russianWikisource,
+
+  /// English Wikisource (`wikisource:en:...`).
+  englishWikisource,
 }
 
 /// Attribution details derived from a poem's stable `poemKey`.
 class PoemSourceAttribution {
   /// Creates attribution details for [kind] with an optional [sourceUrl].
-  const PoemSourceAttribution({
-    required this.kind,
-    this.sourceUrl,
-  });
+  const PoemSourceAttribution({required this.kind, this.sourceUrl});
 
   /// Corpus source that supplied the poem text.
   final PoemSourceKind kind;
@@ -25,7 +25,9 @@ class PoemSourceAttribution {
 /// Canonical DOI URL for the PoeTree 1.0.0 corpus release on Zenodo.
 const String poeTreeDatasetUrl = 'https://doi.org/10.5281/zenodo.17414036';
 
-final RegExp _wikisourceRuPageIdPattern = RegExp(r'^wikisource:ru:ws-(\d+)$');
+final RegExp _wikisourcePageIdPattern = RegExp(
+  r'^wikisource:(ru|en):ws-(\d+)$',
+);
 
 /// Derives per-poem source attribution from [poemKey].
 ///
@@ -37,14 +39,22 @@ PoemSourceAttribution? poemAttributionFromKey(String poemKey) {
       sourceUrl: poeTreeDatasetUrl,
     );
   }
-  if (poemKey.startsWith('wikisource:ru:')) {
-    final match = _wikisourceRuPageIdPattern.firstMatch(poemKey);
-    final pageId = match?.group(1);
+  final kind = switch (poemKey) {
+    final k when k.startsWith('wikisource:ru:') =>
+      PoemSourceKind.russianWikisource,
+    final k when k.startsWith('wikisource:en:') =>
+      PoemSourceKind.englishWikisource,
+    _ => null,
+  };
+  if (kind != null) {
+    final match = _wikisourcePageIdPattern.firstMatch(poemKey);
+    final lang = match?.group(1);
+    final pageId = match?.group(2);
     return PoemSourceAttribution(
-      kind: PoemSourceKind.russianWikisource,
-      sourceUrl: pageId == null
+      kind: kind,
+      sourceUrl: lang == null || pageId == null
           ? null
-          : 'https://ru.wikisource.org/?curid=$pageId',
+          : 'https://$lang.wikisource.org/?curid=$pageId',
     );
   }
   return null;

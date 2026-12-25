@@ -191,10 +191,7 @@ void main() {
         find.byKey(const ValueKey('reader-practice-button')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('reader-study-button')),
-        findsNothing,
-      );
+      expect(find.byKey(const ValueKey('reader-study-button')), findsNothing);
     });
     testWidgets('author names are clickable when onAuthorTap is supplied', (
       tester,
@@ -215,10 +212,7 @@ void main() {
         tester,
         BlocProvider.value(
           value: cubit,
-          child: ReaderView(
-            reviewMode: false,
-            onAuthorTap: tapped.add,
-          ),
+          child: ReaderView(reviewMode: false, onAuthorTap: tapped.add),
         ),
       );
       await tester.tap(find.byKey(const ValueKey('reader-author-link')));
@@ -243,10 +237,7 @@ void main() {
         tester,
         BlocProvider.value(
           value: cubit,
-          child: ReaderView(
-            reviewMode: false,
-            onStudyChanged: () => changed++,
-          ),
+          child: ReaderView(reviewMode: false, onStudyChanged: () => changed++),
         ),
       );
       await tester.tap(find.byKey(const ValueKey('reader-study-button')));
@@ -254,16 +245,13 @@ void main() {
       expect(changed, 1);
     });
 
-    testWidgets('shows PoeTree attribution and Zenodo DOI URL', (
-      tester,
-    ) async {
+    testWidgets('shows PoeTree attribution and Zenodo DOI URL', (tester) async {
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await seedDatabase(db, language: 'en');
-      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
-        poemKey: 'poetree:en:1',
-      );
+      final poem = (await PoetryRepository(db).getPoemById(1))!
+          .copyWith(poemKey: 'poetree:en:1');
       whenListen(
         cubit,
         const Stream<ReaderState>.empty(),
@@ -298,10 +286,8 @@ void main() {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await seedDatabase(db, language: 'en');
-      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
-        poemKey: 'wikisource:ru:ws-42',
-        language: 'ru',
-      );
+      final poem = (await PoetryRepository(db).getPoemById(1))!
+          .copyWith(poemKey: 'wikisource:ru:ws-42', language: 'ru');
       whenListen(
         cubit,
         const Stream<ReaderState>.empty(),
@@ -325,6 +311,41 @@ void main() {
       expect(find.text('https://ru.wikisource.org/?curid=42'), findsOneWidget);
     });
 
+    testWidgets('shows English Wikisource attribution and curid URL', (
+      tester,
+    ) async {
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await seedDatabase(db, language: 'en');
+      final poem = (await PoetryRepository(db).getPoemById(1))!
+          .copyWith(poemKey: 'wikisource:en:ws-608877', language: 'en');
+      whenListen(
+        cubit,
+        const Stream<ReaderState>.empty(),
+        initialState: ReaderLoaded(poem),
+      );
+      await pumpLocalized(
+        tester,
+        BlocProvider.value(
+          value: cubit,
+          child: const ReaderView(reviewMode: false),
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('reader-source-attribution')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Source: English Wikisource · CC BY-SA 4.0 / Public Domain'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('https://en.wikisource.org/?curid=608877'),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('hides source attribution for user-imported poems', (
       tester,
     ) async {
@@ -332,9 +353,8 @@ void main() {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await seedDatabase(db, language: 'en');
-      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
-        poemKey: 'user:deadbeef',
-      );
+      final poem = (await PoetryRepository(db).getPoemById(1))!
+          .copyWith(poemKey: 'user:deadbeef');
       whenListen(
         cubit,
         const Stream<ReaderState>.empty(),

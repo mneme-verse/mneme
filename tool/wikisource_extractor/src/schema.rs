@@ -77,12 +77,25 @@ pub struct PoeTreeSource {
     pub license: String,
 }
 
-/// Metadata extracted from a Wikisource author page.
+/// Metadata extracted from a Wikisource author page or PoeTree author record.
 #[derive(Debug, Clone, Default)]
 pub struct AuthorInfo {
     pub born: Option<i32>,
     pub died: Option<i32>,
     pub wikidata_id: Option<String>,
+}
+
+/// Metadata extracted from a parent collection/book page (used for English subpages).
+#[derive(Debug, Clone, Default)]
+pub struct ParentPageInfo {
+    pub is_poetry_collection: bool,
+    pub is_rejected_parent: bool,
+    pub author_name: Option<String>,
+    pub inline_born: Option<i32>,
+    pub inline_died: Option<i32>,
+    pub year: Option<i32>,
+    pub is_explicit_pd_old: bool,
+    pub has_us_only_pd: bool,
 }
 
 /// Intermediate parsed poem before cross-edition and cross-corpus dedup.
@@ -103,6 +116,10 @@ pub struct ParsedPoem {
     pub stanzas: Vec<Vec<String>>,
     pub has_yo_tag: bool,
     pub alt_titles: Vec<String>,
+    pub is_explicit_pd_old: bool,
+    pub has_us_only_pd: bool,
+    pub has_long_s: bool,
+    pub needs_parent_poetry_check: bool,
 }
 
 impl ParsedPoem {

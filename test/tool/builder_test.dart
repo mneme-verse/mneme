@@ -357,10 +357,10 @@ void main() {
       );
 
       expect(result, isNotNull);
-      expect(
-        jsonDecode(result!['alt_titles'] as String),
-        ['Вариант — один…', 'Другой «вариант»'],
-      );
+      expect(jsonDecode(result!['alt_titles'] as String), [
+        'Вариант — один…',
+        'Другой «вариант»',
+      ]);
     });
   });
 
@@ -481,9 +481,7 @@ void main() {
       'downloadAndExtractCorpus restores from R2 hit without Zenodo',
       () async {
         final cache = FakeCorpusArchiveCache(
-          stored: {
-            poetreeCacheKey('en'): utf8.encode('cached-zip'),
-          },
+          stored: {poetreeCacheKey('en'): utf8.encode('cached-zip')},
         );
         final builder = TestPoeTreeBuilder(
           client: mockClient,
@@ -494,7 +492,10 @@ void main() {
         await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
 
         verifyNever(mockClient.get(any));
-        expect(cache.downloadedKeys, [poetreeCacheKey('en')]);
+        expect(cache.downloadedKeys, [
+          poetreeCacheKey('en'),
+          wikisourceCacheKey('en'),
+        ]);
         expect(cache.uploadedKeys, isEmpty);
         expect(builder.extractedZips, hasLength(1));
         expect(
@@ -520,12 +521,12 @@ void main() {
         await builder.downloadAndExtractCorpus('en', zenodoBaseUrl, tempDir);
 
         verify(mockClient.get(Uri.parse(zipUrl))).called(1);
-        expect(cache.downloadedKeys, [poetreeCacheKey('en')]);
+        expect(cache.downloadedKeys, [
+          poetreeCacheKey('en'),
+          wikisourceCacheKey('en'),
+        ]);
         expect(cache.uploadedKeys, [poetreeCacheKey('en')]);
-        expect(
-          utf8.decode(cache.stored[poetreeCacheKey('en')]!),
-          'fresh-zip',
-        );
+        expect(utf8.decode(cache.stored[poetreeCacheKey('en')]!), 'fresh-zip');
         expect(builder.extractedZips, hasLength(1));
       },
     );
@@ -583,9 +584,7 @@ void main() {
       'downloadAndExtractCorpus re-fetches and re-uploads corrupt R2 zip',
       () async {
         final cache = FakeCorpusArchiveCache(
-          stored: {
-            poetreeCacheKey('en'): utf8.encode('corrupt-bytes'),
-          },
+          stored: {poetreeCacheKey('en'): utf8.encode('corrupt-bytes')},
         );
         var extractCalls = 0;
         final builder = TestPoeTreeBuilder(
@@ -608,10 +607,7 @@ void main() {
         verify(mockClient.get(Uri.parse(zipUrl))).called(1);
         expect(extractCalls, 2);
         expect(cache.uploadedKeys, [poetreeCacheKey('en')]);
-        expect(
-          utf8.decode(cache.stored[poetreeCacheKey('en')]!),
-          'good-zip',
-        );
+        expect(utf8.decode(cache.stored[poetreeCacheKey('en')]!), 'good-zip');
       },
     );
 
@@ -619,9 +615,7 @@ void main() {
       'warmR2Cache skips existing keys and uploads missing archives',
       () async {
         final cache = FakeCorpusArchiveCache(
-          stored: {
-            poetreeCacheKey('no'): utf8.encode('already-there'),
-          },
+          stored: {poetreeCacheKey('no'): utf8.encode('already-there')},
         );
         final builder = TestPoeTreeBuilder(
           client: mockClient,
@@ -698,9 +692,7 @@ void main() {
       'downloadAndExtractCorpus ignores missing Russian Wikisource overlay',
       () async {
         final cache = FakeCorpusArchiveCache(
-          stored: {
-            poetreeCacheKey('ru'): utf8.encode('poetree-ru-zip'),
-          },
+          stored: {poetreeCacheKey('ru'): utf8.encode('poetree-ru-zip')},
         );
         final extractedZips = <String>[];
         final builder = PoeTreeBuilder(
@@ -1226,6 +1218,55 @@ void main() {
         final ruEntry = json['ru'] as Map<String, dynamic>;
         final licenseObj = ruEntry['license'] as Map<String, dynamic>;
         expect(licenseObj['text'], contains('Russian Wikisource'));
+        expect(licenseObj['text'], contains('Wikimedia Foundation'));
+        expect(
+          licenseObj['url'],
+          'https://creativecommons.org/licenses/by-sa/4.0/',
+        );
+      },
+    );
+
+    test(
+      'buildDatabases and generateManifest record English Wikisource license',
+      () async {
+        final builder = PoeTreeBuilder(
+          dbOutputDir: tempDir.path,
+          authorNamesDir: path.join(tempDir.path, 'missing_snapshots'),
+          authorOverridesPath: path.join(
+            tempDir.path,
+            'missing_overrides.json',
+          ),
+        );
+        final langDir = Directory(path.join(tempDir.path, 'en'))..createSync();
+        File(path.join(langDir.path, 'ws_608877.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'ws-608877',
+            'source_corpus': 'wikisource',
+            'title': 'The Raven',
+            'author': {'name': 'Edgar Allan Poe'},
+            'body': [
+              {'text': 'Once upon a midnight dreary'},
+              {'text': 'While I pondered, weak and weary'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, ['en'], const {});
+        await builder.compressDatabases(['en']);
+        await builder.generateManifest();
+
+        final enDb = File(path.join(tempDir.path, 'en.db'));
+        expect(
+          PoeTreeBuilder.readCorpusLicense(enDb),
+          'CC BY-SA 4.0 / PoeTree & English Wikisource',
+        );
+
+        final manifestFile = File(path.join(tempDir.path, 'manifest.json'));
+        final json =
+            jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+        final enEntry = json['en'] as Map<String, dynamic>;
+        final licenseObj = enEntry['license'] as Map<String, dynamic>;
+        expect(licenseObj['text'], contains('English Wikisource'));
         expect(licenseObj['text'], contains('Wikimedia Foundation'));
         expect(
           licenseObj['url'],

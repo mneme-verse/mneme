@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/shared_preferences_manifest_cache.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

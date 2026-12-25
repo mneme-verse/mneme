@@ -31,6 +31,16 @@ const zenodoBaseUrl = 'https://zenodo.org/records/$zenodoRecordId/files';
 /// Object key for a cached PoeTree corpus archive in private R2 storage.
 String poetreeCacheKey(String lang) => 'poetree/$zenodoRecordId/$lang.zip';
 
+/// Languages with a Wikisource overlay archive in private R2 storage.
+const wikisourceSupportedLanguages = {'ru', 'en'};
+
+/// Display name used in database license metadata and manifest attribution.
+String? wikisourceDisplayName(String lang) => switch (lang) {
+  'ru' => 'Russian Wikisource',
+  'en' => 'English Wikisource',
+  _ => null,
+};
+
 /// Object key for a cached Wikisource overlay archive in private R2 storage.
 String wikisourceCacheKey(String lang) => 'wikisource/latest/$lang.zip';
 
@@ -626,9 +636,7 @@ class PoeTreeBuilder {
               await cache.upload(cacheKey, zipFile);
               print('     ☁️  [$lang] Cached in private R2');
             } catch (e) {
-              print(
-                '     ⚠️  [$lang] Failed to populate private R2 cache: $e',
-              );
+              print('     ⚠️  [$lang] Failed to populate private R2 cache: $e');
             }
           }
 
@@ -654,8 +662,8 @@ class PoeTreeBuilder {
     }
   }
 
-  /// Overlays the cached Russian Wikisource archive (`wikisource/latest/ru.zip`)
-  /// into `<tempDir>/ru/` when present locally or in the private R2 cache.
+  /// Overlays the cached Wikisource archive (`wikisource/latest/<lang>.zip`)
+  /// into `<tempDir>/<lang>/` when present locally or in the private R2 cache.
   ///
   /// Missing archives or cache read errors are non-fatal so PoeTree-only builds
   /// keep working offline and without Wikisource credentials.
@@ -663,7 +671,7 @@ class PoeTreeBuilder {
     String lang,
     Directory tempDir,
   ) async {
-    if (lang != 'ru') return;
+    if (!wikisourceSupportedLanguages.contains(lang)) return;
     final langDir = Directory(path.join(tempDir.path, lang));
     if (langDir.existsSync()) {
       final hasWsJson = langDir
@@ -844,9 +852,7 @@ class PoeTreeBuilder {
           );
           return false;
         }
-        print(
-          '     ⚠️  [$lang] Download error ($attempt/$maxAttempts): $e',
-        );
+        print('     ⚠️  [$lang] Download error ($attempt/$maxAttempts): $e');
       }
       await (waitForRetry ?? Future.delayed)(Duration(seconds: 30 * attempt));
     }
@@ -1182,16 +1188,14 @@ class PoeTreeBuilder {
 
       // Insert Metadata
       print('  📝 Inserting metadata...');
+      final wsName = wikisourceDisplayName(langCode) ?? 'Wikisource';
       final licenseMetadata = hasWikisourcePoems
-          ? 'CC BY-SA 4.0 / PoeTree & Russian Wikisource'
+          ? 'CC BY-SA 4.0 / PoeTree & $wsName'
           : 'CC BY-SA 4.0 / PoeTree';
       await db
           .into(db.metadata)
           .insert(
-            MetadataCompanion.insert(
-              key: 'license',
-              value: licenseMetadata,
-            ),
+            MetadataCompanion.insert(key: 'license', value: licenseMetadata),
           );
       // Completion marker: reuse checks require it, so an interrupted
       // build below this point is rebuilt instead of published partial.
@@ -1711,19 +1715,21 @@ class PoeTreeBuilder {
         '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0. '
         'Mneme is not affiliated with the PoeTree team. '
         'See README for full attribution.';
-    const combinedWikisourceLicenseText =
-        'This dataset is adapted from the PoeTree corpus (Plecháč et al., '
-        '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0 '
-        'and Russian Wikisource (CC BY-SA 4.0 / Public Domain, accessed via '
-        'Wikimedia Enterprise). Mneme is not affiliated with the Wikimedia '
-        'Foundation or the PoeTree team. See README for full attribution.';
+    Map<String, String> combinedWikisourceLicenseObj(String lang) {
+      final wsName = wikisourceDisplayName(lang) ?? 'Wikisource';
+      return {
+        'text':
+            'This dataset is adapted from the PoeTree corpus (Plecháč et al., '
+            '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0 '
+            'and $wsName (CC BY-SA 4.0 / Public Domain, accessed via '
+            'Wikimedia Enterprise). Mneme is not affiliated with the Wikimedia '
+            'Foundation or the PoeTree team. See README for full attribution.',
+        'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
+      };
+    }
 
     const poeTreeLicenseObj = {
       'text': poeTreeLicenseText,
-      'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
-    };
-    const combinedWikisourceLicenseObj = {
-      'text': combinedWikisourceLicenseText,
       'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
     };
 
@@ -1776,7 +1782,7 @@ class PoeTreeBuilder {
       final corpusLicense = readCorpusLicense(rawDb);
       final licenseObj =
           corpusLicense != null && corpusLicense.contains('Wikisource')
-          ? combinedWikisourceLicenseObj
+          ? combinedWikisourceLicenseObj(lang)
           : poeTreeLicenseObj;
 
       final modules = await _buildModulesManifestEntry(

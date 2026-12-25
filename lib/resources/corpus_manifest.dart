@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 export 'package:mneme/search/semantic_search_service.dart'
     show defaultEmbeddingModelId;
@@ -13,32 +12,6 @@ abstract class CorpusManifestCache {
   Future<String?> read(String key);
 
   Future<void> write(String key, String value);
-}
-
-/// [CorpusManifestCache] backed by [SharedPreferences]. Storage errors are
-/// ignored so restricted browser modes never break manifest loading.
-class SharedPreferencesManifestCache implements CorpusManifestCache {
-  const SharedPreferencesManifestCache();
-
-  @override
-  Future<String?> read(String key) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(key);
-    } on Object {
-      return null;
-    }
-  }
-
-  @override
-  Future<void> write(String key, String value) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(key, value);
-    } on Object {
-      // Ignore storage quota or platform channel failures.
-    }
-  }
 }
 
 /// Base URL of the published corpus release. The trailing slash keeps

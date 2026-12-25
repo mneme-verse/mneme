@@ -268,9 +268,8 @@ class ReaderView extends StatelessWidget {
     BuildContext context,
     ReaderLoaded loaded,
   ) async {
-    final result = await Navigator.of(context).push(
-      ImportPoemPage.route(editingPoem: loaded.poem),
-    );
+    final result = await Navigator.of(context)
+        .push(ImportPoemPage.route(editingPoem: loaded.poem));
     if (!context.mounted || result == null) return;
     final poem = result.poem;
     await context.read<ReaderCubit>().load(
@@ -321,9 +320,8 @@ class ReaderView extends StatelessWidget {
     if (confirmed != true || !context.mounted) return;
     await study.deleteUserPoem(loaded.poem.poemKey);
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(l10n.workDeleted)),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(l10n.workDeleted)));
     onPoemDeleted?.call();
     onStudyChanged?.call();
     if (!embedded) {
@@ -389,18 +387,16 @@ class ReaderView extends StatelessWidget {
           mistakes: decodeMistakesJson(row.lastMistakesJson),
         ),
     ];
-    await Navigator.of(
-      context,
-    ).push(ChunkReviewPage.route(chunks: items, onAuthorTap: onAuthorTap));
+    await Navigator.of(context)
+        .push(ChunkReviewPage.route(chunks: items, onAuthorTap: onAuthorTap));
   }
 
   Future<void> _addToStudy(BuildContext context) async {
     final added = await context.read<ReaderCubit>().addToStudy();
     if (added && context.mounted) {
       onStudyChanged?.call();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.addedToStudy)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(context.l10n.addedToStudy)));
     }
   }
 
@@ -431,9 +427,8 @@ class ReaderView extends StatelessWidget {
     final removed = await context.read<ReaderCubit>().removeFromStudy();
     if (removed && context.mounted) {
       onStudyChanged?.call();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.removedFromStudy)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l10n.removedFromStudy)));
       if (reviewMode) {
         if (onReviewCompleted != null) {
           onReviewCompleted!();
@@ -483,9 +478,8 @@ class _ReaderBody extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return switch (state) {
-      ReaderInitial() || ReaderLoading() => const Center(
-        child: CircularProgressIndicator(),
-      ),
+      ReaderInitial() ||
+      ReaderLoading() => const Center(child: CircularProgressIndicator()),
       ReaderDownloading(:final poem) => SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: Center(
@@ -511,9 +505,8 @@ class _ReaderBody extends StatelessWidget {
                   const SizedBox(height: 28),
                   Text(
                     poem.firstLine!.trim(),
-                    style: MnemeTypography.poemStyle(context).copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                    style: MnemeTypography.poemStyle(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ],
                 const SizedBox(height: 20),
@@ -689,6 +682,8 @@ class _ReaderBody extends StatelessWidget {
       PoemSourceKind.poeTree => l10n.sourceAttributionPoeTree,
       PoemSourceKind.russianWikisource =>
         l10n.sourceAttributionRussianWikisource,
+      PoemSourceKind.englishWikisource =>
+        l10n.sourceAttributionEnglishWikisource,
     };
     final style = theme.textTheme.bodySmall?.copyWith(
       color: scheme.onSurfaceVariant,

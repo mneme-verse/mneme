@@ -23,6 +23,7 @@ Implementation scope, source findings and unperformed verification are recorded 
 This project utilizes:
 * **PoeTree corpus** provided by the [PoeTree team](https://versologie.cz/poetree/) under **CC BY-SA 4.0**.
 * **Russian Wikisource** ([Русская Викитека](https://ru.wikisource.org/)), accessed via [Wikimedia Enterprise](https://enterprise.wikimedia.com/), under **CC BY-SA 4.0 / Public Domain**.
+* **English Wikisource** ([en.wikisource.org](https://en.wikisource.org/)), accessed via [Wikimedia Enterprise](https://enterprise.wikimedia.com/), under **CC BY-SA 4.0 / Public Domain**.
 
 *Note: Mneme is an independent project and is not affiliated with or endorsed by the Wikimedia Foundation or the PoeTree team.*
 
@@ -160,7 +161,11 @@ If you use this application or its data in your research, please cite the follow
 **Article:**
 > PoeTree: Poetry Treebanks in Czech, English, French, German, Hungarian, Italian, Portuguese, Russian, Slovenian and Spanish. (2025). *Research Data Journal for the Humanities and Social Sciences*, 9, 1-17. https://doi.org/10.1163/24523666-bja10044
 
-Additional Russian poetry entries (marked with `wikisource:ru:` keys) are sourced from **[Russian Wikisource](https://ru.wikisource.org/)** (Русская Викитека) under **CC BY-SA 4.0 / Public Domain** and accessed via [Wikimedia Enterprise](https://enterprise.wikimedia.com/). Per-poem source attribution is displayed directly in the reader UI. Mneme is an independent project and is not affiliated with or endorsed by the Wikimedia Foundation, per the [Wikimedia Trademark Policy](https://foundation.wikimedia.org/wiki/Trademark_policy).
+Additional poetry entries are sourced from Wikisource under **CC BY-SA 4.0 / Public Domain** and accessed via [Wikimedia Enterprise](https://enterprise.wikimedia.com/):
+* **Russian Wikisource** (`wikisource:ru:`): [Русская Викитека](https://ru.wikisource.org/)
+* **English Wikisource** (`wikisource:en:`): [en.wikisource.org](https://en.wikisource.org/)
+
+Per-poem source attribution is displayed directly in the reader UI. Mneme is an independent project and is not affiliated with or endorsed by the Wikimedia Foundation, per the [Wikimedia Trademark Policy](https://foundation.wikimedia.org/wiki/Trademark_policy).
 
 ---
 
