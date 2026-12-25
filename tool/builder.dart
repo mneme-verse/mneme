@@ -585,6 +585,7 @@ class PoeTreeBuilder {
       // Chunk files into batches for efficient bulk insert
       var langPoems = 0; // Initialize counter for this language
       var langStanzaPoems = 0;
+      var hasWikisourcePoems = false;
       final batches = <List<File>>[];
       for (var i = 0; i < uniqueJsonFiles.length; i += _dbInsertBatchSize) {
         batches.add(uniqueJsonFiles.skip(i).take(_dbInsertBatchSize).toList());
@@ -615,9 +616,13 @@ class PoeTreeBuilder {
             // Process the batch result on main thread to assign IDs
             // and manage relations.
             for (final p in poemsData) {
-              if (!seenPoemKeys.add(p['poemKey'] as String)) {
+              final poemKey = p['poemKey'] as String;
+              if (!seenPoemKeys.add(poemKey)) {
                 skippedPoems++;
                 continue;
+              }
+              if (poemKey.startsWith('wikisource:')) {
+                hasWikisourcePoems = true;
               }
               final poemId = nextPoemId++;
               p['id'] = poemId; // Assign manual ID
@@ -742,12 +747,15 @@ class PoeTreeBuilder {
 
       // Insert Metadata
       print('  📝 Inserting metadata...');
+      final licenseMetadata = hasWikisourcePoems
+          ? 'CC BY-SA 4.0 / PoeTree & Russian Wikisource'
+          : 'CC BY-SA 4.0 / PoeTree';
       await db
           .into(db.metadata)
           .insert(
             MetadataCompanion.insert(
               key: 'license',
-              value: 'CC BY-SA 4.0 / PoeTree',
+              value: licenseMetadata,
             ),
           );
       // Completion marker: reuse checks require it, so an interrupted
@@ -789,6 +797,26 @@ class PoeTreeBuilder {
       return rows.single['value'] as String?;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Reads the `license` metadata value from a corpus database without drift.
+  ///
+  /// Returns `null` when [dbFile] is missing, unreadable, or lacks a license
+  /// entry.
+  static String? readCorpusLicense(File dbFile) {
+    if (!dbFile.existsSync()) return null;
+    final probe = sqlite3.open(dbFile.path);
+    try {
+      final rows = probe.select(
+        "SELECT value FROM metadata WHERE key = 'license'",
+      );
+      if (rows.isEmpty) return null;
+      return rows.single['value'] as String?;
+    } catch (_) {
+      return null;
+    } finally {
+      probe.close();
     }
   }
 
@@ -944,11 +972,7 @@ class PoeTreeBuilder {
           );
           await catalogDb.batchInsertAuthors([
             for (final r in authors)
-              {
-                'id': r['id'],
-                'name': r['name'],
-                'poem_count': r['poem_count'],
-              },
+              {'id': r['id'], 'name': r['name'], 'poem_count': r['poem_count']},
           ]);
 
           final poemAuthors = source.select(
@@ -1227,13 +1251,25 @@ class PoeTreeBuilder {
 
     final manifest = <String, dynamic>{};
 
-    // PoeTree attribution text
-    const licenseText =
-        'This dataset is derived from the PoeTree corpus (CC BY-SA 4.0). '
+    // PoeTree attribution text (default when no Wikisource entries exist).
+    const poeTreeLicenseText =
+        'This dataset is adapted from the PoeTree corpus (Plecháč et al., '
+        '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0. '
+        'Mneme is not affiliated with the PoeTree team. '
         'See README for full attribution.';
+    const combinedWikisourceLicenseText =
+        'This dataset is adapted from the PoeTree corpus (Plecháč et al., '
+        '2025; https://doi.org/10.5281/zenodo.17414036) under CC BY-SA 4.0 '
+        'and Russian Wikisource (CC BY-SA 4.0 / Public Domain, accessed via '
+        'Wikimedia Enterprise). Mneme is not affiliated with the Wikimedia '
+        'Foundation or the PoeTree team. See README for full attribution.';
 
-    const licenseObj = {
-      'text': licenseText,
+    const poeTreeLicenseObj = {
+      'text': poeTreeLicenseText,
+      'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
+    };
+    const combinedWikisourceLicenseObj = {
+      'text': combinedWikisourceLicenseText,
       'url': 'https://creativecommons.org/licenses/by-sa/4.0/',
     };
 
@@ -1283,6 +1319,11 @@ class PoeTreeBuilder {
       // Uncompressed size, from the sibling .db when it still exists
       final rawDb = File(path.withoutExtension(file.path));
       final uncompressedSize = rawDb.existsSync() ? rawDb.lengthSync() : size;
+      final corpusLicense = readCorpusLicense(rawDb);
+      final licenseObj =
+          corpusLicense != null && corpusLicense.contains('Wikisource')
+          ? combinedWikisourceLicenseObj
+          : poeTreeLicenseObj;
 
       final modules = await _buildModulesManifestEntry(
         dbDir,
@@ -1503,8 +1544,25 @@ Map<String, dynamic>? extractPoemData(
       return null;
     }
 
-    final altTitlesJson = altTitles != null && altTitles.isNotEmpty
-        ? json.encode(altTitles)
+    final mergedAltTitles = <String>[];
+    final seenAltTitles = <String>{};
+    void addAltTitle(Object? raw) {
+      if (raw is! String) return;
+      final trimmed = raw.trim();
+      if (trimmed.isNotEmpty && seenAltTitles.add(trimmed)) {
+        mergedAltTitles.add(trimmed);
+      }
+    }
+
+    final inlineAltTitles = data['alt_titles'];
+    if (inlineAltTitles is List) {
+      inlineAltTitles.forEach(addAltTitle);
+    }
+    if (altTitles != null) {
+      altTitles.forEach(addAltTitle);
+    }
+    final altTitlesJson = mergedAltTitles.isNotEmpty
+        ? json.encode(mergedAltTitles)
         : null;
 
     final bodyData = data['body'] as List<dynamic>?;
@@ -1563,13 +1621,18 @@ Map<String, dynamic>? extractPoemData(
         ? sha256.convert(utf8.encode('${cleaned.title}\n$body')).toString()
         : sourceId;
 
+    final sourceCorpus = (data['source_corpus'] as String?)?.trim();
+    final keyPrefix = sourceCorpus != null && sourceCorpus.isNotEmpty
+        ? sourceCorpus
+        : 'poetree';
+
     return {
       'title': cleaned.title,
       'raw_authors': authors,
       'body': body,
       'year': year,
       'alt_titles': altTitlesJson,
-      'poemKey': 'poetree:$langCode:$identity',
+      'poemKey': '$keyPrefix:$langCode:$identity',
       'language': langCode,
       'contentHash': contentHash,
       'first_line': cleaned.firstLine,

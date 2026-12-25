@@ -132,3 +132,7 @@ assets/database/
 
 # PoeTree corpus files
 .poetree/
+
+# Wikisource extractor cache & build artifacts
+.wikisource/
+tool/wikisource_extractor/target/

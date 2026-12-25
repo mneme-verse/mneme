@@ -1153,5 +1153,33 @@
     "importUrlPersonalUseNote": "URL import fetches a single page on your device for personal study. Respect copyright and site terms.",
     "@importUrlPersonalUseNote": {
         "description": "Subtle compliance note shown inside the URL import dialog"
+    },
+    "sourceAttributionPoeTree": "Source: PoeTree corpus · CC BY-SA 4.0",
+    "@sourceAttributionPoeTree": {
+        "description": "Per-poem source attribution line shown in the reader for PoeTree poems"
+    },
+    "sourceAttributionRussianWikisource": "Source: Russian Wikisource · CC BY-SA 4.0 / Public Domain",
+    "@sourceAttributionRussianWikisource": {
+        "description": "Per-poem source attribution line shown in the reader for Russian Wikisource poems"
+    },
+    "dataSourcesTitle": "Data sources & attribution",
+    "@dataSourcesTitle": {
+        "description": "Settings section heading for corpus licensing and attribution"
+    },
+    "dataSourcesPoeTree": "PoeTree corpus (Plecháč et al., 2025) — CC BY-SA 4.0 · https://doi.org/10.5281/zenodo.17414036",
+    "@dataSourcesPoeTree": {
+        "description": "Attribution entry for the PoeTree corpus in Settings"
+    },
+    "dataSourcesRussianWikisource": "Russian Wikisource contributors — CC BY-SA 4.0 / Public Domain · https://ru.wikisource.org (accessed via Wikimedia Enterprise)",
+    "@dataSourcesRussianWikisource": {
+        "description": "Attribution entry for Russian Wikisource via Wikimedia Enterprise in Settings"
+    },
+    "dataSourcesLicenseNote": "Texts are adapted and indexed for offline study. License: https://creativecommons.org/licenses/by-sa/4.0/",
+    "@dataSourcesLicenseNote": {
+        "description": "Modification and CC BY-SA 4.0 license link notice in Settings"
+    },
+    "dataSourcesAffiliationNote": "Mneme is an independent project and is not affiliated with or endorsed by the Wikimedia Foundation or the PoeTree team.",
+    "@dataSourcesAffiliationNote": {
+        "description": "Non-affiliation notice required by trademark policies in Settings"
     }
 }

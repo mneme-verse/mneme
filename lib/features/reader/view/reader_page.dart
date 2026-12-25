@@ -18,6 +18,7 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/poem_attribution.dart';
 
 /// Distraction-free poem reader. Centered serif reading column with clean
 /// action row (`Recite` + `Add to study` or `Practice` + `In study` badge),
@@ -606,6 +607,8 @@ class _ReaderBody extends StatelessWidget {
                     style: MnemeTypography.poemStyle(context),
                   ),
                 ),
+                if (poemAttributionFromKey(poem.poemKey) case final source?)
+                  _buildSourceAttribution(context, source),
                 const SizedBox(height: 40),
               ],
             ),
@@ -613,6 +616,47 @@ class _ReaderBody extends StatelessWidget {
         ),
       ),
     };
+  }
+
+  Widget _buildSourceAttribution(
+    BuildContext context,
+    PoemSourceAttribution attribution,
+  ) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final label = switch (attribution.kind) {
+      PoemSourceKind.poeTree => l10n.sourceAttributionPoeTree,
+      PoemSourceKind.russianWikisource =>
+        l10n.sourceAttributionRussianWikisource,
+    };
+    final style = theme.textTheme.bodySmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+          SelectionArea(
+            child: Column(
+              key: const ValueKey('reader-source-attribution'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: style),
+                if (attribution.sourceUrl case final url?) ...[
+                  const SizedBox(height: 2),
+                  Text(url, style: style),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   List<Widget> _buildAuthorLinks(
