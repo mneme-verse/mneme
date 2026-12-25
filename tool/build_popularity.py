@@ -878,16 +878,30 @@ def apply_popularity_to_db(db_path: Path, result: dict[str, dict[str, int]]) -> 
         with conn:
             _ensure_popularity_column(conn, "poems")
             _ensure_popularity_column(conn, "authors")
-            conn.execute("UPDATE poems SET popularity = NULL")
-            conn.execute("UPDATE authors SET popularity = NULL")
-            conn.executemany(
-                "UPDATE poems SET popularity = ? WHERE poem_key = ?",
-                [(score, key) for key, score in result["poems"].items()],
-            )
-            conn.executemany(
-                "UPDATE authors SET popularity = ? WHERE name = ?",
-                [(score, name) for name, score in result["authors"].items()],
-            )
+            trigger_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='poems_au'"
+            ).fetchone()
+            poems_au_sql = trigger_row[0] if trigger_row and trigger_row[0] else None
+            if poems_au_sql:
+                conn.execute("DROP TRIGGER poems_au")
+            try:
+                conn.execute(
+                    "UPDATE poems SET popularity = NULL WHERE popularity IS NOT NULL"
+                )
+                conn.execute(
+                    "UPDATE authors SET popularity = NULL WHERE popularity IS NOT NULL"
+                )
+                conn.executemany(
+                    "UPDATE poems SET popularity = ? WHERE poem_key = ?",
+                    [(score, key) for key, score in result["poems"].items()],
+                )
+                conn.executemany(
+                    "UPDATE authors SET popularity = ? WHERE name = ?",
+                    [(score, name) for name, score in result["authors"].items()],
+                )
+            finally:
+                if poems_au_sql:
+                    conn.execute(poems_au_sql)
             user_version = conn.execute("PRAGMA user_version").fetchone()[0]
             if user_version < 5:
                 conn.execute("PRAGMA user_version = 5")

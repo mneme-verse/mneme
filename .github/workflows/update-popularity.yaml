@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       source_release:
-        description: 'Source corpus release tag on R2 to enrich (e.g. data-v1.0+8)'
+        description: 'Source corpus release tag on R2 to enrich (e.g. data-v1.0+9)'
         required: true
-        default: 'data-v1.0+8'
+        default: 'data-v1.0+9'
         type: string
       target_version:
-        description: 'New corpus data version to publish (e.g. 1.0+9)'
+        description: 'New corpus data version to publish (e.g. 1.0+10)'
         required: true
         type: string
       languages:
@@ -131,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="data-v${TARGET_VERSION}"
-          notes="Data release v${TARGET_VERSION} with Wikimedia pageview_complete (CC0 1.0) author and poem popularity scores (schema v4, months: ${MONTHS})."
+          notes="Data release v${TARGET_VERSION} with Wikimedia pageview_complete (CC0 1.0) author and poem popularity scores (schema v5, months: ${MONTHS})."
           gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1 || \
             gh release create "$tag" --repo "$GH_REPO" --title "Data Release v${TARGET_VERSION}" --notes "$notes"
           files=(/tmp/mneme-popularity-pack/*)

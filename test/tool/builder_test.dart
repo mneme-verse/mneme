@@ -897,7 +897,7 @@ void main() {
           File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
         ) as Map<String, dynamic>;
         final en = manifestJson['en'] as Map<String, dynamic>;
-        expect(en['schema_version'], 4);
+        expect(en['schema_version'], 5);
         final modules = en['modules'] as Map<String, dynamic>;
         expect(modules['catalog'], isNotNull);
         expect(modules['fts'], isNotNull);

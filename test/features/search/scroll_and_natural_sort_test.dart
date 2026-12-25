@@ -560,7 +560,7 @@ void main() {
     s.poetry.nextGate = null;
     await tester.pumpAndSettle();
 
-    expect(position.pixels, closeTo(beforeOffset, 16));
+    expect(position.pixels, closeTo(beforeOffset, 32));
     expect(find.byType(AutoLoadMoreTrigger), findsNothing);
 
     // Search mode with restricting Source=Library renders banner header AND

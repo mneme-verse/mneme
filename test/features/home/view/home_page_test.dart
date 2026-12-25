@@ -653,13 +653,20 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1) Global search: author + italic first line for distinct title,
-        //    no duplicate when first_line is null, and fallback for user poem.
+        // 1) Switch Status filter to All, then search for Test Poet.
+        await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('picker-option-status-all')),
+        );
+        await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'Test Poet',
         );
         await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
         await tester.pumpAndSettle();
 
         expect(find.text('Frost and sun'), findsOneWidget);
@@ -671,7 +678,9 @@ void main() {
         // Deduplicated title "I loved you" should appear only once (no repeat).
         expect(find.text('I loved you'), findsOneWidget);
 
-        // 2) Tap author chip to enter author filter.
+        // 2) Switch to Authors tab and tap author to enter author filter.
+        await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey('search-author-result-Test Poet')),
         );
@@ -682,15 +691,26 @@ void main() {
         expect(find.text('Frost and sun'), findsOneWidget);
         expect(find.text('I loved you'), findsOneWidget);
 
-        // 3) Search inside author for a word in downloaded body shows snippet.
+        // 3) Search inside author for a word in downloaded body matches poem.
         await tester.enterText(
-          find.byKey(const ValueKey('home-search-input')),
+          find.byKey(const ValueKey('author-search-input')),
           'marvelous',
         );
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
 
-        expect(find.text('A marvelous day'), findsOneWidget);
+        expect(find.text('Winter Morning'), findsOneWidget);
+        expect(find.text('Frost and sun'), findsOneWidget);
+
+        // 4) Search inside author for a word only in catalog first_line.
+        await tester.enterText(
+          find.byKey(const ValueKey('author-search-input')),
+          'Opening line',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Catalog Only'), findsOneWidget);
       },
     );
   });
