@@ -666,6 +666,128 @@ class BuildPopularityTest(unittest.TestCase):
             self.assertEqual(data["months"], ["2026-11"])
             self.assertEqual(data["poems"], {"ru:onegin": 300})
 
+    def test_rust_and_python_aggregator_parity(self) -> None:
+        rust_bin = bp.find_rust_aggregator()
+        if rust_bin is None:
+            self.skipTest("pageview_aggregator release binary not built")
+        import bz2
+
+        lines = [
+            # Invalid access + valid row on same title
+            "ru.wikisource Евгений_Онегин_(Пушкин) 1 spider 999 A999",
+            "ru.wikisource Евгений_Онегин_(Пушкин) 1 desktop 100 A100",
+            # Percent-encoded UTF-8 + zero row + subpage rollup
+            "ru.wikisource %D0%95%D0%B2%D0%B3%D0%B5%D0%BD%D0%B8%D0%B9_%D0%9E%D0%BD%D0%B5%D0%B3%D0%B8%D0%BD_(%D0%9F%D1%83%D1%88%D0%BA%D0%B8%D0%BD)/%D0%93%D0%BB%D0%B0%D0%B2%D0%B0_1 2 desktop 0 A0",
+            "ru.wikisource %D0%95%D0%B2%D0%B3%D0%B5%D0%BD%D0%B8%D0%B9_%D0%9E%D0%BD%D0%B5%D0%B3%D0%B8%D0%BD_(%D0%9F%D1%83%D1%88%D0%BA%D0%B8%D0%BD)/%D0%93%D0%BB%D0%B0%D0%B2%D0%B0_1 2 mobile-web 250 A250",
+            # ё -> е and NFD decomposed accent parity
+            "ru.wikisource Ёлка 3 desktop 12 A12",
+            "en.wikipedia Cafe\u0301_Song 4 desktop 30 A30",
+            # Edge punctuation + author namespace + unqualified subpage exclusion
+            "ru.wikisource «Зимнее_утро» 5 desktop 40 A40",
+            "ru.wikisource Автор:Александр_Сергеевич_Пушкин 6 desktop 80 A80",
+            "ru.wikisource Автор:Александр_Сергеевич_Пушкин/Стихи 7 desktop 20 A20",
+            "en.wikisource Don_Quixote/Chapter_1 9 desktop 5000 A5000",
+            # Skip namespaces across languages
+            "ru.wikisource Обсуждение:Евгений_Онегин 10 desktop 500 A500",
+            "de.wikipedia Spezial:Suche 11 desktop 100 A100",
+            "cs.wikipedia Diskuse:Test 12 desktop 100 A100",
+            "hu.wikipedia Szerkesztő:Valaki 13 desktop 100 A100",
+            "no.wikipedia Spesial:Søk 14 desktop 100 A100",
+            "pt.wikipedia Especial:Pesquisar 15 desktop 100 A100",
+            "sl.wikipedia Posebno:Iskanje 16 desktop 100 A100",
+            # 5-col + disambiguated + malformed % + unrelated
+            "en.wikipedia The_Raven desktop 400 A400",
+            "en.wikipedia The_Raven_(poem) 8 mobile-app 50 A50",
+            "de.wikipedia Erlkönig 17 desktop 77 A77",
+            "en.wikipedia 100%_Match 18 desktop 5 A5",
+            "fr.wikipedia The_Raven 19 desktop 999 A999",
+            "en.wikipedia Unrelated_(2026) 20 desktop 10000 A10000",
+        ]
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        wikis = {
+            "ru.wikisource",
+            "ru.wikipedia",
+            "en.wikisource",
+            "en.wikipedia",
+            "de.wikipedia",
+            "cs.wikipedia",
+            "hu.wikipedia",
+            "no.wikipedia",
+            "pt.wikipedia",
+            "sl.wikipedia",
+        }
+        allowed = {
+            "евгений онегин",
+            "елка",
+            "café song",
+            "зимнее утро",
+            "александр сергеевич пушкин",
+            "the raven",
+            "don quixote",
+            "erlkönig",
+            "100% match",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plain_path = root / "sample.txt"
+            bz2_path = root / "sample.bz2"
+            plain_path.write_bytes(payload)
+            bz2_path.write_bytes(bz2.compress(payload))
+
+            py_plain = bp.aggregate_dump_files(
+                [plain_path], wikis, allowed_norm_bases=allowed
+            )
+            rs_plain = bp.aggregate_dump_files(
+                [plain_path], wikis, allowed_norm_bases=allowed, rust_aggregator=rust_bin
+            )
+            rs_bz2 = bp.aggregate_dump_files(
+                [bz2_path], wikis, allowed_norm_bases=allowed, rust_aggregator=rust_bin
+            )
+            self.assertEqual(rs_plain, py_plain)
+            self.assertEqual(rs_bz2, py_plain)
+
+    def test_stream_and_aggregate_monthly_dumps(self) -> None:
+        import bz2
+        import io
+
+        lines = (
+            "ru.wikisource Евгений_Онегин_(Пушкин) 1 desktop 120 A120\n"
+            "en.wikipedia The_Raven 2 mobile-web 80 A80\n"
+            "en.wikipedia Unrelated 3 desktop 500 A500\n"
+        ).encode("utf-8")
+        compressed = bz2.compress(lines)
+
+        class _FakeResponse:
+            def __init__(self, data: bytes) -> None:
+                self._buf = io.BytesIO(data)
+                self.headers = {"Content-Length": str(len(data))}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dumps_dir = Path(tmp)
+            rust_bin = bp.find_rust_aggregator()
+            views = bp.stream_and_aggregate_monthly_dumps(
+                [(2026, 11)],
+                dumps_dir,
+                {"ru.wikisource", "en.wikipedia"},
+                allowed_norm_bases={"евгений онегин", "the raven"},
+                rust_aggregator=rust_bin,
+                opener=lambda req, timeout=120: _FakeResponse(compressed),
+            )
+            self.assertEqual(views["ru.wikisource"]["Евгений Онегин (Пушкин)"], 120)
+            self.assertEqual(views["en.wikipedia"]["The Raven"], 80)
+            self.assertNotIn("Unrelated", views["en.wikipedia"])
+            # Streaming mode must not persist the .bz2 archive on disk.
+            self.assertEqual(list(dumps_dir.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

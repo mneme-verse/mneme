@@ -168,11 +168,9 @@ jobs:
           fi
 
       - name: 🦀 Setup Rust toolchain
-        if: steps.ws_check.outputs.needs_refresh == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: 📦 Cache Cargo & extractor build
-        if: steps.ws_check.outputs.needs_refresh == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "tool/wikisource_extractor -> target"
@@ -275,9 +273,11 @@ jobs:
           MONTHS: ${{ steps.params.outputs.months }}
         run: |
           set -euo pipefail
+          cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
           python3 tool/build_popularity.py \
             --languages="$LANGUAGES" \
             --months="$MONTHS" \
+            --stream-dumps \
             --db-dir=assets/database \
             --output-dir=tool/popularity \
             --apply-db \

@@ -55,6 +55,7 @@ jobs:
               - 'third_party/**'
               - 'tool/sync_r2_assets.sh'
               - 'tool/check_licenses.py'
+              - 'tool/build_popularity.py'
               - 'test/tool/**'
               - '.github/workflows/main.yaml'
               - '.github/actions/setup-flutter/**'
