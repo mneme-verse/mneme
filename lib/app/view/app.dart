@@ -419,7 +419,8 @@ class _AppState extends State<App> {
             style: prefsState.themeStyle,
           ),
           themeMode: prefsState.themeMode,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          locale: prefsState.appLanguage.locale,
+          localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: switch (_mode) {
             _loading => const Scaffold(

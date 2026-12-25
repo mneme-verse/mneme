@@ -308,15 +308,47 @@ class _SettingsViewState extends State<SettingsView> {
                                 unawaited(prefsCubit.setThemeStyle(style)),
                           ),
                           const SizedBox(height: 24),
+                          Text(
+                            l10n.appLanguage,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SegmentedButton<AppLanguage>(
+                            key: const ValueKey('settings-app-language'),
+                            showSelectedIcon: false,
+                            segments: [
+                              ButtonSegment<AppLanguage>(
+                                value: AppLanguage.system,
+                                label: Text(l10n.languageSystem),
+                              ),
+                              ButtonSegment<AppLanguage>(
+                                value: AppLanguage.english,
+                                label: Text(l10n.languageEnglish),
+                              ),
+                              ButtonSegment<AppLanguage>(
+                                value: AppLanguage.russian,
+                                label: Text(l10n.languageRussian),
+                              ),
+                            ],
+                            selected: {prefsState.appLanguage},
+                            onSelectionChanged: (selection) => unawaited(
+                              prefsCubit.setAppLanguage(selection.first),
+                            ),
+                          ),
+                          const SizedBox(height: 24),
                           Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                l10n.readingFontSize,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
+                              Expanded(
+                                child: Text(
+                                  l10n.readingFontSize,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
+                              const SizedBox(width: 8),
                               Text(
                                 '${prefsState.poemFontSize.round()} px',
                                 style: theme.textTheme.labelLarge?.copyWith(
@@ -835,7 +867,7 @@ class _ModuleRow extends StatelessWidget {
     final theme = Theme.of(context);
     final mbLabel = sizeBytes == null
         ? null
-        : '${(sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MB';
+        : l10n.sizeMegabytes((sizeBytes! / (1024 * 1024)).toStringAsFixed(1));
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -920,7 +952,9 @@ class _LanguageInstallRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final mbLabel = '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    final mbLabel = l10n.sizeMegabytes(
+      (sizeBytes / (1024 * 1024)).toStringAsFixed(1),
+    );
     final hasDeterminate = totalBytes > 0 && receivedBytes > 0;
 
     return Padding(

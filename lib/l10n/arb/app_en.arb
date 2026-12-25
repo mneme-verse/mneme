@@ -1336,5 +1336,96 @@
                 "type": "int"
             }
         }
+    },
+    "appLanguage": "App language",
+    "@appLanguage": {
+        "description": "Settings section title for choosing the UI language"
+    },
+    "languageSystem": "System",
+    "@languageSystem": {
+        "description": "Option to follow the device or browser system language"
+    },
+    "sizeMegabytes": "{size} MB",
+    "@sizeMegabytes": {
+        "description": "Formatted file or download size in megabytes",
+        "placeholders": {
+            "size": {
+                "type": "String"
+            }
+        }
+    },
+    "onboardingCatalogSize": "Catalog ~{mb} MB",
+    "@onboardingCatalogSize": {
+        "description": "Onboarding language subtitle showing lightweight catalog download size on web",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCorpusSize": "Corpus ~{mb} MB",
+    "@onboardingCorpusSize": {
+        "description": "Onboarding language subtitle showing full corpus download size on web",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCatalogDeferred": "Catalog ~{mb} MB · voice model later",
+    "@onboardingCatalogDeferred": {
+        "description": "Onboarding language subtitle showing catalog size when speech model download is deferred",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCorpusDeferred": "Corpus ~{mb} MB · voice model later",
+    "@onboardingCorpusDeferred": {
+        "description": "Onboarding language subtitle showing corpus size when speech model download is deferred",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCatalogWithModel": "Catalog ~{corpusMb} MB + model ~{modelMb} MB (~{totalMb} MB)",
+    "@onboardingCatalogWithModel": {
+        "description": "Onboarding language subtitle showing catalog and speech model download sizes",
+        "placeholders": {
+            "corpusMb": {
+                "type": "int"
+            },
+            "modelMb": {
+                "type": "int"
+            },
+            "totalMb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCorpusWithModel": "Corpus ~{corpusMb} MB + model ~{modelMb} MB (~{totalMb} MB)",
+    "@onboardingCorpusWithModel": {
+        "description": "Onboarding language subtitle showing corpus and speech model download sizes",
+        "placeholders": {
+            "corpusMb": {
+                "type": "int"
+            },
+            "modelMb": {
+                "type": "int"
+            },
+            "totalMb": {
+                "type": "int"
+            }
+        }
+    },
+    "microphonePermissionDenied": "Microphone permission denied",
+    "@microphonePermissionDenied": {
+        "description": "Error message shown when microphone permission is denied during recitation or voice check"
+    },
+    "recitationNotificationText": "Listening to recitation…",
+    "@recitationNotificationText": {
+        "description": "Android foreground service notification text while listening to a recitation"
     }
 }
