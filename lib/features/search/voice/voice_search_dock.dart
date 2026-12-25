@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart' show SemanticsRole;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
@@ -262,26 +263,32 @@ class _VoiceWaveform extends StatelessWidget {
       valueListenable: audioLevel,
       builder: (context, level, _) {
         final normalized = level.clamp(0.0, 1.0);
-        return SizedBox(
-          height: 32,
-          child: Row(
-            children: [
-              for (final weight in _barWeights)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2.5),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 90),
-                    width: 4,
-                    height: 6 + (24 * normalized * weight),
-                    decoration: BoxDecoration(
-                      color: normalized >= 0.06
-                          ? scheme.primary
-                          : scheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(2),
+        return Semantics(
+          role: SemanticsRole.progressBar,
+          minValue: '0',
+          maxValue: '100',
+          value: '${(normalized * 100).round()}',
+          child: SizedBox(
+            height: 32,
+            child: Row(
+              children: [
+                for (final weight in _barWeights)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 90),
+                      width: 4,
+                      height: 6 + (24 * normalized * weight),
+                      decoration: BoxDecoration(
+                        color: normalized >= 0.06
+                            ? scheme.primary
+                            : scheme.outlineVariant,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         );
       },
