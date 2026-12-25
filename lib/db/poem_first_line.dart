@@ -5,9 +5,6 @@ final RegExp _trailingEllipsisPattern = RegExp(
 );
 final RegExp _bracketedNotePattern = RegExp(r'^(?:\[[^\]]*\]|\([^)]*\))$');
 final RegExp _guillemetSpanPattern = RegExp('«([^»]*)»');
-final RegExp _trailingSuffixPattern = RegExp(
-  r'^(«.*»)\s+((?:\|?\s*(?:\[[^\]]*\]|\([^)]*\))\s*)+)$',
-);
 final RegExp _outerSpacePattern = RegExp(r'\s+');
 
 /// Returns the first non-empty trimmed line of [body], or `null` when [body]
@@ -190,26 +187,6 @@ int _findMatchingGuillemetEnd(String text) {
             hadEllipsisPrefix = true;
           }
           title = suffix.isEmpty ? cleanedQuoted : '$cleanedQuoted $suffix';
-        }
-      }
-    } else {
-      final suffixMatch = _trailingSuffixPattern.firstMatch(title);
-      if (suffixMatch != null) {
-        final quotedPart = suffixMatch.group(1)!;
-        final suffix = suffixMatch.group(2)!.trim();
-        final inner = quotedPart.substring(1, quotedPart.length - 1);
-        if (isFirstLineDuplicateOfTitle(
-          inner,
-          fl,
-          originalTitle: quotedPart,
-        )) {
-          final cleanedQuoted = _stripGuillemetsAndTrailingEllipsis(quotedPart);
-          if (cleanedQuoted.isNotEmpty) {
-            if (_hasEllipsis(quotedPart)) {
-              hadEllipsisPrefix = true;
-            }
-            title = '$cleanedQuoted $suffix';
-          }
         }
       }
     }

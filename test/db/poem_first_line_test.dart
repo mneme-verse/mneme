@@ -220,6 +220,33 @@ void main() {
         (title: 'To love and to remember; that is good:', firstLine: null),
       );
     });
+
+    test('handles unbalanced guillemets and quoted pipe edge cases', () {
+      expect(
+        cleanPoemTitleAndFirstLine(
+          rawTitle: '««Незакрытый заголовок»',
+          body: 'Первая строка',
+        ),
+        (title: '««Незакрытый заголовок»', firstLine: 'Первая строка'),
+      );
+      expect(
+        cleanPoemTitleAndFirstLine(
+          rawTitle: 'Название | «Был день как день...» [заметка]',
+          body: 'Был день как день. / Ко мне пришла подруга,',
+        ),
+        (
+          title: 'Название',
+          firstLine: 'Был день как день. / Ко мне пришла подруга,',
+        ),
+      );
+      expect(
+        cleanPoemTitleAndFirstLine(
+          rawTitle: '«Хороша ты, хороша...» | «Хороша ты, хороша...»',
+          body: 'Хороша ты, хороша,',
+        ),
+        (title: 'Хороша ты, хороша', firstLine: null),
+      );
+    });
   });
 
   group('resolveDisplayFirstLine', () {
