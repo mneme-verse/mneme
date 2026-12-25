@@ -59,6 +59,25 @@ flutter:
     - assets/images/
     - assets/database/
 
+  fonts:
+    - family: CormorantGaramond
+      fonts:
+        - asset: assets/fonts/CormorantGaramond-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/CormorantGaramond-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/CormorantGaramond-Bold.ttf
+          weight: 700
+    - family: EBGaramond
+      fonts:
+        - asset: assets/fonts/EBGaramond-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/EBGaramond-Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/EBGaramond-SemiBold.ttf
+          weight: 600
+
 flutter_launcher_icons:
   image_path: "assets/images/icon_fg.png"
   android: "launcher_icon"

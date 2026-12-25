@@ -410,8 +410,14 @@ class _AppState extends State<App> {
       builder: (context, prefsState) {
         return MaterialApp(
           title: 'Mneme',
-          theme: MnemeTheme.light(poemFontSize: prefsState.poemFontSize),
-          darkTheme: MnemeTheme.dark(poemFontSize: prefsState.poemFontSize),
+          theme: MnemeTheme.light(
+            poemFontSize: prefsState.poemFontSize,
+            style: prefsState.themeStyle,
+          ),
+          darkTheme: MnemeTheme.dark(
+            poemFontSize: prefsState.poemFontSize,
+            style: prefsState.themeStyle,
+          ),
           themeMode: prefsState.themeMode,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
