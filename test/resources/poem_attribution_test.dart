@@ -24,6 +24,20 @@ void main() {
       expect(result.sourceUrl, isNull);
     });
 
+    test('returns English Wikisource with curid URL for ws-<id> keys', () {
+      final result = poemAttributionFromKey('wikisource:en:ws-608877');
+      expect(result, isNotNull);
+      expect(result!.kind, PoemSourceKind.englishWikisource);
+      expect(result.sourceUrl, 'https://en.wikisource.org/?curid=608877');
+    });
+
+    test('returns English Wikisource without URL for non-numeric id', () {
+      final result = poemAttributionFromKey('wikisource:en:custom-id');
+      expect(result, isNotNull);
+      expect(result!.kind, PoemSourceKind.englishWikisource);
+      expect(result.sourceUrl, isNull);
+    });
+
     test('returns null for user-imported and unrecognized keys', () {
       expect(poemAttributionFromKey('user:abcdef0123456789'), isNull);
       expect(poemAttributionFromKey(''), isNull);

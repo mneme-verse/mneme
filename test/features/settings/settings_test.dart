@@ -35,9 +35,8 @@ void main() {
     when(() => resources.states).thenAnswer((_) => statesController.stream);
     when(() => resources.isModelPresent(any())).thenReturn(false);
     when(() => resources.isLanguageInstalled(any())).thenReturn(false);
-    when(
-      () => resources.isModulePresent(any(), isModel: any(named: 'isModel')),
-    ).thenReturn(false);
+    when(() => resources.isModulePresent(any(), isModel: any(named: 'isModel')))
+        .thenReturn(false);
     when(() => resources.cancel(any())).thenReturn(null);
   });
 
@@ -77,67 +76,56 @@ void main() {
   });
 
   group('SettingsCubit', () {
-    test(
-      'switches immediately when target model is installed',
-      () async {
-        when(
-          () => resources.isModelPresent(russianSpeechModelId),
-        ).thenReturn(true);
-        when(() => resources.isModelPresent(sileroVadModelId)).thenReturn(true);
-        when(
-          () => resources.isModelPresent(defaultSpeechModelId),
-        ).thenReturn(true);
+    test('switches immediately when target model is installed', () async {
+      when(() => resources.isModelPresent(russianSpeechModelId))
+          .thenReturn(true);
+      when(() => resources.isModelPresent(sileroVadModelId)).thenReturn(true);
+      when(() => resources.isModelPresent(defaultSpeechModelId))
+          .thenReturn(true);
 
-        final prefs = await SharedPreferences.getInstance();
-        String? changedTo;
-        final cubit = SettingsCubit(
-          language: 'ru',
-          resources: resources,
-          prefs: prefs,
-          onModelChanged: (id) => changedTo = id,
-        );
+      final prefs = await SharedPreferences.getInstance();
+      String? changedTo;
+      final cubit = SettingsCubit(
+        language: 'ru',
+        resources: resources,
+        prefs: prefs,
+        onModelChanged: (id) => changedTo = id,
+      );
 
-        await cubit.load();
-        expect(cubit.state.selectedModelId, russianSpeechModelId);
+      await cubit.load();
+      expect(cubit.state.selectedModelId, russianSpeechModelId);
 
-        // Re-selecting the already active installed model is a no-op.
-        await cubit.selectModel(russianSpeechModelId);
-        expect(changedTo, isNull);
+      // Re-selecting the already active installed model is a no-op.
+      await cubit.selectModel(russianSpeechModelId);
+      expect(changedTo, isNull);
 
-        await cubit.selectModel(defaultSpeechModelId);
+      await cubit.selectModel(defaultSpeechModelId);
 
-        expect(cubit.state.selectedModelId, defaultSpeechModelId);
-        expect(changedTo, defaultSpeechModelId);
-        expect(
-          prefs.getString(selectedSpeechModelPrefKey),
-          defaultSpeechModelId,
-        );
-        expect(prefs.getString('installed_model_id'), defaultSpeechModelId);
-        verifyNever(() => resources.installSpeechModel(any()));
-        await cubit.close();
-      },
-    );
+      expect(cubit.state.selectedModelId, defaultSpeechModelId);
+      expect(changedTo, defaultSpeechModelId);
+      expect(prefs.getString(selectedSpeechModelPrefKey), defaultSpeechModelId);
+      expect(prefs.getString('installed_model_id'), defaultSpeechModelId);
+      verifyNever(() => resources.installSpeechModel(any()));
+      await cubit.close();
+    });
 
     test('downloads model and companion VAD when not installed', () async {
-      when(
-        () => resources.isModelPresent(defaultSpeechModelId),
-      ).thenReturn(true);
-      when(
-        () => resources.installSpeechModel(russianModel),
-      ).thenAnswer((_) async {
-        statesController.add(
-          const ResourceState(
-            id: russianSpeechModelId,
-            phase: ResourcePhase.downloading,
-            receivedBytes: 1000,
-            totalBytes: 2000,
-          ),
-        );
-        return File('/tmp/$russianSpeechModelId');
-      });
-      when(
-        () => resources.installSpeechModel(sileroVadModel),
-      ).thenAnswer((_) async => File('/tmp/$sileroVadModelId'));
+      when(() => resources.isModelPresent(defaultSpeechModelId))
+          .thenReturn(true);
+      when(() => resources.installSpeechModel(russianModel))
+          .thenAnswer((_) async {
+            statesController.add(
+              const ResourceState(
+                id: russianSpeechModelId,
+                phase: ResourcePhase.downloading,
+                receivedBytes: 1000,
+                totalBytes: 2000,
+              ),
+            );
+            return File('/tmp/$russianSpeechModelId');
+          });
+      when(() => resources.installSpeechModel(sileroVadModel))
+          .thenAnswer((_) async => File('/tmp/$sileroVadModelId'));
 
       final prefs = await SharedPreferences.getInstance();
       String? changedTo;
@@ -160,9 +148,8 @@ void main() {
 
     test('cancelDownload cancels active model and VAD', () async {
       final completer = Completer<File>();
-      when(
-        () => resources.installSpeechModel(russianModel),
-      ).thenAnswer((_) => completer.future);
+      when(() => resources.installSpeechModel(russianModel))
+          .thenAnswer((_) => completer.future);
 
       final prefs = await SharedPreferences.getInstance();
       final cubit = SettingsCubit(
@@ -190,9 +177,8 @@ void main() {
     });
 
     test('surfaces error when model download fails', () async {
-      when(
-        () => resources.installSpeechModel(defaultModel),
-      ).thenThrow(StateError('network offline'));
+      when(() => resources.installSpeechModel(defaultModel))
+          .thenThrow(StateError('network offline'));
 
       final prefs = await SharedPreferences.getInstance();
       final cubit = SettingsCubit(
@@ -241,10 +227,9 @@ void main() {
         await cubit.load();
         expect(cubit.state.isWeb, isTrue);
         expect(cubit.state.selectedModelId, russianSpeechModelId);
-        expect(
-          cubit.state.models.map((m) => m.resource.id),
-          [russianSpeechModelId],
-        );
+        expect(cubit.state.models.map((m) => m.resource.id), [
+          russianSpeechModelId,
+        ]);
         expect(cubit.state.models.every((m) => m.isInstalled), isTrue);
 
         // Selecting an unavailable native model on web is a no-op.
@@ -255,10 +240,7 @@ void main() {
           prefs.getString('installed_model_id'),
           'sherpa-onnx-wasm-streaming',
         );
-        expect(
-          prefs.getString('installed_model_sha256'),
-          '0' * 64,
-        );
+        expect(prefs.getString('installed_model_sha256'), '0' * 64);
         verifyNever(() => resources.installSpeechModel(any()));
         await cubit.close();
       },
@@ -267,13 +249,11 @@ void main() {
 
   group('SettingsPage', () {
     testWidgets('renders available models and switches on tap', (tester) async {
-      when(
-        () => resources.isModelPresent(russianSpeechModelId),
-      ).thenReturn(true);
+      when(() => resources.isModelPresent(russianSpeechModelId))
+          .thenReturn(true);
       when(() => resources.isModelPresent(sileroVadModelId)).thenReturn(true);
-      when(
-        () => resources.isModelPresent(defaultSpeechModelId),
-      ).thenReturn(true);
+      when(() => resources.isModelPresent(defaultSpeechModelId))
+          .thenReturn(true);
 
       final prefs = await SharedPreferences.getInstance();
       String? changedTo;
@@ -317,12 +297,10 @@ void main() {
       tester,
     ) async {
       final completer = Completer<File>();
-      when(
-        () => resources.isModelPresent(defaultSpeechModelId),
-      ).thenReturn(true);
-      when(
-        () => resources.installSpeechModel(russianModel),
-      ).thenAnswer((_) => completer.future);
+      when(() => resources.isModelPresent(defaultSpeechModelId))
+          .thenReturn(true);
+      when(() => resources.installSpeechModel(russianModel))
+          .thenAnswer((_) => completer.future);
 
       final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(
@@ -375,12 +353,10 @@ void main() {
     });
 
     testWidgets('shows error banner when download fails', (tester) async {
-      when(
-        () => resources.isModelPresent(defaultSpeechModelId),
-      ).thenReturn(true);
-      when(
-        () => resources.installSpeechModel(russianModel),
-      ).thenThrow(StateError('boom'));
+      when(() => resources.isModelPresent(defaultSpeechModelId))
+          .thenReturn(true);
+      when(() => resources.installSpeechModel(russianModel))
+          .thenThrow(StateError('boom'));
 
       final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(
@@ -405,9 +381,8 @@ void main() {
 
     testWidgets('HomeView settings button opens SettingsPage', (tester) async {
       final poetryRepo = MockPoetryRepository();
-      when(
-        () => resources.isModelPresent(defaultSpeechModelId),
-      ).thenReturn(true);
+      when(() => resources.isModelPresent(defaultSpeechModelId))
+          .thenReturn(true);
 
       await tester.pumpWidget(
         MultiRepositoryProvider(
@@ -442,11 +417,7 @@ void main() {
           child: MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: SettingsPage(
-              language: 'ru',
-              prefs: prefs,
-              isWeb: true,
-            ),
+            home: SettingsPage(language: 'ru', prefs: prefs, isWeb: true),
           ),
         ),
       );
@@ -523,6 +494,13 @@ void main() {
         find.text(
           'Russian Wikisource contributors — CC BY-SA 4.0 / Public Domain · '
           'https://ru.wikisource.org (accessed via Wikimedia Enterprise)',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'English Wikisource contributors — CC BY-SA 4.0 / Public Domain · '
+          'https://en.wikisource.org (accessed via Wikimedia Enterprise)',
         ),
         findsOneWidget,
       );

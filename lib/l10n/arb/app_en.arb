@@ -1162,6 +1162,10 @@
     "@sourceAttributionRussianWikisource": {
         "description": "Per-poem source attribution line shown in the reader for Russian Wikisource poems"
     },
+    "sourceAttributionEnglishWikisource": "Source: English Wikisource · CC BY-SA 4.0 / Public Domain",
+    "@sourceAttributionEnglishWikisource": {
+        "description": "Per-poem source attribution line shown in the reader for English Wikisource poems"
+    },
     "dataSourcesTitle": "Data sources & attribution",
     "@dataSourcesTitle": {
         "description": "Settings section heading for corpus licensing and attribution"
@@ -1173,6 +1177,10 @@
     "dataSourcesRussianWikisource": "Russian Wikisource contributors — CC BY-SA 4.0 / Public Domain · https://ru.wikisource.org (accessed via Wikimedia Enterprise)",
     "@dataSourcesRussianWikisource": {
         "description": "Attribution entry for Russian Wikisource via Wikimedia Enterprise in Settings"
+    },
+    "dataSourcesEnglishWikisource": "English Wikisource contributors — CC BY-SA 4.0 / Public Domain · https://en.wikisource.org (accessed via Wikimedia Enterprise)",
+    "@dataSourcesEnglishWikisource": {
+        "description": "Attribution entry for English Wikisource via Wikimedia Enterprise in Settings"
     },
     "dataSourcesLicenseNote": "Texts are adapted and indexed for offline study. License: https://creativecommons.org/licenses/by-sa/4.0/",
     "@dataSourcesLicenseNote": {

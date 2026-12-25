@@ -12,6 +12,7 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/shared_preferences_manifest_cache.dart';
 import 'package:mneme/resources/web_config.dart';
 
 class AppBlocObserver extends BlocObserver {

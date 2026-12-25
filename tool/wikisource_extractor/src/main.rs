@@ -19,16 +19,19 @@ use tar::Archive;
 mod dedup;
 mod filter;
 mod html_parser;
+mod lang;
 mod schema;
 
 use crate::dedup::{PoeTreeIndex, collapse_editions};
 use crate::filter::{
-    FilterConfig, RejectReason, apply_pd_gate, check_body, check_poem_candidate,
-    extract_author_page, is_poetry_slice_category,
+    CandidateKind, FilterConfig, RejectReason, apply_pd_gate, build_parent_page_info_en,
+    check_body_for_lang, classify_poem_candidate, en_category_pd_flags,
+    extract_author_page_for_lang, has_en_poetry_category, immediate_parent_page,
+    is_poetry_slice_category, norm_page_key, root_parent_page,
 };
-use crate::schema::{AuthorInfo, EnterpriseArticle, ParsedPoem};
+use crate::lang::WikisourceLang;
+use crate::schema::{AuthorInfo, EnterpriseArticle, ParentPageInfo, ParsedPoem};
 
-const ARCHIVE_URL: &str = "https://dumps.wikimedia.org/other/enterprise_html/runs/20250320/ruwikisource-NS0-20250320-ENTERPRISE-HTML.json.tar.gz";
 const WME_LOGIN_URL: &str = "https://auth.enterprise.wikimedia.com/v1/login";
 const WME_SNAPSHOT_BASE_URL: &str = "https://api.enterprise.wikimedia.com/v2/snapshots";
 const BATCH_SIZE: usize = 1024;
@@ -36,7 +39,7 @@ const BATCH_SIZE: usize = 1024;
 #[derive(Parser)]
 #[command(
     name = "wikisource_extractor",
-    about = "Extract public-domain Russian poetry from Wikimedia Enterprise HTML snapshots into PoeTree-compatible JSON."
+    about = "Extract public-domain poetry from Wikimedia Enterprise HTML snapshots into PoeTree-compatible JSON."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -47,13 +50,17 @@ struct Cli {
 enum Commands {
     /// Download a Wikimedia Enterprise HTML snapshot (monthly API or public 20250320 archive).
     Download {
-        /// Output snapshot path (.tar.gz).
-        #[arg(long, default_value = ".wikisource/ruwikisource_namespace_0.tar.gz")]
-        output: PathBuf,
+        /// Wikisource language edition (ru or en).
+        #[arg(long, value_enum, default_value_t = WikisourceLang::Ru)]
+        lang: WikisourceLang,
+
+        /// Output snapshot path (.tar.gz). Defaults to .wikisource/<snapshot>.tar.gz.
+        #[arg(long)]
+        output: Option<PathBuf>,
 
         /// Snapshot identifier for the Wikimedia Enterprise Snapshot API.
-        #[arg(long, default_value = "ruwikisource_namespace_0")]
-        snapshot: String,
+        #[arg(long)]
+        snapshot: Option<String>,
 
         /// Wikimedia Enterprise username (or env WME_USERNAME).
         #[arg(long, env = "WME_USERNAME")]
@@ -72,8 +79,12 @@ enum Commands {
         archive: bool,
     },
 
-    /// Extract public-domain Russian poems from a snapshot (.tar.gz, .ndjson.gz, or .ndjson).
+    /// Extract public-domain poems from a snapshot (.tar.gz, .ndjson.gz, or .ndjson).
     Extract {
+        /// Wikisource language edition (ru or en).
+        #[arg(long, value_enum, default_value_t = WikisourceLang::Ru)]
+        lang: WikisourceLang,
+
         /// Input snapshot file (.tar.gz, .ndjson.gz, or .ndjson).
         #[arg(long)]
         input: PathBuf,
@@ -82,17 +93,21 @@ enum Commands {
         #[arg(long)]
         output_dir: PathBuf,
 
-        /// Optional path to PoeTree ru.zip or extracted .poetree/ru/ directory for deduplication.
+        /// Optional path to PoeTree <lang>.zip or extracted .poetree/<lang>/ directory for dedup and author dates.
+        #[arg(long, alias = "poetree-ru")]
+        poetree: Option<PathBuf>,
+
+        /// Optional path to offline author life-dates JSON snapshot (e.g. tool/wikisource_author_dates/en.json).
         #[arg(long)]
-        poetree_ru: Option<PathBuf>,
+        author_dates: Option<PathBuf>,
 
         /// Public-domain cutoff for known author death year (inclusive).
         #[arg(long, default_value_t = 1955)]
         max_death_year: i32,
 
-        /// Fallback PD cutoff for poem year when author death year is unknown (inclusive).
-        #[arg(long, default_value_t = 1925)]
-        max_undated_poem_year: i32,
+        /// Fallback PD cutoff for poem year when author death year is unknown (defaults: 1925 ru, 1895 en).
+        #[arg(long)]
+        max_undated_poem_year: Option<i32>,
 
         /// Include translated works (disabled by default due to separate translator copyrights).
         #[arg(long)]
@@ -109,9 +124,13 @@ enum Commands {
 
     /// Stream a Wikimedia Enterprise snapshot chunk-by-chunk (peak disk < 1 GB) and extract poems.
     ExtractEnterprise {
+        /// Wikisource language edition (ru or en).
+        #[arg(long, value_enum, default_value_t = WikisourceLang::Ru)]
+        lang: WikisourceLang,
+
         /// Snapshot identifier for the Wikimedia Enterprise Snapshot API.
-        #[arg(long, default_value = "ruwikisource_namespace_0")]
-        snapshot: String,
+        #[arg(long)]
+        snapshot: Option<String>,
 
         /// Wikimedia Enterprise username (or env WME_USERNAME).
         #[arg(long, env = "WME_USERNAME")]
@@ -129,17 +148,21 @@ enum Commands {
         #[arg(long)]
         output_dir: PathBuf,
 
-        /// Optional path to PoeTree ru.zip or extracted .poetree/ru/ directory for deduplication.
+        /// Optional path to PoeTree <lang>.zip or extracted .poetree/<lang>/ directory for dedup and author dates.
+        #[arg(long, alias = "poetree-ru")]
+        poetree: Option<PathBuf>,
+
+        /// Optional path to offline author life-dates JSON snapshot (e.g. tool/wikisource_author_dates/en.json).
         #[arg(long)]
-        poetree_ru: Option<PathBuf>,
+        author_dates: Option<PathBuf>,
 
         /// Public-domain cutoff for known author death year (inclusive).
         #[arg(long, default_value_t = 1955)]
         max_death_year: i32,
 
-        /// Fallback PD cutoff for poem year when author death year is unknown (inclusive).
-        #[arg(long, default_value_t = 1925)]
-        max_undated_poem_year: i32,
+        /// Fallback PD cutoff for poem year when author death year is unknown (defaults: 1925 ru, 1895 en).
+        #[arg(long)]
+        max_undated_poem_year: Option<i32>,
 
         /// Include translated works (disabled by default due to separate translator copyrights).
         #[arg(long)]
@@ -153,7 +176,7 @@ enum Commands {
         #[arg(long)]
         report: Option<PathBuf>,
 
-        /// Optional path to write snapshot metadata JSON (snapshot_date, date_modified, written).
+        /// Optional path to write snapshot metadata JSON (lang, snapshot_date, date_modified, written).
         #[arg(long)]
         meta_out: Option<PathBuf>,
 
@@ -179,14 +202,18 @@ fn snapshot_date_from_modified(date_modified: &str) -> &str {
 
 #[derive(Debug, Default, Serialize)]
 struct ExtractReport {
+    lang: String,
     total_records: usize,
     slice_records: usize,
     authors_indexed: usize,
+    parent_pages_indexed: usize,
     parsed_candidates: usize,
     rejected_by_reason: HashMap<String, usize>,
     pd_kept: usize,
     collapsed_editions: usize,
+    dropped_long_s: usize,
     poetree_poems_indexed: usize,
+    poetree_authors_indexed: usize,
     dropped_in_poetree: usize,
     written: usize,
     written_with_stanzas: usize,
@@ -199,6 +226,7 @@ struct ExtractReport {
 
 struct BatchResult {
     authors: Vec<(String, AuthorInfo)>,
+    parents: Vec<(String, ParentPageInfo)>,
     poems: Vec<ParsedPoem>,
     rejects: HashMap<RejectReason, usize>,
     slice_indices: Vec<usize>,
@@ -207,12 +235,15 @@ struct BatchResult {
 
 fn print_and_write_report(stats: &ExtractReport, report: Option<&Path>) -> Result<()> {
     println!(
-        "Done: {} records scanned ({} saved to slice), {} authors indexed, {} PD poems kept, {} editions collapsed, {} matched PoeTree, {} written ({:.1}% with stanzas, {:.1}% with year).",
+        "Done [{}]: {} records scanned ({} saved to slice), {} authors indexed, {} parents indexed, {} PD poems kept, {} editions collapsed, {} long-s dropped, {} matched PoeTree, {} written ({:.1}% with stanzas, {:.1}% with year).",
+        stats.lang,
         stats.total_records,
         stats.slice_records,
         stats.authors_indexed,
+        stats.parent_pages_indexed,
         stats.pd_kept,
         stats.collapsed_editions,
+        stats.dropped_long_s,
         stats.dropped_in_poetree,
         stats.written,
         stats.stanza_rate_pct,
@@ -236,24 +267,32 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Download {
+            lang,
             output,
             snapshot,
             username,
             password,
             access_token,
             archive,
-        } => cmd_download(
-            &output,
-            &snapshot,
-            username.as_deref(),
-            password.as_deref(),
-            access_token.as_deref(),
-            archive,
-        ),
+        } => {
+            let snap = snapshot.unwrap_or_else(|| lang.default_snapshot().to_string());
+            let out = output.unwrap_or_else(|| PathBuf::from(format!(".wikisource/{snap}.tar.gz")));
+            cmd_download(
+                lang,
+                &out,
+                &snap,
+                username.as_deref(),
+                password.as_deref(),
+                access_token.as_deref(),
+                archive,
+            )
+        }
         Commands::Extract {
+            lang,
             input,
             output_dir,
-            poetree_ru,
+            poetree,
+            author_dates,
             max_death_year,
             max_undated_poem_year,
             include_translations,
@@ -261,26 +300,31 @@ fn main() -> Result<()> {
             report,
         } => {
             let cfg = FilterConfig {
+                lang,
                 max_death_year,
-                max_undated_poem_year,
+                max_undated_poem_year: max_undated_poem_year
+                    .unwrap_or_else(|| lang.default_max_undated_poem_year()),
                 include_translations,
             };
             let stats = run_extract(
                 &input,
                 &output_dir,
-                poetree_ru.as_deref(),
+                poetree.as_deref(),
+                author_dates.as_deref(),
                 slice_out.as_deref(),
                 &cfg,
             )?;
             print_and_write_report(&stats, report.as_deref())
         }
         Commands::ExtractEnterprise {
+            lang,
             snapshot,
             username,
             password,
             access_token,
             output_dir,
-            poetree_ru,
+            poetree,
+            author_dates,
             max_death_year,
             max_undated_poem_year,
             include_translations,
@@ -289,9 +333,12 @@ fn main() -> Result<()> {
             meta_out,
             temp_dir,
         } => {
+            let snap = snapshot.unwrap_or_else(|| lang.default_snapshot().to_string());
             let cfg = FilterConfig {
+                lang,
                 max_death_year,
-                max_undated_poem_year,
+                max_undated_poem_year: max_undated_poem_year
+                    .unwrap_or_else(|| lang.default_max_undated_poem_year()),
                 include_translations,
             };
             let token = resolve_enterprise_token(
@@ -300,10 +347,11 @@ fn main() -> Result<()> {
                 access_token.as_deref(),
             )?;
             let (stats, meta) = cmd_extract_enterprise(
-                &snapshot,
+                &snap,
                 &token,
                 &output_dir,
-                poetree_ru.as_deref(),
+                poetree.as_deref(),
+                author_dates.as_deref(),
                 slice_out.as_deref(),
                 &temp_dir,
                 &cfg,
@@ -316,11 +364,13 @@ fn main() -> Result<()> {
                     fs::create_dir_all(parent)?;
                 }
                 let meta_json = serde_json::json!({
-                    "snapshot": snapshot,
+                    "lang": lang.code(),
+                    "snapshot": snap,
                     "snapshot_date": snapshot_date_from_modified(&meta.date_modified),
                     "date_modified": meta.date_modified,
                     "written": stats.written,
                     "poetree_poems_indexed": stats.poetree_poems_indexed,
+                    "poetree_authors_indexed": stats.poetree_authors_indexed,
                     "chunks_count": meta.chunks.len(),
                 });
                 fs::write(&meta_path, serde_json::to_string_pretty(&meta_json)?)
@@ -416,11 +466,13 @@ fn open_slice_writer(slice_out: Option<&Path>) -> Result<Option<BufWriter<GzEnco
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_extract_enterprise(
     snapshot: &str,
     token: &str,
     output_dir: &Path,
     poetree_ru: Option<&Path>,
+    author_dates: Option<&Path>,
     slice_out: Option<&Path>,
     temp_dir: &Path,
     cfg: &FilterConfig,
@@ -510,11 +562,19 @@ fn cmd_extract_enterprise(
     }
     let _ = fs::remove_dir(temp_dir);
 
-    let stats = finalize_extraction(state, slice_records, output_dir, poetree_ru, cfg)?;
+    let stats = finalize_extraction(
+        state,
+        slice_records,
+        output_dir,
+        poetree_ru,
+        author_dates,
+        cfg,
+    )?;
     Ok((stats, meta))
 }
 
 fn cmd_download(
+    lang: WikisourceLang,
     output: &Path,
     snapshot: &str,
     username: Option<&str>,
@@ -538,13 +598,14 @@ fn cmd_download(
 
     if archive {
         println!(
-            "Downloading public 20250320 archive to {}...",
+            "Downloading public 20250320 archive [{}] to {}...",
+            lang.code(),
             output.display()
         );
         let status = Command::new("curl")
             .args(["-fL", "-C", "-", "--progress-bar", "-o"])
             .arg(&part_path)
-            .arg(ARCHIVE_URL)
+            .arg(lang.archive_url())
             .status()
             .context("Failed to execute curl")?;
         if !status.success() {
@@ -743,9 +804,29 @@ impl ProgressTracker {
 #[derive(Default)]
 struct FileExtractState {
     authors: HashMap<String, AuthorInfo>,
+    parents: HashMap<String, ParentPageInfo>,
     candidates: Vec<ParsedPoem>,
     rejects: HashMap<RejectReason, usize>,
     total_records: usize,
+}
+
+fn merge_parent_info(existing: &mut ParentPageInfo, info: ParentPageInfo) {
+    existing.is_poetry_collection |= info.is_poetry_collection;
+    existing.is_rejected_parent |= info.is_rejected_parent;
+    if existing.author_name.is_none() {
+        existing.author_name = info.author_name;
+    }
+    if existing.inline_born.is_none() {
+        existing.inline_born = info.inline_born;
+    }
+    if existing.inline_died.is_none() {
+        existing.inline_died = info.inline_died;
+    }
+    if existing.year.is_none() {
+        existing.year = info.year;
+    }
+    existing.is_explicit_pd_old |= info.is_explicit_pd_old;
+    existing.has_us_only_pd |= info.has_us_only_pd;
 }
 
 impl FileExtractState {
@@ -765,6 +846,12 @@ impl FileExtractState {
                         existing.wikidata_id = info.wikidata_id.clone();
                     }
                 })
+                .or_insert(info);
+        }
+        for (k, info) in res.parents {
+            self.parents
+                .entry(k)
+                .and_modify(|existing| merge_parent_info(existing, info.clone()))
                 .or_insert(info);
         }
         self.candidates.extend(res.poems);
@@ -789,6 +876,12 @@ impl FileExtractState {
                         existing.wikidata_id = info.wikidata_id.clone();
                     }
                 })
+                .or_insert(info);
+        }
+        for (k, info) in other.parents {
+            self.parents
+                .entry(k)
+                .and_modify(|existing| merge_parent_info(existing, info.clone()))
                 .or_insert(info);
         }
         self.candidates.extend(other.candidates);
@@ -909,6 +1002,7 @@ fn run_extract(
     input: &Path,
     output_dir: &Path,
     poetree_ru: Option<&Path>,
+    author_dates: Option<&Path>,
     slice_out: Option<&Path>,
     cfg: &FilterConfig,
 ) -> Result<ExtractReport> {
@@ -975,32 +1069,131 @@ fn run_extract(
     }
 
     progress.finish();
-    finalize_extraction(state, slice_records, output_dir, poetree_ru, cfg)
+    finalize_extraction(
+        state,
+        slice_records,
+        output_dir,
+        poetree_ru,
+        author_dates,
+        cfg,
+    )
+}
+
+#[derive(Deserialize)]
+struct AuthorDateEntry {
+    #[serde(default)]
+    born: Option<i32>,
+    #[serde(default)]
+    died: Option<i32>,
+    #[serde(default)]
+    wiki: Option<String>,
+}
+
+fn load_author_dates(path: &Path) -> Result<HashMap<String, AuthorInfo>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read author-dates file {}", path.display()))?;
+    let map: HashMap<String, AuthorDateEntry> = serde_json::from_str(&raw)
+        .with_context(|| format!("Invalid JSON in author-dates file {}", path.display()))?;
+    let mut out = HashMap::with_capacity(map.len());
+    for (name, entry) in map {
+        let key = filter::norm_author_key(&name);
+        if key.is_empty() {
+            continue;
+        }
+        out.insert(
+            key,
+            AuthorInfo {
+                born: entry.born,
+                died: entry.died,
+                wikidata_id: entry.wiki.filter(|s| !s.trim().is_empty()),
+            },
+        );
+    }
+    Ok(out)
 }
 
 fn finalize_extraction(
     state: FileExtractState,
     slice_records: usize,
     output_dir: &Path,
-    poetree_ru: Option<&Path>,
+    poetree_path: Option<&Path>,
+    author_dates_path: Option<&Path>,
     cfg: &FilterConfig,
 ) -> Result<ExtractReport> {
     let FileExtractState {
         mut authors,
+        parents,
         candidates,
         mut rejects,
         total_records,
     } = state;
 
     let parsed_candidates = candidates.len();
+    let parent_pages_indexed = parents.len();
 
-    // Backfill unambiguous inline life dates per author (Russian Wikisource
-    // author pages live in namespace 102, which is not in namespace 0 dumps).
+    // Pass 1.5 (English): resolve parent collection pages for subpages, inherit
+    // missing author/year/PD-old metadata, and drop deferred candidates without
+    // a poetry collection parent (or whose parent is rejected as drama/translation).
+    let mut resolved_candidates: Vec<ParsedPoem> = Vec::with_capacity(candidates.len());
+    for mut poem in candidates {
+        if cfg.lang == WikisourceLang::En && poem.page_name.contains('/') {
+            let imm_info = immediate_parent_page(&poem.page_name)
+                .map(norm_page_key)
+                .and_then(|k| parents.get(&k));
+            let root_info = root_parent_page(&poem.page_name)
+                .map(norm_page_key)
+                .and_then(|k| parents.get(&k));
+
+            if imm_info.is_some_and(|p| p.is_rejected_parent)
+                || root_info.is_some_and(|p| p.is_rejected_parent)
+            {
+                *rejects.entry(RejectReason::NotPoetryParent).or_insert(0) += 1;
+                continue;
+            }
+
+            let has_poetry_parent = imm_info.is_some_and(|p| p.is_poetry_collection)
+                || root_info.is_some_and(|p| p.is_poetry_collection);
+            if poem.needs_parent_poetry_check && !has_poetry_parent {
+                *rejects.entry(RejectReason::NotPoetryParent).or_insert(0) += 1;
+                continue;
+            }
+
+            for info in [imm_info, root_info].into_iter().flatten() {
+                if poem.author_name.is_empty()
+                    && let Some(a) = &info.author_name
+                {
+                    poem.author_name = a.clone();
+                }
+                if poem.inline_born.is_none() {
+                    poem.inline_born = info.inline_born;
+                }
+                if poem.inline_died.is_none() {
+                    poem.inline_died = info.inline_died;
+                }
+                if poem.year_created.is_none() {
+                    poem.year_created = info.year;
+                }
+                poem.is_explicit_pd_old |= info.is_explicit_pd_old;
+                poem.has_us_only_pd |= info.has_us_only_pd;
+            }
+        }
+
+        if poem.author_name.trim().is_empty() || poem.title.trim().is_empty() {
+            *rejects
+                .entry(RejectReason::NoHtmlOrParseFailed)
+                .or_insert(0) += 1;
+            continue;
+        }
+        resolved_candidates.push(poem);
+    }
+
+    // Backfill unambiguous inline life dates per author (Wikisource author pages
+    // live in namespace 102, which is not included in namespace 0 dumps).
     // Any conflicting death year across poems marks the author as ambiguous
     // (`None`) so homonymous authors are never cross-propagated.
     let mut inline_deaths: HashMap<String, Option<i32>> = HashMap::new();
     let mut inline_borns: HashMap<String, Option<i32>> = HashMap::new();
-    for poem in &candidates {
+    for poem in &resolved_candidates {
         let key = filter::norm_author_key(&poem.author_name);
         if key.is_empty() {
             continue;
@@ -1037,10 +1230,59 @@ fn finalize_extraction(
         }
     }
 
-    // Pass 2: Apply PD death-year gate after every author page has been indexed.
-    let mut pd_poems: Vec<ParsedPoem> = Vec::with_capacity(candidates.len());
+    // Load PoeTree index before the PD gate so we can reuse authoritative author
+    // birth/death years from PoeTree without making external network requests.
+    let pt_index = if let Some(pt_path) = poetree_path {
+        Some(PoeTreeIndex::load(pt_path)?)
+    } else {
+        None
+    };
+    let poetree_poems_indexed = pt_index.as_ref().map_or(0, |idx| idx.poems_indexed);
+    let poetree_authors_indexed = pt_index.as_ref().map_or(0, |idx| idx.authors.len());
+
+    if let Some(idx) = &pt_index {
+        for (key, pt_info) in &idx.authors {
+            authors
+                .entry(key.clone())
+                .and_modify(|existing| {
+                    if existing.died.is_none() {
+                        existing.died = pt_info.died;
+                    }
+                    if existing.born.is_none() {
+                        existing.born = pt_info.born;
+                    }
+                    if existing.wikidata_id.is_none() {
+                        existing.wikidata_id = pt_info.wikidata_id.clone();
+                    }
+                })
+                .or_insert_with(|| pt_info.clone());
+        }
+    }
+
+    if let Some(ad_path) = author_dates_path {
+        let extra = load_author_dates(ad_path)?;
+        for (key, ad_info) in extra {
+            authors
+                .entry(key)
+                .and_modify(|existing| {
+                    if existing.died.is_none() {
+                        existing.died = ad_info.died;
+                    }
+                    if existing.born.is_none() {
+                        existing.born = ad_info.born;
+                    }
+                    if existing.wikidata_id.is_none() {
+                        existing.wikidata_id = ad_info.wikidata_id.clone();
+                    }
+                })
+                .or_insert(ad_info);
+        }
+    }
+
+    // Pass 2: Apply strict global PD death-year gate after every author source is merged.
+    let mut pd_poems: Vec<ParsedPoem> = Vec::with_capacity(resolved_candidates.len());
     let mut skipped_unknown_death: HashMap<String, usize> = HashMap::new();
-    for mut poem in candidates {
+    for mut poem in resolved_candidates {
         match apply_pd_gate(&mut poem, &authors, cfg) {
             Ok(()) => pd_poems.push(poem),
             Err(reason) => {
@@ -1056,19 +1298,17 @@ fn finalize_extraction(
     }
     let pd_kept = pd_poems.len();
 
-    // Level 1: Internal Wikisource edition collapsing.
+    // Level 1: Internal Wikisource edition collapsing (prefers modern spelling over long-s).
     let (winners, collapsed_editions) = collapse_editions(pd_poems);
 
-    // Level 2: Cross-corpus deduplication against PoeTree RU.
-    let mut poetree_poems_indexed = 0usize;
-    let mut dropped_in_poetree = 0usize;
-    let final_poems: Vec<ParsedPoem> = if let Some(pt_path) = poetree_ru {
-        let pt_index = PoeTreeIndex::load(pt_path)?;
-        poetree_poems_indexed = pt_index.poems_indexed;
+    // Filter out surviving archaic long-s editions after collapsing so modern editions win first.
+    let mut dropped_long_s = 0usize;
+    let modern_winners: Vec<ParsedPoem> = if cfg.lang == WikisourceLang::En {
         let mut kept = Vec::with_capacity(winners.len());
         for poem in winners {
-            if pt_index.matches_text(&poem.body_text()) {
-                dropped_in_poetree += 1;
+            if poem.has_long_s {
+                dropped_long_s += 1;
+                *rejects.entry(RejectReason::ArchaicLongS).or_insert(0) += 1;
             } else {
                 kept.push(poem);
             }
@@ -1076,6 +1316,22 @@ fn finalize_extraction(
         kept
     } else {
         winners
+    };
+
+    // Level 2: Cross-corpus deduplication against PoeTree.
+    let mut dropped_in_poetree = 0usize;
+    let final_poems: Vec<ParsedPoem> = if let Some(idx) = &pt_index {
+        let mut kept = Vec::with_capacity(modern_winners.len());
+        for poem in modern_winners {
+            if idx.matches_text(&poem.body_text()) {
+                dropped_in_poetree += 1;
+            } else {
+                kept.push(poem);
+            }
+        }
+        kept
+    } else {
+        modern_winners
     };
 
     // Write deterministic PoeTree-compatible JSON files.
@@ -1129,14 +1385,18 @@ fn finalize_extraction(
         .collect();
 
     Ok(ExtractReport {
+        lang: cfg.lang.code().to_string(),
         total_records,
         slice_records,
         authors_indexed: authors.len(),
+        parent_pages_indexed,
         parsed_candidates,
         rejected_by_reason,
         pd_kept,
         collapsed_editions,
+        dropped_long_s,
         poetree_poems_indexed,
+        poetree_authors_indexed,
         dropped_in_poetree,
         written,
         written_with_stanzas,
@@ -1180,6 +1440,7 @@ fn read_ndjson_stream<R: Read>(
 
 type LineResult = (
     Option<(String, AuthorInfo)>,
+    Option<(String, ParentPageInfo)>,
     Result<ParsedPoem, RejectReason>,
     bool,
 );
@@ -1189,18 +1450,22 @@ fn process_batch(lines: &[String], cfg: &FilterConfig) -> BatchResult {
 
     let mut result = BatchResult {
         authors: Vec::new(),
+        parents: Vec::new(),
         poems: Vec::new(),
         rejects: HashMap::new(),
         slice_indices: Vec::new(),
         total: lines.len(),
     };
 
-    for (idx, (author_opt, poem_res, keep_in_slice)) in items.into_iter().enumerate() {
+    for (idx, (author_opt, parent_opt, poem_res, keep_in_slice)) in items.into_iter().enumerate() {
         if keep_in_slice {
             result.slice_indices.push(idx);
         }
         if let Some(a) = author_opt {
             result.authors.push(a);
+        }
+        if let Some(p) = parent_opt {
+            result.parents.push(p);
         }
         match poem_res {
             Ok(p) => result.poems.push(p),
@@ -1212,23 +1477,90 @@ fn process_batch(lines: &[String], cfg: &FilterConfig) -> BatchResult {
 
 fn process_line(raw: &str, cfg: &FilterConfig) -> LineResult {
     let Ok(article) = serde_json::from_str::<EnterpriseArticle>(raw) else {
-        return (None, Err(RejectReason::NoHtmlOrParseFailed), false);
+        return (None, None, Err(RejectReason::NoHtmlOrParseFailed), false);
     };
 
-    let author_opt = extract_author_page(&article);
+    let author_opt = extract_author_page_for_lang(&article, cfg.lang);
     let keep_in_slice = author_opt.is_some()
         || article
             .categories
             .iter()
-            .any(|c| is_poetry_slice_category(&c.name));
+            .any(|c| is_poetry_slice_category(&c.name, cfg.lang));
 
-    if let Err(reason) = check_poem_candidate(&article, cfg) {
-        return (author_opt, Err(reason), keep_in_slice);
-    }
+    let cats: Vec<String> = article.categories.iter().map(|c| c.name.clone()).collect();
+
+    // For English, index potential parent collection pages (poetry collections or
+    // hard-rejected parents such as plays/translations/Old-or-Middle English).
+    let parent_opt = if cfg.lang == WikisourceLang::En {
+        let is_rejected =
+            filter::check_en_hard_reject(&article, cfg.include_translations).is_some();
+        let is_poetry_cat = has_en_poetry_category(&cats);
+        if is_poetry_cat {
+            let body = article.article_body.as_ref();
+            let meta = html_parser::extract_header_meta_en(
+                body.and_then(|b| b.html.as_deref()),
+                body.and_then(|b| b.wikitext.as_deref()),
+                &cats,
+            );
+            build_parent_page_info_en(
+                &article,
+                &cats,
+                cfg.include_translations,
+                meta.author_name,
+                meta.inline_born,
+                meta.inline_died,
+                meta.year,
+            )
+        } else if is_rejected {
+            build_parent_page_info_en(
+                &article,
+                &cats,
+                cfg.include_translations,
+                None,
+                None,
+                None,
+                None,
+            )
+        } else if !article.name.contains('/') {
+            let (is_pd_old, is_us_only) = en_category_pd_flags(&cats);
+            let wt = article
+                .article_body
+                .as_ref()
+                .and_then(|b| b.wikitext.as_deref());
+            let has_year_cat = cats.iter().any(|c| {
+                let b = c.strip_prefix("Category:").unwrap_or(c);
+                b.ends_with(" works") || b.ends_with(" poems") || b.ends_with(" poetry")
+            });
+            if is_pd_old || is_us_only || has_year_cat || wt.is_some() {
+                let meta = html_parser::extract_header_meta_en(None, wt, &cats);
+                build_parent_page_info_en(
+                    &article,
+                    &cats,
+                    cfg.include_translations,
+                    meta.author_name,
+                    meta.inline_born,
+                    meta.inline_died,
+                    meta.year,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let candidate_kind = match classify_poem_candidate(&article, cfg) {
+        Ok(kind) => kind,
+        Err(reason) => return (author_opt, parent_opt, Err(reason), keep_in_slice),
+    };
 
     let Some(body) = article.article_body.as_ref() else {
         return (
             author_opt,
+            parent_opt,
             Err(RejectReason::NoHtmlOrParseFailed),
             keep_in_slice,
         );
@@ -1236,21 +1568,44 @@ fn process_line(raw: &str, cfg: &FilterConfig) -> LineResult {
     let Some(html) = body.html.as_deref() else {
         return (
             author_opt,
+            parent_opt,
             Err(RejectReason::NoHtmlOrParseFailed),
             keep_in_slice,
         );
     };
 
-    let cats: Vec<String> = article.categories.into_iter().map(|c| c.name).collect();
-    let Some(extracted) =
-        html_parser::extract_from_article(&article.name, html, body.wikitext.as_deref(), &cats)
-    else {
+    if candidate_kind == CandidateKind::NeedsParentCheck && !html_parser::has_poem_markup(html) {
         return (
             author_opt,
+            parent_opt,
+            Err(RejectReason::NoHtmlOrParseFailed),
+            keep_in_slice,
+        );
+    }
+
+    let Some(extracted) = html_parser::extract_from_article_for_lang(
+        &article.name,
+        html,
+        body.wikitext.as_deref(),
+        &cats,
+        cfg.lang,
+    ) else {
+        return (
+            author_opt,
+            parent_opt,
             Err(RejectReason::NoHtmlOrParseFailed),
             keep_in_slice,
         );
     };
+
+    if cfg.lang == WikisourceLang::En && !cfg.include_translations && extracted.is_translation {
+        return (
+            author_opt,
+            parent_opt,
+            Err(RejectReason::Translation),
+            keep_in_slice,
+        );
+    }
 
     let line_count: usize = extracted.stanzas.iter().map(Vec::len).sum();
     let body_text = extracted
@@ -1260,14 +1615,21 @@ fn process_line(raw: &str, cfg: &FilterConfig) -> LineResult {
         .collect::<Vec<_>>()
         .join("\n\n");
 
-    if let Err(reason) = check_body(&body_text, line_count) {
-        return (author_opt, Err(reason), keep_in_slice);
+    if let Err(reason) = check_body_for_lang(&body_text, line_count, cfg.lang) {
+        return (author_opt, parent_opt, Err(reason), keep_in_slice);
     }
 
-    let has_yo_tag = article.name.contains("ВТ:Ё");
+    let has_yo_tag = cfg.lang == WikisourceLang::Ru && article.name.contains("ВТ:Ё");
+    let (is_explicit_pd_old, has_us_only_pd) = if cfg.lang == WikisourceLang::En {
+        en_category_pd_flags(&cats)
+    } else {
+        (false, false)
+    };
+    let has_long_s = cfg.lang == WikisourceLang::En && body_text.contains('ſ');
 
     (
         author_opt,
+        parent_opt,
         Ok(ParsedPoem {
             identifier: article.identifier,
             page_name: article.name,
@@ -1284,6 +1646,10 @@ fn process_line(raw: &str, cfg: &FilterConfig) -> LineResult {
             stanzas: extracted.stanzas,
             has_yo_tag,
             alt_titles: Vec::new(),
+            is_explicit_pd_old,
+            has_us_only_pd,
+            has_long_s,
+            needs_parent_poetry_check: candidate_kind == CandidateKind::NeedsParentCheck,
         }),
         keep_in_slice,
     )
@@ -1297,6 +1663,7 @@ mod tests {
     use flate2::write::GzEncoder;
 
     use super::*;
+    use crate::filter::{check_body, check_poem_candidate};
     use crate::schema::{ArticleBody, EntityRef, NamedRef};
 
     fn make_article_json(
@@ -1488,6 +1855,30 @@ mod tests {
         assert_eq!(check_body(modern, 2), Ok(()));
     }
 
+    fn base_poem(author: &str, year: Option<i32>) -> ParsedPoem {
+        ParsedPoem {
+            identifier: 10,
+            page_name: "Test".into(),
+            url: None,
+            title: "Test".into(),
+            author_name: author.into(),
+            inline_born: None,
+            inline_died: None,
+            resolved_born: None,
+            resolved_died: None,
+            wikidata_id: None,
+            year_created: year,
+            quality: 75,
+            stanzas: vec![vec!["a".into(), "b".into()]],
+            has_yo_tag: false,
+            alt_titles: vec![],
+            is_explicit_pd_old: false,
+            has_us_only_pd: false,
+            has_long_s: false,
+            needs_parent_poetry_check: false,
+        }
+    }
+
     #[test]
     fn handles_pd_gate_for_known_and_unknown_death_years() {
         let cfg = FilterConfig::default();
@@ -1509,44 +1900,26 @@ mod tests {
             },
         );
 
-        let base = |author: &str, year: Option<i32>| ParsedPoem {
-            identifier: 10,
-            page_name: "Test".into(),
-            url: None,
-            title: "Test".into(),
-            author_name: author.into(),
-            inline_born: None,
-            inline_died: None,
-            resolved_born: None,
-            resolved_died: None,
-            wikidata_id: None,
-            year_created: year,
-            quality: 75,
-            stanzas: vec![vec!["a".into(), "b".into()]],
-            has_yo_tag: false,
-            alt_titles: vec![],
-        };
-
-        let mut p1 = base("Сергей Александрович Есенин", Some(1924));
+        let mut p1 = base_poem("Сергей Александрович Есенин", Some(1924));
         assert_eq!(apply_pd_gate(&mut p1, &authors, &cfg), Ok(()));
         assert_eq!(p1.wikidata_id.as_deref(), Some("Q31628"));
 
-        let mut p2 = base("Анна Андреевна Ахматова", Some(1920));
+        let mut p2 = base_poem("Анна Андреевна Ахматова", Some(1920));
         assert_eq!(
             apply_pd_gate(&mut p2, &authors, &cfg),
             Err(RejectReason::CopyrightedAuthor)
         );
 
-        let mut p3 = base("Неизвестный Поэт", Some(1920));
+        let mut p3 = base_poem("Неизвестный Поэт", Some(1920));
         assert_eq!(apply_pd_gate(&mut p3, &authors, &cfg), Ok(()));
 
-        let mut p4 = base("Неизвестный Поэт", Some(1930));
+        let mut p4 = base_poem("Неизвестный Поэт", Some(1930));
         assert_eq!(
             apply_pd_gate(&mut p4, &authors, &cfg),
             Err(RejectReason::UnknownDeathAfterCutoff)
         );
 
-        let mut p5 = base("Неизвестный Поэт", None);
+        let mut p5 = base_poem("Неизвестный Поэт", None);
         assert_eq!(
             apply_pd_gate(&mut p5, &authors, &cfg),
             Err(RejectReason::UnknownDeathNoYear)
@@ -1574,6 +1947,10 @@ mod tests {
             ]],
             has_yo_tag: false,
             alt_titles: vec![],
+            is_explicit_pd_old: false,
+            has_us_only_pd: false,
+            has_long_s: false,
+            needs_parent_poetry_check: false,
         };
         let yo = ParsedPoem {
             identifier: 20,
@@ -1594,6 +1971,10 @@ mod tests {
             ],
             has_yo_tag: true,
             alt_titles: vec![],
+            is_explicit_pd_old: false,
+            has_us_only_pd: false,
+            has_long_s: false,
+            needs_parent_poetry_check: false,
         };
 
         let (winners, collapsed) = collapse_editions(vec![plain, yo]);
@@ -1700,8 +2081,15 @@ mod tests {
             enc.finish().unwrap();
         }
 
-        let report =
-            run_extract(&tar_gz_path, &out_dir, None, None, &FilterConfig::default()).unwrap();
+        let report = run_extract(
+            &tar_gz_path,
+            &out_dir,
+            None,
+            None,
+            None,
+            &FilterConfig::default(),
+        )
+        .unwrap();
         assert_eq!(report.total_records, 2);
         assert_eq!(report.authors_indexed, 1);
         assert_eq!(report.pd_kept, 1);
@@ -1775,6 +2163,7 @@ mod tests {
             &input_path,
             &out_full,
             None,
+            None,
             Some(&slice_path),
             &FilterConfig::default(),
         )
@@ -1786,6 +2175,7 @@ mod tests {
         let r2 = run_extract(
             &slice_path,
             &out_slice,
+            None,
             None,
             None,
             &FilterConfig::default(),
@@ -1910,8 +2300,15 @@ mod tests {
         );
 
         fs::write(&input_path, format!("{l1}\n{l2}\n{l3}\n{l4}\n{l5}\n")).unwrap();
-        let report =
-            run_extract(&input_path, &out_dir, None, None, &FilterConfig::default()).unwrap();
+        let report = run_extract(
+            &input_path,
+            &out_dir,
+            None,
+            None,
+            None,
+            &FilterConfig::default(),
+        )
+        .unwrap();
         assert_eq!(report.written, 3);
         assert!(out_dir.join("ws_1.json").exists());
         assert!(out_dir.join("ws_2.json").exists());
@@ -1958,7 +2355,15 @@ mod tests {
         write_gz(in_dir.join("part000.ndjson.gz"), &format!("{poem1}\n"));
         write_gz(in_dir.join("part001.ndjson.gz"), &format!("{poem2}\n"));
 
-        let report = run_extract(&in_dir, &out_dir, None, None, &FilterConfig::default()).unwrap();
+        let report = run_extract(
+            &in_dir,
+            &out_dir,
+            None,
+            None,
+            None,
+            &FilterConfig::default(),
+        )
+        .unwrap();
         assert_eq!(report.total_records, 2);
         assert_eq!(report.written, 2);
         assert!(out_dir.join("ws_11.json").exists());
@@ -1996,5 +2401,562 @@ mod tests {
             },
             EntityRef { identifier: None },
         );
+    }
+
+    fn make_en_article_json(
+        id: i64,
+        name: &str,
+        cats: &[&str],
+        templates: &[&str],
+        html: &str,
+        wikitext: Option<&str>,
+    ) -> String {
+        serde_json::json!({
+            "name": name,
+            "identifier": id,
+            "url": format!("https://en.wikisource.org/wiki/{}", name.replace(' ', "_")),
+            "categories": cats.iter().map(|c| serde_json::json!({"name": c})).collect::<Vec<_>>(),
+            "templates": templates.iter().map(|t| serde_json::json!({"name": t})).collect::<Vec<_>>(),
+            "article_body": {
+                "html": html,
+                "wikitext": wikitext,
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn parses_en_standalone_poem_and_strict_pd_gate() {
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            ..FilterConfig::default()
+        };
+        let html = r#"
+            <span id="ws-title">Ozymandias</span>
+            <span id="ws-author"><a href="./Author:Percy_Bysshe_Shelley">Percy Bysshe Shelley</a> (1792–1822)</span>
+            <span id="ws-year">1818</span>
+            <div class="poem"><p>I met a traveller from an antique land<br/>
+            Who said: Two vast and trunkless legs of stone<br/>
+            Stand in the desert. Near them, on the sand,<br/>
+            Half sunk, a shattered visage lies, whose frown,</p></div>
+        "#;
+        let parsed = html_parser::extract_from_article_for_lang(
+            "Ozymandias (Shelley)",
+            html,
+            None,
+            &["Category:Poems".into(), "Category:PD-old".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "Ozymandias");
+        assert_eq!(parsed.author_name, "Percy Bysshe Shelley");
+        assert_eq!(parsed.inline_died, Some(1822));
+        assert_eq!(parsed.year_created, Some(1818));
+        assert_eq!(parsed.stanzas[0].len(), 4);
+
+        // Strict global life+70: author dying after 1955 MUST be rejected even with PD-old-60-US and year <= 1925.
+        let mut frost = base_poem("Robert Frost", Some(1916));
+        frost.is_explicit_pd_old = false;
+        frost.has_us_only_pd = true;
+        frost.inline_died = Some(1963);
+        assert_eq!(
+            apply_pd_gate(&mut frost, &HashMap::new(), &cfg),
+            Err(RejectReason::CopyrightedAuthor)
+        );
+
+        // Unknown death year with explicit global PD-old passes.
+        let mut pd_old = base_poem("Anonymous Victorian", None);
+        pd_old.is_explicit_pd_old = true;
+        assert_eq!(apply_pd_gate(&mut pd_old, &HashMap::new(), &cfg), Ok(()));
+    }
+
+    #[test]
+    fn inherits_en_poetry_parent_and_extracts_section_title() {
+        let dir = std::env::temp_dir().join(format!("ws_en_parent_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let out_dir = dir.join("out");
+
+        // Subpage appears BEFORE parent page in the dump.
+        let subpage_html = r#"
+            <div class="wst-header">
+              <span id="ws-title"><a href="../">The Raven and Other Poems</a></span>
+              <span class="header-section-text">The Raven</span>
+              <span id="ws-author"><a href="./Author:Edgar_Allan_Poe">Edgar Allan Poe</a></span>
+            </div>
+            <div class="poem"><p>Once upon a midnight dreary, while I pondered, weak and weary,<br/>
+            Over many a quaint and curious volume of forgotten lore—</p></div>
+        "#;
+        let subpage = make_en_article_json(
+            608877,
+            "The Raven and Other Poems/The Raven",
+            &["Category:Subpages"],
+            &["Template:Header"],
+            subpage_html,
+            Some("{{header|title=[[../]]|author=Edgar Allan Poe|section=The Raven}}"),
+        );
+        let parent = make_en_article_json(
+            608800,
+            "The Raven and Other Poems",
+            &[
+                "Category:1845 works",
+                "Category:PD-old",
+                "Category:Collections of poetry",
+            ],
+            &["Template:Header"],
+            r#"<span id="ws-author">Edgar Allan Poe</span><span id="ws-year">1845</span>"#,
+            Some("{{header|title=The Raven and Other Poems|author=Edgar Allan Poe|year=1845}}"),
+        );
+        // Subpage of a non-poetry book must be dropped.
+        let prose_sub = make_en_article_json(
+            999,
+            "Random Novel/Chapter 1",
+            &["Category:Subpages"],
+            &["Template:Header"],
+            r#"<span id="ws-author">Some Author</span><div class="poem"><p>A short epigraph line<br/>Another epigraph line</p></div>"#,
+            None,
+        );
+        // Parent that is a play must reject its subpages even if they contain <div class="poem">.
+        let play_parent = make_en_article_json(
+            500,
+            "Hamlet",
+            &["Category:Plays", "Category:PD-old"],
+            &[],
+            "",
+            None,
+        );
+        let play_sub = make_en_article_json(
+            501,
+            "Hamlet/Act 1",
+            &["Category:Poems"],
+            &[],
+            r#"<span id="ws-author">William Shakespeare</span><div class="poem"><p>Who's there?<br/>Nay, answer me.</p></div>"#,
+            None,
+        );
+
+        fs::write(
+            &input_path,
+            format!("{subpage}\n{parent}\n{prose_sub}\n{play_parent}\n{play_sub}\n"),
+        )
+        .unwrap();
+
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            ..FilterConfig::default()
+        };
+        let report = run_extract(&input_path, &out_dir, None, None, None, &cfg).unwrap();
+        assert_eq!(report.written, 1);
+        let saved: schema::PoeTreeOutput =
+            serde_json::from_slice(&fs::read(out_dir.join("ws_608877.json")).unwrap()).unwrap();
+        assert_eq!(saved.title, "The Raven");
+        assert_eq!(saved.author[0].name, "Edgar Allan Poe");
+        assert_eq!(saved.year_created, Some(1845));
+        assert!(!out_dir.join("ws_999.json").exists());
+        assert!(!out_dir.join("ws_501.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_en_proofread_fallback_with_wst_gap_and_rejects_prose() {
+        let verse_html = r#"
+            <span id="ws-author">Rudyard Kipling</span>
+            <span class="header-section-text">If—</span>
+            <div class="prp-pages-output">
+              <div class="wst-center tiInherit"><p><span>IF—</span></p></div>
+              <div class="wst-block-center" style="width:fit-content;">
+                <p><span class="smallcaps">If</span> you can keep your head when all about you<br/>
+                <span class="wst-gap __gap" style="inline-size:2em"></span>Are losing theirs and blaming it on you;<br/>
+                If you can trust yourself when all men doubt you,<br/>
+                <span class="wst-gap __gap" style="inline-size:2em"></span>But make allowance for their doubting too:</p>
+              </div>
+            </div>
+        "#;
+        let parsed = html_parser::extract_from_article_for_lang(
+            "Rewards and Fairies/If—",
+            verse_html,
+            None,
+            &["Category:Poems".into(), "Category:Featured texts".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "If—");
+        assert_eq!(parsed.quality, 100);
+        assert_eq!(parsed.stanzas.len(), 1);
+        assert_eq!(parsed.stanzas[0].len(), 4);
+        assert_eq!(
+            parsed.stanzas[0][0],
+            "If you can keep your head when all about you"
+        );
+        assert_eq!(
+            parsed.stanzas[0][1],
+            "  Are losing theirs and blaming it on you;"
+        );
+
+        let prose_html = r#"
+            <span id="ws-author">John Doe</span>
+            <span id="ws-title">An Essay</span>
+            <div class="prp-pages-output">
+              <p>This is a normal prose paragraph without line breaks explaining something at length.</p>
+              <p>This is a second normal prose paragraph without line breaks continuing the discussion.</p>
+            </div>
+        "#;
+        assert!(
+            html_parser::extract_from_article_for_lang(
+                "An Essay",
+                prose_html,
+                None,
+                &["Category:Poems".into()],
+                WikisourceLang::En,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn rejects_en_versions_disambig_translations_plays_and_old_english() {
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            ..FilterConfig::default()
+        };
+
+        let make =
+            |name: &str, cats: &[&str], tmpls: &[&str], wt: Option<&str>| EnterpriseArticle {
+                name: name.into(),
+                identifier: 1,
+                url: None,
+                main_entity: None,
+                categories: cats
+                    .iter()
+                    .map(|c| NamedRef { name: (*c).into() })
+                    .collect(),
+                templates: tmpls
+                    .iter()
+                    .map(|t| NamedRef { name: (*t).into() })
+                    .collect(),
+                article_body: Some(ArticleBody {
+                    html: None,
+                    wikitext: wt.map(str::to_string),
+                }),
+            };
+
+        assert_eq!(
+            check_poem_candidate(
+                &make(
+                    "Sonnet 18 (Shakespeare)",
+                    &["Category:Sonnets", "Category:Versions pages"],
+                    &["Template:ShakespeareSonnetVersions"],
+                    None
+                ),
+                &cfg
+            ),
+            Err(RejectReason::RevisionHub)
+        );
+        assert_eq!(
+            check_poem_candidate(
+                &make(
+                    "The Raven",
+                    &["Category:Mainspace disambiguation pages"],
+                    &["Template:Disambiguation"],
+                    None
+                ),
+                &cfg
+            ),
+            Err(RejectReason::Disambiguation)
+        );
+        assert_eq!(
+            check_poem_candidate(
+                &make(
+                    "Faust",
+                    &["Category:Poems"],
+                    &["Template:Header"],
+                    Some("{{header|translator = Bayard Taylor}}")
+                ),
+                &cfg
+            ),
+            Err(RejectReason::Translation)
+        );
+        assert_eq!(
+            check_poem_candidate(&make("Macbeth", &["Category:Tragedies"], &[], None), &cfg),
+            Err(RejectReason::DramaOrPlay)
+        );
+        assert_eq!(
+            check_poem_candidate(
+                &make("Beowulf", &["Category:Old English poetry"], &[], None),
+                &cfg
+            ),
+            Err(RejectReason::OldOrMiddleEnglish)
+        );
+        assert_eq!(
+            check_body_for_lang(
+                "Hwæt! We Gardena in geardagum,\nþeodcyninga þrym gefrunon,",
+                2,
+                WikisourceLang::En
+            ),
+            Err(RejectReason::OldOrMiddleEnglish)
+        );
+        // Scots poetry (Burns) must NOT be rejected as Old/Middle English.
+        assert_eq!(
+            check_poem_candidate(
+                &make(
+                    "To a Mouse",
+                    &["Category:Poems", "Category:Scottish poetry"],
+                    &[],
+                    None
+                ),
+                &cfg
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn collapses_long_s_editions_preferring_modern_and_drops_standalone_long_s() {
+        let dir = std::env::temp_dir().join(format!("ws_en_longs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let out_dir = dir.join("out");
+
+        let archaic = make_en_article_json(
+            1,
+            "Elegy (1751)",
+            &["Category:Poems", "Category:PD-old"],
+            &[],
+            r#"<span id="ws-author">Thomas Gray</span><span id="ws-title">Elegy</span><div class="poem"><p>The curfew tolls the knell of parting day,<br/>The lowing herd wind ſlowly o'er the lea,</p></div>"#,
+            None,
+        );
+        let modern = make_en_article_json(
+            2,
+            "Elegy (Modern)",
+            &["Category:Poems", "Category:PD-old"],
+            &[],
+            r#"<span id="ws-author">Thomas Gray</span><span id="ws-title">Elegy Written in a Country Churchyard</span><div class="poem"><p>The curfew tolls the knell of parting day,<br/>The lowing herd wind slowly o'er the lea,</p></div>"#,
+            None,
+        );
+        let solo_long_s = make_en_article_json(
+            3,
+            "Obscure Scan",
+            &["Category:Poems", "Category:PD-old"],
+            &[],
+            r#"<span id="ws-author">Thomas Gray</span><span id="ws-title">Obscure Scan</span><div class="poem"><p>A ſolitary line with archaic spelling,<br/>Another ſolitary archaic verſe line.</p></div>"#,
+            None,
+        );
+
+        fs::write(&input_path, format!("{archaic}\n{modern}\n{solo_long_s}\n")).unwrap();
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            ..FilterConfig::default()
+        };
+        let report = run_extract(&input_path, &out_dir, None, None, None, &cfg).unwrap();
+        assert_eq!(report.collapsed_editions, 1);
+        assert_eq!(report.dropped_long_s, 1);
+        assert_eq!(report.written, 1);
+        assert!(out_dir.join("ws_2.json").exists());
+        assert!(!out_dir.join("ws_1.json").exists());
+        assert!(!out_dir.join("ws_3.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_poetree_author_death_years_with_last_first_flip() {
+        let dir = std::env::temp_dir().join(format!("ws_en_pt_auth_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("en.zip");
+
+        let poe_json = serde_json::json!({
+            "id": "en-1",
+            "title": "Annabel Lee",
+            "author": [{"name": "Poe, Edgar Allan", "born": 1809, "died": "1849", "wiki": "Q16867"}],
+            "body": [{"text": "It was many and many a year ago,"}]
+        })
+        .to_string();
+        let frost_json = serde_json::json!({
+            "id": "en-2",
+            "title": "Mending Wall",
+            "author": [{"name": "Frost, Robert", "born": 1874, "died": 1963, "wiki": "Q168728"}],
+            "body": [{"text": "Something there is that doesn't love a wall,"}]
+        })
+        .to_string();
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("en/en-1.json", opts).unwrap();
+            zw.write_all(poe_json.as_bytes()).unwrap();
+            zw.start_file("en/en-2.json", opts).unwrap();
+            zw.write_all(frost_json.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+
+        let idx = PoeTreeIndex::load(&zip_path).unwrap();
+        assert_eq!(idx.authors["edgar allan poe"].died, Some(1849));
+        assert_eq!(
+            idx.authors["edgar allan poe"].wikidata_id.as_deref(),
+            Some("Q16867")
+        );
+        assert_eq!(idx.authors["robert frost"].died, Some(1963));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strips_contributor_text_and_parent_prefix_and_rejects_translated_by() {
+        let gosse_html = r#"
+            <span class="header-section-text">Alere Flammam <span class="contributor-text">by Edmund Gosse</span></span>
+            <span id="ws-author">Edmund Gosse</span>
+            <div class="poem"><p>A flame burns bright<br/>Into the quiet night.</p></div>
+        "#;
+        let parsed = html_parser::extract_from_article_for_lang(
+            "The Yellow Book/Volume 1/Alere Flammam",
+            gosse_html,
+            None,
+            &["Category:Poems".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "Alere Flammam");
+        assert!(!parsed.is_translation);
+
+        let trans_html = r#"
+            <span class="header-section-text">The Pot of Flowers <span class="contributor-text">by Théophile Gautier, translated by Robert Louis Sanderson</span></span>
+            <span id="ws-author">Pierre Jules Théophile Gautier</span>
+            <div class="poem"><p>A flower in the garden<br/>Blooms under the sun.</p></div>
+        "#;
+        let trans = html_parser::extract_from_article_for_lang(
+            "Library/The Pot of Flowers",
+            trans_html,
+            None,
+            &["Category:Poems".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert!(trans.is_translation);
+
+        let herrick_html = r#"
+            <span class="header-section-text">Hesperides<br/>To His Muse</span>
+            <span id="ws-author">Robert Herrick</span>
+            <div class="poem"><p>Whither, mad maiden, wilt thou roam?<br/>Far safer 'twere to stay at home.</p></div>
+        "#;
+        let herrick = html_parser::extract_from_article_for_lang(
+            "The Hesperides & Noble Numbers/Hesperides/To His Muse",
+            herrick_html,
+            None,
+            &["Category:Poems".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(herrick.title, "To His Muse");
+
+        let herrick_space_html = r#"
+            <span class="header-section-text">Hesperides To the Most Illustrious</span>
+            <span id="ws-author">Robert Herrick</span>
+            <div class="poem"><p>Line one here<br/>Line two here.</p></div>
+        "#;
+        let herrick_space = html_parser::extract_from_article_for_lang(
+            "The Hesperides & Noble Numbers/Hesperides/To the Most Illustrious",
+            herrick_space_html,
+            None,
+            &["Category:Poems".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(herrick_space.title, "To the Most Illustrious");
+    }
+
+    #[test]
+    fn rejects_publisher_imprint_pages() {
+        let imprint_html = r#"
+            <span id="ws-author">Edward Lear</span>
+            <span id="ws-title">The Book of Nonsense</span>
+            <div class="prp-pages-output">
+              <div class="wst-block-center"><p>F. WARNE &amp; CO., LTD.<br/>—<br/>LONDON &amp; NEW YORK<br/>1887</p></div>
+            </div>
+        "#;
+        assert!(
+            html_parser::extract_from_article_for_lang(
+                "The Book of Nonsense",
+                imprint_html,
+                None,
+                &["Category:Poems".into()],
+                WikisourceLang::En,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            check_body_for_lang(
+                "F. WARNE & CO., LTD.\n—\nLONDON & NEW YORK\n1887",
+                4,
+                WikisourceLang::En
+            ),
+            Err(RejectReason::TooFewLines)
+        );
+    }
+
+    #[test]
+    fn author_dates_snapshot_blocks_post_1955_and_keeps_pre_1955() {
+        let dir = std::env::temp_dir().join(format!("ws_en_ad_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let ad_path = dir.join("en_dates.json");
+        let out_dir = dir.join("out");
+
+        fs::write(
+            &ad_path,
+            serde_json::json!({
+                "Carl Sandburg": {"born": 1878, "died": 1967, "wiki": "Q193608"},
+                "Letitia Elizabeth Landon": {"born": 1802, "died": 1838, "wiki": "Q1760518"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let sandburg = make_en_article_json(
+            1,
+            "Fog",
+            &["Category:Poems", "Category:1916 works"],
+            &[],
+            r#"<span id="ws-author">Carl Sandburg</span><span id="ws-title">Fog</span><span id="ws-year">1916</span><div class="poem"><p>The fog comes<br/>on little cat feet.</p></div>"#,
+            None,
+        );
+        let landon = make_en_article_json(
+            2,
+            "Poetry",
+            &["Category:Poems", "Category:1838 works"],
+            &[],
+            r#"<span id="ws-author">Letitia Elizabeth Landon</span><span id="ws-title">Poetry</span><span id="ws-year">1838</span><div class="poem"><p>It is a weary and a bitter hour<br/>When first the real disturbs the poet's world,</p></div>"#,
+            None,
+        );
+        // Unknown author in 1918 MUST be rejected by En's stricter default 1895 undated cutoff.
+        let unknown_1918 = make_en_article_json(
+            3,
+            "Modern Mystery",
+            &["Category:Poems", "Category:1918 works"],
+            &[],
+            r#"<span id="ws-author">Mystery Poet 1918</span><span id="ws-title">Modern Mystery</span><span id="ws-year">1918</span><div class="poem"><p>Some modern verse line one<br/>Some modern verse line two</p></div>"#,
+            None,
+        );
+        fs::write(
+            &input_path,
+            format!("{sandburg}\n{landon}\n{unknown_1918}\n"),
+        )
+        .unwrap();
+
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            max_undated_poem_year: WikisourceLang::En.default_max_undated_poem_year(),
+            ..FilterConfig::default()
+        };
+        let report = run_extract(&input_path, &out_dir, None, Some(&ad_path), None, &cfg).unwrap();
+        assert_eq!(report.written, 1);
+        assert!(!out_dir.join("ws_1.json").exists());
+        assert!(out_dir.join("ws_2.json").exists());
+        assert!(!out_dir.join("ws_3.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -9,6 +9,7 @@ import 'package:mneme/db/connection/flutter_connection.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/resources/shared_preferences_manifest_cache.dart';
 import 'package:mneme/resources/web_config.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';

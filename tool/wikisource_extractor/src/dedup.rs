@@ -6,17 +6,33 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use zip::ZipArchive;
 
 use crate::filter::norm_author_key;
-use crate::schema::ParsedPoem;
+use crate::schema::{AuthorInfo, ParsedPoem};
 
 static RE_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[а-яa-z0-9]+").unwrap());
 
-/// Extracts lowercase `ё -> е` folded Cyrillic/Latin/digit word tokens.
+const PRESERVED_COMMA_SUFFIXES: &[&str] = &[
+    "jr.",
+    "jr",
+    "sr.",
+    "sr",
+    "ii",
+    "iii",
+    "iv",
+    "v",
+    "st.",
+    "elder",
+    "younger",
+    "the elder",
+    "the younger",
+];
+
+/// Extracts lowercase `ё -> е` and `ſ -> s` folded Cyrillic/Latin/digit word tokens.
 pub fn norm_words(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase().replace('ё', "е");
+    let lower = text.to_lowercase().replace('ё', "е").replace('ſ', "s");
     RE_WORD
         .find_iter(&lower)
         .map(|m| m.as_str().to_string())
@@ -50,6 +66,9 @@ pub fn all_six_grams(words: &[String]) -> impl Iterator<Item = String> + '_ {
 fn edition_score(poem: &ParsedPoem, word_count: usize) -> (i32, usize, std::cmp::Reverse<i64>) {
     let body = poem.body_text();
     let mut score = 0;
+    if poem.has_long_s {
+        score -= 200;
+    }
     if poem.has_yo_tag || body.contains('ё') || body.contains('Ё') {
         score += 100;
     }
@@ -194,18 +213,90 @@ pub fn collapse_editions(mut poems: Vec<ParsedPoem>) -> (Vec<ParsedPoem>, usize)
     (winners, collapsed)
 }
 
-/// Index built from an existing PoeTree Russian corpus (`.zip` or directory).
+/// Converts `"Poe, Edgar Allan"` to `"Edgar Allan Poe"` when a single non-suffix comma exists.
+fn flip_last_first_name(raw: &str) -> Option<String> {
+    let mut parts = raw.split(',');
+    let last = parts.next()?.trim();
+    let first = parts.next()?.trim();
+    if parts.next().is_some() || last.is_empty() || first.is_empty() {
+        return None;
+    }
+    let first_lower = first.to_lowercase();
+    if PRESERVED_COMMA_SUFFIXES.contains(&first_lower.as_str()) {
+        return None;
+    }
+    Some(format!("{first} {last}"))
+}
+
+/// Index built from an existing PoeTree corpus (`.zip` or directory).
 #[derive(Debug, Default)]
 pub struct PoeTreeIndex {
     pub poems_indexed: usize,
     pub exact_full: HashSet<String>,
     pub six_grams: HashSet<String>,
+    /// Author metadata harvested from PoeTree records (`born`, `died`, `wikidata_id`).
+    pub authors: HashMap<String, AuthorInfo>,
+    /// Tracks ambiguous death years (`None` means conflicting death years were seen).
+    died_tracker: HashMap<String, Option<i32>>,
+    born_tracker: HashMap<String, Option<i32>>,
+}
+
+fn deserialize_opt_i32_lenient<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    match v {
+        serde_json::Value::Number(n) => Ok(n.as_i64().and_then(|x| i32::try_from(x).ok())),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if let Ok(year) = trimmed.parse::<i32>() {
+                return Ok(Some(year));
+            }
+            // Handle simple 4-digit year prefix like "1849-10-07".
+            if trimmed.len() >= 4
+                && trimmed.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+                && let Ok(year) = trimmed[..4].parse::<i32>()
+            {
+                return Ok(Some(year));
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+#[derive(Deserialize)]
+struct PoeTreeLightAuthor {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32_lenient")]
+    born: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32_lenient")]
+    died: Option<i32>,
+    #[serde(default)]
+    wiki: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PoeTreeAuthorField {
+    One(PoeTreeLightAuthor),
+    Many(Vec<PoeTreeLightAuthor>),
 }
 
 #[derive(Deserialize)]
 struct PoeTreeLight {
     #[serde(default)]
     duplicate: Option<serde_json::Value>,
+    #[serde(default)]
+    author: Option<PoeTreeAuthorField>,
     #[serde(default)]
     body: Vec<PoeTreeLightLine>,
 }
@@ -238,7 +329,79 @@ impl PoeTreeIndex {
         } else {
             anyhow::bail!("PoeTree path does not exist: {}", path.display());
         }
+        index.finalize_authors();
         Ok(index)
+    }
+
+    fn record_author_key(
+        &mut self,
+        key: String,
+        born: Option<i32>,
+        died: Option<i32>,
+        wiki: Option<&str>,
+    ) {
+        if key.is_empty() {
+            return;
+        }
+        if let Some(d) = died {
+            self.died_tracker
+                .entry(key.clone())
+                .and_modify(|existing| {
+                    if *existing != Some(d) {
+                        *existing = None;
+                    }
+                })
+                .or_insert(Some(d));
+        }
+        if let Some(b) = born {
+            self.born_tracker
+                .entry(key.clone())
+                .and_modify(|existing| {
+                    if *existing != Some(b) {
+                        *existing = None;
+                    }
+                })
+                .or_insert(Some(b));
+        }
+        if let Some(w) = wiki.filter(|s| !s.trim().is_empty()) {
+            self.authors
+                .entry(key)
+                .and_modify(|info| {
+                    if info.wikidata_id.is_none() {
+                        info.wikidata_id = Some(w.to_string());
+                    }
+                })
+                .or_insert(AuthorInfo {
+                    born: None,
+                    died: None,
+                    wikidata_id: Some(w.to_string()),
+                });
+        }
+    }
+
+    fn finalize_authors(&mut self) {
+        let died_map = std::mem::take(&mut self.died_tracker);
+        for (key, died_opt) in died_map {
+            if let Some(died) = died_opt {
+                let born = self.born_tracker.get(&key).copied().flatten();
+                self.authors
+                    .entry(key)
+                    .and_modify(|info| {
+                        if info.died.is_none() {
+                            info.died = Some(died);
+                        }
+                        if info.born.is_none() {
+                            info.born = born;
+                        }
+                    })
+                    .or_insert(AuthorInfo {
+                        born,
+                        died: Some(died),
+                        wikidata_id: None,
+                    });
+            }
+        }
+        self.born_tracker.clear();
     }
 
     pub fn add_json_bytes(&mut self, bytes: &[u8]) {
@@ -251,6 +414,32 @@ impl PoeTreeIndex {
         {
             return;
         }
+        // Harvest author life dates even before dedup filtering.
+        let authors_vec: Vec<PoeTreeLightAuthor> = match doc.author {
+            Some(PoeTreeAuthorField::One(a)) => vec![a],
+            Some(PoeTreeAuthorField::Many(v)) => v,
+            None => Vec::new(),
+        };
+        for a in authors_vec {
+            let Some(name) = a.name.as_deref() else {
+                continue;
+            };
+            let trimmed = name.trim();
+            if trimmed.is_empty() || (a.born.is_none() && a.died.is_none() && a.wiki.is_none()) {
+                continue;
+            }
+            let raw_key = norm_author_key(trimmed);
+            self.record_author_key(raw_key, a.born, a.died, a.wiki.as_deref());
+            if let Some(flipped) = flip_last_first_name(trimmed) {
+                self.record_author_key(
+                    norm_author_key(&flipped),
+                    a.born,
+                    a.died,
+                    a.wiki.as_deref(),
+                );
+            }
+        }
+
         let mut body = String::new();
         for line in doc.body {
             if let Some(t) = line.text {

@@ -7,15 +7,24 @@ on:
   workflow_dispatch:
     inputs:
       force_wikisource:
-        description: 'Re-extract Russian Wikisource even if snapshot date matches cache'
+        description: 'Re-extract Wikisource caches (ru/en) even if snapshot date matches cache'
         required: false
         default: false
         type: boolean
       skip_wikisource:
-        description: 'Skip Wikisource extraction and reuse cached wikisource/latest/ru.zip'
+        description: 'Skip Wikisource extraction and reuse cached wikisource/latest/<lang>.zip'
         required: false
         default: false
         type: boolean
+      rebuild_vectors:
+        description: 'Rebuild BERT vector indexes (auto: when Wikisource refreshed or poem chunk count changed)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - always
+          - never
       languages:
         description: 'Comma-separated corpus languages to rebuild'
         required: false
@@ -116,11 +125,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq lbzip2
 
-      - name: 🔍 Check if Russian Wikisource snapshot has updated
+      - name: 🔍 Check if Wikisource snapshots (ru/en) have updated
         id: ws_check
         env:
           SKIP_WS: ${{ inputs.skip_wikisource }}
           FORCE_WS: ${{ inputs.force_wikisource }}
+          LANGUAGES: ${{ steps.params.outputs.languages }}
           WME_USERNAME: ${{ secrets.WME_USERNAME }}
           WME_PASSWORD: ${{ secrets.WME_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -130,12 +140,16 @@ jobs:
           set -euo pipefail
           if [ "${SKIP_WS:-false}" = "true" ]; then
             echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
+            echo "langs_to_refresh=" >> "$GITHUB_OUTPUT"
+            echo "ws_dates=" >> "$GITHUB_OUTPUT"
             echo "Skipping Wikisource refresh (skip_wikisource=true)."
             exit 0
           fi
           if [ -z "${WME_USERNAME:-}" ] || [ -z "${WME_PASSWORD:-}" ]; then
-            echo "::warning::WME_USERNAME/WME_PASSWORD not set; reusing cached wikisource/latest/ru.zip."
+            echo "::warning::WME_USERNAME/WME_PASSWORD not set; reusing cached wikisource/latest/<lang>.zip."
             echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
+            echo "langs_to_refresh=" >> "$GITHUB_OUTPUT"
+            echo "ws_dates=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           token=$(python3 - <<'EOF' | curl -fsSL -X POST -H "Content-Type: application/json" --data-binary @- https://auth.enterprise.wikimedia.com/v1/login | jq -r '.access_token // empty'
@@ -147,24 +161,50 @@ jobs:
             echo "::error::Failed to obtain Wikimedia Enterprise access token."
             exit 1
           fi
-          remote_date=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
-            curl -fsSL -K - "https://api.enterprise.wikimedia.com/v2/snapshots/ruwikisource_namespace_0" | \
-            jq -r '.date_modified[0:10] // empty')
-          cached_date=""
-          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CACHE_BUCKET:-}" ]; then
-            cached_date=$(curl -sfS \
-              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}/objects/wikisource/latest/meta.json" \
-              | jq -r '.snapshot_date // empty' || true)
-          fi
-          echo "remote_date=$remote_date" >> "$GITHUB_OUTPUT"
-          echo "cached_date=$cached_date" >> "$GITHUB_OUTPUT"
-          if [ "${FORCE_WS:-false}" = "true" ] || [ -z "$cached_date" ] || [ "$remote_date" != "$cached_date" ]; then
+
+          langs_to_refresh=()
+          ws_dates=()
+          IFS=',' read -ra requested_langs <<< "$LANGUAGES"
+          for raw_lang in "${requested_langs[@]}"; do
+            lang="$(echo "$raw_lang" | xargs)"
+            if [ "$lang" != "ru" ] && [ "$lang" != "en" ]; then
+              continue
+            fi
+            snapshot="${lang}wikisource_namespace_0"
+            remote_date=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
+              curl -fsSL -K - "https://api.enterprise.wikimedia.com/v2/snapshots/${snapshot}" | \
+              jq -r '.date_modified[0:10] // empty')
+            cached_date=""
+            if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CACHE_BUCKET:-}" ]; then
+              r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+              cached_date=$(curl -sfS \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                "${r2_base}/objects/wikisource/latest/${lang}.meta.json" \
+                | jq -r '.snapshot_date // empty' || true)
+              if [ -z "$cached_date" ] && [ "$lang" = "ru" ]; then
+                cached_date=$(curl -sfS \
+                  -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                  "${r2_base}/objects/wikisource/latest/meta.json" \
+                  | jq -r '.snapshot_date // empty' || true)
+              fi
+            fi
+            ws_dates+=("${lang}=${remote_date:-${cached_date:-cached}}")
+            if [ "${FORCE_WS:-false}" = "true" ] || [ -z "$cached_date" ] || [ "$remote_date" != "$cached_date" ]; then
+              langs_to_refresh+=("$lang")
+              echo "[$lang] Wikisource refresh needed (remote=$remote_date, cached=${cached_date:-none}, force=${FORCE_WS:-false})."
+            else
+              echo "[$lang] Wikisource cache is already up to date ($cached_date)."
+            fi
+          done
+
+          joined_refresh=$(IFS=','; echo "${langs_to_refresh[*]}")
+          joined_dates=$(IFS=','; echo "${ws_dates[*]}")
+          echo "langs_to_refresh=$joined_refresh" >> "$GITHUB_OUTPUT"
+          echo "ws_dates=$joined_dates" >> "$GITHUB_OUTPUT"
+          if [ -n "$joined_refresh" ]; then
             echo "needs_refresh=true" >> "$GITHUB_OUTPUT"
-            echo "Wikisource refresh needed (remote=$remote_date, cached=${cached_date:-none}, force=${FORCE_WS:-false})."
           else
             echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
-            echo "Wikisource cache is already up to date ($cached_date)."
           fi
 
       - name: 🦀 Setup Rust toolchain
@@ -176,9 +216,10 @@ jobs:
           workspaces: "tool/wikisource_extractor -> target"
           shared-key: "wikisource-extractor-release"
 
-      - name: 📜 Stream and refresh Russian Wikisource cache
+      - name: 📜 Stream and refresh Wikisource caches (ru/en)
         if: steps.ws_check.outputs.needs_refresh == 'true'
         env:
+          LANGS_TO_REFRESH: ${{ steps.ws_check.outputs.langs_to_refresh }}
           WME_USERNAME: ${{ secrets.WME_USERNAME }}
           WME_PASSWORD: ${{ secrets.WME_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -187,44 +228,55 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --manifest-path tool/wikisource_extractor/Cargo.toml
-
           r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
-          echo "Downloading PoeTree ru.zip for cross-corpus deduplication..."
-          curl -fsSL \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            "${r2_base}/objects/poetree/17414036/ru.zip" \
-            -o /tmp/poetree_ru.zip
 
-          rm -rf /tmp/ws_extracted /tmp/ws_chunks /tmp/ws_ru.zip
-          ./tool/wikisource_extractor/target/release/wikisource_extractor extract-enterprise \
-            --snapshot ruwikisource_namespace_0 \
-            --poetree-ru /tmp/poetree_ru.zip \
-            --output-dir /tmp/ws_extracted/ru \
-            --report /tmp/ws_report.json \
-            --meta-out /tmp/ws_meta.json \
-            --temp-dir /tmp/ws_chunks
+          IFS=',' read -ra refresh_langs <<< "$LANGS_TO_REFRESH"
+          for lang in "${refresh_langs[@]}"; do
+            [ -z "$lang" ] && continue
+            snapshot="${lang}wikisource_namespace_0"
+            echo "[$lang] Downloading PoeTree ${lang}.zip for dedup & author death years..."
+            curl -fsSL \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "${r2_base}/objects/poetree/17414036/${lang}.zip" \
+              -o "/tmp/poetree_${lang}.zip"
 
-          (cd /tmp/ws_extracted && zip -qr /tmp/ws_ru.zip ru)
-          ws_date=$(jq -r '.snapshot_date' /tmp/ws_meta.json)
-          echo "Uploading Wikisource snapshot ${ws_date} to R2 cache..."
-          for prefix in "wikisource/${ws_date}" "wikisource/latest"; do
-            curl -fsS -X PUT \
-              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-              -H "Content-Type: application/zip" \
-              --upload-file /tmp/ws_ru.zip \
-              "${r2_base}/objects/${prefix}/ru.zip" > /dev/null
-            curl -fsS -X PUT \
-              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-              -H "Content-Type: application/json" \
-              --upload-file /tmp/ws_report.json \
-              "${r2_base}/objects/${prefix}/report.json" > /dev/null
-            curl -fsS -X PUT \
-              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-              -H "Content-Type: application/json" \
-              --upload-file /tmp/ws_meta.json \
-              "${r2_base}/objects/${prefix}/meta.json" > /dev/null
+            rm -rf "/tmp/ws_extracted_${lang}" "/tmp/ws_chunks_${lang}" "/tmp/ws_${lang}.zip"
+            author_dates_arg=()
+            if [ -f "tool/wikisource_author_dates/${lang}.json" ]; then
+              author_dates_arg=(--author-dates "tool/wikisource_author_dates/${lang}.json")
+            fi
+            ./tool/wikisource_extractor/target/release/wikisource_extractor extract-enterprise \
+              --lang "$lang" \
+              --snapshot "$snapshot" \
+              --poetree "/tmp/poetree_${lang}.zip" \
+              "${author_dates_arg[@]}" \
+              --output-dir "/tmp/ws_extracted_${lang}/${lang}" \
+              --report "/tmp/ws_${lang}_report.json" \
+              --meta-out "/tmp/ws_${lang}_meta.json" \
+              --temp-dir "/tmp/ws_chunks_${lang}"
+
+            (cd "/tmp/ws_extracted_${lang}" && zip -qr "/tmp/ws_${lang}.zip" "$lang")
+            ws_date=$(jq -r '.snapshot_date' "/tmp/ws_${lang}_meta.json")
+            echo "[$lang] Uploading Wikisource snapshot ${ws_date} to R2 cache..."
+            for prefix in "wikisource/${ws_date}" "wikisource/latest"; do
+              curl -fsS -X PUT \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                -H "Content-Type: application/zip" \
+                --upload-file "/tmp/ws_${lang}.zip" \
+                "${r2_base}/objects/${prefix}/${lang}.zip" > /dev/null
+              curl -fsS -X PUT \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                -H "Content-Type: application/json" \
+                --upload-file "/tmp/ws_${lang}_report.json" \
+                "${r2_base}/objects/${prefix}/${lang}.report.json" > /dev/null
+              curl -fsS -X PUT \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                -H "Content-Type: application/json" \
+                --upload-file "/tmp/ws_${lang}_meta.json" \
+                "${r2_base}/objects/${prefix}/${lang}.meta.json" > /dev/null
+            done
+            rm -rf "/tmp/ws_extracted_${lang}" "/tmp/ws_chunks_${lang}" "/tmp/ws_${lang}.zip" "/tmp/poetree_${lang}.zip"
           done
-          rm -rf /tmp/ws_extracted /tmp/ws_chunks /tmp/ws_ru.zip /tmp/poetree_ru.zip
 
       - name: 🐦 Setup Flutter
         uses: ./.github/actions/setup-flutter
@@ -283,11 +335,14 @@ jobs:
             --apply-db \
             --summary-file="$GITHUB_STEP_SUMMARY"
 
-      - name: 📦 Carry over vector/embedding assets and finalize modular packs
+      - name: 📦 Determine vector rebuilds, finalize modular packs, and carry over/rebuild assets
+        id: vectors
         env:
           PREV_VERSION: ${{ steps.params.outputs.prev_version }}
           LANGUAGES: ${{ steps.params.outputs.languages }}
           R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+          REBUILD_VECTORS: ${{ inputs.rebuild_vectors || 'auto' }}
+          REFRESHED_WS_LANGS: ${{ steps.ws_check.outputs.langs_to_refresh }}
         run: |
           set -euo pipefail
           rm -f assets/database/*.gz \
@@ -295,15 +350,24 @@ jobs:
                 assets/database/*.shard.*.db \
                 assets/database/*.fts.db \
                 assets/database/manifest.json \
-                /tmp/prev_manifest.json
+                /tmp/prev_manifest.json \
+                /tmp/vector_plan.json
+
           python3 - <<'EOF'
-          import json, os, subprocess
+          import json, os, sqlite3, subprocess
           from pathlib import Path
 
           base = os.environ["R2_BASE_URL"].rstrip("/") + "/data-v" + os.environ["PREV_VERSION"]
           out_dir = Path("assets/database")
           out_dir.mkdir(parents=True, exist_ok=True)
           prev_manifest_path = Path("/tmp/prev_manifest.json")
+          mode = (os.environ.get("REBUILD_VECTORS") or "auto").strip().lower()
+          refreshed_ws = {
+              x.strip() for x in os.environ.get("REFRESHED_WS_LANGS", "").split(",") if x.strip()
+          }
+          langs = [x.strip() for x in os.environ["LANGUAGES"].split(",") if x.strip()]
+
+          manifest = {}
           try:
               subprocess.run(
                   ["curl", "-fsSL", "--retry", "3", "--max-time", "60",
@@ -313,7 +377,6 @@ jobs:
               manifest = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
           except Exception as exc:
               print(f"::warning::Could not fetch previous manifest ({base}/manifest.json): {exc}")
-              raise SystemExit(0)
 
           def fetch(filename):
               dest = out_dir / filename
@@ -325,23 +388,80 @@ jobs:
               )
 
           emb = manifest.get("embedding_model")
-          if isinstance(emb, dict) and emb.get("file"):
-              fetch(emb["file"])
-          for lang in os.environ["LANGUAGES"].split(","):
-              lang = lang.strip()
-              vec = (manifest.get(lang) or {}).get("modules", {}).get("vectors")
-              if isinstance(vec, dict) and vec.get("file"):
-                  fetch(vec["file"])
+          emb_file = emb.get("file") if isinstance(emb, dict) else None
+          if emb_file:
+              fetch(emb_file)
+
+          def expected_bert_chunk_count(db_path: Path) -> int | None:
+              if not db_path.exists():
+                  return None
+              conn = sqlite3.connect(str(db_path))
+              try:
+                  row = conn.execute(
+                      "SELECT COALESCE(SUM(CASE WHEN length(trim(coalesce(body, ''))) > 1400 THEN 2 ELSE 1 END), 0) FROM poems"
+                  ).fetchone()
+                  return int(row[0]) if row and row[0] is not None else 0
+              finally:
+                  conn.close()
+
+          rebuild_langs = []
+          carryover_langs = []
+          for lang in langs:
+              prev_vec = (manifest.get(lang) or {}).get("modules", {}).get("vectors")
+              prev_count = prev_vec.get("count") if isinstance(prev_vec, dict) else None
+              prev_file = prev_vec.get("file") if isinstance(prev_vec, dict) else None
+              chunk_count = expected_bert_chunk_count(out_dir / f"{lang}.db")
+
+              if mode == "always":
+                  should_rebuild = True
+                  reason = "rebuild_vectors=always"
+              elif mode == "never":
+                  should_rebuild = False
+                  reason = "rebuild_vectors=never"
+              elif lang in refreshed_ws:
+                  should_rebuild = True
+                  reason = "wikisource refreshed"
+              elif not prev_file:
+                  should_rebuild = True
+                  reason = "missing previous vectors"
+              elif chunk_count is not None and prev_count != chunk_count:
+                  should_rebuild = True
+                  reason = f"chunk count changed ({prev_count} -> {chunk_count})"
+              else:
+                  should_rebuild = False
+                  reason = f"unchanged (chunks={chunk_count})"
+
+              print(f"[{lang}] vectors: {'REBUILD' if should_rebuild else 'CARRY OVER'} ({reason})")
+              if should_rebuild:
+                  rebuild_langs.append(lang)
+              else:
+                  if prev_file:
+                      fetch(prev_file)
+                  carryover_langs.append(lang)
+
+          plan = {
+              "emb_file": emb_file,
+              "rebuild_langs": rebuild_langs,
+              "carryover_langs": carryover_langs,
+          }
+          Path("/tmp/vector_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"rebuild_langs={','.join(rebuild_langs)}\n")
+              fh.write(f"carryover_langs={','.join(carryover_langs)}\n")
           EOF
+
           dart run tool/builder.dart --languages="$LANGUAGES" --modular --clean-after=poetree,db
+
           python3 - <<'EOF'
-          import json, os
+          import json
           from pathlib import Path
 
           out_dir = Path("assets/database")
           manifest_path = out_dir / "manifest.json"
           manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
           prev_manifest_path = Path("/tmp/prev_manifest.json")
+          plan = json.loads(Path("/tmp/vector_plan.json").read_text(encoding="utf-8"))
+
           if prev_manifest_path.exists():
               prev = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
               emb = prev.get("embedding_model")
@@ -349,28 +469,57 @@ jobs:
                   emb_file = out_dir / emb["file"]
                   if emb_file.exists() and emb_file.stat().st_size == emb.get("size"):
                       manifest["embedding_model"] = emb
-              for lang in [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]:
+              for lang in plan.get("carryover_langs", []):
                   prev_vec = (prev.get(lang) or {}).get("modules", {}).get("vectors")
                   if isinstance(prev_vec, dict) and prev_vec.get("file"):
                       vec_file = out_dir / prev_vec["file"]
                       if vec_file.exists() and vec_file.stat().st_size == prev_vec.get("size"):
                           manifest.setdefault(lang, {}).setdefault("modules", {})["vectors"] = prev_vec
               manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          EOF
 
+          rebuild_langs=$(jq -r '.rebuild_langs | join(",")' /tmp/vector_plan.json)
+          emb_file=$(jq -r '.emb_file // empty' /tmp/vector_plan.json)
+          if [ -n "$rebuild_langs" ]; then
+            echo "Installing CPU PyTorch & sentence-transformers to rebuild vectors for: ${rebuild_langs}..."
+            python3 -m pip install -q --upgrade pip
+            python3 -m pip install -q \
+              --extra-index-url https://download.pytorch.org/whl/cpu \
+              torch sentence-transformers numpy
+            model_arg=()
+            if [ -n "$emb_file" ] && [ -f "assets/database/${emb_file}" ]; then
+              model_arg=(--model-file "assets/database/${emb_file}")
+            fi
+            python3 tool/build_vectors.py \
+              --model-type bert \
+              --model-id sergeyzh/rubert-mini-frida \
+              "${model_arg[@]}" \
+              --db-dir assets/database \
+              --languages "$rebuild_langs" \
+              --quantize-cpu \
+              --update-manifest assets/database/manifest.json
+          fi
+
+          python3 - <<'EOF'
+          import json, os
+          from pathlib import Path
+
+          manifest = json.loads(Path("assets/database/manifest.json").read_text(encoding="utf-8"))
           langs = [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]
           assert "embedding_model" in manifest, "manifest.json missing embedding_model"
           for lang in langs:
-              assert (manifest.get(lang) or {}).get("modules", {}).get("catalog"), (
-                  f"manifest.json missing {lang}.modules.catalog"
-              )
-          if "ru" in langs:
-              ru_license = ((manifest.get("ru") or {}).get("license") or {}).get("text", "")
-              assert "Wikisource" in ru_license, (
-                  f"manifest.json ru.license.text missing Wikisource attribution: {ru_license!r}"
-              )
-          print("Verified manifest.json integrity (embedding_model, catalog modules, Wikisource attribution).")
+              modules = (manifest.get(lang) or {}).get("modules") or {}
+              assert modules.get("catalog"), f"manifest.json missing {lang}.modules.catalog"
+              assert modules.get("vectors"), f"manifest.json missing {lang}.modules.vectors"
+          for ws_lang in ("ru", "en"):
+              if ws_lang in langs:
+                  ws_license = ((manifest.get(ws_lang) or {}).get("license") or {}).get("text", "")
+                  assert "Wikisource" in ws_license, (
+                      f"manifest.json {ws_lang}.license.text missing Wikisource attribution: {ws_license!r}"
+                  )
+          print("Verified manifest.json integrity (embedding_model, catalog & vectors modules, Wikisource attribution).")
           EOF
-          rm -f /tmp/prev_manifest.json
+          rm -f /tmp/prev_manifest.json /tmp/vector_plan.json
           ls -lh assets/database/
 
       - name: ☁️ Upload refreshed corpus release to Cloudflare R2
@@ -397,10 +546,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TARGET_VERSION: ${{ steps.params.outputs.target_version }}
           MONTHS: ${{ steps.params.outputs.months }}
+          WS_DATES: ${{ steps.ws_check.outputs.ws_dates }}
+          REBUILT_VECTORS: ${{ steps.vectors.outputs.rebuild_langs }}
         run: |
           set -euo pipefail
           tag="data-v${TARGET_VERSION}"
-          notes="Monthly data release v${TARGET_VERSION} (PoeTree + Russian Wikisource + typography + Wikimedia pageview_complete popularity for ${MONTHS})."
+          notes="Monthly data release v${TARGET_VERSION} (PoeTree + Russian & English Wikisource [${WS_DATES:-cached}] + typography + Wikimedia pageview_complete popularity for ${MONTHS}; rebuilt vectors: ${REBUILT_VECTORS:-none})."
           gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1 || \
             gh release create "$tag" --repo "$GH_REPO" --title "Data Release v${TARGET_VERSION}" --notes "$notes"
           files=(assets/database/*)
@@ -454,7 +605,7 @@ jobs:
           body: |
             ## Description
 
-            Automated monthly refresh of the corpus release to `data-v${{ steps.params.outputs.target_version }}` (Russian Wikisource snapshot `${{ steps.ws_check.outputs.remote_date || steps.ws_check.outputs.cached_date || 'cached' }}` + PoeTree + typography normalization + Wikimedia `pageview_complete` popularity for `${{ steps.params.outputs.months }}`).
+            Automated monthly refresh of the corpus release to `data-v${{ steps.params.outputs.target_version }}` (Russian & English Wikisource snapshots `${{ steps.ws_check.outputs.ws_dates || 'cached' }}` + PoeTree + typography normalization + Wikimedia `pageview_complete` popularity for `${{ steps.params.outputs.months }}`; rebuilt vectors: `${{ steps.vectors.outputs.rebuild_langs || 'none' }}`).
 
             Updated files:
             - `lib/resources/corpus_manifest.dart` (`corpusDataVersion`, `fallbackCorpusPackBytes`, `fallbackCatalogPackBytes`)

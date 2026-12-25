@@ -567,6 +567,11 @@ class _SettingsViewState extends State<SettingsView> {
                               l10n.dataSourcesRussianWikisource,
                               style: theme.textTheme.bodySmall,
                             ),
+                            const SizedBox(height: 6),
+                            Text(
+                              l10n.dataSourcesEnglishWikisource,
+                              style: theme.textTheme.bodySmall,
+                            ),
                             const SizedBox(height: 8),
                             Text(
                               l10n.dataSourcesLicenseNote,
