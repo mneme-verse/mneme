@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    ignore:
+      # gradle/actions v6+ bundles a proprietary caching component under Gradle Terms of Use.
+      - dependency-name: "gradle/actions"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "pub"
     directory: "/"
     schedule:
