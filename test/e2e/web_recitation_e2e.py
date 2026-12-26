@@ -616,14 +616,16 @@ def type_in_search(page: Page, text: str) -> None:
 
 
 def complete_english_onboarding(page: Page) -> None:
-    """Selects only English on multi-select onboarding and starts install."""
+    """Confirms English on locale-aware onboarding and lands on Home."""
     wait_for_text(page, "Select Language", timeout_s=20)
-    # Default selection is Русский; toggle it off and enable English.
-    click_semantic(page, "Русский")
-    click_semantic(page, "English")
+    # en-US locale preselects English; click Continue directly.
     wait_for_text(page, "Continue (1)", timeout_s=10)
     click_semantic(page, "Continue (1)", role="button")
-    wait_for_text(page, "Due", timeout_s=30)
+    # Empty study queue smart-lands on Library; switch to Study for Due flow.
+    wait_for_text(page, "Library", timeout_s=30)
+    wait_for_text(page, "Status: All", timeout_s=30)
+    click_semantic(page, "Study")
+    wait_for_text(page, "Due", timeout_s=20)
 
 
 def select_status(page: Page, status_name: str) -> None:
@@ -721,6 +723,7 @@ def run_e2e(
             browser = _launch_browser(p, short_wav)
             context = browser.new_context(
                 permissions=["microphone"],
+                locale="en-US",
                 viewport={"width": 1280, "height": 800},
             )
             _install_routes(context)
@@ -954,6 +957,7 @@ def run_e2e(
             long_browser = _launch_browser(p, long_wav)
             long_context = long_browser.new_context(
                 permissions=["microphone"],
+                locale="en-US",
                 viewport={"width": 1280, "height": 800},
             )
             _install_routes(long_context)
