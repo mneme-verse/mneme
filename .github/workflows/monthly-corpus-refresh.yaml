@@ -603,7 +603,7 @@ jobs:
             --arg lang "$lang" \
             --arg ws_date "${WS_DATE:-cached}" \
             --argjson rebuilt "${REBUILT_VEC:-false}" \
-            '{lang: $lang, ws_date: $ws_date, rebuilt_vectors: $rebuilt}' > "$stage/meta.json"
+            '{lang: $lang, ws_date: $ws_date, rebuilt_vectors: $rebuilt}' > "$stage/meta.${lang}.json"
           ls -lh "$stage/assets/" | head -n 20
 
       - name: ⬆️ Upload corpus-pack-${{ matrix.lang }}
@@ -625,6 +625,7 @@ jobs:
         with:
           pattern: corpus-pack-*
           path: /tmp/packs
+          merge-multiple: true
 
       - name: 🧩 Assemble release pack and carry over untouched languages
         id: assemble
@@ -639,13 +640,12 @@ jobs:
           rm -rf assets/database
           mkdir -p assets/database tool/popularity
 
-          for pack_dir in /tmp/packs/corpus-pack-*; do
-            [ -d "$pack_dir" ] || continue
-            cp -a "$pack_dir/assets/." assets/database/
-            if [ -d "$pack_dir/popularity" ]; then
-              cp -a "$pack_dir/popularity/." tool/popularity/
-            fi
-          done
+          if [ -d /tmp/packs/assets ]; then
+            cp -a /tmp/packs/assets/. assets/database/
+          fi
+          if [ -d /tmp/packs/popularity ]; then
+            cp -a /tmp/packs/popularity/. tool/popularity/
+          fi
 
           python3 - <<'EOF'
           import concurrent.futures, json, os, subprocess
@@ -694,17 +694,15 @@ jobs:
           built_manifests: dict[str, dict] = {}
           ws_dates = []
           rebuilt_vectors = []
-          for pack_dir in sorted(Path("/tmp/packs").glob("corpus-pack-*")):
-              meta_path = pack_dir / "meta.json"
-              if meta_path.exists():
-                  meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                  lang = meta["lang"]
-                  ws_dates.append(f"{lang}={meta.get('ws_date', 'cached')}")
-                  if meta.get("rebuilt_vectors"):
-                      rebuilt_vectors.append(lang)
-                  mpath = pack_dir / f"manifest.{lang}.json"
-                  if mpath.exists():
-                      built_manifests[lang] = json.loads(mpath.read_text(encoding="utf-8"))
+          for meta_path in sorted(Path("/tmp/packs").glob("meta.*.json")):
+              meta = json.loads(meta_path.read_text(encoding="utf-8"))
+              lang = meta["lang"]
+              ws_dates.append(f"{lang}={meta.get('ws_date', 'cached')}")
+              if meta.get("rebuilt_vectors"):
+                  rebuilt_vectors.append(lang)
+              mpath = meta_path.parent / f"manifest.{lang}.json"
+              if mpath.exists():
+                  built_manifests[lang] = json.loads(mpath.read_text(encoding="utf-8"))
 
           for lang, bm in built_manifests.items():
               if "license" in bm and "license" not in merged:
