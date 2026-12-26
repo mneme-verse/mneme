@@ -22,6 +22,11 @@ String selectedSpeechModelPrefKeyForLanguage(String language) =>
 /// SharedPreferences key for the active multi-select corpus languages.
 const selectedLanguagesPrefKey = 'selected_languages';
 
+/// Returns the SharedPreferences key storing the installed corpus data version
+/// for [language].
+String installedCorpusVersionPrefKeyForLanguage(String language) =>
+    'installed_corpus_version_$language';
+
 /// Mutable holder for the currently active speech recognition model ID(s).
 class SelectedSpeechModel {
   SelectedSpeechModel([this.value, Map<String, String>? byLanguage])
@@ -504,6 +509,36 @@ class SettingsCubit extends Cubit<SettingsState> {
         isModel: true,
       );
 
+  Future<bool> _isModuleMatching(String id, String sha256) async {
+    try {
+      return await _resources.isModuleInstalled(id, sha256);
+    } on Object catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _purgeStaleOfflineModules(CorpusManifest manifest) async {
+    for (final lang in _languages) {
+      final modules = manifest.packs[lang]?.modules;
+      final ftsInfo = modules?.fts;
+      final ftsId = '$lang.fts.db.gz';
+      if (ftsInfo != null &&
+          _resources.isModulePresent(ftsId) &&
+          !await _isModuleMatching(ftsId, ftsInfo.sha256)) {
+        await _resources.uninstallModule(ftsId);
+        await _onFtsModuleChanged?.call(lang);
+      }
+      final vecInfo = modules?.vectors;
+      final vecId = vectorIndexFileFor(lang);
+      if (vecInfo != null &&
+          _resources.isModulePresent(vecId) &&
+          !await _isModuleMatching(vecId, vecInfo.sha256)) {
+        await _resources.uninstallModule(vecId);
+        _semanticSearch?.invalidate();
+      }
+    }
+  }
+
   /// Loads the persisted selection, local module statuses, optional poem
   /// cache stats, and best-effort manifest metadata.
   Future<void> load() async {
@@ -550,6 +585,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (manifestClient != null) {
       try {
         final manifest = await manifestClient.fetchManifest(retry: false);
+        await _purgeStaleOfflineModules(manifest);
         if (!isClosed) {
           emit(
             state.copyWith(

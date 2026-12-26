@@ -23,9 +23,9 @@ Uri corpusReleaseBase(String tag) =>
 /// and published by `tool/publish_data.dart` as release `data-v<version>`.
 /// Both tools read this constant, so the client default below can never
 /// drift from the publisher tag.
-const corpusDataVersion = '1.0+11';
+const corpusDataVersion = '1.0+12';
 
-/// Release tag for a corpus data version, e.g. `data-v1.0+11`. App releases
+/// Release tag for a corpus data version, e.g. `data-v1.0+12`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
 /// versioning.
 String corpusReleaseTagFor(String version) => 'data-v$version';
@@ -36,15 +36,15 @@ const corpusReleaseTag = 'data-v$corpusDataVersion';
 /// Fallback compressed pack sizes in bytes for [corpusDataVersion], used for
 /// upfront download estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCorpusPackBytes = {
-  'ru': 160301528,
-  'en': 188635743,
+  'ru': 160319424,
+  'en': 224373422,
 };
 
 /// Fallback compressed L0 catalog pack sizes in bytes for upfront Fast Start
 /// estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCatalogPackBytes = {
-  'ru': 10858815,
-  'en': 8054446,
+  'ru': 10856775,
+  'en': 10065650,
 };
 
 /// Fallback compressed pack size in bytes for languages not listed in

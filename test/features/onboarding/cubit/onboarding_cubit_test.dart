@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -1100,6 +1101,34 @@ void main() {
         gate.complete();
         await pending;
         expect(closedCubit.state.corpusPackBytes, isEmpty);
+      },
+    );
+
+    test(
+      'loadCorpusSizes restores saved selected_languages unless touched',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          selectedLanguagesPrefKey: ['ru', 'en'],
+        });
+        final client = MockClient(
+          (_) async => http.Response(json.encode(<String, Object>{}), 200),
+        );
+        final restoredCubit = buildCubit(client);
+        addTearDown(restoredCubit.close);
+        await restoredCubit.loadCorpusSizes();
+        expect(restoredCubit.state.selectedLanguages, ['ru', 'en']);
+
+        final touchedCubit = buildCubit(client);
+        addTearDown(touchedCubit.close);
+        touchedCubit.toggleLanguage('en');
+        await touchedCubit.loadCorpusSizes();
+        expect(touchedCubit.state.selectedLanguages, ['ru', 'en']);
+
+        final removedCubit = buildCubit(client);
+        addTearDown(removedCubit.close);
+        removedCubit.toggleLanguage('ru');
+        await removedCubit.loadCorpusSizes();
+        expect(removedCubit.state.selectedLanguages, isEmpty);
       },
     );
   });

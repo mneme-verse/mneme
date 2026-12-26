@@ -188,6 +188,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   final BackgroundDownloadService _backgroundDownloadService;
   final bool isWeb;
   bool _fastStartTouched = false;
+  bool _languagesTouched = false;
   _OnboardingRun? _run;
 
   static const _notificationTitle = 'Mneme';
@@ -210,9 +211,18 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   Future<SharedPreferences> _resolvePrefs() async =>
       _prefs ?? SharedPreferences.getInstance();
 
+  Future<void> _uninstallCorpusPackSafe(String id) async {
+    try {
+      if (_resources.isCorpusPackPresent(id)) {
+        await _resources.uninstallCorpusPack(id);
+      }
+    } on Object catch (_) {}
+  }
+
   /// Toggles [language] in the multi-select list during language selection.
   void toggleLanguage(String language) {
     if (state.phase != OnboardingPhase.languageSelection) return;
+    _languagesTouched = true;
     final current = List<String>.from(state.selectedLanguages);
     if (current.contains(language)) {
       current.remove(language);
@@ -258,6 +268,21 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   /// Fetches published corpus and catalog pack sizes from `manifest.json` so
   /// upfront estimates reflect the actual release instead of static fallbacks.
   Future<void> loadCorpusSizes() async {
+    final prefs = await _resolvePrefs();
+    if (!isClosed &&
+        state.phase == OnboardingPhase.languageSelection &&
+        !_languagesTouched) {
+      final restored = resolveSelectedLanguages(
+        prefs,
+      ).where(onboardingLanguages.contains).toList(growable: false);
+      if (restored.isNotEmpty) {
+        emit(
+          state.copyWith(
+            selectedLanguages: List<String>.unmodifiable(restored),
+          ),
+        );
+      }
+    }
     try {
       final manifest = await _manifestClient.fetchManifest(retry: false);
       if (isClosed || state.phase != OnboardingPhase.languageSelection) {
@@ -436,6 +461,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
               ?.toString(),
         );
         if (run.token.isCanceled) throw InstallCanceledException(targetFile);
+        if (targetFile != pack.file) {
+          await _uninstallCorpusPackSafe(pack.file);
+        }
       }
 
       for (final entry in modelsToInstall.values) {
@@ -456,6 +484,12 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       await prefs.setString('selected_language', primaryLanguage);
       if (lastCorpusVersion != null) {
         await prefs.setString('installed_corpus_version', lastCorpusVersion);
+        for (final lang in normalized) {
+          await prefs.setString(
+            installedCorpusVersionPrefKeyForLanguage(lang),
+            lastCorpusVersion,
+          );
+        }
       }
       await prefs.setBool('speech_model_deferred', deferSpeechModel);
       if (!deferSpeechModel) {

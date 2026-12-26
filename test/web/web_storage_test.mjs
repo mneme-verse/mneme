@@ -112,6 +112,8 @@ test('downloadStoreAndGunzip fetches, verifies, stores, and gunzips in one pass'
     fetchImpl: async () => new Response(gz, { status: 200 }),
   });
 
+  assert.equal(env.storage.getShaSync('corpora', 'ru.shard.a75.db.gz'), null);
+
   const result = await env.storage.downloadStoreAndGunzip(
     'corpora',
     'ru.shard.a75.db.gz',
@@ -122,6 +124,10 @@ test('downloadStoreAndGunzip fetches, verifies, stores, and gunzips in one pass'
   );
 
   assert.equal(Buffer.from(result).toString('utf8'), plain.toString('utf8'));
+  assert.equal(
+    env.storage.getShaSync('corpora', 'ru.shard.a75.db.gz'),
+    expectedSha,
+  );
   const s1 = env.stats();
   assert.equal(s1.fetchCalls, 1);
   assert.equal(s1.cachePutCalls, 1);
@@ -144,6 +150,7 @@ test('downloadStoreAndGunzip fetches, verifies, stores, and gunzips in one pass'
   // Cleanup removes cached blob and sync key.
   await env.storage.remove('corpora', 'ru.shard.a75.db.gz');
   assert.equal(env.storage.hasKeySync('corpora', 'ru.shard.a75.db.gz'), false);
+  assert.equal(env.storage.getShaSync('corpora', 'ru.shard.a75.db.gz'), null);
   assert.equal(env.stats().cacheDeleteCalls, 1);
 });
 

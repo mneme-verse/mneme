@@ -37,6 +37,9 @@ external JSPromise<JSUint8Array?> _jsDownloadStoreAndGunzip(
 @JS('MnemeWebStorage.hasKeySync')
 external JSBoolean _jsHasKeySync(JSString namespace, JSString id);
 
+@JS('MnemeWebStorage.getShaSync')
+external JSString? _jsGetShaSync(JSString namespace, JSString id);
+
 @JS('MnemeWebStorage.hasMatchingSha')
 external JSPromise<JSBoolean> _jsHasMatchingSha(
   JSString namespace,
@@ -62,6 +65,14 @@ external JSPromise<JSAny?> _jsRemove(JSString namespace, JSString id);
 
 @JS('MnemeWebStorage.abort')
 external void _jsAbort(JSString namespace, JSString id);
+
+/// Reads the recorded SHA-256 hex digest for a cached resource synchronously.
+String? readCachedResourceShaSync(String namespace, String id) =>
+    _jsGetShaSync(namespace.toJS, id.toJS)?.toDart;
+
+/// Reads the recorded SHA-256 hex digest for a cached corpus pack.
+String? readCachedCorpusShaSync(String id) =>
+    readCachedResourceShaSync('corpora', id);
 
 /// Reads and decompresses a cached gzipped resource from browser storage.
 Future<Uint8List?> readCachedResourceBytes(String namespace, String id) async {

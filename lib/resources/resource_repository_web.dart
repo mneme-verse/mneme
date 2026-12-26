@@ -49,6 +49,9 @@ class ResourceRepository {
 
   bool isCorpusPackPresent(String id) => _corpora.exists(id);
 
+  Future<bool> isCorpusPackInstalled(String id, String expectedSha256) async =>
+      demoMode ? _corpora.exists(id) : _corpora.isInstalled(id, expectedSha256);
+
   bool isLanguageInstalled(String language) =>
       isCorpusPackPresent('$language.db.gz') ||
       isCorpusPackPresent('$language.catalog.db.gz');
@@ -89,6 +92,17 @@ class ResourceRepository {
 
   bool isModulePresent(String id, {bool isModel = false}) =>
       (isModel ? _models : _corpora).exists(id);
+
+  Future<bool> isModuleInstalled(
+    String id,
+    String expectedSha256, {
+    bool isModel = false,
+  }) async {
+    final installer = isModel ? _models : _corpora;
+    return demoMode
+        ? installer.exists(id)
+        : installer.isInstalled(id, expectedSha256);
+  }
 
   Future<void> uninstallModule(String id, {bool isModel = false}) =>
       (isModel ? _models : _corpora).uninstall(id);
