@@ -394,6 +394,53 @@ class _SettingsViewState extends State<SettingsView> {
                               ),
                             ),
                           ),
+                          const SizedBox(height: 24),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  l10n.dailyNewChunksSetting,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '${prefsState.dailyNewChunkLimit}',
+                                key: const ValueKey(
+                                  'settings-daily-new-limit-value',
+                                ),
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            l10n.dailyNewChunksHint,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          Slider(
+                            key: const ValueKey(
+                              'settings-daily-new-limit-slider',
+                            ),
+                            min: AppPreferencesCubit.minDailyNewChunkLimit
+                                .toDouble(),
+                            max: AppPreferencesCubit.maxDailyNewChunkLimit
+                                .toDouble(),
+                            divisions:
+                                AppPreferencesCubit.maxDailyNewChunkLimit -
+                                AppPreferencesCubit.minDailyNewChunkLimit,
+                            value: prefsState.dailyNewChunkLimit.toDouble(),
+                            label: '${prefsState.dailyNewChunkLimit}',
+                            onChanged: (value) => unawaited(
+                              prefsCubit.setDailyNewChunkLimit(value.round()),
+                            ),
+                          ),
                           const SizedBox(height: 28),
                         ],
                       ),

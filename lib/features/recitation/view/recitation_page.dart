@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
@@ -20,6 +21,7 @@ import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/app_settings_launcher.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -64,6 +66,7 @@ class RecitationPage extends StatefulWidget {
     this.handoff,
     this.escalatedFromSearch = false,
     this.onBackToSearch,
+    this.platform,
     super.key,
   });
 
@@ -78,6 +81,7 @@ class RecitationPage extends StatefulWidget {
   final RecitationHandoff? handoff;
   final bool escalatedFromSearch;
   final ValueChanged<String>? onBackToSearch;
+  final TargetPlatform? platform;
 
   static Route<bool> route({
     String? language,
@@ -91,6 +95,7 @@ class RecitationPage extends StatefulWidget {
     RecitationHandoff? handoff,
     bool escalatedFromSearch = false,
     ValueChanged<String>? onBackToSearch,
+    TargetPlatform? platform,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => RecitationPage(
@@ -105,6 +110,7 @@ class RecitationPage extends StatefulWidget {
         handoff: handoff,
         escalatedFromSearch: escalatedFromSearch,
         onBackToSearch: onBackToSearch,
+        platform: platform,
       ),
     );
   }
@@ -119,11 +125,15 @@ class _RecitationPageState extends State<RecitationPage> {
   late final RecitationCubit _cubit;
   late RecitationDriver _driver;
   late final RecordingPlayer _player;
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _frontierKey = GlobalKey();
   WebSessionController? _webSession;
   Object? _routeToken;
   late String? _activeLanguage;
   StudyRepository? _study;
   String? _error;
+  bool _permissionDenied = false;
+  bool _finalizing = false;
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
   bool _starting = false;
@@ -132,6 +142,8 @@ class _RecitationPageState extends State<RecitationPage> {
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
   int? _boostedPoemId;
   int _boostedFrontier = 0;
+  int? _lastScrolledPoemId;
+  int _lastScrolledFrontier = -1;
   int _savedCompletedCount = 0;
   int _savedPoemsCount = 0;
   bool _readAloudMode = false;
@@ -157,6 +169,7 @@ class _RecitationPageState extends State<RecitationPage> {
   void _syncSessionBusy() {
     final busy =
         _starting ||
+        _finalizing ||
         _driver.isListening ||
         _prepareProgress != null ||
         _pendingSaves > 0;
@@ -280,6 +293,30 @@ class _RecitationPageState extends State<RecitationPage> {
           unawaited(_persistCompletedPoems());
         }
         _applyVocabularyForCurrentState();
+        final located = _cubit.state.located;
+        if (mounted && located != null) {
+          final frontier = _readingFrontier(
+            _cubit.state.feedback,
+            fallback: -1,
+          );
+          if (located.poemId != _lastScrolledPoemId ||
+              frontier > _lastScrolledFrontier) {
+            _lastScrolledPoemId = located.poemId;
+            _lastScrolledFrontier = frontier;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final ctx = _frontierKey.currentContext;
+              if (mounted && ctx != null) {
+                Scrollable.ensureVisible(
+                  ctx,
+                  alignment: 0.6,
+                  alignmentPolicy:
+                      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                  duration: const Duration(milliseconds: 220),
+                );
+              }
+            });
+          }
+        }
       }
       ..onError = (error) {
         _cubit.stop();
@@ -425,6 +462,7 @@ class _RecitationPageState extends State<RecitationPage> {
     _driver
       ..onPrepareProgress = null
       ..onAudioLevel = null;
+    _scrollController.dispose();
     _audioLevel.dispose();
     unawaited(_player.dispose());
     unawaited(_driver.dispose());
@@ -448,6 +486,7 @@ class _RecitationPageState extends State<RecitationPage> {
 
   Future<void> _start() async {
     if (_starting || _driver.isListening) return;
+    unawaited(HapticFeedback.selectionClick());
     _starting = true;
     _syncSessionBusy();
     final l10n = context.l10n;
@@ -457,9 +496,12 @@ class _RecitationPageState extends State<RecitationPage> {
     if (!mounted || !identical(driver, _driver)) return;
     _savedCompletedCount = 0;
     _savedPoemsCount = 0;
+    _lastScrolledPoemId = null;
+    _lastScrolledFrontier = -1;
     if (widget.target == null) _clearDriverBiasing();
     setState(() {
       _error = null;
+      _permissionDenied = false;
       _studySummary = null;
       _peekedLineEndToken = 0;
       _prepareProgress = const TranscribePrepareProgress(
@@ -468,6 +510,7 @@ class _RecitationPageState extends State<RecitationPage> {
     });
     _cubit.start();
     String? startError;
+    var permissionDenied = false;
     StreamSubscription<ResourceState>? downloadSub;
     try {
       if (widget.driver == null && !kIsWeb) {
@@ -513,7 +556,8 @@ class _RecitationPageState extends State<RecitationPage> {
       }
       await driver.start();
     } on RecitationPermissionDenied {
-      startError = l10n.microphonePermissionDenied;
+      permissionDenied = true;
+      startError = l10n.microphonePermissionDeniedHint;
     } on TranscribeEngineException catch (e) {
       startError = e.message;
     } on Object catch (e) {
@@ -527,6 +571,7 @@ class _RecitationPageState extends State<RecitationPage> {
       _cubit.stop();
       setState(() {
         _error = startError;
+        _permissionDenied = permissionDenied;
         _prepareProgress = null;
       });
       _syncSessionBusy();
@@ -537,10 +582,19 @@ class _RecitationPageState extends State<RecitationPage> {
   }
 
   Future<void> _stop() async {
+    if (_finalizing) return;
+    unawaited(HapticFeedback.lightImpact());
+    setState(() => _finalizing = true);
+    _syncSessionBusy();
     try {
       await _driver.stop();
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) {
+        setState(() => _finalizing = false);
+        _syncSessionBusy();
+      }
     }
     if (!mounted) return;
     _cubit.stop();
@@ -716,6 +770,11 @@ class _RecitationPageState extends State<RecitationPage> {
         onToggleReadAloud: () =>
             setState(() => _readAloudMode = !_readAloudMode),
         onPeekNextLine: _peekNextLine,
+        scrollController: _scrollController,
+        frontierKey: _frontierKey,
+        permissionDenied: _permissionDenied,
+        platform: widget.platform,
+        isFinalizing: _finalizing,
       ),
     );
   }
@@ -742,6 +801,11 @@ class _RecitationView extends StatelessWidget {
     required this.peekedLineEndToken,
     required this.onToggleReadAloud,
     required this.onPeekNextLine,
+    required this.scrollController,
+    required this.frontierKey,
+    required this.permissionDenied,
+    required this.isFinalizing,
+    this.platform,
     this.onBackToSearch,
   });
 
@@ -765,6 +829,11 @@ class _RecitationView extends StatelessWidget {
   final int peekedLineEndToken;
   final VoidCallback onToggleReadAloud;
   final VoidCallback onPeekNextLine;
+  final ScrollController scrollController;
+  final GlobalKey frontierKey;
+  final bool permissionDenied;
+  final TargetPlatform? platform;
+  final bool isFinalizing;
 
   @override
   Widget build(BuildContext context) {
@@ -794,6 +863,7 @@ class _RecitationView extends StatelessWidget {
           final located = state.located;
 
           final mainContent = ListView(
+            controller: scrollController,
             padding: const EdgeInsets.all(24),
             children: [
               if (target != null)
@@ -862,9 +932,26 @@ class _RecitationView extends StatelessWidget {
               if (resolvedError != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16),
-                  child: Text(
-                    resolvedError,
-                    style: TextStyle(color: scheme.error),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        resolvedError,
+                        style: TextStyle(color: scheme.error),
+                      ),
+                      if (permissionDenied &&
+                          canOpenAppSettings(platform: platform)) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          key: const ValueKey('recitation-open-app-settings'),
+                          onPressed: () => unawaited(
+                            openSystemAppSettings(platform: platform),
+                          ),
+                          icon: const Icon(Icons.settings_outlined, size: 18),
+                          label: Text(l10n.openAppSettings),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               if (studySummary != null)
@@ -934,6 +1021,7 @@ class _RecitationView extends StatelessWidget {
                   revealUpToToken: peekedLineEndToken > 0
                       ? peekedLineEndToken
                       : null,
+                  frontierKey: frontierKey,
                 ),
               ] else if (state.hypothesis.isNotEmpty)
                 Text(
@@ -975,6 +1063,7 @@ class _RecitationView extends StatelessWidget {
 
           final controls = _RecitationControls(
             isListening: isListening,
+            isFinalizing: isFinalizing,
             prepareProgress: prepareProgress,
             audioLevel: audioLevel,
             player: player,
@@ -1264,6 +1353,7 @@ class _StudySavedBanner extends StatelessWidget {
 class _RecitationControls extends StatelessWidget {
   const _RecitationControls({
     required this.isListening,
+    required this.isFinalizing,
     required this.prepareProgress,
     required this.audioLevel,
     required this.player,
@@ -1274,6 +1364,7 @@ class _RecitationControls extends StatelessWidget {
   });
 
   final bool isListening;
+  final bool isFinalizing;
   final TranscribePrepareProgress? prepareProgress;
   final ValueListenable<double> audioLevel;
   final RecordingPlayer player;
@@ -1307,7 +1398,7 @@ class _RecitationControls extends StatelessWidget {
                 key: const ValueKey('recitation-prepare-progress'),
                 value: progress.fraction,
               ),
-            if (!isListening && progress == null)
+            if (!isListening && !isFinalizing && progress == null)
               ValueListenableBuilder<RecordingPlaybackState>(
                 valueListenable: player.state,
                 builder: (context, playbackState, _) {
@@ -1335,6 +1426,17 @@ class _RecitationControls extends StatelessWidget {
                         child: CircularProgressIndicator(strokeWidth: 2.5),
                       ),
                     )
+                  else if (isFinalizing)
+                    FloatingActionButton.large(
+                      key: const ValueKey('recitation-finalizing-fab'),
+                      onPressed: null,
+                      tooltip: l10n.transcribing,
+                      child: const SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                    )
                   else if (isListening)
                     FloatingActionButton.large(
                       onPressed: onStop,
@@ -1352,11 +1454,13 @@ class _RecitationControls extends StatelessWidget {
                   const SizedBox(height: 10),
                   Text(
                     prepareLabel ??
-                        (isListening ? l10n.listening : l10n.recite),
+                        (isFinalizing
+                            ? l10n.transcribing
+                            : (isListening ? l10n.listening : l10n.recite)),
                     style: theme.textTheme.labelLarge,
                     textAlign: TextAlign.center,
                   ),
-                  if (isListening && progress == null) ...[
+                  if (isListening && !isFinalizing && progress == null) ...[
                     const SizedBox(height: 12),
                     SizedBox(
                       width: 180,

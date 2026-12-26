@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
@@ -28,13 +31,14 @@ import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/app_settings_launcher.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
 
 /// How the chunk text is presented during active-recall review.
 enum ChunkDisplayMode {
-  /// First-word cues with remaining words masked for self-testing.
+  /// Uniform letter concealment with tap-to-peek for self-testing.
   hidden,
 
   /// Previous recitation mistakes highlighted inline.
@@ -42,6 +46,22 @@ enum ChunkDisplayMode {
 
   /// Clean full chunk text revealed.
   revealed,
+}
+
+class _ChunkUndoEntry {
+  const _ChunkUndoEntry({
+    required this.previousRow,
+    required this.previousChunks,
+    required this.previousIndex,
+    required this.previousMode,
+    required this.previousConcealment,
+  });
+
+  final StudyChunk previousRow;
+  final List<StudyChunkItem> previousChunks;
+  final int previousIndex;
+  final ChunkDisplayMode previousMode;
+  final double previousConcealment;
 }
 
 /// Interactive review session over one or more poem chunks (mistakes,
@@ -61,6 +81,8 @@ class ChunkReviewPage extends StatefulWidget {
     this.initialBeforeContext = 0,
     this.initialAfterContext = 0,
     this.onViewStateChanged,
+    this.autoStopGraceDuration = const Duration(milliseconds: 1200),
+    this.platform,
     super.key,
   });
 
@@ -98,6 +120,12 @@ class ChunkReviewPage extends StatefulWidget {
   )?
   onViewStateChanged;
 
+  /// Grace pause before auto-stopping voice check after the chunk's final word.
+  final Duration autoStopGraceDuration;
+
+  /// Optional platform override for testing OS-specific settings affordances.
+  final TargetPlatform? platform;
+
   static Route<bool> route({
     required List<StudyChunkItem> chunks,
     int initialIndex = 0,
@@ -108,6 +136,8 @@ class ChunkReviewPage extends StatefulWidget {
     ChunkDisplayMode? initialDisplayMode,
     int initialBeforeContext = 0,
     int initialAfterContext = 0,
+    Duration autoStopGraceDuration = const Duration(milliseconds: 1200),
+    TargetPlatform? platform,
   }) {
     return MaterialPageRoute<bool>(
       builder: (_) => ChunkReviewPage(
@@ -120,6 +150,8 @@ class ChunkReviewPage extends StatefulWidget {
         initialDisplayMode: initialDisplayMode,
         initialBeforeContext: initialBeforeContext,
         initialAfterContext: initialAfterContext,
+        autoStopGraceDuration: autoStopGraceDuration,
+        platform: platform,
       ),
     );
   }
@@ -141,24 +173,70 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   String? _driverModelId;
   late int _index;
   late ChunkDisplayMode _mode;
+  late double _concealment;
+  final Set<int> _peekedTokens = <int>{};
   int _beforeContextCount = 0;
   int _afterContextCount = 0;
   bool _submitting = false;
   bool _dirty = false;
   String? _voiceError;
+  bool _permissionDenied = false;
+  bool _finalizingVoice = false;
+  Timer? _autoStopTimer;
   bool _hasPendingVoiceTake = false;
   List<SavedWordMistake>? _pendingVoiceMistakes;
   double? _pendingVoiceScore;
   fsrs.Rating? _suggestedRating;
   TranscribePrepareProgress? _prepareProgress;
+  Map<fsrs.Rating, Duration> _intervalDurations =
+      const <fsrs.Rating, Duration>{};
+  _ChunkUndoEntry? _lastUndo;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
 
   void _resetVoiceTakeState() {
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
     _voiceError = null;
+    _permissionDenied = false;
+    _finalizingVoice = false;
     _hasPendingVoiceTake = false;
     _pendingVoiceMistakes = null;
     _pendingVoiceScore = null;
     _suggestedRating = null;
+  }
+
+  (ChunkDisplayMode, double) _defaultDisplayState(StudyChunkItem item) {
+    if (item.mistakes.isNotEmpty) {
+      return (ChunkDisplayMode.mistakes, 0.0);
+    }
+    if (item.status == StudyChunkStatus.unlearned) {
+      return (ChunkDisplayMode.revealed, 0.0);
+    }
+    return (ChunkDisplayMode.hidden, 1.0);
+  }
+
+  void _applyDefaultDisplayForCurrent({ChunkDisplayMode? explicitMode}) {
+    _peekedTokens.clear();
+    if (explicitMode != null) {
+      _mode = explicitMode;
+      _concealment = explicitMode == ChunkDisplayMode.hidden ? 1.0 : 0.0;
+      return;
+    }
+    final (mode, level) = _defaultDisplayState(_chunks[_index]);
+    _mode = mode;
+    _concealment = level;
+  }
+
+  Future<void> _loadIntervalPreviews() async {
+    final chunkId = _current.chunkId;
+    final study = context.read<StudyRepository>();
+    try {
+      final intervals = await study.previewChunkIntervals(chunkId);
+      if (!mounted || _current.chunkId != chunkId) return;
+      setState(() => _intervalDurations = intervals);
+    } on Object {
+      // Optional UI preview; keep grading functional if preview fails.
+    }
   }
 
   SavedChunkReviewRoute get _savedRoute => SavedChunkReviewRoute(
@@ -187,6 +265,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   void _syncSessionBusy() {
     final busy =
         _submitting ||
+        _finalizingVoice ||
         _prepareProgress != null ||
         (_driver?.isListening ?? false);
     _webSession?.setBusy(_busyReason, busy: busy);
@@ -197,7 +276,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     super.initState();
     _chunks = List<StudyChunkItem>.of(widget.chunks);
     _index = widget.initialIndex.clamp(0, _chunks.length - 1);
-    _mode = widget.initialDisplayMode ?? _defaultMode(_chunks[_index]);
+    _applyDefaultDisplayForCurrent(explicitMode: widget.initialDisplayMode);
     _beforeContextCount = widget.initialBeforeContext;
     _afterContextCount = widget.initialAfterContext;
     _recitationCubit = RecitationCubit(
@@ -210,6 +289,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (!widget.embedded) {
       _routeToken = _webSession?.registerRoute(_savedRoute);
     }
+    unawaited(_loadIntervalPreviews());
   }
 
   @override
@@ -226,16 +306,19 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       unawaited(_player.clear());
       _chunks = List<StudyChunkItem>.of(widget.chunks);
       _index = widget.initialIndex.clamp(0, _chunks.length - 1);
-      _mode = widget.initialDisplayMode ?? _defaultMode(_chunks[_index]);
+      _applyDefaultDisplayForCurrent(explicitMode: widget.initialDisplayMode);
       _beforeContextCount = widget.initialBeforeContext;
       _afterContextCount = widget.initialAfterContext;
       _resetVoiceTakeState();
       _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+      unawaited(_loadIntervalPreviews());
     }
   }
 
   @override
   void dispose() {
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
     final token = _routeToken;
     if (token != null) {
       _webSession?.unregisterRoute(token);
@@ -252,12 +335,6 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     unawaited(_player.dispose());
     unawaited(_recitationCubit.close());
     super.dispose();
-  }
-
-  ChunkDisplayMode _defaultMode(StudyChunkItem item) {
-    return item.mistakes.isNotEmpty
-        ? ChunkDisplayMode.mistakes
-        : ChunkDisplayMode.hidden;
   }
 
   RecitationTarget _targetFor(StudyChunkItem item) => RecitationTarget(
@@ -318,14 +395,40 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                           .path,
                 language: item.language,
               ))
-          ..onTranscript = _recitationCubit.onTranscript
+          ..onTranscript = (text) async {
+            await _recitationCubit.onTranscript(text);
+            if (!mounted ||
+                _finalizingVoice ||
+                !(_driver?.isListening ?? false) ||
+                _autoStopTimer != null) {
+              return;
+            }
+            final lastToken = _current.endToken - 1;
+            final reachedEnd = _recitationCubit.state.feedback.any(
+              (w) =>
+                  w.tokenIndex == lastToken && w.verdict != WordVerdict.pending,
+            );
+            if (reachedEnd) {
+              _autoStopTimer = Timer(widget.autoStopGraceDuration, () {
+                _autoStopTimer = null;
+                if (mounted &&
+                    (_driver?.isListening ?? false) &&
+                    !_finalizingVoice) {
+                  unawaited(_stopVoiceCheck());
+                }
+              });
+            }
+          }
           ..onError = (error) {
+            _autoStopTimer?.cancel();
+            _autoStopTimer = null;
             _recitationCubit.stop();
             _audioLevel.value = 0;
             if (mounted) {
               setState(() {
                 _voiceError = '$error';
                 _prepareProgress = null;
+                _finalizingVoice = false;
               });
               _syncSessionBusy();
             }
@@ -426,11 +529,16 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   }
 
   Future<void> _startVoiceCheck() async {
-    if (_prepareProgress != null || (_driver?.isListening ?? false)) return;
+    if (_prepareProgress != null ||
+        _finalizingVoice ||
+        (_driver?.isListening ?? false)) {
+      return;
+    }
     final l10n = context.l10n;
     final item = _current;
     final ready = await _ensureModelsPresent(item);
     if (!ready || !mounted) return;
+    unawaited(HapticFeedback.selectionClick());
     _audioLevel.value = 0;
     await _player.clear();
     if (!mounted) return;
@@ -467,7 +575,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _recitationCubit.stop();
       if (mounted) {
         setState(() {
-          _voiceError = l10n.microphonePermissionDenied;
+          _permissionDenied = true;
+          _voiceError = l10n.microphonePermissionDeniedHint;
           _prepareProgress = null;
         });
         _syncSessionBusy();
@@ -501,6 +610,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   }
 
   Future<void> _stopVoiceCheck() async {
+    if (_finalizingVoice) return;
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
+    unawaited(HapticFeedback.lightImpact());
+    setState(() => _finalizingVoice = true);
+    _syncSessionBusy();
     try {
       await _driver?.stop();
     } on Object catch (e) {
@@ -508,6 +623,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     }
     if (!mounted) return;
     _recitationCubit.stop();
+    setState(() => _finalizingVoice = false);
     _syncSessionBusy();
     final recording = _driver?.lastRecording;
     if (recording != null) {
@@ -540,6 +656,9 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
               e.chunk.endToken == _current.endToken,
         )
         .firstOrNull;
+    if (eval != null && eval.status == StudyChunkStatus.mastered) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
     setState(() {
       _hasPendingVoiceTake = true;
       if (eval == null || !eval.wasAttempted) {
@@ -567,7 +686,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (!mounted) return;
     setState(() {
       _resetVoiceTakeState();
-      _mode = _defaultMode(_current);
+      _applyDefaultDisplayForCurrent();
     });
     _recitationCubit.setTarget(_targetFor(_current));
     _syncSessionViewState();
@@ -576,6 +695,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   Future<void> _grade(fsrs.Rating rating) async {
     if (_submitting) return;
     final study = context.read<StudyRepository>();
+    final l10n = context.l10n;
+    final messenger = ScaffoldMessenger.of(context);
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
     setState(() => _submitting = true);
     _syncSessionBusy();
     await _player.clear();
@@ -586,16 +709,28 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _recitationCubit.stop();
     }
     try {
-      await study.submitChunkReview(
+      final previousRow = await study.getChunkById(_current.chunkId);
+      final updated = await study.submitChunkReview(
         chunkId: _current.chunkId,
         rating: rating,
         voiceMistakes: _hasPendingVoiceTake ? _pendingVoiceMistakes : null,
         voiceScore: _hasPendingVoiceTake ? _pendingVoiceScore : null,
       );
+      unawaited(HapticFeedback.lightImpact());
       _dirty = true;
       if (!mounted) return;
+      final undoEntry = previousRow == null
+          ? null
+          : _ChunkUndoEntry(
+              previousRow: previousRow,
+              previousChunks: List<StudyChunkItem>.of(_chunks),
+              previousIndex: _index,
+              previousMode: _mode,
+              previousConcealment: _concealment,
+            );
       if (widget.embedded) {
         setState(() {
+          _lastUndo = undoEntry;
           _submitting = false;
           _resetVoiceTakeState();
         });
@@ -603,18 +738,39 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         widget.onCompleted?.call();
         return;
       }
+      final requeued = rating == fsrs.Rating.again;
+      if (requeued) {
+        _chunks.add(_current.copyFromChunk(updated));
+      }
       if (_index + 1 < _chunks.length) {
         setState(() {
+          _lastUndo = undoEntry;
           _index++;
-          _mode = _defaultMode(_chunks[_index]);
+          _applyDefaultDisplayForCurrent();
           _beforeContextCount = 0;
           _afterContextCount = 0;
           _resetVoiceTakeState();
           _submitting = false;
         });
         _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+        unawaited(_loadIntervalPreviews());
         _syncSessionBusy();
         _syncSessionViewState();
+        if (undoEntry != null) {
+          messenger
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  requeued ? l10n.chunkGradedRequeued : l10n.chunkGradedUndo,
+                ),
+                action: SnackBarAction(
+                  label: l10n.undo,
+                  onPressed: () => unawaited(_undoLastGrade()),
+                ),
+              ),
+            );
+        }
       } else {
         Navigator.of(context).pop(true);
       }
@@ -622,10 +778,33 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       if (mounted) {
         setState(() => _submitting = false);
         _syncSessionBusy();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.reviewSaveFailed)),
+        messenger.showSnackBar(
+          SnackBar(content: Text(l10n.reviewSaveFailed)),
         );
       }
+    }
+  }
+
+  Future<void> _undoLastGrade() async {
+    final undo = _lastUndo;
+    if (undo == null || _submitting) return;
+    final study = context.read<StudyRepository>();
+    await study.restoreChunkSnapshot(undo.previousRow);
+    if (!mounted) return;
+    setState(() {
+      _lastUndo = null;
+      _chunks = List<StudyChunkItem>.of(undo.previousChunks);
+      _index = undo.previousIndex.clamp(0, _chunks.length - 1);
+      _mode = undo.previousMode;
+      _concealment = undo.previousConcealment;
+      _peekedTokens.clear();
+      _resetVoiceTakeState();
+    });
+    _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+    unawaited(_loadIntervalPreviews());
+    _syncSessionViewState();
+    if (widget.embedded) {
+      widget.onCompleted?.call();
     }
   }
 
@@ -791,12 +970,13 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     setState(() {
       _chunks = remaining;
       _index = nextIndex;
-      _mode = _defaultMode(_chunks[_index]);
+      _applyDefaultDisplayForCurrent();
       _beforeContextCount = 0;
       _afterContextCount = 0;
       _resetVoiceTakeState();
     });
     _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+    unawaited(_loadIntervalPreviews());
     _syncSessionViewState();
   }
 
@@ -829,6 +1009,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       bloc: _recitationCubit,
       builder: (context, recitationState) {
         final error = _voiceError ?? recitationState.error?.toString();
+        final intervalLabels = _intervalDurations.isEmpty
+            ? null
+            : <fsrs.Rating, String>{
+                for (final entry in _intervalDurations.entries)
+                  entry.key: formatFsrsInterval(l10n, entry.value),
+              };
         return Column(
           children: [
             if (widget.embedded)
@@ -844,6 +1030,13 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                         ),
                       ),
                     ),
+                    if (_lastUndo != null)
+                      IconButton(
+                        key: const ValueKey('chunk-undo-grade'),
+                        tooltip: l10n.undo,
+                        onPressed: () => unawaited(_undoLastGrade()),
+                        icon: const Icon(Icons.undo),
+                      ),
                     IconButton(
                       key: const ValueKey('chunk-open-full-poem'),
                       tooltip: l10n.openFullPoem,
@@ -945,6 +1138,29 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                               key: const ValueKey('chunk-voice-error'),
                               style: TextStyle(color: scheme.error),
                             ),
+                            if (_permissionDenied &&
+                                canOpenAppSettings(platform: widget.platform))
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: OutlinedButton.icon(
+                                    key: const ValueKey(
+                                      'chunk-open-app-settings',
+                                    ),
+                                    onPressed: () => unawaited(
+                                      openSystemAppSettings(
+                                        platform: widget.platform,
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.settings_outlined,
+                                      size: 18,
+                                    ),
+                                    label: Text(l10n.openAppSettings),
+                                  ),
+                                ),
+                              ),
                           ],
                           if (_hasPendingVoiceTake) ...[
                             const SizedBox(height: 12),
@@ -978,9 +1194,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                       selected:
                                           _mode == ChunkDisplayMode.hidden,
                                       onSelected: (_) {
-                                        setState(
-                                          () => _mode = ChunkDisplayMode.hidden,
-                                        );
+                                        setState(() {
+                                          _mode = ChunkDisplayMode.hidden;
+                                          _concealment = 1.0;
+                                          _peekedTokens.clear();
+                                        });
                                         _syncSessionViewState();
                                       },
                                     ),
@@ -995,10 +1213,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                         selected:
                                             _mode == ChunkDisplayMode.mistakes,
                                         onSelected: (_) {
-                                          setState(
-                                            () => _mode =
-                                                ChunkDisplayMode.mistakes,
-                                          );
+                                          setState(() {
+                                            _mode = ChunkDisplayMode.mistakes;
+                                            _peekedTokens.clear();
+                                          });
                                           _syncSessionViewState();
                                         },
                                       ),
@@ -1012,10 +1230,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                       selected:
                                           _mode == ChunkDisplayMode.revealed,
                                       onSelected: (_) {
-                                        setState(
-                                          () =>
-                                              _mode = ChunkDisplayMode.revealed,
-                                        );
+                                        setState(() {
+                                          _mode = ChunkDisplayMode.revealed;
+                                          _concealment = 0.0;
+                                          _peekedTokens.clear();
+                                        });
                                         _syncSessionViewState();
                                       },
                                     ),
@@ -1067,13 +1286,64 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                 ],
                                 selected: {_mode},
                                 onSelectionChanged: (selection) {
-                                  setState(() => _mode = selection.first);
+                                  final next = selection.first;
+                                  setState(() {
+                                    _mode = next;
+                                    _peekedTokens.clear();
+                                    if (next == ChunkDisplayMode.hidden) {
+                                      _concealment = 1.0;
+                                    } else if (next ==
+                                        ChunkDisplayMode.revealed) {
+                                      _concealment = 0.0;
+                                    }
+                                  });
                                   _syncSessionViewState();
                                 },
                               );
                             },
                           ),
-                          const SizedBox(height: 20),
+                          if (_mode != ChunkDisplayMode.mistakes) ...[
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    l10n.concealmentLabel(
+                                      (_concealment * 100).round(),
+                                    ),
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ),
+                                if (_mode == ChunkDisplayMode.hidden)
+                                  Text(
+                                    l10n.tapWordToPeekHint,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            Slider(
+                              key: const ValueKey('chunk-concealment-slider'),
+                              divisions: 10,
+                              value: _concealment,
+                              label: '${(_concealment * 100).round()}%',
+                              onChanged: (value) {
+                                setState(() {
+                                  _concealment = value;
+                                  _peekedTokens.clear();
+                                  _mode = value == 0
+                                      ? ChunkDisplayMode.revealed
+                                      : ChunkDisplayMode.hidden;
+                                });
+                                _syncSessionViewState();
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 12),
                           Card(
                             clipBehavior: Clip.antiAlias,
                             child: Column(
@@ -1125,6 +1395,15 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                   padding: const EdgeInsets.all(20),
                                   child: _ChunkContentBody(
                                     mode: _mode,
+                                    concealment: _concealment,
+                                    peekedTokens: _peekedTokens,
+                                    onTogglePeek: (tokenIndex) {
+                                      setState(() {
+                                        if (!_peekedTokens.add(tokenIndex)) {
+                                          _peekedTokens.remove(tokenIndex);
+                                        }
+                                      });
+                                    },
                                     isListening: isListening,
                                     chunkText: chunkText,
                                     normalizedChunk: normalizedChunk,
@@ -1220,6 +1499,19 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                 ),
                               ],
                             )
+                          else if (_finalizingVoice)
+                            FilledButton.tonalIcon(
+                              key: const ValueKey('chunk-finalizing-voice'),
+                              onPressed: null,
+                              icon: const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              label: Text(l10n.transcribing),
+                            )
                           else if (isListening)
                             Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1281,6 +1573,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             FsrsGradeBar(
               enabled: !_submitting,
               recommendedRating: _suggestedRating,
+              intervalLabels: intervalLabels,
               onGrade: _grade,
             ),
           ],
@@ -1301,6 +1594,13 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         appBar: AppBar(
           title: Text(l10n.chunkReviewTitle(_index + 1, _chunks.length)),
           actions: [
+            if (_lastUndo != null)
+              IconButton(
+                key: const ValueKey('chunk-undo-grade'),
+                tooltip: l10n.undo,
+                onPressed: () => unawaited(_undoLastGrade()),
+                icon: const Icon(Icons.undo),
+              ),
             IconButton(
               key: const ValueKey('chunk-open-full-poem'),
               tooltip: l10n.openFullPoem,
@@ -1319,6 +1619,9 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 class _ChunkContentBody extends StatelessWidget {
   const _ChunkContentBody({
     required this.mode,
+    required this.concealment,
+    required this.peekedTokens,
+    required this.onTogglePeek,
     required this.isListening,
     required this.chunkText,
     required this.normalizedChunk,
@@ -1329,6 +1632,9 @@ class _ChunkContentBody extends StatelessWidget {
   });
 
   final ChunkDisplayMode mode;
+  final double concealment;
+  final Set<int> peekedTokens;
+  final ValueChanged<int> onTogglePeek;
   final bool isListening;
   final String chunkText;
   final NormalizedText normalizedChunk;
@@ -1341,14 +1647,18 @@ class _ChunkContentBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final bodyStyle = MnemeTypography.poemStyle(context);
+    final seed = chunkConcealmentSeed(item.chunkId, item.startToken);
 
     if (isListening && mode == ChunkDisplayMode.hidden) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            buildChunkHintText(chunkText),
-            key: const ValueKey('chunk-hidden-text'),
+          _ConcealableChunkText(
+            normalized: normalizedChunk,
+            fraction: concealment,
+            seed: seed,
+            peekedTokens: peekedTokens,
+            onTogglePeek: onTogglePeek,
             style: bodyStyle,
           ),
           const Divider(height: 24),
@@ -1371,9 +1681,12 @@ class _ChunkContentBody extends StatelessWidget {
     }
 
     return switch (mode) {
-      ChunkDisplayMode.hidden => Text(
-        buildChunkHintText(chunkText),
-        key: const ValueKey('chunk-hidden-text'),
+      ChunkDisplayMode.hidden => _ConcealableChunkText(
+        normalized: normalizedChunk,
+        fraction: concealment,
+        seed: seed,
+        peekedTokens: peekedTokens,
+        onTogglePeek: onTogglePeek,
         style: bodyStyle,
       ),
       ChunkDisplayMode.mistakes => RecitationPoemText(
@@ -1390,6 +1703,97 @@ class _ChunkContentBody extends StatelessWidget {
         style: bodyStyle,
       ),
     };
+  }
+}
+
+class _ConcealableChunkText extends StatefulWidget {
+  const _ConcealableChunkText({
+    required this.normalized,
+    required this.fraction,
+    required this.seed,
+    required this.peekedTokens,
+    required this.onTogglePeek,
+    required this.style,
+  });
+
+  final NormalizedText normalized;
+  final double fraction;
+  final int seed;
+  final Set<int> peekedTokens;
+  final ValueChanged<int> onTogglePeek;
+  final TextStyle style;
+
+  @override
+  State<_ConcealableChunkText> createState() => _ConcealableChunkTextState();
+}
+
+class _ConcealableChunkTextState extends State<_ConcealableChunkText> {
+  final List<TapGestureRecognizer> _recognizers = <TapGestureRecognizer>[];
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _disposeRecognizers();
+    final scheme = Theme.of(context).colorScheme;
+    final original = widget.normalized.original;
+    final tokens = widget.normalized.tokens;
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+
+    for (var i = 0; i < tokens.length; i++) {
+      final token = tokens[i];
+      if (token.start > cursor) {
+        spans.add(TextSpan(text: original.substring(cursor, token.start)));
+      }
+      final surface = original.substring(token.start, token.end);
+      final masked = concealWordLetters(
+        surface,
+        fraction: widget.fraction,
+        seed: widget.seed ^ (i * 0x9e3779b1),
+      );
+      final hasHiddenLetters = masked != surface;
+      final isPeeked = widget.peekedTokens.contains(i);
+      if (hasHiddenLetters) {
+        final recognizer = TapGestureRecognizer()
+          ..onTap = () => widget.onTogglePeek(i);
+        _recognizers.add(recognizer);
+        spans.add(
+          TextSpan(
+            text: isPeeked ? surface : masked,
+            style: isPeeked
+                ? widget.style.copyWith(
+                    color: scheme.primary,
+                    decoration: TextDecoration.underline,
+                    decorationStyle: TextDecorationStyle.dotted,
+                  )
+                : widget.style,
+            recognizer: recognizer,
+          ),
+        );
+      } else {
+        spans.add(TextSpan(text: surface));
+      }
+      cursor = token.end;
+    }
+    if (cursor < original.length) {
+      spans.add(TextSpan(text: original.substring(cursor)));
+    }
+    return Text.rich(
+      TextSpan(style: widget.style, children: spans),
+      key: const ValueKey('chunk-hidden-text'),
+    );
   }
 }
 

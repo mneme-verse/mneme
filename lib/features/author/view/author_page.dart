@@ -989,6 +989,7 @@ class _AuthorViewState extends State<AuthorView> {
           poem: poem,
           showAuthor: false,
           inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+          isEdited: state.editedCorpusPoemKeys.contains(poem.poemKey),
           showLangBadge: showLangBadge,
           selected: widget.selectedPoemKey == poem.poemKey,
           onTap: () => unawaited(_openPoem(poem)),

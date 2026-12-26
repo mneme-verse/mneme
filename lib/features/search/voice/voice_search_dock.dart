@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/resources/app_settings_launcher.dart';
 
 /// Non-modal Gemini-style bottom dock displayed while voice search is active.
 ///
@@ -16,6 +17,7 @@ class VoiceSearchDock extends StatelessWidget {
     required this.onCancel,
     required this.onRetry,
     required this.onLanguageSelected,
+    this.platform,
     super.key,
   });
 
@@ -24,6 +26,7 @@ class VoiceSearchDock extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onRetry;
   final ValueChanged<String> onLanguageSelected;
+  final TargetPlatform? platform;
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +44,7 @@ class VoiceSearchDock extends StatelessWidget {
                   onCancel: onCancel,
                   onRetry: onRetry,
                   onLanguageSelected: onLanguageSelected,
+                  platform: platform,
                 )
               : const SizedBox.shrink(),
         );
@@ -56,6 +60,7 @@ class _VoiceSearchDockBody extends StatelessWidget {
     required this.onCancel,
     required this.onRetry,
     required this.onLanguageSelected,
+    this.platform,
   });
 
   final VoiceSearchController controller;
@@ -63,6 +68,7 @@ class _VoiceSearchDockBody extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onRetry;
   final ValueChanged<String> onLanguageSelected;
+  final TargetPlatform? platform;
 
   @override
   Widget build(BuildContext context) {
@@ -105,6 +111,18 @@ class _VoiceSearchDockBody extends StatelessWidget {
                 LinearProgressIndicator(
                   key: const ValueKey('voice-search-prepare-progress'),
                   value: progress?.fraction,
+                )
+              else if (phase == VoiceSearchPhase.listening)
+                ValueListenableBuilder<double?>(
+                  valueListenable: controller.silenceProgress,
+                  builder: (context, silenceValue, _) {
+                    if (silenceValue == null) return const SizedBox.shrink();
+                    return LinearProgressIndicator(
+                      key: const ValueKey('voice-search-silence-progress'),
+                      value: silenceValue,
+                      minHeight: 3,
+                    );
+                  },
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 8, 12),
@@ -210,14 +228,30 @@ class _VoiceSearchDockBody extends StatelessWidget {
                       ),
                     ] else if (phase == VoiceSearchPhase.error) ...[
                       const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
+                          if (controller.isPermissionDenied &&
+                              canOpenAppSettings(platform: platform))
+                            OutlinedButton.icon(
+                              key: const ValueKey('voice-search-open-settings'),
+                              onPressed: () {
+                                openSystemAppSettings(
+                                  platform: platform,
+                                ).ignore();
+                              },
+                              icon: const Icon(
+                                Icons.settings_outlined,
+                                size: 18,
+                              ),
+                              label: Text(l10n.openAppSettings),
+                            ),
                           TextButton(
                             onPressed: onCancel,
                             child: Text(l10n.voiceSearchCancel),
                           ),
-                          const SizedBox(width: 8),
                           FilledButton.tonalIcon(
                             key: const ValueKey('voice-search-retry'),
                             onPressed: onRetry,

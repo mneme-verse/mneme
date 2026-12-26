@@ -121,6 +121,8 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
   int _chunkCount = 0;
 
   bool get _isEditing => widget.editingPoem != null;
+  bool get _isEditingCorpus =>
+      widget.editingPoem != null && !isUserPoemKey(widget.editingPoem!.poemKey);
 
   SavedImportPoemRoute get _savedRoute => SavedImportPoemRoute(
     editingPoemKey: widget.editingPoem?.poemKey,
@@ -628,14 +630,24 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
             if (proceed != true || !mounted) return;
           }
         }
-        final updated = await study.updateUserPoem(
-          poemKey: editing.poemKey,
-          title: title,
-          authorNames: author,
-          year: year.isEmpty ? null : year,
-          body: body,
-          language: _language,
-        );
+        final updated = _isEditingCorpus
+            ? await study.saveCorpusPoemOverride(
+                poemKey: editing.poemKey,
+                originalBody: editing.body,
+                title: title,
+                authorNames: author,
+                year: year.isEmpty ? null : year,
+                body: body,
+                language: editing.language,
+              )
+            : await study.updateUserPoem(
+                poemKey: editing.poemKey,
+                title: title,
+                authorNames: author,
+                year: year.isEmpty ? null : year,
+                body: body,
+                language: _language,
+              );
         if (!mounted || updated == null) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(l10n.workUpdated)),
@@ -852,13 +864,15 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
                             ),
                           ],
                           selected: {_language},
-                          onSelectionChanged: (selection) {
-                            setState(() {
-                              _language = selection.first;
-                              _languageManuallySet = true;
-                            });
-                            _syncSessionNow();
-                          },
+                          onSelectionChanged: _isEditingCorpus
+                              ? null
+                              : (selection) {
+                                  setState(() {
+                                    _language = selection.first;
+                                    _languageManuallySet = true;
+                                  });
+                                  _syncSessionNow();
+                                },
                         ),
                       ],
                     ),

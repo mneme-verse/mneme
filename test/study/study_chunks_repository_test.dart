@@ -178,14 +178,17 @@ void main() {
       expect((await repo.getChunkById(mistakeChunk.id))?.id, mistakeChunk.id);
       expect(await repo.getChunkById(99999), isNull);
 
-      // Again on mistake keeps mistake status and due now.
+      // Again on mistake keeps mistake status and schedules FSRS learning step.
       final afterAgainMistake = await repo.submitChunkReview(
         chunkId: mistakeChunk.id,
         rating: fsrs.Rating.again,
         reviewDateTime: t0,
       );
       expect(afterAgainMistake.status, 'mistake');
-      expect(afterAgainMistake.dueMillis, t0.millisecondsSinceEpoch);
+      expect(
+        afterAgainMistake.dueMillis,
+        greaterThan(t0.millisecondsSinceEpoch),
+      );
 
       // Again on unlearned keeps unlearned status.
       final afterAgainUnlearned = await repo.submitChunkReview(
@@ -427,6 +430,295 @@ void main() {
       expect(after, hasLength(1));
       expect((after.single.startToken, after.single.endToken), (0, 4));
       expect(after.single.status, 'mastered');
+    });
+
+    test(
+      'preview intervals, restoreChunkSnapshot, and getStudyStats',
+      () async {
+        await repo.addPoemToStudy(
+          poemKey: 'poem:stats',
+          poemBody: 'One two\n\nThree four',
+          now: t0,
+        );
+        final chunks = await repo.chunksForPoem('poem:stats');
+        expect(await repo.previewChunkIntervals(99999, asOf: t0), isEmpty);
+        expect(await repo.previewPoemIntervals('missing', asOf: t0), isEmpty);
+
+        final chunkIntervals = await repo.previewChunkIntervals(
+          chunks.first.id,
+          asOf: t0,
+        );
+        expect(chunkIntervals.keys, containsAll(fsrs.Rating.values));
+        final poemIntervals = await repo.previewPoemIntervals(
+          'poem:stats',
+          asOf: t0,
+        );
+        expect(poemIntervals.keys, containsAll(fsrs.Rating.values));
+
+        final before = (await repo.getChunkById(chunks.first.id))!;
+        final reviewed = await repo.submitChunkReview(
+          chunkId: chunks.first.id,
+          rating: fsrs.Rating.good,
+          reviewDateTime: t0,
+        );
+        expect(reviewed.status, 'mastered');
+
+        // Log a whole-poem review on the previous day to test streak counting.
+        final yesterday = t0.subtract(const Duration(days: 1));
+        await repo.submitReview(
+          poemKey: 'poem:stats',
+          rating: fsrs.Rating.good,
+          reviewDateTime: yesterday,
+        );
+        await repo.submitReview(
+          poemKey: 'poem:stats',
+          rating: fsrs.Rating.good,
+          reviewDateTime: t0,
+        );
+
+        final statsToday = await repo.getStudyStats(now: t0);
+        expect(statsToday.reviewedToday, 2);
+        expect(statsToday.newLearnedToday, 1);
+        expect(statsToday.streakDays, 2);
+        expect(statsToday.masteredChunks, 1);
+        expect(statsToday.totalChunks, 2);
+
+        // Yesterday-only streak still counts as 1 on next day.
+        final tomorrow = t0.add(const Duration(days: 1));
+        final statsTomorrow = await repo.getStudyStats(now: tomorrow);
+        expect(statsTomorrow.reviewedToday, 0);
+        expect(statsTomorrow.streakDays, 2);
+
+        // Undo restores chunk snapshot and removes its chunk review log.
+        await repo.restoreChunkSnapshot(before);
+        final restored = (await repo.getChunkById(chunks.first.id))!;
+        expect(restored.status, before.status);
+        expect(restored.lastReviewMillis, before.lastReviewMillis);
+        final afterUndo = await repo.getStudyStats(now: t0);
+        expect(afterUndo.reviewedToday, 1);
+        expect(afterUndo.newLearnedToday, 0);
+        expect(afterUndo.masteredChunks, 0);
+      },
+    );
+
+    test(
+      'applyDailyNewChunkPacing preserves reviewed and caps new chunks',
+      () async {
+        await repo.addPoemToStudy(
+          poemKey: 'poem:p1',
+          poemBody: 'One\n\nTwo\n\nThree',
+          now: t0,
+        );
+        await repo.addPoemToStudy(
+          poemKey: 'poem:p2',
+          poemBody: 'Four\n\nFive',
+          now: t0,
+        );
+        final p1 = await repo.chunksForPoem('poem:p1');
+        final p2 = await repo.chunksForPoem('poem:p2');
+        await repo.submitChunkReview(
+          chunkId: p2.last.id,
+          rating: fsrs.Rating.again,
+          reviewDateTime: t0,
+        );
+        final p2LastReviewed = (await repo.getChunkById(p2.last.id))!;
+        final rows = [p1[2], p1[0], p1[1], p2[0], p2LastReviewed];
+
+        final paced = applyDailyNewChunkPacing(
+          rows,
+          dailyLimit: 2,
+          newLearnedToday: 0,
+        );
+        expect(paced.hiddenNewCount, 2);
+        expect(
+          paced.allowed.map((c) => (c.poemKey, c.chunkIndex)).toList(),
+          [
+            ('poem:p2', 1),
+            ('poem:p1', 0),
+            ('poem:p1', 1),
+          ],
+        );
+
+        final unlocked = applyDailyNewChunkPacing(
+          rows,
+          dailyLimit: 2,
+          newLearnedToday: 1,
+          extraAllowance: 3,
+        );
+        expect(unlocked.hiddenNewCount, 0);
+        expect(unlocked.allowed, hasLength(5));
+      },
+    );
+
+    test(
+      'corpus poem override save, inspect, and revert reconcile chunks',
+      () async {
+        const key = 'en:sonnet:18';
+        const originalBody = 'Line one\n\nLine two\n\nFootnote 1';
+        const editedBody = 'Line one\n\nLine two';
+        await repo.recordRecentPoem(
+          poemId: 1,
+          poemKey: key,
+          language: 'en',
+          title: 'Sonnet 18',
+          authorNames: 'Shakespeare',
+        );
+        await repo.addPoemToStudy(
+          poemKey: key,
+          poemBody: originalBody,
+          now: t0,
+        );
+        final initialChunks = await repo.chunksForPoem(key);
+        await repo.submitChunkReview(
+          chunkId: initialChunks.first.id,
+          rating: fsrs.Rating.good,
+          reviewDateTime: t0,
+        );
+
+        expect(await repo.hasCorpusOverride(key), isFalse);
+        expect(await repo.hasCorpusOverride('user:abc'), isFalse);
+        expect(await repo.overriddenCorpusPoemKeys(), isEmpty);
+
+        // Revert with no override returns false.
+        expect(
+          await repo.revertCorpusPoemOverride(
+            poemKey: key,
+            originalBody: originalBody,
+            originalTitle: 'Sonnet 18',
+            originalAuthorNames: 'Shakespeare',
+            originalLanguage: 'en',
+            now: t0,
+          ),
+          isFalse,
+        );
+
+        // Save initial override -> removes footnote chunk, preserves stanza 1.
+        final saved = await repo.saveCorpusPoemOverride(
+          poemKey: key,
+          originalBody: originalBody,
+          title: 'Sonnet 18 (Clean)',
+          body: editedBody,
+          language: 'en',
+          authorNames: 'Shakespeare',
+          year: '1609',
+          now: t0,
+        );
+        expect(saved.title, 'Sonnet 18 (Clean)');
+        expect(saved.year, '1609');
+        expect(await repo.hasCorpusOverride(key), isTrue);
+        expect(await repo.overriddenCorpusPoemKeys(), {key});
+        final afterSave = await repo.chunksForPoem(key);
+        expect(afterSave, hasLength(2));
+        expect(afterSave.first.status, 'mastered');
+
+        // Update existing override metadata & blank year.
+        final updated = await repo.saveCorpusPoemOverride(
+          poemKey: key,
+          originalBody: originalBody,
+          title: 'Sonnet 18 (Edited)',
+          body: editedBody,
+          language: 'en',
+          authorNames: 'William Shakespeare',
+          year: '   ',
+          now: t0.add(const Duration(minutes: 1)),
+        );
+        expect(updated.title, 'Sonnet 18 (Edited)');
+        expect(updated.year, isNull);
+
+        // Revert restores original body and reconciles chunks back to 3.
+        final reverted = await repo.revertCorpusPoemOverride(
+          poemKey: key,
+          originalBody: originalBody,
+          originalTitle: 'Sonnet 18',
+          originalAuthorNames: 'Shakespeare',
+          originalLanguage: 'en',
+          now: t0.add(const Duration(minutes: 2)),
+        );
+        expect(reverted, isTrue);
+        expect(await repo.hasCorpusOverride(key), isFalse);
+        final afterRevert = await repo.chunksForPoem(key);
+        expect(afterRevert, hasLength(3));
+        expect(afterRevert.first.status, 'mastered');
+      },
+    );
+
+    test('migrates StudyDatabase from schema v4 to v5', () async {
+      final raw = sqlite3.sqlite3.openInMemory()
+        ..execute('''
+        CREATE TABLE study_cards (
+          poem_key TEXT PRIMARY KEY,
+          state INTEGER NOT NULL DEFAULT 1,
+          step INTEGER,
+          stability REAL,
+          difficulty REAL,
+          due_millis INTEGER NOT NULL,
+          last_review_millis INTEGER,
+          created_at_millis INTEGER NOT NULL,
+          updated_at_millis INTEGER NOT NULL
+        );
+        CREATE TABLE study_review_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          poem_key TEXT NOT NULL,
+          rating INTEGER NOT NULL,
+          review_millis INTEGER NOT NULL
+        );
+        CREATE TABLE recent_poems (
+          poem_key TEXT PRIMARY KEY,
+          language TEXT NOT NULL,
+          title TEXT NOT NULL,
+          author_names TEXT NOT NULL DEFAULT '',
+          last_opened_millis INTEGER NOT NULL
+        );
+        CREATE TABLE study_chunks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          poem_key TEXT NOT NULL,
+          chunk_index INTEGER NOT NULL,
+          start_token INTEGER NOT NULL,
+          end_token INTEGER NOT NULL,
+          start_line INTEGER NOT NULL,
+          end_line INTEGER NOT NULL,
+          excerpt TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'unlearned',
+          wrong_words_count INTEGER NOT NULL DEFAULT 0,
+          total_words_count INTEGER NOT NULL DEFAULT 0,
+          last_score REAL,
+          last_mistakes_json TEXT,
+          state INTEGER NOT NULL DEFAULT 1,
+          step INTEGER,
+          stability REAL,
+          difficulty REAL,
+          due_millis INTEGER NOT NULL,
+          last_review_millis INTEGER,
+          created_at_millis INTEGER NOT NULL,
+          updated_at_millis INTEGER NOT NULL
+        );
+        CREATE TABLE user_poems (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          poem_key TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          author_names TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL,
+          year TEXT,
+          language TEXT NOT NULL,
+          source_url TEXT,
+          content_hash TEXT NOT NULL,
+          created_at_millis INTEGER NOT NULL,
+          updated_at_millis INTEGER NOT NULL
+        );
+        CREATE TABLE user_poem_passages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_poem_id INTEGER NOT NULL,
+          start_token INTEGER NOT NULL,
+          end_token INTEGER NOT NULL,
+          search_text TEXT NOT NULL
+        );
+        PRAGMA user_version = 4;
+      ''');
+      final migrated = StudyDatabase(NativeDatabase.opened(raw));
+      addTearDown(migrated.close);
+      final logs = await migrated.select(migrated.studyChunkReviewLogs).get();
+      expect(logs, isEmpty);
+      expect(migrated.schemaVersion, 5);
     });
   });
 }

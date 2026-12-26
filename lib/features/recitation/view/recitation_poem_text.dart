@@ -28,6 +28,7 @@ class RecitationPoemText extends StatelessWidget {
     required this.feedback,
     this.hidePending = false,
     this.revealUpToToken,
+    this.frontierKey,
     super.key,
   });
 
@@ -44,6 +45,10 @@ class RecitationPoemText extends StatelessWidget {
   /// Optional exclusive token index revealed by user peeks when [hidePending]
   /// is true.
   final int? revealUpToToken;
+
+  /// Optional key attached to a zero-width marker at the latest recited token
+  /// so scrollable parents can keep the active line in view.
+  final GlobalKey? frontierKey;
 
   @override
   Widget build(BuildContext context) {
@@ -180,6 +185,13 @@ class RecitationPoemText extends StatelessWidget {
             ),
           );
         }
+      }
+      if (frontierKey != null && i == lastRecited) {
+        spans.add(
+          WidgetSpan(
+            child: SizedBox(key: frontierKey, width: 0, height: 1),
+          ),
+        );
       }
     }
 

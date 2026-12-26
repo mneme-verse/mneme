@@ -14,6 +14,7 @@ class PoemListTile extends StatelessWidget {
     required this.onTap,
     this.showAuthor = true,
     this.inStudy = false,
+    this.isEdited = false,
     this.showLangBadge = false,
     this.selected = false,
     this.onAuthorTap,
@@ -24,6 +25,7 @@ class PoemListTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool showAuthor;
   final bool inStudy;
+  final bool isEdited;
   final bool showLangBadge;
   final bool selected;
   final ValueChanged<String>? onAuthorTap;
@@ -127,6 +129,15 @@ class PoemListTile extends StatelessWidget {
                                 label: l10n.myWorkBadge,
                                 background: scheme.secondaryContainer,
                                 foreground: scheme.onSecondaryContainer,
+                              )
+                            else if (isEdited)
+                              _CompactBadge(
+                                key: ValueKey(
+                                  'poem-edited-badge-${poem.poemKey}',
+                                ),
+                                label: l10n.editedWorkBadge,
+                                background: scheme.tertiaryContainer,
+                                foreground: scheme.onTertiaryContainer,
                               ),
                             if (showLangBadge)
                               _CompactBadge(

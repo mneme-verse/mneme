@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 
@@ -31,13 +32,24 @@ class ReaderDownloading extends ReaderState {
 
 /// Poem ready to display.
 class ReaderLoaded extends ReaderState {
-  const ReaderLoaded(this.poem, {this.isInStudy = false});
+  const ReaderLoaded(
+    this.poem, {
+    this.isInStudy = false,
+    this.isEditedCorpus = false,
+    this.reviewIntervals = const <fsrs.Rating, Duration>{},
+  });
 
   /// The displayed poem.
   final Poem poem;
 
   /// Whether this poem is enrolled in spaced repetition.
   final bool isInStudy;
+
+  /// Whether this built-in corpus poem has a local user edit override.
+  final bool isEditedCorpus;
+
+  /// Optional FSRS interval previews for whole-poem grading.
+  final Map<fsrs.Rating, Duration> reviewIntervals;
 }
 
 /// The requested poem does not exist.
@@ -83,6 +95,9 @@ class ReaderCubit extends Cubit<ReaderState> {
       final inStudyFuture = study != null
           ? study.isStudyingPoem(poem.poemKey)
           : Future<bool>.value(false);
+      final isEditedFuture = (study != null && !isUserPoemKey(poem.poemKey))
+          ? study.hasCorpusOverride(poem.poemKey)
+          : Future<bool>.value(false);
       if (!poem.bodyDownloaded && _poetry.shardLoader != null) {
         _safeEmit(ReaderDownloading(poem));
         final hydrated = await _poetry.ensurePoemBodyLoaded(
@@ -92,6 +107,10 @@ class ReaderCubit extends Cubit<ReaderState> {
         if (hydrated != null) poem = hydrated;
       }
       final inStudy = await inStudyFuture;
+      final isEditedCorpus = await isEditedFuture;
+      final intervals = (study != null && inStudy)
+          ? await study.previewPoemIntervals(poem.poemKey)
+          : const <fsrs.Rating, Duration>{};
       if (study != null) {
         try {
           unawaited(
@@ -107,7 +126,14 @@ class ReaderCubit extends Cubit<ReaderState> {
           );
         } on Object catch (_) {}
       }
-      _safeEmit(ReaderLoaded(poem, isInStudy: inStudy));
+      _safeEmit(
+        ReaderLoaded(
+          poem,
+          isInStudy: inStudy,
+          isEditedCorpus: isEditedCorpus,
+          reviewIntervals: intervals,
+        ),
+      );
     } on Object catch (e) {
       _safeEmit(ReaderError(e.toString()));
     }
@@ -124,7 +150,15 @@ class ReaderCubit extends Cubit<ReaderState> {
       poemKey: current.poem.poemKey,
       poemBody: current.poem.body,
     );
-    _safeEmit(ReaderLoaded(current.poem, isInStudy: true));
+    final intervals = await study.previewPoemIntervals(current.poem.poemKey);
+    _safeEmit(
+      ReaderLoaded(
+        current.poem,
+        isInStudy: true,
+        isEditedCorpus: current.isEditedCorpus,
+        reviewIntervals: intervals,
+      ),
+    );
     return true;
   }
 
@@ -134,7 +168,12 @@ class ReaderCubit extends Cubit<ReaderState> {
     final study = _study;
     if (current is! ReaderLoaded || study == null) return false;
     await study.removePoemFromStudy(current.poem.poemKey);
-    _safeEmit(ReaderLoaded(current.poem));
+    _safeEmit(
+      ReaderLoaded(
+        current.poem,
+        isEditedCorpus: current.isEditedCorpus,
+      ),
+    );
     return true;
   }
 
