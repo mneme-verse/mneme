@@ -49,7 +49,12 @@ class RecitationForegroundService : Service() {
             stopGracefully()
             return START_NOT_STICKY
         }
+        if (stopPending) {
+            stopGracefully()
+            return START_NOT_STICKY
+        }
         isRunning = true
+        isStartRequested = false
         acquireWakeLock()
         return START_NOT_STICKY
     }
@@ -57,6 +62,7 @@ class RecitationForegroundService : Service() {
     override fun onDestroy() {
         isRunning = false
         isStartRequested = false
+        stopPending = false
         releaseWakeLock()
         super.onDestroy()
     }
@@ -64,6 +70,7 @@ class RecitationForegroundService : Service() {
     private fun stopGracefully() {
         isRunning = false
         isStartRequested = false
+        stopPending = false
         releaseWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -130,11 +137,15 @@ class RecitationForegroundService : Service() {
         @Volatile
         private var isStartRequested: Boolean = false
 
+        @Volatile
+        private var stopPending: Boolean = false
+
         fun start(
             context: Context,
             title: String,
             text: String,
         ) {
+            stopPending = false
             isStartRequested = true
             val intent = Intent(context, RecitationForegroundService::class.java).apply {
                 action = ACTION_START
@@ -150,10 +161,13 @@ class RecitationForegroundService : Service() {
 
         fun stop(context: Context) {
             if (!isRunning && !isStartRequested) return
-            val intent = Intent(context, RecitationForegroundService::class.java)
-            context.stopService(intent)
-            isRunning = false
+            stopPending = true
             isStartRequested = false
+            if (isRunning) {
+                val intent = Intent(context, RecitationForegroundService::class.java)
+                context.stopService(intent)
+                isRunning = false
+            }
         }
 
         private fun ensureChannel(context: Context) {

@@ -35,16 +35,26 @@ class DownloadForegroundService : Service() {
 
         ensureChannel(this)
         val notification = buildNotification(this, title, text, received, total)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Exception) {
+            stopGracefully()
+            return START_NOT_STICKY
+        }
+        if (stopPending) {
+            stopGracefully()
+            return START_NOT_STICKY
         }
         isRunning = true
+        isStartRequested = false
         acquireWakeLock()
         return START_NOT_STICKY
     }
@@ -56,12 +66,16 @@ class DownloadForegroundService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        isStartRequested = false
+        stopPending = false
         releaseWakeLock()
         super.onDestroy()
     }
 
     private fun stopGracefully() {
         isRunning = false
+        isStartRequested = false
+        stopPending = false
         releaseWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -127,6 +141,12 @@ class DownloadForegroundService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        private var isStartRequested: Boolean = false
+
+        @Volatile
+        private var stopPending: Boolean = false
+
         fun start(
             context: Context,
             title: String,
@@ -134,6 +154,8 @@ class DownloadForegroundService : Service() {
             receivedBytes: Long,
             totalBytes: Long,
         ) {
+            stopPending = false
+            isStartRequested = true
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TITLE, title)
@@ -164,10 +186,14 @@ class DownloadForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            if (!isRunning) return
-            val intent = Intent(context, DownloadForegroundService::class.java)
-            context.stopService(intent)
-            isRunning = false
+            if (!isRunning && !isStartRequested) return
+            stopPending = true
+            isStartRequested = false
+            if (isRunning) {
+                val intent = Intent(context, DownloadForegroundService::class.java)
+                context.stopService(intent)
+                isRunning = false
+            }
         }
 
         private fun ensureChannel(context: Context) {

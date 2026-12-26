@@ -94,3 +94,65 @@ test('phonemize returns null on thrown error or blank output', async () => {
   assert.equal(bridge.phonemize('boom', 'fr'), null);
   assert.equal(bridge.phonemize('empty', 'fr'), null);
 });
+
+test('defaultFetchPack caches .ucd packs in mneme-uccharan-v1 for offline reuse', async () => {
+  const buckets = new Map();
+  let fetchCalls = 0;
+  let loadedCount = 0;
+
+  const caches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const bucket = buckets.get(name);
+      return {
+        async match(url) {
+          const entry = bucket.get(url);
+          if (!entry) return undefined;
+          return new Response(entry.bytes.slice(), { headers: entry.headers });
+        },
+        async put(url, response) {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          bucket.set(url, { bytes, headers: {} });
+        },
+      };
+    },
+  };
+
+  const bridge = loadBridge({
+    caches,
+    Response,
+    fetch: async () => {
+      fetchCalls++;
+      return new Response(new Uint8Array([9, 8, 7]), { status: 200 });
+    },
+  });
+  bridge._setTestLoader({
+    loadModule: async () => ({
+      has: () => false,
+      loadPack: (bytes) => {
+        if (bytes.length === 3) loadedCount++;
+      },
+      render: () => 'ok',
+    }),
+  });
+
+  // First prepare fetches from network and persists in mneme-uccharan-v1.
+  assert.equal(await bridge.prepare('["fr"]'), true);
+  assert.equal(fetchCalls, 1);
+  assert.equal(loadedCount, 1);
+  assert.equal(buckets.has('mneme-uccharan-v1'), true);
+
+  // Re-initialize module (simulating offline reload); must read from cache.
+  bridge._setTestLoader({
+    loadModule: async () => ({
+      has: () => false,
+      loadPack: (bytes) => {
+        if (bytes.length === 3) loadedCount++;
+      },
+      render: () => 'ok',
+    }),
+  });
+  assert.equal(await bridge.prepare('["fr"]'), true);
+  assert.equal(fetchCalls, 1);
+  assert.equal(loadedCount, 2);
+});
