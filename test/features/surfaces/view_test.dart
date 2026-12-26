@@ -423,6 +423,9 @@ void main() {
         () => study.hasCorpusOverride(any()),
       ).thenAnswer((_) async => false);
       when(
+        () => study.getUserPoemSourceUrl(any()),
+      ).thenAnswer((_) async => null);
+      when(
         () => study.previewPoemIntervals(any()),
       ).thenAnswer((_) async => const {});
       when(

@@ -380,7 +380,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Default status filter is `due` (restricts library).
+        // Empty study auto-lands on Library; switch to Study (`due`)
+        // explicitly.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('home-section-switcher')),
+            matching: find.text('Study'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'Зимнее',

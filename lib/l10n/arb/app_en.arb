@@ -1757,6 +1757,125 @@
     "chunkGradedUndo": "Review saved",
     "@chunkGradedUndo": {
         "description": "Snackbar shown after grading a chunk with an undo action"
+    },
+    "searchIndexPromptTitle": "Search inside poem texts",
+    "@searchIndexPromptTitle": {
+        "description": "Title of inline card offered on first search when optional search indexes are missing"
+    },
+    "searchIndexPromptBody": "Download offline search indexes to find exact quotes or search by meaning.",
+    "@searchIndexPromptBody": {
+        "description": "Body of inline card offered on first search when optional search indexes are missing"
+    },
+    "installFtsWithSize": "Full-text ({mb} MB)",
+    "@installFtsWithSize": {
+        "description": "Button label to install the full-text search index with size in MB",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "installSemanticWithSize": "Semantic ({mb} MB)",
+    "@installSemanticWithSize": {
+        "description": "Button label to install the semantic search index with size in MB",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "installingSearchIndex": "Downloading search index…",
+    "@installingSearchIndex": {
+        "description": "Progress text while downloading an optional search index from the inline prompt"
+    },
+    "searchIndexInstallFailed": "Could not download search index. Try again later in Settings.",
+    "@searchIndexInstallFailed": {
+        "description": "Error text when downloading a search index from the inline prompt fails"
+    },
+    "onboardingStepProgress": "Step {current} of {total}",
+    "@onboardingStepProgress": {
+        "description": "Progress label during multi-pack onboarding installation",
+        "placeholders": {
+            "current": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingErrorOffline": "No internet connection. Check your connection and try again.",
+    "@onboardingErrorOffline": {
+        "description": "Friendly onboarding failure message when offline or unreachable"
+    },
+    "onboardingErrorTimeout": "The download timed out. Please try again on a faster connection.",
+    "@onboardingErrorTimeout": {
+        "description": "Friendly onboarding failure message when a download times out"
+    },
+    "onboardingErrorChecksum": "Downloaded file verification failed. Please retry the download.",
+    "@onboardingErrorChecksum": {
+        "description": "Friendly onboarding failure message when SHA-256 verification fails"
+    },
+    "onboardingErrorCanceled": "Download was canceled.",
+    "@onboardingErrorCanceled": {
+        "description": "Friendly onboarding failure message when the user cancels"
+    },
+    "onboardingErrorGeneric": "Download failed. Please check your connection and try again.",
+    "@onboardingErrorGeneric": {
+        "description": "Fallback friendly onboarding failure message"
+    },
+    "readingAppearance": "Appearance",
+    "@readingAppearance": {
+        "description": "Title and tooltip for the reader typography and theme bottom sheet"
+    },
+    "linkCopied": "Link copied",
+    "@linkCopied": {
+        "description": "Snackbar shown when opening an external link falls back to copying it"
+    },
+    "sourceAttributionImported": "Imported source",
+    "@sourceAttributionImported": {
+        "description": "Attribution label shown in the reader for a user-imported work with a source URL"
+    },
+    "filterLength": "Length",
+    "@filterLength": {
+        "description": "Label for the poem length filter chip"
+    },
+    "filterLengthAll": "All",
+    "@filterLengthAll": {
+        "description": "Length filter option showing poems of any length"
+    },
+    "filterLengthShort": "Short (≤16 lines)",
+    "@filterLengthShort": {
+        "description": "Length filter option showing short poems up to 16 lines"
+    },
+    "filterLengthMedium": "Medium (17–48 lines)",
+    "@filterLengthMedium": {
+        "description": "Length filter option showing medium poems between 17 and 48 lines"
+    },
+    "filterLengthLong": "Long (49+ lines)",
+    "@filterLengthLong": {
+        "description": "Length filter option showing long poems with 49 or more lines"
+    },
+    "poemLinesShort": "{count} l.",
+    "@poemLinesShort": {
+        "description": "Compact line-count badge on poem list tiles",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "discardUnsavedTitle": "Discard unsaved changes?",
+    "@discardUnsavedTitle": {
+        "description": "Dialog title shown when leaving the poem editor with unsaved changes"
+    },
+    "discardUnsavedBody": "Your edits haven't been saved yet and will be lost.",
+    "@discardUnsavedBody": {
+        "description": "Dialog body shown when leaving the poem editor with unsaved changes"
+    },
+    "discardChanges": "Discard",
+    "@discardChanges": {
+        "description": "Destructive button confirming discarding unsaved editor changes"
     }
 }
 

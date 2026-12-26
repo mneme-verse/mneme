@@ -147,6 +147,24 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "openExternalUrl" -> {
+                    val rawUrl = call.argument<String>("url")
+                    val uri = rawUrl?.let { Uri.parse(it) }
+                    val scheme = uri?.scheme?.lowercase()
+                    if (uri == null || (scheme != "http" && scheme != "https")) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

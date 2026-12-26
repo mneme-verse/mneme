@@ -495,7 +495,8 @@ void main() {
 
     blocTest<OnboardingCubit, OnboardingState>(
       'installs corpus pack and speech model, then persists the language',
-      build: () => buildCubit(fakeClient()),
+      build: () =>
+          buildCubit(fakeClient())..toggleDeferSpeechModel(value: false),
       act: (cubit) => cubit.selectLanguage('ru'),
       expect: () => [
         isA<OnboardingState>()
@@ -755,6 +756,7 @@ void main() {
           wakeLock: FakeWakeLock(),
         );
         addTearDown(cubit.close);
+        cubit.toggleDeferSpeechModel(value: false);
 
         await expectLater(
           cubit.selectLanguage('ru'),
@@ -841,6 +843,7 @@ void main() {
           wakeLock: FakeWakeLock(),
         );
         addTearDown(cubit.close);
+        cubit.toggleDeferSpeechModel(value: false);
 
         await cubit.selectLanguage('ru');
         expect(cubit.state.phase, OnboardingPhase.completed);

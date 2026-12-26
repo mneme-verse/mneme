@@ -281,9 +281,11 @@ void main() {
         harness.build(speechModel: model, client: client),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Русский'));
-      await tester.pump();
-      await tester.tap(find.text('English'));
+      final deferSwitch = find.byKey(
+        const ValueKey('onboarding-defer-speech-switch'),
+      );
+      await tester.ensureVisible(deferSwitch);
+      await tester.tap(deferSwitch);
       await tester.pump();
       await tester.ensureVisible(
         find.byKey(const ValueKey('onboarding-continue-button')),
@@ -378,10 +380,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Русский'));
-        await tester.pump();
-        await tester.tap(find.text('English'));
-        await tester.pump();
         final continueBtn = find.byKey(
           const ValueKey('onboarding-continue-button'),
         );

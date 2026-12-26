@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
@@ -67,6 +68,8 @@ class AppPreferencesState {
     this.autoDownloadPolicy = AutoDownloadPolicy.always,
     this.cellularAutoDownloadPromptShown = false,
     this.searchCopyrightHintDismissed = false,
+    this.searchIndexPromptDismissed = false,
+    this.readerScrollOffsets = const <String, double>{},
     this.dailyNewChunkLimit = AppPreferencesCubit.defaultDailyNewChunkLimit,
   });
 
@@ -94,6 +97,12 @@ class AppPreferencesState {
   /// Whether the compact copyright hint footer in search has been dismissed.
   final bool searchCopyrightHintDismissed;
 
+  /// Whether the inline first-search index download prompt has been dismissed.
+  final bool searchIndexPromptDismissed;
+
+  /// Saved reader scroll offsets keyed by `poemKey` (most recent last).
+  final Map<String, double> readerScrollOffsets;
+
   /// Maximum number of new (never-reviewed) chunks unlocked per day.
   final int dailyNewChunkLimit;
 
@@ -106,6 +115,8 @@ class AppPreferencesState {
     AutoDownloadPolicy? autoDownloadPolicy,
     bool? cellularAutoDownloadPromptShown,
     bool? searchCopyrightHintDismissed,
+    bool? searchIndexPromptDismissed,
+    Map<String, double>? readerScrollOffsets,
     int? dailyNewChunkLimit,
   }) {
     return AppPreferencesState(
@@ -120,25 +131,34 @@ class AppPreferencesState {
           this.cellularAutoDownloadPromptShown,
       searchCopyrightHintDismissed:
           searchCopyrightHintDismissed ?? this.searchCopyrightHintDismissed,
+      searchIndexPromptDismissed:
+          searchIndexPromptDismissed ?? this.searchIndexPromptDismissed,
+      readerScrollOffsets: readerScrollOffsets ?? this.readerScrollOffsets,
       dailyNewChunkLimit: dailyNewChunkLimit ?? this.dailyNewChunkLimit,
     );
   }
 
   @override
   bool operator ==(Object other) {
-    return identical(this, other) ||
-        other is AppPreferencesState &&
-            other.themeMode == themeMode &&
-            other.themeStyle == themeStyle &&
-            other.poemFontSize == poemFontSize &&
-            other.appLanguage == appLanguage &&
-            other.lastVoiceLanguage == lastVoiceLanguage &&
-            other.autoDownloadPolicy == autoDownloadPolicy &&
-            other.cellularAutoDownloadPromptShown ==
-                cellularAutoDownloadPromptShown &&
-            other.searchCopyrightHintDismissed ==
-                searchCopyrightHintDismissed &&
-            other.dailyNewChunkLimit == dailyNewChunkLimit;
+    if (identical(this, other)) return true;
+    if (other is! AppPreferencesState) return false;
+    if (other.readerScrollOffsets.length != readerScrollOffsets.length) {
+      return false;
+    }
+    for (final entry in readerScrollOffsets.entries) {
+      if (other.readerScrollOffsets[entry.key] != entry.value) return false;
+    }
+    return other.themeMode == themeMode &&
+        other.themeStyle == themeStyle &&
+        other.poemFontSize == poemFontSize &&
+        other.appLanguage == appLanguage &&
+        other.lastVoiceLanguage == lastVoiceLanguage &&
+        other.autoDownloadPolicy == autoDownloadPolicy &&
+        other.cellularAutoDownloadPromptShown ==
+            cellularAutoDownloadPromptShown &&
+        other.searchCopyrightHintDismissed == searchCopyrightHintDismissed &&
+        other.searchIndexPromptDismissed == searchIndexPromptDismissed &&
+        other.dailyNewChunkLimit == dailyNewChunkLimit;
   }
 
   @override
@@ -151,6 +171,10 @@ class AppPreferencesState {
     autoDownloadPolicy,
     cellularAutoDownloadPromptShown,
     searchCopyrightHintDismissed,
+    searchIndexPromptDismissed,
+    Object.hashAllUnordered(
+      readerScrollOffsets.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
     dailyNewChunkLimit,
   );
 }
@@ -158,7 +182,8 @@ class AppPreferencesState {
 /// Manages persisted appearance and locale settings (`theme_mode`,
 /// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`,
 /// `auto_download_policy`, `cellular_auto_download_prompt_shown`,
-/// `search_copyright_hint_dismissed`, `daily_new_chunk_limit`).
+/// `search_copyright_hint_dismissed`, `search_index_prompt_dismissed`,
+/// `reader_scroll_offsets`, `daily_new_chunk_limit`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({
     Future<SharedPreferences>? prefs,
@@ -214,12 +239,42 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   static const String searchCopyrightHintDismissedKey =
       'search_copyright_hint_dismissed';
 
+  /// SharedPreferences key tracking whether the inline first-search index
+  /// download prompt has been dismissed.
+  static const String searchIndexPromptDismissedKey =
+      'search_index_prompt_dismissed';
+
+  /// SharedPreferences key storing per-poem reader scroll offsets as JSON.
+  static const String readerScrollOffsetsKey = 'reader_scroll_offsets';
+
+  /// Maximum number of per-poem reader scroll positions retained.
+  static const int maxReaderScrollOffsets = 50;
+
   /// SharedPreferences key for the daily new chunk pacing limit.
   static const String dailyNewChunkLimitKey = 'daily_new_chunk_limit';
 
   final Future<SharedPreferences> _prefsFuture;
   final bool _isWeb;
   final TargetPlatform? _targetPlatform;
+
+  static Map<String, double> _decodeScrollOffsets(String? raw) {
+    if (raw == null || raw.isEmpty) return const <String, double>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) return const <String, double>{};
+      final result = <String, double>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key is String && value is num && value.isFinite && value >= 0) {
+          result[key] = value.toDouble();
+        }
+      }
+      return Map<String, double>.unmodifiable(result);
+    } on FormatException {
+      return const <String, double>{};
+    }
+  }
 
   /// Loads persisted preferences from storage.
   Future<void> load() async {
@@ -234,6 +289,11 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         prefs.getBool(cellularAutoDownloadPromptShownKey) ?? false;
     final hintDismissed =
         prefs.getBool(searchCopyrightHintDismissedKey) ?? false;
+    final indexPromptDismissed =
+        prefs.getBool(searchIndexPromptDismissedKey) ?? false;
+    final scrollOffsets = _decodeScrollOffsets(
+      prefs.getString(readerScrollOffsetsKey),
+    );
     final rawDailyLimit = prefs.getInt(dailyNewChunkLimitKey);
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
@@ -278,6 +338,8 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         autoDownloadPolicy: policy,
         cellularAutoDownloadPromptShown: promptShown,
         searchCopyrightHintDismissed: hintDismissed,
+        searchIndexPromptDismissed: indexPromptDismissed,
+        readerScrollOffsets: scrollOffsets,
         dailyNewChunkLimit: dailyLimit,
       ),
     );
@@ -366,6 +428,40 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     }
     final prefs = await _prefsFuture;
     unawaited(prefs.setBool(searchCopyrightHintDismissedKey, true));
+  }
+
+  /// Persists that the inline first-search index download prompt was dismissed.
+  Future<void> dismissSearchIndexPrompt() async {
+    if (!state.searchIndexPromptDismissed) {
+      emit(state.copyWith(searchIndexPromptDismissed: true));
+    }
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setBool(searchIndexPromptDismissedKey, true));
+  }
+
+  /// Returns the saved scroll offset for [poemKey], or `0` if none is stored.
+  double getReaderScrollOffset(String poemKey) =>
+      state.readerScrollOffsets[poemKey] ?? 0;
+
+  /// Saves the scroll [offset] for [poemKey] using an LRU cap of
+  /// [maxReaderScrollOffsets] entries.
+  Future<void> saveReaderScrollOffset(String poemKey, double offset) async {
+    if (poemKey.isEmpty || !offset.isFinite) return;
+    final updated = Map<String, double>.of(state.readerScrollOffsets)
+      ..remove(poemKey);
+    if (offset > 0) {
+      updated[poemKey] = offset;
+      while (updated.length > maxReaderScrollOffsets) {
+        updated.remove(updated.keys.first);
+      }
+    }
+    emit(
+      state.copyWith(
+        readerScrollOffsets: Map<String, double>.unmodifiable(updated),
+      ),
+    );
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setString(readerScrollOffsetsKey, jsonEncode(updated)));
   }
 
   /// Clamps, updates, and persists [limit] for daily new chunk pacing.

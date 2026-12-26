@@ -43,6 +43,40 @@ enum PoemSourceFilter {
   library,
 }
 
+/// Length bucket filter based on non-empty lines in the poem body.
+enum PoemLengthFilter {
+  /// Poems of any length.
+  all,
+
+  /// Short poems (up to 16 non-empty lines).
+  short,
+
+  /// Medium poems (17 to 48 non-empty lines).
+  medium,
+
+  /// Long poems (49 or more non-empty lines).
+  long;
+
+  /// Returns `true` when a poem with [lines] non-empty lines matches this
+  /// bucket. Undownloaded poems (`lines <= 0`) match only [all].
+  bool matchesLineCount(int lines) => switch (this) {
+    PoemLengthFilter.all => true,
+    PoemLengthFilter.short => lines > 0 && lines <= 16,
+    PoemLengthFilter.medium => lines >= 17 && lines <= 48,
+    PoemLengthFilter.long => lines >= 49,
+  };
+}
+
+/// Counts non-empty lines in [body], returning `0` when [body] is blank.
+int countPoemLength(String body) {
+  if (body.trim().isEmpty) return 0;
+  var count = 0;
+  for (final line in body.split('\n')) {
+    if (line.trim().isNotEmpty) count++;
+  }
+  return count;
+}
+
 /// Sort order for poem lists.
 enum PoemSortOrder {
   /// Natural repository / relevance order.
@@ -78,6 +112,7 @@ class PoemFilterState {
     this.author,
     this.source = PoemSourceFilter.all,
     this.language,
+    this.length = PoemLengthFilter.all,
     this.sort = PoemSortOrder.defaultOrder,
   });
 
@@ -85,11 +120,15 @@ class PoemFilterState {
   final String? author;
   final PoemSourceFilter source;
   final String? language;
+  final PoemLengthFilter length;
   final PoemSortOrder sort;
 
-  /// True when [status] or [source] narrows results away from the full library.
+  /// True when [status], [source], or [length] narrows results away from the
+  /// full library.
   bool get restrictsLibrary =>
-      status != PoemStatusFilter.all || source != PoemSourceFilter.all;
+      status != PoemStatusFilter.all ||
+      source != PoemSourceFilter.all ||
+      length != PoemLengthFilter.all;
 
   /// True when any filter or sort differs from [defaults].
   bool isModifiedFrom(PoemFilterState defaults) => this != defaults;
@@ -101,6 +140,7 @@ class PoemFilterState {
     PoemSourceFilter? source,
     String? language,
     bool clearLanguage = false,
+    PoemLengthFilter? length,
     PoemSortOrder? sort,
   }) {
     return PoemFilterState(
@@ -108,6 +148,7 @@ class PoemFilterState {
       author: clearAuthor ? null : (author ?? this.author),
       source: source ?? this.source,
       language: clearLanguage ? null : (language ?? this.language),
+      length: length ?? this.length,
       sort: sort ?? this.sort,
     );
   }
@@ -119,11 +160,13 @@ class PoemFilterState {
         other.author == author &&
         other.source == source &&
         other.language == language &&
+        other.length == length &&
         other.sort == sort;
   }
 
   @override
-  int get hashCode => Object.hash(status, author, source, language, sort);
+  int get hashCode =>
+      Object.hash(status, author, source, language, length, sort);
 }
 
 /// Study chunks and/or whole-poem due item grouped under a single parent poem.

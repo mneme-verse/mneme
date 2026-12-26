@@ -624,7 +624,6 @@ void main() {
           const s1 = OnboardingState.languageSelection(
             selectedLanguages: ['en'],
             fastStart: true,
-            deferSpeechModel: true,
             catalogPackBytes: {'en': 5 * 1024 * 1024},
           );
           when(() => cubit.state).thenReturn(s1);
@@ -649,6 +648,7 @@ void main() {
 
           const s3 = OnboardingState.languageSelection(
             fastStart: true,
+            deferSpeechModel: false,
             catalogPackBytes: {'en': 5 * 1024 * 1024},
           );
           when(() => cubit.state).thenReturn(s3);
@@ -665,7 +665,6 @@ void main() {
           );
 
           const s4 = OnboardingState.languageSelection(
-            deferSpeechModel: true,
             catalogPackBytes: {'en': 5 * 1024 * 1024},
           );
           when(() => cubit.state).thenReturn(s4);

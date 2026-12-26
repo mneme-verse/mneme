@@ -7,6 +7,7 @@ import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/import/share_intent_service.dart';
 import 'package:mneme/features/import/text_import_parser.dart';
@@ -36,7 +37,12 @@ import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
+import 'package:mneme/search/semantic_search_service.dart';
+
+/// Top-level sections switched via the Material 3 segmented button.
+enum HomeSection { study, library }
 
 /// Unified top-level screen combining a fixed [SearchBar] with integrated voice
 /// search, an always-visible GitHub-for-Android style filter bar, search
@@ -191,6 +197,15 @@ class _HomeViewState extends State<HomeView> {
   VoiceSearchController? _voice;
   bool _isDesktop = false;
   bool _localSearchHintDismissed = false;
+  bool _localSearchIndexPromptDismissed = false;
+  bool _autoLandedSection = false;
+  bool _pendingRestore = false;
+  HomeSection _section = HomeSection.study;
+  PoemStatusFilter _lastStudyStatus = PoemStatusFilter.due;
+  CorpusManifest? _indexManifest;
+  bool _indexManifestAttempted = false;
+  bool _indexInstalling = false;
+  String? _indexInstallError;
 
   late PoemFilterState _defaultFilters;
   late PoemFilterState _filters;
@@ -433,6 +448,274 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
+  CorpusManifestClient? _maybeReadManifest() {
+    try {
+      return context.read<CorpusManifestClient>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  SemanticSearchService? _maybeReadSemanticSearch() {
+    try {
+      return context.read<SemanticSearchService>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _selectSection(HomeSection next) {
+    if (_section == next) return;
+    _stopVoiceIfOpen();
+    final nextStatus = switch (next) {
+      HomeSection.library => PoemStatusFilter.all,
+      HomeSection.study => _lastStudyStatus,
+    };
+    setState(() {
+      if (_filters.status.isChunkQueue ||
+          _filters.status == PoemStatusFilter.inStudy) {
+        _lastStudyStatus = _filters.status;
+      }
+      _section = next;
+      _filters = _filters.copyWith(status: nextStatus);
+      _selectedPoem = null;
+      _selectedChunks = null;
+      _pendingPoemKey = null;
+      _pendingChunkId = null;
+    });
+    _syncHomeSession();
+    _load(immediate: true);
+  }
+
+  void _dismissSearchIndexPrompt() {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      unawaited(prefs.dismissSearchIndexPrompt());
+    } else {
+      setState(() => _localSearchIndexPromptDismissed = true);
+    }
+  }
+
+  bool _isSearchIndexPromptDismissed() {
+    final prefs = _maybeReadPrefs();
+    return prefs?.state.searchIndexPromptDismissed ??
+        _localSearchIndexPromptDismissed;
+  }
+
+  String get _promptLanguage => _filters.language ?? _activeLanguages.first;
+
+  void _maybeLoadIndexManifest() {
+    if (_indexManifestAttempted || _indexManifest != null) return;
+    final client = _maybeReadManifest();
+    final resources = _maybeReadResources();
+    if (client == null || resources == null) return;
+    if (_isSearchIndexPromptDismissed()) return;
+    _indexManifestAttempted = true;
+    unawaited(
+      client
+          .fetchManifest(retry: false)
+          .then((manifest) {
+            if (mounted) {
+              setState(() => _indexManifest = manifest);
+            }
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
+  Future<void> _installFtsFromPrompt(String lang) async {
+    final resources = _maybeReadResources();
+    final client = _maybeReadManifest();
+    final info = _indexManifest?.packs[lang]?.modules?.fts;
+    if (resources == null || client == null || info == null) return;
+    setState(() {
+      _indexInstalling = true;
+      _indexInstallError = null;
+    });
+    try {
+      await resources.installModule(
+        info.file,
+        client.resourceUrl(info.file).toString(),
+        info.sha256,
+        sizeBytes: info.sizeBytes,
+        fallbackUrl: client.fallbackResourceUrl(info.file)?.toString(),
+      );
+      await widget.onFtsModuleChanged?.call(lang);
+      if (mounted) {
+        setState(() => _indexInstalling = false);
+        _load(immediate: true);
+      }
+    } on Object {
+      if (mounted) {
+        setState(() {
+          _indexInstalling = false;
+          _indexInstallError = context.l10n.searchIndexInstallFailed;
+        });
+      }
+    }
+  }
+
+  Future<void> _installSemanticFromPrompt(String lang) async {
+    final resources = _maybeReadResources();
+    final client = _maybeReadManifest();
+    final manifest = _indexManifest;
+    final embInfo = manifest?.embeddingModel;
+    final vecInfo = manifest?.packs[lang]?.modules?.vectors;
+    if (resources == null || client == null || vecInfo == null) return;
+    final embId = embInfo?.file ?? defaultEmbeddingModelId;
+    final needModel = !resources.isModulePresent(embId, isModel: true);
+    if (needModel && embInfo == null) return;
+    setState(() {
+      _indexInstalling = true;
+      _indexInstallError = null;
+    });
+    try {
+      if (needModel && embInfo != null) {
+        await resources.installModule(
+          embInfo.file,
+          client.resourceUrl(embInfo.file).toString(),
+          embInfo.sha256,
+          sizeBytes: embInfo.sizeBytes,
+          isModel: true,
+          fallbackUrl: client.fallbackResourceUrl(embInfo.file)?.toString(),
+        );
+      }
+      final vecId = vectorIndexFileFor(lang);
+      if (needModel || !resources.isModulePresent(vecId)) {
+        await resources.installModule(
+          vecInfo.file,
+          client.resourceUrl(vecInfo.file).toString(),
+          vecInfo.sha256,
+          sizeBytes: vecInfo.sizeBytes,
+          fallbackUrl: client.fallbackResourceUrl(vecInfo.file)?.toString(),
+        );
+      }
+      final semantic = _maybeReadSemanticSearch();
+      semantic?.invalidate();
+      unawaited(semantic?.warmUp([lang]));
+      if (mounted) {
+        setState(() => _indexInstalling = false);
+        _load(immediate: true);
+      }
+    } on Object {
+      if (mounted) {
+        setState(() {
+          _indexInstalling = false;
+          _indexInstallError = context.l10n.searchIndexInstallFailed;
+        });
+      }
+    }
+  }
+
+  Future<void> _editPoemFromList(Poem poem) async {
+    _stopVoiceIfOpen();
+    final result = await Navigator.of(context).push(
+      ImportPoemPage.route(editingPoem: poem),
+    );
+    if (!mounted || result == null) return;
+    if (_selectedPoem?.poemKey == poem.poemKey) {
+      setState(() => _selectedPoem = result.poem);
+    }
+    _refreshAfterChange();
+  }
+
+  Future<void> _deletePoemFromList(Poem poem) async {
+    final study = _maybeReadStudy();
+    if (study == null) return;
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.deleteWorkTitle),
+        content: Text(l10n.deleteWorkBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('home-confirm-delete-poem'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.deleteWork),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await study.deleteUserPoem(poem.poemKey);
+    if (!mounted) return;
+    if (_selectedPoem?.poemKey == poem.poemKey) {
+      setState(() => _selectedPoem = null);
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(l10n.workDeleted)));
+    _refreshAfterChange();
+  }
+
+  Future<void> _revertPoemFromList(Poem poem) async {
+    final study = _maybeReadStudy();
+    final poetry = _maybeReadPoetry();
+    if (study == null || poetry == null) return;
+    final original = await poetry.getOriginalCorpusPoemByKey(
+      poem.poemKey,
+      language: poem.language,
+    );
+    if (!mounted || original == null) return;
+    final inStudy = await study.isStudyingPoem(poem.poemKey);
+    final impact = inStudy
+        ? await study.previewUserPoemEditImpact(
+            poemKey: poem.poemKey,
+            oldBody: poem.body,
+            newBody: original.body,
+          )
+        : null;
+    if (!mounted) return;
+    final l10n = context.l10n;
+    final bodyText = (impact != null && impact.resetStudiedChunks > 0)
+        ? l10n.revertProgressWarningBody(
+            impact.resetStudiedChunks,
+            impact.preservedChunks,
+          )
+        : l10n.revertWorkBody;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.revertWorkTitle),
+        content: Text(bodyText),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('home-confirm-revert-poem'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.revertToOriginal),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await study.revertCorpusPoemOverride(
+      poemKey: poem.poemKey,
+      originalBody: original.body,
+      originalTitle: original.title,
+      originalAuthorNames: original.authorNames,
+      originalLanguage: original.language,
+    );
+    if (!mounted) return;
+    if (_selectedPoem?.poemKey == poem.poemKey) {
+      setState(() => _selectedPoem = original);
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(l10n.workReverted)));
+    _refreshAfterChange();
+  }
+
   String _resolveVoiceLanguage() => resolveVoiceLanguage(
     activeLanguages: _activeLanguages,
     filterLanguage: _filters.language,
@@ -536,6 +819,9 @@ class _HomeViewState extends State<HomeView> {
       _pendingPoemKey = null;
       _pendingChunkId = null;
     });
+    if (value.trim().isNotEmpty) {
+      _maybeLoadIndexManifest();
+    }
     _syncHomeSession();
     _load();
   }
@@ -547,6 +833,7 @@ class _HomeViewState extends State<HomeView> {
       status: _hasStudy ? PoemStatusFilter.due : PoemStatusFilter.all,
     );
     _filters = _defaultFilters;
+    _section = _hasStudy ? HomeSection.study : HomeSection.library;
     final poetry = _maybeReadPoetry();
     if (poetry != null) {
       AutoDownloadGuard? guard;
@@ -580,6 +867,7 @@ class _HomeViewState extends State<HomeView> {
     _webSession = maybeReadWebSession(context);
     final pending = _webSession?.peekPendingRestore();
     if (pending != null) {
+      _pendingRestore = true;
       _webSession!.beginRestore();
       final home = pending.home;
       _query = home.searchQuery;
@@ -605,6 +893,14 @@ class _HomeViewState extends State<HomeView> {
         language: validLang,
         clearLanguage: validLang == null,
       );
+      _section =
+          (status.isChunkQueue || status == PoemStatusFilter.inStudy) &&
+              _hasStudy
+          ? HomeSection.study
+          : HomeSection.library;
+      if (status.isChunkQueue || status == PoemStatusFilter.inStudy) {
+        _lastStudyStatus = status;
+      }
       _pendingPoemKey = home.selectedSearchPoemKey ?? home.selectedStudyPoemKey;
       _pendingChunkId = home.selectedSearchChunkId ?? home.selectedStudyChunkId;
       _embeddedChunkDisplayMode = _parseChunkDisplayMode(
@@ -700,6 +996,15 @@ class _HomeViewState extends State<HomeView> {
     _stopVoiceIfOpen();
     setState(() {
       _filters = next;
+      if (_hasStudy) {
+        if (next.status.isChunkQueue ||
+            next.status == PoemStatusFilter.inStudy) {
+          _section = HomeSection.study;
+          _lastStudyStatus = next.status;
+        } else {
+          _section = HomeSection.library;
+        }
+      }
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -712,9 +1017,11 @@ class _HomeViewState extends State<HomeView> {
   void _searchEverywhere() {
     _stopVoiceIfOpen();
     setState(() {
+      _section = HomeSection.library;
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
         source: PoemSourceFilter.all,
+        length: PoemLengthFilter.all,
       );
       _manualCategory = null;
       _selectedPoem = null;
@@ -843,6 +1150,7 @@ class _HomeViewState extends State<HomeView> {
         _pendingPoemKey = null;
         _pendingChunkId = null;
       }
+      _section = HomeSection.library;
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
         source: isMyWork ? PoemSourceFilter.my : PoemSourceFilter.all,
@@ -1142,7 +1450,41 @@ class _HomeViewState extends State<HomeView> {
         }
 
         return Scaffold(
+          appBar: AppBar(
+            titleSpacing: 16,
+            title: Row(
+              children: [
+                const MnemeLogo(size: 24),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.appTitle,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                key: const ValueKey('home-import-button'),
+                tooltip: l10n.importWork,
+                icon: const Icon(Icons.add),
+                onPressed: () => unawaited(_openImport()),
+              ),
+              IconButton(
+                key: const ValueKey('home-settings-button'),
+                tooltip: l10n.settings,
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: _openSettings,
+              ),
+            ],
+          ),
           body: SafeArea(
+            top: false,
             bottom: false,
             child: _buildHomeColumn(
               isDesktop: false,
@@ -1155,111 +1497,162 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  void _maybeAutoLandSection(SearchState state) {
+    if (_autoLandedSection || state is! SearchLoaded) return;
+    if (_pendingRestore ||
+        !_hasStudy ||
+        _query.trim().isNotEmpty ||
+        _filters != _defaultFilters) {
+      _autoLandedSection = true;
+      return;
+    }
+    _autoLandedSection = true;
+    if (state.studyGroups.isEmpty && state.studiedPoemKeys.isEmpty) {
+      setState(() {
+        _section = HomeSection.library;
+        _filters = _filters.copyWith(status: PoemStatusFilter.all);
+      });
+      _syncHomeSession();
+      _load(immediate: true);
+    }
+  }
+
   Widget _buildHomeColumn({
     required bool isDesktop,
     required ThemeData theme,
     required AppLocalizations l10n,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (isDesktop)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
-            child: Row(
-              children: [
-                const MnemeLogo(size: 28),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    l10n.appTitle,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
+    return BlocListener<SearchCubit, SearchState>(
+      listener: (_, state) => _maybeAutoLandSection(state),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isDesktop)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+              child: Row(
+                children: [
+                  const MnemeLogo(size: 28),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      l10n.appTitle,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                IconButton(
-                  key: const ValueKey('home-import-button'),
-                  tooltip: l10n.importWork,
-                  icon: const Icon(Icons.add),
-                  onPressed: _openImport,
-                ),
-                IconButton(
-                  key: const ValueKey('home-settings-button'),
-                  tooltip: l10n.settings,
-                  icon: const Icon(Icons.settings_outlined),
-                  onPressed: _openSettings,
-                ),
-              ],
-            ),
-          ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            isDesktop ? 12 : 16,
-            isDesktop ? 0 : 10,
-            isDesktop ? 12 : 16,
-            8,
-          ),
-          child: _buildSearchBar(showHeaderActions: !isDesktop),
-        ),
-        BlocBuilder<SearchCubit, SearchState>(
-          builder: (context, state) {
-            final studiedByAuthor = state is SearchLoaded
-                ? state.studiedCountByAuthor
-                : const <String, int>{};
-            return GitHubFilterBar(
-              filters: _filters,
-              defaultFilters: _defaultFilters,
-              activeLanguages: _activeLanguages,
-              showStudyStatuses: _hasStudy,
-              studiedCountByAuthor: studiedByAuthor,
-              loadAuthors: () => context
-                  .read<PoetryRepository>()
-                  .getAllAuthorItems(_activeLanguages),
-              onChanged: _updateFilters,
-            );
-          },
-        ),
-        Expanded(
-          child: BlocBuilder<SearchCubit, SearchState>(
-            builder: (context, state) {
-              return switch (state) {
-                SearchInitial() || SearchLoading() => const Center(
-                  child: CircularProgressIndicator(),
-                ),
-                SearchError(:final message) => Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(message, textAlign: TextAlign.center),
+                  IconButton(
+                    key: const ValueKey('home-import-button'),
+                    tooltip: l10n.importWork,
+                    icon: const Icon(Icons.add),
+                    onPressed: _openImport,
                   ),
-                ),
-                SearchLoaded() => _buildLoadedContent(
-                  state,
-                  isDesktop: isDesktop,
-                ),
-              };
-            },
-          ),
-        ),
-        if (_voice case final voice?)
-          VoiceSearchDock(
-            controller: voice,
-            onStop: () => unawaited(voice.stopAndKeepQuery()),
-            onCancel: () => unawaited(voice.cancel()),
-            onRetry: () => unawaited(
-              voice.retry(confirmDownload: _confirmVoiceModelDownload),
-            ),
-            onLanguageSelected: (lang) => unawaited(
-              voice.switchLanguage(
-                lang,
-                modelId: _resolveSpeechModelId(lang),
-                confirmDownload: _confirmVoiceModelDownload,
+                  IconButton(
+                    key: const ValueKey('home-settings-button'),
+                    tooltip: l10n.settings,
+                    icon: const Icon(Icons.settings_outlined),
+                    onPressed: _openSettings,
+                  ),
+                ],
               ),
             ),
+          if (_hasStudy)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                isDesktop ? 12 : 16,
+                isDesktop ? 0 : 8,
+                isDesktop ? 12 : 16,
+                4,
+              ),
+              child: SegmentedButton<HomeSection>(
+                key: const ValueKey('home-section-switcher'),
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment<HomeSection>(
+                    value: HomeSection.study,
+                    icon: const Icon(Icons.school_outlined, size: 18),
+                    label: Text(l10n.navStudy),
+                  ),
+                  ButtonSegment<HomeSection>(
+                    value: HomeSection.library,
+                    icon: const Icon(Icons.menu_book_outlined, size: 18),
+                    label: Text(l10n.filterSourceLibrary),
+                  ),
+                ],
+                selected: {_section},
+                onSelectionChanged: (selection) =>
+                    _selectSection(selection.first),
+              ),
+            ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              isDesktop ? 12 : 16,
+              isDesktop ? 4 : 6,
+              isDesktop ? 12 : 16,
+              8,
+            ),
+            child: _buildSearchBar(),
           ),
-      ],
+          BlocBuilder<SearchCubit, SearchState>(
+            builder: (context, state) {
+              final studiedByAuthor = state is SearchLoaded
+                  ? state.studiedCountByAuthor
+                  : const <String, int>{};
+              return GitHubFilterBar(
+                filters: _filters,
+                defaultFilters: _defaultFilters,
+                activeLanguages: _activeLanguages,
+                showStudyStatuses: _hasStudy,
+                studiedCountByAuthor: studiedByAuthor,
+                loadAuthors: () => context
+                    .read<PoetryRepository>()
+                    .getAllAuthorItems(_activeLanguages),
+                onChanged: _updateFilters,
+              );
+            },
+          ),
+          Expanded(
+            child: BlocBuilder<SearchCubit, SearchState>(
+              builder: (context, state) {
+                return switch (state) {
+                  SearchInitial() || SearchLoading() => const Center(
+                    child: CircularProgressIndicator(),
+                  ),
+                  SearchError(:final message) => Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(message, textAlign: TextAlign.center),
+                    ),
+                  ),
+                  SearchLoaded() => _buildLoadedContent(
+                    state,
+                    isDesktop: isDesktop,
+                  ),
+                };
+              },
+            ),
+          ),
+          if (_voice case final voice?)
+            VoiceSearchDock(
+              controller: voice,
+              onStop: () => unawaited(voice.stopAndKeepQuery()),
+              onCancel: () => unawaited(voice.cancel()),
+              onRetry: () => unawaited(
+                voice.retry(confirmDownload: _confirmVoiceModelDownload),
+              ),
+              onLanguageSelected: (lang) => unawaited(
+                voice.switchLanguage(
+                  lang,
+                  modelId: _resolveSpeechModelId(lang),
+                  confirmDownload: _confirmVoiceModelDownload,
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1270,7 +1663,7 @@ class _HomeViewState extends State<HomeView> {
     shape: const CircleBorder(),
   );
 
-  Widget _buildSearchBar({required bool showHeaderActions}) {
+  Widget _buildSearchBar() {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     final voice = _voice;
@@ -1306,22 +1699,6 @@ class _HomeViewState extends State<HomeView> {
               );
             },
           ),
-        if (showHeaderActions) ...[
-          IconButton(
-            key: const ValueKey('home-import-button'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.importWork,
-            icon: const Icon(Icons.add),
-            onPressed: () => unawaited(_openImport()),
-          ),
-          IconButton(
-            key: const ValueKey('home-settings-button'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.settings,
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: _openSettings,
-          ),
-        ],
       ],
       hintText: _filters.author != null
           ? l10n.searchInAuthorHint(_filters.author!)
@@ -1336,6 +1713,9 @@ class _HomeViewState extends State<HomeView> {
           _pendingPoemKey = null;
           _pendingChunkId = null;
         });
+        if (value.trim().isNotEmpty) {
+          _maybeLoadIndexManifest();
+        }
         _syncHomeSession();
         _load();
       },
@@ -1426,6 +1806,268 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  Widget _buildSearchIndexPrompt() {
+    final resources = _maybeReadResources();
+    final manifest = _indexManifest;
+    if (resources == null || manifest == null) return const SizedBox.shrink();
+    final lang = _promptLanguage;
+    final pack = manifest.packs[lang];
+    final ftsInfo = pack?.modules?.fts;
+    final vecInfo = pack?.modules?.vectors;
+    final embInfo = manifest.embeddingModel;
+    final embId = embInfo?.file ?? defaultEmbeddingModelId;
+    final ftsMissing =
+        ftsInfo != null && !resources.isModulePresent('$lang.fts.db.gz');
+    final embMissing = !resources.isModulePresent(embId, isModel: true);
+    final vecMissing = !resources.isModulePresent(vectorIndexFileFor(lang));
+    final semanticMissing =
+        vecInfo != null &&
+        (embInfo != null || !embMissing) &&
+        (embMissing || vecMissing);
+    if (!ftsMissing && !semanticMissing) return const SizedBox.shrink();
+
+    Widget buildCard() {
+      final l10n = context.l10n;
+      final theme = Theme.of(context);
+      final scheme = theme.colorScheme;
+      final ftsMb = ftsInfo == null
+          ? 0
+          : (ftsInfo.sizeBytes / (1024 * 1024)).round().clamp(1, 9999);
+      final semBytes =
+          (embMissing ? (embInfo?.sizeBytes ?? 0) : 0) +
+          (embMissing || vecMissing ? (vecInfo?.sizeBytes ?? 0) : 0);
+      final semMb = (semBytes / (1024 * 1024)).round().clamp(1, 9999);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+        child: Card(
+          key: const ValueKey('home-search-index-prompt'),
+          margin: EdgeInsets.zero,
+          color: scheme.secondaryContainer.withValues(alpha: 0.45),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 8, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.manage_search, size: 18, color: scheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l10n.searchIndexPromptTitle,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('search-index-prompt-dismiss'),
+                      tooltip: l10n.dismissHintTooltip,
+                      iconSize: 18,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _dismissSearchIndexPrompt,
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Text(
+                    l10n.searchIndexPromptBody,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (_indexInstalling)
+                  Row(
+                    key: const ValueKey('search-index-install-progress'),
+                    children: [
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          l10n.installingSearchIndex,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (ftsMissing)
+                        FilledButton.tonal(
+                          key: const ValueKey('search-index-install-fts'),
+                          onPressed: () =>
+                              unawaited(_installFtsFromPrompt(lang)),
+                          child: Text(l10n.installFtsWithSize(ftsMb)),
+                        ),
+                      if (semanticMissing)
+                        OutlinedButton(
+                          key: const ValueKey('search-index-install-semantic'),
+                          onPressed: () =>
+                              unawaited(_installSemanticFromPrompt(lang)),
+                          child: Text(l10n.installSemanticWithSize(semMb)),
+                        ),
+                    ],
+                  ),
+                if (_indexInstallError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _indexInstallError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_maybeReadPrefs() == null) {
+      return _localSearchIndexPromptDismissed
+          ? const SizedBox.shrink()
+          : buildCard();
+    }
+    return BlocSelector<AppPreferencesCubit, AppPreferencesState, bool>(
+      selector: (state) => state.searchIndexPromptDismissed,
+      builder: (context, dismissed) =>
+          dismissed ? const SizedBox.shrink() : buildCard(),
+    );
+  }
+
+  Widget _buildRecentPoemsSection(
+    List<RecentPoem> recents, {
+    required bool isDesktop,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Column(
+      key: const ValueKey('home-recent-poems-section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+          child: Text(
+            context.l10n.recentPoems,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 76,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            itemCount: recents.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              final item = recents[index];
+              return SizedBox(
+                width: 176,
+                child: Card(
+                  key: ValueKey('recent-poem-card-${item.poemKey}'),
+                  margin: EdgeInsets.zero,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => unawaited(
+                      _openPoemByKey(
+                        item.poemKey,
+                        item.language,
+                        isDesktop: isDesktop,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            item.authorNames,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 6),
+        const Divider(height: 1),
+      ],
+    );
+  }
+
+  Widget _buildPoemTile(
+    Poem poem,
+    SearchLoaded state, {
+    required bool isDesktop,
+    required bool showLangBadge,
+  }) {
+    final isCustom = isUserPoemKey(poem.poemKey);
+    final isEdited = state.editedCorpusPoemKeys.contains(poem.poemKey);
+    final showActions = _hasStudy && (isCustom || isEdited);
+    return PoemListTile(
+      poem: poem,
+      inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+      isEdited: isEdited,
+      showLangBadge: showLangBadge,
+      selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
+      onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
+      onEdit: showActions ? () => unawaited(_editPoemFromList(poem)) : null,
+      onDelete: (_hasStudy && isCustom)
+          ? () => unawaited(_deletePoemFromList(poem))
+          : null,
+      onRevert: (_hasStudy && !isCustom && isEdited)
+          ? () => unawaited(_revertPoemFromList(poem))
+          : null,
+      onTap: () {
+        _stopVoiceIfOpen();
+        if (isDesktop) {
+          setState(() {
+            _selectedPoem = poem;
+            _selectedChunks = null;
+          });
+        } else {
+          _openReaderMobile(poem);
+        }
+      },
+    );
+  }
+
   Widget _buildSearchCategoryBody(
     SearchLoaded state, {
     required SearchResultCategory category,
@@ -1445,9 +2087,13 @@ class _HomeViewState extends State<HomeView> {
             onSearchEverywhere: _searchEverywhere,
           )
         : null;
+    final indexPrompt = state.queryText.isNotEmpty
+        ? _buildSearchIndexPrompt()
+        : null;
 
     if (category == SearchResultCategory.poems && state.poems.isNotEmpty) {
       final headerItems = <Widget>[
+        ?indexPrompt,
         ?banner,
         if (state.semanticActive)
           Padding(
@@ -1479,25 +2125,11 @@ class _HomeViewState extends State<HomeView> {
               onLoadMore: context.read<SearchCubit>().loadMore,
             );
           }
-          final poem = state.poems[poemIndex];
-          return PoemListTile(
-            poem: poem,
-            inStudy: state.studiedPoemKeys.contains(poem.poemKey),
-            isEdited: state.editedCorpusPoemKeys.contains(poem.poemKey),
+          return _buildPoemTile(
+            state.poems[poemIndex],
+            state,
+            isDesktop: isDesktop,
             showLangBadge: showLangBadge,
-            selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
-            onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
-            onTap: () {
-              _stopVoiceIfOpen();
-              if (isDesktop) {
-                setState(() {
-                  _selectedPoem = poem;
-                  _selectedChunks = null;
-                });
-              } else {
-                _openReaderMobile(poem);
-              }
-            },
           );
         },
       );
@@ -1547,7 +2179,7 @@ class _HomeViewState extends State<HomeView> {
 
     return ListView(
       padding: EdgeInsets.only(bottom: bottomPad),
-      children: [?banner, ...items],
+      children: [?indexPrompt, ?banner, ...items],
     );
   }
 
@@ -1612,36 +2244,38 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
+    final showRecents =
+        _query.trim().isEmpty &&
+        _filters.author == null &&
+        _filters.source == PoemSourceFilter.all &&
+        _filters.length == PoemLengthFilter.all &&
+        state.recentPoems.isNotEmpty;
+    final headerOffset = showRecents ? 1 : 0;
+
     return ListView.builder(
       key: ValueKey('home-browse-poems-${state.filters.hashCode}'),
       padding: EdgeInsets.only(bottom: bottomPad),
-      itemCount: state.poems.length + (state.hasMorePoems ? 1 : 0),
+      itemCount:
+          headerOffset + state.poems.length + (state.hasMorePoems ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index >= state.poems.length) {
+        if (showRecents && index == 0) {
+          return _buildRecentPoemsSection(
+            state.recentPoems,
+            isDesktop: isDesktop,
+          );
+        }
+        final poemIndex = index - headerOffset;
+        if (poemIndex >= state.poems.length) {
           return AutoLoadMoreTrigger(
             key: ValueKey('home-auto-load-${state.poems.length}'),
             onLoadMore: context.read<SearchCubit>().loadMore,
           );
         }
-        final poem = state.poems[index];
-        return PoemListTile(
-          poem: poem,
-          inStudy: state.studiedPoemKeys.contains(poem.poemKey),
-          isEdited: state.editedCorpusPoemKeys.contains(poem.poemKey),
+        return _buildPoemTile(
+          state.poems[poemIndex],
+          state,
+          isDesktop: isDesktop,
           showLangBadge: showLangBadge,
-          selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
-          onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
-          onTap: () {
-            _stopVoiceIfOpen();
-            if (isDesktop) {
-              setState(() {
-                _selectedPoem = poem;
-                _selectedChunks = null;
-              });
-            } else {
-              _openReaderMobile(poem);
-            }
-          },
         );
       },
     );

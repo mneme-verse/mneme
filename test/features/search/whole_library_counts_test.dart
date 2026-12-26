@@ -372,6 +372,13 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('home-section-switcher')),
+            matching: find.text('Изучение'),
+          ),
+        );
+        await tester.pumpAndSettle();
 
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
