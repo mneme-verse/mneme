@@ -200,10 +200,24 @@ void main() {
           ),
         ),
       );
+      const ruCardKey = ValueKey('onboarding-lang-ru');
+      const enCardKey = ValueKey('onboarding-lang-en');
       final ruMb = (fallbackCorpusPackBytes['ru']! / (1024 * 1024)).round();
       final enMb = (fallbackCorpusPackBytes['en']! / (1024 * 1024)).round();
-      expect(find.text('Corpus ~$ruMb MB'), findsOneWidget);
-      expect(find.text('Corpus ~$enMb MB'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(ruCardKey),
+          matching: find.text('Corpus ~$ruMb MB'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(enCardKey),
+          matching: find.text('Corpus ~$enMb MB'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Estimated download: ~$ruMb MB'), findsOneWidget);
 
       const liveState = OnboardingState.languageSelection(
@@ -227,8 +241,20 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Corpus ~120 MB'), findsOneWidget);
-      expect(find.text('Corpus ~160 MB'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(ruCardKey),
+          matching: find.text('Corpus ~120 MB'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(enCardKey),
+          matching: find.text('Corpus ~160 MB'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Estimated download: ~280 MB'), findsOneWidget);
     });
   });

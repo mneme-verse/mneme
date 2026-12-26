@@ -656,7 +656,13 @@ void main() {
           await tester.pump();
           final expectedRuMb = (fallbackCatalogPackBytes['ru']! / (1024 * 1024))
               .round();
-          expect(find.textContaining('Catalog ~$expectedRuMb MB'), findsOne);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('onboarding-lang-ru')),
+              matching: find.textContaining('Catalog ~$expectedRuMb MB'),
+            ),
+            findsOne,
+          );
 
           const s4 = OnboardingState.languageSelection(
             deferSpeechModel: true,

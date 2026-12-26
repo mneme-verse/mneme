@@ -563,26 +563,58 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final ruCard = find.byKey(const ValueKey('onboarding-lang-ru'));
+
       // Toggle deferSpeechModel on -> fastStart + deferred speech model
       cubit.toggleDeferSpeechModel(value: true);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Каталог ~'), findsWidgets);
-      expect(find.textContaining('модель позже'), findsWidgets);
+      expect(
+        find.descendant(
+          of: ruCard,
+          matching: find.textContaining('Каталог ~10 МБ'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: ruCard,
+          matching: find.textContaining('модель позже'),
+        ),
+        findsOneWidget,
+      );
 
       // Toggle fastStart off -> corpus + deferred
       cubit.toggleFastStart(value: false);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Корпус ~'), findsWidgets);
+      expect(
+        find.descendant(
+          of: ruCard,
+          matching: find.textContaining('Корпус ~100 МБ'),
+        ),
+        findsOneWidget,
+      );
 
       // Toggle deferSpeechModel off -> corpus + model
       cubit.toggleDeferSpeechModel(value: false);
       await tester.pumpAndSettle();
-      expect(find.textContaining('+ модель ~'), findsWidgets);
+      expect(
+        find.descendant(
+          of: ruCard,
+          matching: find.textContaining('Корпус ~100 МБ + модель ~'),
+        ),
+        findsOneWidget,
+      );
 
       // Toggle fastStart back on -> catalog + model
       cubit.toggleFastStart(value: true);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Каталог ~10 МБ + модель ~'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: ruCard,
+          matching: find.textContaining('Каталог ~10 МБ + модель ~'),
+        ),
+        findsOneWidget,
+      );
 
       // Tap continue -> localized notification text sent to background service
       await tester.ensureVisible(
@@ -648,11 +680,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Каталог ~10 МБ'), findsOneWidget);
+      final ruCard = find.byKey(const ValueKey('onboarding-lang-ru'));
+      expect(
+        find.descendant(of: ruCard, matching: find.text('Каталог ~10 МБ')),
+        findsOneWidget,
+      );
 
       cubit.toggleFastStart(value: false);
       await tester.pumpAndSettle();
-      expect(find.text('Корпус ~100 МБ'), findsOneWidget);
+      expect(
+        find.descendant(of: ruCard, matching: find.text('Корпус ~100 МБ')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('assigns Russian notification texts on retry', (tester) async {
