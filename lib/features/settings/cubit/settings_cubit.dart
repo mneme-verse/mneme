@@ -943,6 +943,42 @@ class SettingsCubit extends Cubit<SettingsState> {
     }
   }
 
+  /// Removes a downloaded speech recognition model that is not currently
+  /// selected for any language, and cleans up its companion VAD model if no
+  /// remaining installed speech model requires it.
+  Future<void> deleteModel(String modelId) async {
+    if (state.isDownloading || _isWeb) return;
+    if (modelId == state.selectedModelId ||
+        state.selectedModelIdsByLanguage.values.contains(modelId)) {
+      return;
+    }
+    if (speechModelById(modelId) == null) return;
+    if (!_resources.isModelPresent(modelId)) return;
+
+    await _resources.uninstallModule(modelId, isModel: true);
+    final vad = requiredVadModelFor(modelId);
+    if (vad != null && _resources.isModelPresent(vad.id)) {
+      final vadStillNeeded = lockedSpeechModels.any(
+        (m) =>
+            m.id != modelId &&
+            _resources.isModelPresent(m.id) &&
+            requiredVadModelFor(m.id)?.id == vad.id,
+      );
+      if (!vadStillNeeded) {
+        await _resources.uninstallModule(vad.id, isModel: true);
+      }
+    }
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          models: _buildOptions(),
+          modelsByLanguage: _buildAllOptions(),
+          clearError: true,
+        ),
+      );
+    }
+  }
+
   Future<void> _persistSelection(String language, LockedResource model) async {
     final prefs = await _resolvePrefs();
     await prefs.setString(

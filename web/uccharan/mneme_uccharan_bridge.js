@@ -23,13 +23,45 @@
     return mod;
   }
 
+  var PACK_CACHE_NAME = 'mneme-uccharan-v1';
+
   async function defaultFetchPack(lang) {
     var url = resolveUrl('uccharan/data/' + lang + '.ucd');
+    if ('caches' in global && global.caches && typeof global.caches.open === 'function') {
+      try {
+        var cache = await global.caches.open(PACK_CACHE_NAME);
+        var cached = await cache.match(url);
+        if (cached) {
+          return new Uint8Array(await cached.arrayBuffer());
+        }
+      } catch (_) {
+        // Fall through to network when Cache Storage is unavailable.
+      }
+    }
     var response = await global.fetch(url);
     if (!response || !response.ok) {
       throw new Error('Cannot fetch uccharan pack for ' + lang);
     }
-    return new Uint8Array(await response.arrayBuffer());
+    var bytes = new Uint8Array(await response.arrayBuffer());
+    if (
+      'caches' in global &&
+      global.caches &&
+      typeof global.caches.open === 'function' &&
+      typeof global.Response === 'function'
+    ) {
+      try {
+        var writeCache = await global.caches.open(PACK_CACHE_NAME);
+        await writeCache.put(
+          url,
+          new global.Response(bytes, {
+            headers: { 'Content-Type': 'application/octet-stream' },
+          })
+        );
+      } catch (_) {
+        // Ignore storage quota errors in restricted privacy modes.
+      }
+    }
+    return bytes;
   }
 
   async function loadPacks(mod, langs) {

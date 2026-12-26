@@ -21,6 +21,7 @@ const workerSource = fs.readFileSync(
  */
 function createHarness({
   prepareDelayMs = 0,
+  fetchDelayMs = 0,
   withVad = false,
   withHotwords = false,
   tokensText = '',
@@ -243,6 +244,9 @@ function createHarness({
   }
 
   // Worker sandbox
+  let inFlightFetches = 0;
+  let maxInFlightFetches = 0;
+  const fetchedUrls = [];
   const workerGlobal = {
     console,
     Promise,
@@ -256,16 +260,28 @@ function createHarness({
     OfflineStream: MockOfflineStream,
     OnlineStream: MockOnlineStream,
     importScripts: () => {},
-    fetch: async (url) => ({
-      ok: true,
-      clone() {
-        return this;
-      },
-      arrayBuffer: async () =>
-        url.endsWith('tokens.txt') && tokensText
-          ? new TextEncoder().encode(tokensText).buffer
-          : new ArrayBuffer(8),
-    }),
+    fetch: async (url) => {
+      inFlightFetches++;
+      maxInFlightFetches = Math.max(maxInFlightFetches, inFlightFetches);
+      fetchedUrls.push(url);
+      try {
+        if (fetchDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, fetchDelayMs));
+        }
+        return {
+          ok: true,
+          clone() {
+            return this;
+          },
+          arrayBuffer: async () =>
+            url.endsWith('tokens.txt') && tokensText
+              ? new TextEncoder().encode(tokensText).buffer
+              : new ArrayBuffer(8),
+        };
+      } finally {
+        inFlightFetches--;
+      }
+    },
     createSherpaOnnxAsrModule: async () => {
       if (prepareDelayMs > 0) {
         await new Promise((r) => setTimeout(r, prepareDelayMs));
@@ -389,6 +405,7 @@ function createHarness({
     vadStats,
     recognizerConfigs,
     hotwordCalls,
+    fetchStats: () => ({ maxInFlightFetches, fetchedUrls }),
     triggerWorkerError(message) {
       if (workerInstance && workerInstance.onerror) {
         workerInstance.onerror({ message });
@@ -715,4 +732,17 @@ test('prepare reports downloading and loading progress events', async () => {
   });
   assert.ok(events.some((e) => e.stage === 'downloading' && e.totalBytes > 0));
   assert.ok(events.some((e) => e.stage === 'loading'));
+});
+
+test('prepare fetches model files sequentially to limit peak RAM', async () => {
+  const { bridge, config, fetchStats } = createHarness({ fetchDelayMs: 5 });
+  await bridge.prepare(config);
+  const { maxInFlightFetches, fetchedUrls } = fetchStats();
+  assert.equal(maxInFlightFetches, 1);
+  assert.deepEqual(fetchedUrls, [
+    'https://r2.test/encoder.onnx',
+    'https://r2.test/decoder.onnx',
+    'https://r2.test/joiner.onnx',
+    'https://r2.test/tokens.txt',
+  ]);
 });

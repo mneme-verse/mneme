@@ -987,20 +987,18 @@ async function prepareRecognizer(config) {
   );
   var tracker = createDownloadTracker(files.length + (hasVadDownload ? 1 : 0));
 
-  var downloaded = await Promise.all(
-    files.map(function (entry, idx) {
-      return fetchCachedBytes(entry[1], function (received, total, force) {
-        tracker.update(idx, received, total, force);
-      }).then(function (bytes) {
-        return [entry[0], bytes];
-      });
-    })
-  );
-
   var tokensBytes = null;
-  for (var i = 0; i < downloaded.length; i++) {
-    var fileName = downloaded[i][0];
-    var fileBytes = downloaded[i][1];
+  for (var i = 0; i < files.length; i++) {
+    var fileName = files[i][0];
+    var fileUrl = files[i][1];
+    var fileBytes = await fetchCachedBytes(
+      fileUrl,
+      (function (idx) {
+        return function (received, total, force) {
+          tracker.update(idx, received, total, force);
+        };
+      })(i)
+    );
     if (fileName === 'tokens.txt') {
       tokensBytes = fileBytes;
     }

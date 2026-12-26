@@ -12,9 +12,10 @@ const source = fs.readFileSync(
   'utf8',
 );
 
-function createStorageSandbox({ fetchImpl } = {}) {
+function createStorageSandbox({ fetchImpl, navigator: navMock, DecompressionStream: customDecompressionStream } = {}) {
   const localStore = new Map();
   const cacheStore = new Map();
+  const events = [];
   let cacheMatchCalls = 0;
   let cachePutCalls = 0;
   let cacheDeleteCalls = 0;
@@ -33,6 +34,7 @@ function createStorageSandbox({ fetchImpl } = {}) {
         },
         async put(key, response) {
           cachePutCalls++;
+          events.push('cache.put');
           const buf = new Uint8Array(await response.arrayBuffer());
           const headers = {};
           response.headers.forEach((v, k) => {
@@ -64,8 +66,9 @@ function createStorageSandbox({ fetchImpl } = {}) {
     window: null,
     localStorage,
     caches,
+    navigator: navMock,
     crypto: crypto.webcrypto,
-    DecompressionStream,
+    DecompressionStream: customDecompressionStream || DecompressionStream,
     Response,
     Uint8Array,
     AbortController,
@@ -89,6 +92,7 @@ function createStorageSandbox({ fetchImpl } = {}) {
 
   return {
     storage: sandbox.MnemeWebStorage,
+    events,
     stats: () => ({ fetchCalls, cacheMatchCalls, cachePutCalls, cacheDeleteCalls }),
     resetStats: () => {
       fetchCalls = 0;
@@ -174,4 +178,79 @@ test('downloadStoreAndGunzip rejects SHA-256 mismatch without caching', async ()
   );
   assert.equal(env.stats().cachePutCalls, 0);
   assert.equal(env.storage.hasKeySync('corpora', 'ru.shard.bad.db.gz'), false);
+});
+
+test('storeVerified requests persistent storage once and ignores rejections', async () => {
+  const plain = Buffer.from('test', 'utf8');
+  const expectedSha = sha256(plain);
+  let persistCalls = 0;
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(plain, { status: 200 }),
+    navigator: {
+      storage: {
+        persist: () => {
+          persistCalls++;
+          return Promise.reject(new Error('denied'));
+        },
+      },
+    },
+  });
+
+  await env.storage.downloadAndStore(
+    'corpora',
+    'a.bin',
+    'https://assets.example.com/a.bin',
+    expectedSha,
+    plain.length,
+    () => {},
+  );
+  await env.storage.downloadAndStore(
+    'corpora',
+    'b.bin',
+    'https://assets.example.com/b.bin',
+    expectedSha,
+    plain.length,
+    () => {},
+  );
+
+  assert.equal(persistCalls, 1);
+  assert.equal(await env.storage.requestPersistentStorage(), false);
+  assert.equal(persistCalls, 1);
+
+  const noNavEnv = createStorageSandbox({
+    fetchImpl: async () => new Response(plain, { status: 200 }),
+  });
+  assert.equal(await noNavEnv.storage.requestPersistentStorage(), false);
+});
+
+test('downloadStoreAndGunzip stores before gunzipping to reduce peak RAM', async () => {
+  const plain = Buffer.from('sequential memory check', 'utf8');
+  const gz = zlib.gzipSync(plain);
+  const expectedSha = sha256(gz);
+  let recordedEvents;
+
+  class TrackingDecompressionStream extends DecompressionStream {
+    constructor(format) {
+      recordedEvents.push('gunzip.start');
+      super(format);
+    }
+  }
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(gz, { status: 200 }),
+    DecompressionStream: TrackingDecompressionStream,
+  });
+  recordedEvents = env.events;
+
+  const out = await env.storage.downloadStoreAndGunzip(
+    'corpora',
+    'seq.db.gz',
+    'https://assets.example.com/seq.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+  assert.equal(Buffer.from(out).toString('utf8'), plain.toString('utf8'));
+  assert.deepEqual(env.events, ['cache.put', 'gunzip.start']);
 });

@@ -768,6 +768,15 @@ class _SettingsViewState extends State<SettingsView> {
               totalBytes: state.totalBytes,
               onSelect: () => unawaited(cubit.selectModel(id, language: lang)),
               onCancel: cubit.cancelDownload,
+              onDelete:
+                  !state.isWeb &&
+                      option.isInstalled &&
+                      option.resource.id != state.selectedModelId &&
+                      !state.selectedModelIdsByLanguage.values.contains(
+                        option.resource.id,
+                      )
+                  ? () => unawaited(cubit.deleteModel(option.resource.id))
+                  : null,
             ),
           );
         }
@@ -1167,6 +1176,7 @@ class _ModelOptionTile extends StatelessWidget {
     required this.totalBytes,
     required this.onSelect,
     required this.onCancel,
+    this.onDelete,
   });
 
   final SpeechModelOption option;
@@ -1178,6 +1188,7 @@ class _ModelOptionTile extends StatelessWidget {
   final int totalBytes;
   final VoidCallback onSelect;
   final VoidCallback onCancel;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1238,6 +1249,13 @@ class _ModelOptionTile extends StatelessWidget {
                     label: Text(statusLabel),
                     visualDensity: VisualDensity.compact,
                   ),
+                  if (onDelete != null)
+                    IconButton(
+                      key: ValueKey('speech-model-delete-$id'),
+                      icon: const Icon(Icons.delete_outline),
+                      tooltip: l10n.speechModelDeleteTooltip,
+                      onPressed: isAnyDownloading ? null : onDelete,
+                    ),
                 ],
               ),
               if (isThisDownloading) ...[
