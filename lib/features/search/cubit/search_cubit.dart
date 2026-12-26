@@ -617,9 +617,7 @@ class SearchCubit extends Cubit<SearchState> {
         );
         if (filters.sort != PoemSortOrder.defaultOrder) {
           final byKey = {for (final g in studyGroups) g.poemKey: g};
-          studyGroups = [
-            for (final poem in poems) ?byKey[poem.poemKey],
-          ];
+          studyGroups = [for (final poem in poems) ?byKey[poem.poemKey]];
         }
       } else if (filters.status == PoemStatusFilter.inStudy) {
         poems = sortPoems(
@@ -819,20 +817,15 @@ class SearchCubit extends Cubit<SearchState> {
         }
 
         if (filters.restrictsLibrary) {
-          final libAuthors = await _poetry.searchAuthors(
+          final libAuthors = await _poetry.countSearchAuthors(
             trimmed,
             effectiveLanguages,
-            limit: 100,
           );
-          final libPoems = await _poetry.searchPoems(
+          final libPoems = await _poetry.countSearchPoems(
             rawQuery,
             effectiveLanguages,
-            limit: 100,
           );
-          wholeLibraryCounts = (
-            authors: libAuthors.length,
-            poems: libPoems.length,
-          );
+          wholeLibraryCounts = (authors: libAuthors, poems: libPoems);
         }
       }
 

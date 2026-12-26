@@ -368,6 +368,81 @@ class PoetryRepository {
     );
   }
 
+  /// Counts all poems matching [query] via FTS5 across [activeLanguages] and
+  /// user-imported works without applying a result cap.
+  Future<int> countSearchPoems(
+    String query,
+    List<String> activeLanguages,
+  ) async {
+    final searchTerm = _prefixTerm(query);
+    if (searchTerm.isEmpty) return 0;
+
+    final userCount = await _countUserPoems(searchTerm, activeLanguages);
+    final entries = _entriesFor(
+      activeLanguages,
+      restrictToExisting: _databases.length > 1,
+    ).toList();
+    if (entries.isEmpty) return userCount;
+
+    final perDbCounts = await Future.wait([
+      for (final entry in entries)
+        _countInDb(entry.key, entry.value, searchTerm),
+    ]);
+    return perDbCounts.fold<int>(userCount, (sum, count) => sum + count);
+  }
+
+  Future<int> _countUserPoems(
+    String searchTerm,
+    List<String> activeLanguages,
+  ) async {
+    final db = userPoemsDb;
+    if (db == null) return 0;
+
+    final hasLangFilter = activeLanguages.isNotEmpty;
+    final langPlaceholders = hasLangFilter
+        ? List.filled(activeLanguages.length, '?').join(', ')
+        : '';
+    final sql =
+        'SELECT COUNT(*) AS total '
+        'FROM user_poems '
+        'JOIN user_poems_fts ON user_poems.id = user_poems_fts.rowid '
+        'WHERE user_poems_fts MATCH ? '
+        '${hasLangFilter ? 'AND user_poems.language IN '
+                  '($langPlaceholders)' : ''}';
+    final variables = <Variable<Object>>[
+      Variable.withString(searchTerm),
+      if (hasLangFilter)
+        for (final lang in activeLanguages) Variable.withString(lang),
+    ];
+    final row = await db
+        .customSelect(sql, variables: variables, readsFrom: {db.userPoems})
+        .getSingle();
+    return row.read<int>('total');
+  }
+
+  Future<int> _countInDb(
+    String language,
+    AppDatabase db,
+    String searchTerm,
+  ) async {
+    final ftsDb = _ftsDatabases[language];
+    if (ftsDb != null) {
+      final rows = await ftsDb.select(
+        'SELECT COUNT(*) AS total FROM poems_fts WHERE poems_fts MATCH ?',
+        [searchTerm],
+      );
+      return (rows.first['total']! as num).toInt();
+    }
+    final row = await db
+        .customSelect(
+          'SELECT COUNT(*) AS total FROM poems_fts WHERE poems_fts MATCH ?',
+          variables: [Variable.withString(searchTerm)],
+          readsFrom: {db.poems},
+        )
+        .getSingle();
+    return row.read<int>('total');
+  }
+
   Future<List<Poem>> _searchUserPoems(
     String trimmedQuery,
     List<String> activeLanguages, {
@@ -426,9 +501,7 @@ class PoetryRepository {
   ) {
     if (perDb.isEmpty) return const <LexicalSearchHit>[];
     if (perDb.length == 1) return perDb.first;
-    final all = <LexicalSearchHit>[
-      for (final list in perDb) ...list,
-    ];
+    final all = <LexicalSearchHit>[for (final list in perDb) ...list];
     final hasAnyScore = all.any((h) => h.bm25 != null);
     if (!hasAnyScore) {
       final merged = <LexicalSearchHit>[];
@@ -444,21 +517,20 @@ class PoetryRepository {
       return merged;
     }
     final indexed =
-        [
-          for (var i = 0; i < all.length; i++) (index: i, hit: all[i]),
-        ]..sort((a, b) {
-          final aScore = a.hit.bm25;
-          final bScore = b.hit.bm25;
-          if (aScore != null && bScore != null) {
-            final cmp = aScore.compareTo(bScore);
-            if (cmp != 0) return cmp;
-          } else if (aScore != null) {
-            return -1;
-          } else if (bScore != null) {
-            return 1;
-          }
-          return a.index.compareTo(b.index);
-        });
+        [for (var i = 0; i < all.length; i++) (index: i, hit: all[i])]
+          ..sort((a, b) {
+            final aScore = a.hit.bm25;
+            final bScore = b.hit.bm25;
+            if (aScore != null && bScore != null) {
+              final cmp = aScore.compareTo(bScore);
+              if (cmp != 0) return cmp;
+            } else if (aScore != null) {
+              return -1;
+            } else if (bScore != null) {
+              return 1;
+            }
+            return a.index.compareTo(b.index);
+          });
     return [for (final entry in indexed) entry.hit];
   }
 
@@ -529,10 +601,9 @@ class PoetryRepository {
         for (final row in ftsRows)
           row['poem_key']! as String: (row['bm25_score'] as num?)?.toDouble(),
       };
-      final byKey = await _loadPoemsByKeys(
-        [MapEntry(language, db)],
-        orderedKeys,
-      );
+      final byKey = await _loadPoemsByKeys([
+        MapEntry(language, db),
+      ], orderedKeys);
       return [
         for (final key in orderedKeys)
           if (byKey[key] != null)
@@ -797,6 +868,33 @@ class PoetryRepository {
       }
     }
     return result;
+  }
+
+  /// Counts all authors matching [query] across [activeLanguages] using
+  /// `е`/`ё`-normalized substring matching, deduplicated by name without
+  /// applying a result cap.
+  Future<int> countSearchAuthors(
+    String query,
+    List<String> activeLanguages,
+  ) async {
+    final normalized = normalizeForSearch(query.trim());
+    if (normalized.isEmpty) return 0;
+
+    final corpusAuthors = await _indexedAuthorsSorted(activeLanguages);
+    final userAuthors = await _userPoemAuthors(activeLanguages);
+    final seen = <String>{};
+
+    for (final item in userAuthors) {
+      if (normalizeForSearch(item.author.name).contains(normalized)) {
+        seen.add(item.author.name);
+      }
+    }
+    for (final entry in corpusAuthors) {
+      if (entry.normalizedName.contains(normalized)) {
+        seen.add(entry.item.author.name);
+      }
+    }
+    return seen.length;
   }
 
   /// Returns all authors across [activeLanguages] (combining built-in corpus
@@ -1269,9 +1367,7 @@ class PoetryRepository {
         [matchExpression, limit],
       );
       if (rows.isEmpty) return const <RecitationCandidate>[];
-      final poemKeys = [
-        for (final row in rows) row['poem_key']! as String,
-      ];
+      final poemKeys = [for (final row in rows) row['poem_key']! as String];
       final byKey = await _loadPoemsByKeys([MapEntry(language, db)], poemKeys);
       final candidates = <RecitationCandidate>[];
       for (final row in rows) {
@@ -1671,10 +1767,7 @@ class PoetryRepository {
         onProgress?.call(completed, neededShards.length);
         continue;
       }
-      final payload = await loader.loadShard(
-        language: lang,
-        shardId: shardId,
-      );
+      final payload = await loader.loadShard(language: lang, shardId: shardId);
       if (payload == null) {
         continue;
       }
@@ -1694,10 +1787,7 @@ class PoetryRepository {
         ]);
         if (loader is ProgressiveShardLoader) {
           try {
-            await loader.cleanupShardCache(
-              language: lang,
-              shardId: shardId,
-            );
+            await loader.cleanupShardCache(language: lang, shardId: shardId);
           } on Object {
             // Best-effort raw cache cleanup after successful merge.
           }
