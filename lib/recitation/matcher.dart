@@ -44,6 +44,9 @@ class AlignmentResult {
     required this.extraWords,
     this.firstMatchedHypothesisIndex = -1,
     this.lastMatchedHypothesisIndex = -1,
+    this.longestCorrectRun = 0,
+    this.matchedRunCount = 0,
+    this.isolatedMatches = 0,
   });
 
   /// One entry per expected token, in poem-token order.
@@ -58,6 +61,15 @@ class AlignmentResult {
   /// Last hypothesis token index matched as correct, or `-1` if none.
   final int lastMatchedHypothesisIndex;
 
+  /// Length of the longest contiguous run of [WordVerdict.correct] tokens.
+  final int longestCorrectRun;
+
+  /// Number of separate contiguous runs of [WordVerdict.correct] tokens.
+  final int matchedRunCount;
+
+  /// Number of single-token [WordVerdict.correct] runs isolated by gaps.
+  final int isolatedMatches;
+
   /// Expected words the recognizer produced.
   int get matchedWords =>
       words.where((word) => word.verdict == WordVerdict.correct).length;
@@ -70,8 +82,9 @@ const minLocatedWords = 3;
 const minLocatedScore = 0.5;
 
 // Scaled DP costs (x10) so exact 1:1 matches strictly beat word-boundary
-// shifts and cross-script matches, while substitution still ties delete +
-// insert (20 == 10 + 10).
+// shifts and cross-script matches. Substitution equals delete/insert (10) so
+// skipping k expected words only pays off when matching at least k contiguous
+// words, refusing to cherry-pick isolated words across large gaps.
 const _costExact = 0;
 const _costCompoundExact = 1;
 const _costCrossScript = 1;
@@ -79,7 +92,7 @@ const _costResegmentExact = 2;
 const _costCrossScriptCompound = 2;
 const _costDelete = 10;
 const _costInsert = 10;
-const _costSubstitute = 20;
+const _costSubstitute = 10;
 
 const _maxCrossScriptSpan = 3;
 const int _ringSize = _maxCrossScriptSpan + 1;
@@ -102,12 +115,13 @@ const _opCrossScriptBase = 16;
 /// Cyrillic↔Latin) are matched via `any_ascii` romanization and Double
 /// Metaphone phonetic codes across 1:1 and multi-token spans up to length 3.
 ///
-/// Substitutions tie delete + insert (`20 == 10 + 10`) and win ties, so a
-/// misrecognized word reports what was heard. Insertions (repeated or
-/// restarted words) never punish expected tokens; they count as
-/// [AlignmentResult.extraWords]. Leading skips are [WordVerdict.wrong]:
-/// alignment assumes the window is where recitation happens. Trailing
-/// unreached tokens are [WordVerdict.pending], never wrong, so live
+/// Substitutions cost the same as delete or insert (`10`) and win ties, so a
+/// misrecognized word reports what was heard instead of skipping ahead to
+/// cherry-pick isolated words. Insertions (repeated or restarted words) never
+/// punish expected tokens; they count as [AlignmentResult.extraWords]. Leading
+/// skips are [WordVerdict.wrong]: alignment assumes the window is where
+/// recitation happens. Trailing unreached tokens are free (semi-global prefix
+/// alignment) and marked [WordVerdict.pending], never wrong, so live
 /// recitation does not flag words the learner has not reached.
 AlignmentResult alignRecitation({
   required List<String> expectedKeys,
@@ -213,11 +227,32 @@ AlignmentResult alignRecitation({
         extraWords++;
     }
   }
+  var longestCorrectRun = 0;
+  var matchedRunCount = 0;
+  var isolatedMatches = 0;
+  var currentRun = 0;
+  for (final word in words) {
+    if (word.verdict == WordVerdict.correct) {
+      currentRun++;
+      if (currentRun > longestCorrectRun) longestCorrectRun = currentRun;
+    } else if (currentRun > 0) {
+      matchedRunCount++;
+      if (currentRun == 1) isolatedMatches++;
+      currentRun = 0;
+    }
+  }
+  if (currentRun > 0) {
+    matchedRunCount++;
+    if (currentRun == 1) isolatedMatches++;
+  }
   return AlignmentResult(
     words: words,
     extraWords: extraWords,
     firstMatchedHypothesisIndex: firstMatchedHyp,
     lastMatchedHypothesisIndex: lastMatchedHyp,
+    longestCorrectRun: longestCorrectRun,
+    matchedRunCount: matchedRunCount,
+    isolatedMatches: isolatedMatches,
   );
 }
 
@@ -560,6 +595,9 @@ List<_Op> _computeAlignment(
     ops[col] = _OpType.insert.index;
   }
 
+  var bestEndCost = m <= band ? rows[0][m + band] : _infCost;
+  var bestEndI = m <= band ? 0 : -1;
+
   for (var i = 1; i <= effectiveN; i++) {
     final exp = expectedKeys[i - 1];
     final rowOffset = i * stride;
@@ -703,23 +741,30 @@ List<_Op> _computeAlignment(
       curr[col] = best;
       ops[rowOffset + col] = bestOpCode;
     }
+
+    if (m >= jLow && m <= jHigh) {
+      final endCol = m - i + band;
+      final cost = curr[endCol];
+      if (cost < _infCost && cost <= bestEndCost) {
+        bestEndCost = cost;
+        bestEndI = i;
+      }
+    }
   }
 
-  final endCol = m - effectiveN + band;
-  final lastRow = rows[effectiveN % _ringSize];
-  if (endCol < 0 || endCol >= stride || lastRow[endCol] >= _infCost) {
+  if (bestEndI < 0 || bestEndCost >= _infCost) {
     return (const [], true);
   }
 
   final operations = <_Op>[];
   var touchedEdge =
-      effectiveN < n &&
-      ops[effectiveN * stride + endCol] != _OpType.delete.index;
-  var i = effectiveN;
+      bestEndCost > band * _costDelete ||
+      (effectiveN < n && bestEndI == effectiveN);
+  var i = bestEndI;
   var j = m;
   while (i > 0 || j > 0) {
     final col = j - i + band;
-    if ((col == 0 && j > 0 && i < effectiveN) || (col == stride - 1 && j < m)) {
+    if ((col == 0 && j > 0 && i < bestEndI) || (col == stride - 1 && j < m)) {
       touchedEdge = true;
     }
     final op = _decodeOp(ops[i * stride + col], j);
@@ -728,7 +773,7 @@ List<_Op> _computeAlignment(
     j -= op.hypLen;
   }
   final forward = operations.reversed.toList();
-  for (var k = effectiveN; k < n; k++) {
+  for (var k = bestEndI; k < n; k++) {
     forward.add((
       type: _OpType.delete,
       hypothesisIndex: -1,
@@ -754,6 +799,9 @@ List<_Op> _computeFullAlignment(
     rows[0][j] = j * _costInsert;
     ops[j] = _OpType.insert.index;
   }
+
+  var bestEndCost = rows[0][m];
+  var bestEndI = 0;
 
   for (var i = 1; i <= n; i++) {
     final exp = expectedKeys[i - 1];
@@ -887,10 +935,15 @@ List<_Op> _computeFullAlignment(
       curr[j] = best;
       ops[rowOffset + j] = bestOpCode;
     }
+
+    if (curr[m] <= bestEndCost) {
+      bestEndCost = curr[m];
+      bestEndI = i;
+    }
   }
 
   final operations = <_Op>[];
-  var i = n;
+  var i = bestEndI;
   var j = m;
   while (i > 0 || j > 0) {
     final op = _decodeOp(ops[i * stride + j], j);
@@ -898,5 +951,14 @@ List<_Op> _computeFullAlignment(
     i -= op.expLen;
     j -= op.hypLen;
   }
-  return operations.reversed.toList();
+  final forward = operations.reversed.toList();
+  for (var k = bestEndI; k < n; k++) {
+    forward.add((
+      type: _OpType.delete,
+      hypothesisIndex: -1,
+      expLen: 1,
+      hypLen: 0,
+    ));
+  }
+  return forward;
 }

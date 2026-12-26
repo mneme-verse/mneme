@@ -148,6 +148,7 @@ class _RecitationPageState extends State<RecitationPage> {
   int _savedPoemsCount = 0;
   bool _readAloudMode = false;
   int _peekedLineEndToken = 0;
+  int? _peekedPoemId;
   Future<void> _saveChain = Future<void>.value();
 
   SavedRecitationRoute get _savedRoute => SavedRecitationRoute(
@@ -311,7 +312,8 @@ class _RecitationPageState extends State<RecitationPage> {
                   alignment: 0.6,
                   alignmentPolicy:
                       ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-                  duration: const Duration(milliseconds: 220),
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
                 );
               }
             });
@@ -481,6 +483,10 @@ class _RecitationPageState extends State<RecitationPage> {
     final committed = _cubit.nextPoem();
     if (committed == null) return;
     _clearDriverBiasing();
+    setState(() {
+      _peekedLineEndToken = 0;
+      _peekedPoemId = null;
+    });
     unawaited(_persistCompletedPoems());
   }
 
@@ -504,6 +510,7 @@ class _RecitationPageState extends State<RecitationPage> {
       _permissionDenied = false;
       _studySummary = null;
       _peekedLineEndToken = 0;
+      _peekedPoemId = null;
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
       );
@@ -723,8 +730,11 @@ class _RecitationPageState extends State<RecitationPage> {
       }
     }
     final spokenFrontier = lastRecited + 1;
-    final currentFrontier = _peekedLineEndToken > spokenFrontier
+    final existingPeek = _peekedPoemId == located.poemId
         ? _peekedLineEndToken
+        : 0;
+    final currentFrontier = existingPeek > spokenFrontier
+        ? existingPeek
         : spokenFrontier;
     if (currentFrontier >= tokens.length) return;
     var end = currentFrontier + 1;
@@ -736,7 +746,10 @@ class _RecitationPageState extends State<RecitationPage> {
       if (between.contains('\n')) break;
       end++;
     }
-    setState(() => _peekedLineEndToken = end);
+    setState(() {
+      _peekedPoemId = located.poemId;
+      _peekedLineEndToken = end;
+    });
   }
 
   @override
@@ -767,6 +780,7 @@ class _RecitationPageState extends State<RecitationPage> {
             : null,
         readAloudMode: _readAloudMode,
         peekedLineEndToken: _peekedLineEndToken,
+        peekedPoemId: _peekedPoemId,
         onToggleReadAloud: () =>
             setState(() => _readAloudMode = !_readAloudMode),
         onPeekNextLine: _peekNextLine,
@@ -799,6 +813,7 @@ class _RecitationView extends StatelessWidget {
     required this.onAuthorTap,
     required this.readAloudMode,
     required this.peekedLineEndToken,
+    required this.peekedPoemId,
     required this.onToggleReadAloud,
     required this.onPeekNextLine,
     required this.scrollController,
@@ -827,6 +842,7 @@ class _RecitationView extends StatelessWidget {
   final VoidCallback? onBackToSearch;
   final bool readAloudMode;
   final int peekedLineEndToken;
+  final int? peekedPoemId;
   final VoidCallback onToggleReadAloud;
   final VoidCallback onPeekNextLine;
   final ScrollController scrollController;
@@ -962,94 +978,134 @@ class _RecitationView extends StatelessWidget {
                     savedPoemsCount: savedPoemsCount,
                   ),
                 ),
-              if (located != null) ...[
-                Text(
-                  located.poemTitle,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.topLeft,
+                  children: [
+                    ...previousChildren,
+                    ?currentChild,
+                  ],
                 ),
-                if (located.poemAuthorNames.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  AuthorLinks(
-                    authorNames: located.poemAuthorNames,
-                    onAuthorTap: onAuthorTap,
-                    style: theme.textTheme.titleMedium,
-                    keyPrefix: 'recitation-located-author-link',
-                  ),
-                ],
-                const SizedBox(height: 12),
-                _FeedbackSummary(
-                  score: state.score,
-                  feedback: state.feedback,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  l10n.recitationLegend,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                if (target != null && isListening) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      FilterChip(
-                        key: const ValueKey('recitation-read-aloud-toggle'),
-                        label: Text(l10n.readAloudMode),
-                        selected: readAloudMode,
-                        onSelected: (_) => onToggleReadAloud(),
-                      ),
-                      if (!readAloudMode)
-                        TextButton.icon(
-                          key: const ValueKey('recitation-peek-line'),
-                          onPressed: onPeekNextLine,
-                          icon: const Icon(Icons.visibility_outlined, size: 18),
-                          label: Text(l10n.peekNextLine),
+                child: located != null
+                    ? Column(
+                        key: ValueKey('recitation-located-${located.poemId}'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            located.poemTitle,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (located.poemAuthorNames.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            AuthorLinks(
+                              authorNames: located.poemAuthorNames,
+                              onAuthorTap: onAuthorTap,
+                              style: theme.textTheme.titleMedium,
+                              keyPrefix: 'recitation-located-author-link',
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          _FeedbackSummary(
+                            score: state.score,
+                            feedback: state.feedback,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            l10n.recitationLegend,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          if (isListening) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                FilterChip(
+                                  key: const ValueKey(
+                                    'recitation-read-aloud-toggle',
+                                  ),
+                                  label: Text(l10n.readAloudMode),
+                                  selected: readAloudMode,
+                                  onSelected: (_) => onToggleReadAloud(),
+                                ),
+                                if (!readAloudMode)
+                                  TextButton.icon(
+                                    key: const ValueKey('recitation-peek-line'),
+                                    onPressed: onPeekNextLine,
+                                    icon: const Icon(
+                                      Icons.visibility_outlined,
+                                      size: 18,
+                                    ),
+                                    label: Text(l10n.peekNextLine),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 20),
+                          RecitationPoemText(
+                            normalizedText: located.normalizedText,
+                            feedback: state.feedback,
+                            hidePending: isListening && !readAloudMode,
+                            revealUpToToken:
+                                peekedPoemId == located.poemId &&
+                                    peekedLineEndToken > 0
+                                ? peekedLineEndToken
+                                : null,
+                            frontierKey: frontierKey,
+                          ),
+                        ],
+                      )
+                    : state.hypothesis.isNotEmpty
+                    ? Text(
+                        state.hypothesis,
+                        key: const ValueKey('recitation-hypothesis'),
+                        style: MnemeTypography.poemStyle(context).copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 20),
-                RecitationPoemText(
-                  normalizedText: located.normalizedText,
-                  feedback: state.feedback,
-                  hidePending: target != null && isListening && !readAloudMode,
-                  revealUpToToken: peekedLineEndToken > 0
-                      ? peekedLineEndToken
-                      : null,
-                  frontierKey: frontierKey,
-                ),
-              ] else if (state.hypothesis.isNotEmpty)
-                Text(
-                  state.hypothesis,
-                  style: MnemeTypography.poemStyle(context).copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                )
-              else if (target != null) ...[
-                Text(
-                  target!.poemTitle,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (target!.poemAuthorNames.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  AuthorLinks(
-                    authorNames: target!.poemAuthorNames,
-                    onAuthorTap: onAuthorTap,
-                    style: theme.textTheme.titleMedium,
-                    keyPrefix: 'recitation-target-author-link',
-                  ),
-                ],
-              ] else if (state.completed.isNotEmpty) ...[
-                if (isListening) const _NextPoemListeningPrompt(),
-              ] else
-                _RecitationPrompt(isListening: isListening),
+                      )
+                    : target != null
+                    ? Column(
+                        key: ValueKey('recitation-target-${target!.poemId}'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            target!.poemTitle,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (target!.poemAuthorNames.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            AuthorLinks(
+                              authorNames: target!.poemAuthorNames,
+                              onAuthorTap: onAuthorTap,
+                              style: theme.textTheme.titleMedium,
+                              keyPrefix: 'recitation-target-author-link',
+                            ),
+                          ],
+                        ],
+                      )
+                    : state.completed.isNotEmpty
+                    ? (isListening
+                          ? const _NextPoemListeningPrompt(
+                              key: ValueKey('recitation-next-poem-prompt'),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('recitation-empty'),
+                            ))
+                    : _RecitationPrompt(
+                        key: const ValueKey('recitation-prompt'),
+                        isListening: isListening,
+                      ),
+              ),
               if (state.completed.isNotEmpty) ...[
                 const SizedBox(height: 24),
                 _CompletedRecitationsSection(
@@ -1113,7 +1169,7 @@ class _RecitationView extends StatelessWidget {
 }
 
 class _NextPoemListeningPrompt extends StatelessWidget {
-  const _NextPoemListeningPrompt();
+  const _NextPoemListeningPrompt({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -1121,7 +1177,6 @@ class _NextPoemListeningPrompt extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Padding(
-      key: const ValueKey('recitation-next-poem-prompt'),
       padding: const EdgeInsets.symmetric(vertical: 24),
       child: Row(
         children: [
@@ -1240,7 +1295,7 @@ class _CompletedRecitationsSection extends StatelessWidget {
 }
 
 class _RecitationPrompt extends StatelessWidget {
-  const _RecitationPrompt({required this.isListening});
+  const _RecitationPrompt({required this.isListening, super.key});
 
   final bool isListening;
 

@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
@@ -67,12 +68,16 @@ class AuthorPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(authorName)),
-      body: AuthorView(
-        authorName: authorName,
-        activeLanguages: activeLanguages,
-        speechModelId: speechModelId,
-        onStudyChanged: onStudyChanged,
-        voiceDriverFactory: voiceDriverFactory,
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: AuthorView(
+          authorName: authorName,
+          activeLanguages: activeLanguages,
+          speechModelId: speechModelId,
+          onStudyChanged: onStudyChanged,
+          voiceDriverFactory: voiceDriverFactory,
+        ),
       ),
     );
   }
@@ -560,6 +565,13 @@ class _AuthorViewState extends State<AuthorView> {
     }
   }
 
+  static final ButtonStyle _searchBarActionStyle = IconButton.styleFrom(
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    minimumSize: const Size(36, 48),
+    padding: EdgeInsets.zero,
+    shape: const CircleBorder(),
+  );
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -574,35 +586,114 @@ class _AuthorViewState extends State<AuthorView> {
         .take(2)
         .map((p) => p[0].toUpperCase())
         .join();
+    final horizontalPad = widget.embedded ? 12.0 : 16.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (widget.embedded)
-          DecoratedBox(
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(color: scheme.outlineVariant),
-              ),
-            ),
+        if (widget.embedded && widget.onBack != null) ...[
+          SizedBox(
+            height: kToolbarHeight,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(6, 6, 12, 6),
+              padding: const EdgeInsets.fromLTRB(4, 0, 12, 0),
               child: Row(
                 children: [
-                  TextButton.icon(
+                  IconButton(
                     key: const ValueKey('author-back-button'),
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(0, 36),
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
+                    tooltip: MaterialLocalizations.of(
+                      context,
+                    ).backButtonTooltip,
+                    icon: const Icon(Icons.arrow_back),
                     onPressed: widget.onBack,
-                    icon: const Icon(Icons.arrow_back, size: 18),
-                    label: Text(l10n.filterAuthor),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      widget.authorName,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
               ),
             ),
           ),
+          const Divider(height: 1),
+        ],
+        Padding(
+          padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 8),
+          child: SearchBar(
+            key: const ValueKey('author-search-input'),
+            controller: _searchController,
+            elevation: const WidgetStatePropertyAll<double>(0),
+            padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+              EdgeInsetsDirectional.only(start: 12, end: 8),
+            ),
+            leading: const Icon(Icons.search),
+            trailing: [
+              if (_query.isNotEmpty)
+                IconButton(
+                  key: const ValueKey('author-search-clear'),
+                  style: _searchBarActionStyle,
+                  tooltip: l10n.clearSearch,
+                  icon: const Icon(Icons.close),
+                  onPressed: () {
+                    if (_voice.isOpen) {
+                      unawaited(_voice.cancel(clearTranscript: true));
+                      return;
+                    }
+                    _clearQueryState();
+                  },
+                ),
+              ListenableBuilder(
+                listenable: _voice,
+                builder: (context, _) {
+                  final active = _voice.isOpen;
+                  return IconButton(
+                    key: const ValueKey('author-voice-search-button'),
+                    style: _searchBarActionStyle,
+                    tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
+                    color: active ? scheme.primary : null,
+                    icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
+                    onPressed: () => unawaited(_toggleVoiceSearch()),
+                  );
+                },
+              ),
+            ],
+            hintText: l10n.searchInAuthorHint(widget.authorName),
+            onChanged: (value) {
+              _stopVoiceIfOpen();
+              setState(() => _query = value);
+              _load();
+            },
+          ),
+        ),
+        GitHubFilterBar(
+          filters: _filters,
+          defaultFilters: _defaultFilters,
+          activeLanguages: widget.activeLanguages,
+          showAuthorFilter: false,
+          showStudyStatuses: _hasStudy,
+          onChanged: (next) {
+            _stopVoiceIfOpen();
+            final languageChanged = next.language != _filters.language;
+            setState(() {
+              _filters = next.copyWith(author: widget.authorName);
+              if (languageChanged) {
+                _autoDownloadEpoch++;
+                _autoDownloadTriggered = false;
+                _downloading = false;
+                _downloadDone = 0;
+                _downloadTotal = 0;
+              }
+            });
+            _load(immediate: true);
+            unawaited(_loadStats());
+          },
+        ),
         BlocBuilder<SearchCubit, SearchState>(
           bloc: _cubit,
           builder: (context, state) {
@@ -621,14 +712,19 @@ class _AuthorViewState extends State<AuthorView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                    padding: EdgeInsets.fromLTRB(
+                      horizontalPad,
+                      10,
+                      horizontalPad,
+                      10,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Row(
                           children: [
                             CircleAvatar(
-                              radius: 22,
+                              radius: 20,
                               backgroundColor: scheme.primaryContainer,
                               foregroundColor: scheme.onPrimaryContainer,
                               child: Text(
@@ -646,8 +742,9 @@ class _AuthorViewState extends State<AuthorView> {
                                 children: [
                                   Text(
                                     widget.authorName,
-                                    style: theme.textTheme.titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -700,10 +797,22 @@ class _AuthorViewState extends State<AuthorView> {
                                           ),
                                     ),
                                     const SizedBox(height: 4),
-                                    LinearProgressIndicator(
-                                      value: _downloading && _downloadTotal > 0
+                                    DownloadProgressBar(
+                                      key: _downloading
+                                          ? const ValueKey(
+                                              'author-download-progress',
+                                            )
+                                          : null,
+                                      progress:
+                                          _downloading && _downloadTotal > 0
                                           ? _downloadDone / _downloadTotal
                                           : ratio,
+                                      detailText: _downloading
+                                          ? l10n.downloadingProgress(
+                                              _downloadDone,
+                                              _downloadTotal,
+                                            )
+                                          : null,
                                       color: missing
                                           ? scheme.primary
                                           : semantics.success,
@@ -713,19 +822,7 @@ class _AuthorViewState extends State<AuthorView> {
                               ),
                               const SizedBox(width: 12),
                               if (_downloading)
-                                Text(
-                                  l10n.downloadingProgress(
-                                    _downloadDone,
-                                    _downloadTotal,
-                                  ),
-                                  key: const ValueKey(
-                                    'author-download-progress',
-                                  ),
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: scheme.primary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                )
+                                const SizedBox.shrink()
                               else if (missing && canDownload)
                                 OutlinedButton.icon(
                                   key: const ValueKey('author-download-all'),
@@ -770,72 +867,6 @@ class _AuthorViewState extends State<AuthorView> {
                 ],
               ),
             );
-          },
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-          child: SearchBar(
-            key: const ValueKey('author-search-input'),
-            controller: _searchController,
-            elevation: const WidgetStatePropertyAll<double>(0),
-            leading: const Icon(Icons.search),
-            trailing: [
-              if (_query.isNotEmpty)
-                IconButton(
-                  key: const ValueKey('author-search-clear'),
-                  tooltip: l10n.clearSearch,
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    if (_voice.isOpen) {
-                      unawaited(_voice.cancel(clearTranscript: true));
-                      return;
-                    }
-                    _clearQueryState();
-                  },
-                ),
-              ListenableBuilder(
-                listenable: _voice,
-                builder: (context, _) {
-                  final active = _voice.isOpen;
-                  return IconButton(
-                    key: const ValueKey('author-voice-search-button'),
-                    tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                    color: active ? scheme.primary : null,
-                    icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
-                    onPressed: () => unawaited(_toggleVoiceSearch()),
-                  );
-                },
-              ),
-            ],
-            hintText: l10n.searchInAuthorHint(widget.authorName),
-            onChanged: (value) {
-              _stopVoiceIfOpen();
-              setState(() => _query = value);
-              _load();
-            },
-          ),
-        ),
-        GitHubFilterBar(
-          filters: _filters,
-          defaultFilters: _defaultFilters,
-          activeLanguages: widget.activeLanguages,
-          showAuthorFilter: false,
-          showStudyStatuses: _hasStudy,
-          onChanged: (next) {
-            _stopVoiceIfOpen();
-            final languageChanged = next.language != _filters.language;
-            setState(() {
-              _filters = next.copyWith(author: widget.authorName);
-              if (languageChanged) {
-                _autoDownloadEpoch++;
-                _autoDownloadTriggered = false;
-                _downloading = false;
-                _downloadDone = 0;
-                _downloadTotal = 0;
-              }
-            });
-            _load(immediate: true);
-            unawaited(_loadStats());
           },
         ),
         Expanded(

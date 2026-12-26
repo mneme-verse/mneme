@@ -186,6 +186,7 @@ class SearchCubit extends Cubit<SearchState> {
 
   List<String>? _cachedSortedKeys;
   List<Poem>? _cachedSortedPoems;
+  bool _defaultBrowseActive = false;
 
   Future<void> _onPoemsDownloaded(Set<String> downloadedKeys) async {
     final current = state;
@@ -288,6 +289,7 @@ class SearchCubit extends Cubit<SearchState> {
     if (!loadingMore) {
       _cachedSortedKeys = null;
       _cachedSortedPoems = null;
+      _defaultBrowseActive = false;
     }
 
     if (previousLoaded != null) {
@@ -375,6 +377,38 @@ class SearchCubit extends Cubit<SearchState> {
   }) async {
     try {
       if (previousLoaded != null) {
+        if (_defaultBrowseActive) {
+          final studied = study == null
+              ? const <String>{}
+              : await study!.studiedPoemKeys();
+          final browse = await _poetry.getDefaultBrowseKeys(
+            effectiveLanguages,
+            limit: poemLimit,
+            includeLibrary: filters.source != PoemSourceFilter.my,
+            includeUser: filters.source != PoemSourceFilter.library,
+            excludeKeys: filters.status == PoemStatusFilter.notStarted
+                ? studied
+                : const <String>{},
+          );
+          if (ticket != _request) return;
+          final start = previousLoaded.poems.length;
+          final nextKeys = start < browse.keys.length
+              ? browse.keys.sublist(start)
+              : const <String>[];
+          final extra = await _poetry.getPoemsByKeysOrdered(
+            nextKeys,
+            effectiveLanguages,
+          );
+          if (ticket != _request) return;
+          _safeEmit(
+            previousLoaded.copyWith(
+              poems: [...previousLoaded.poems, ...extra],
+              hasMorePoems: browse.hasMore,
+              isLoadingMore: false,
+            ),
+          );
+          return;
+        }
         final cachedPoems = _cachedSortedPoems;
         if (cachedPoems != null) {
           final hasMore = cachedPoems.length > poemLimit;
@@ -435,6 +469,8 @@ class SearchCubit extends Cubit<SearchState> {
       final studyProgressByKey = <String, double>{};
       final studiedCountByAuthor = <String, int>{};
       final matchedStudyPoems = <Poem>[];
+      final studyCandidates = <Poem>[];
+      Poem? studySearchHighConfidence;
       final matchedChunks = <StudyChunkItem>[];
       final matchedWholeDue = <DueReview>[];
       var pausedCount = 0;
@@ -499,12 +535,26 @@ class SearchCubit extends Cubit<SearchState> {
               !_matchesLength(poem, filters.length)) {
             continue;
           }
-          if (normalizedQuery.isNotEmpty &&
-              !_matchesPoem(poem, normalizedQuery)) {
-            continue;
-          }
-          matchedStudyPoems.add(poem);
+          studyCandidates.add(poem);
         }
+
+        if (trimmed.isEmpty) {
+          matchedStudyPoems.addAll(studyCandidates);
+        } else if (studyCandidates.isNotEmpty) {
+          final studyResult = await _poetry
+              .searchPoemsWithinCandidatesWithConfidence(
+                studyCandidates,
+                rawQuery,
+                effectiveLanguages,
+                limit: studyCandidates.length,
+              );
+          if (ticket != _request) return;
+          matchedStudyPoems.addAll(studyResult.poems);
+          studySearchHighConfidence = studyResult.highConfidencePoem;
+        }
+        final matchedStudyKeySet = {
+          for (final poem in matchedStudyPoems) poem.poemKey,
+        };
 
         final needsChunks =
             filters.status.isChunkQueue ||
@@ -566,7 +616,8 @@ class SearchCubit extends Cubit<SearchState> {
                 !_matchesAuthor(poem, normalizedAuthor)) {
               continue;
             }
-            if (normalizedQuery.isNotEmpty) {
+            if (normalizedQuery.isNotEmpty &&
+                !matchedStudyKeySet.contains(row.poemKey)) {
               final haystack = normalizeForSearch(
                 '${row.excerpt} ${poem.title} ${poem.authorNames}',
               );
@@ -615,7 +666,7 @@ class SearchCubit extends Cubit<SearchState> {
                 continue;
               }
               if (normalizedQuery.isNotEmpty &&
-                  !_matchesPoem(poem, normalizedQuery)) {
+                  !matchedStudyKeySet.contains(key)) {
                 continue;
               }
               matchedWholeDue.add((
@@ -646,6 +697,10 @@ class SearchCubit extends Cubit<SearchState> {
       ({int authors, int poems})? wholeLibraryCounts;
 
       if (filters.status.isChunkQueue) {
+        semanticActive =
+            trimmed.isNotEmpty &&
+            _poetry.isSemanticSearchReady(effectiveLanguages);
+        highConfidenceCandidate = studySearchHighConfidence;
         final derived = <Poem>[];
         for (final group in studyGroups) {
           final poem = await resolvePoem(group.poemKey);
@@ -661,11 +716,15 @@ class SearchCubit extends Cubit<SearchState> {
           studyGroups = [for (final poem in poems) ?byKey[poem.poemKey]];
         }
       } else if (filters.status == PoemStatusFilter.inStudy) {
+        semanticActive =
+            trimmed.isNotEmpty &&
+            _poetry.isSemanticSearchReady(effectiveLanguages);
+        highConfidenceCandidate = studySearchHighConfidence;
         poems = sortPoems(
           matchedStudyPoems,
           filters.sort,
           progressByKey: studyProgressByKey,
-          defaultBrowse: true,
+          defaultBrowse: trimmed.isEmpty,
         );
       } else {
         final lengthActive = filters.length != PoemLengthFilter.all;
@@ -684,7 +743,27 @@ class SearchCubit extends Cubit<SearchState> {
             matchesStatusKey(poem.poemKey) &&
             _matchesLength(poem, filters.length);
 
-        if (trimmed.isEmpty && filters.author == null && !lengthActive) {
+        if (trimmed.isEmpty &&
+            filters.author == null &&
+            !lengthActive &&
+            filters.sort == PoemSortOrder.defaultOrder) {
+          _defaultBrowseActive = true;
+          final browse = await _poetry.getDefaultBrowseKeys(
+            effectiveLanguages,
+            limit: poemLimit,
+            includeLibrary: filters.source != PoemSourceFilter.my,
+            includeUser: filters.source != PoemSourceFilter.library,
+            excludeKeys: filters.status == PoemStatusFilter.notStarted
+                ? studiedKeys
+                : const <String>{},
+          );
+          if (ticket != _request) return;
+          hasMorePoems = browse.hasMore;
+          poems = await _poetry.getPoemsByKeysOrdered(
+            browse.keys,
+            effectiveLanguages,
+          );
+        } else if (trimmed.isEmpty && filters.author == null && !lengthActive) {
           final entries = await _poetry.getPoemSortEntries(
             effectiveLanguages,
             includeLibrary: filters.source != PoemSourceFilter.my,
@@ -1035,23 +1114,6 @@ class SearchCubit extends Cubit<SearchState> {
     final names = normalizeForSearch(poem.authorNames);
     return names.split(',').any((part) => part.trim() == normalizedAuthor) ||
         names.contains(normalizedAuthor);
-  }
-
-  static bool _matchesPoem(Poem poem, String normalizedQuery) {
-    if (normalizeForSearch(poem.title).contains(normalizedQuery)) return true;
-    final firstLine = poem.firstLine;
-    if (firstLine != null &&
-        normalizeForSearch(firstLine).contains(normalizedQuery)) {
-      return true;
-    }
-    if (normalizeForSearch(poem.authorNames).contains(normalizedQuery)) {
-      return true;
-    }
-    final alt = poem.altTitles;
-    if (alt != null && normalizeForSearch(alt).contains(normalizedQuery)) {
-      return true;
-    }
-    return normalizeForSearch(poem.body).contains(normalizedQuery);
   }
 
   @override

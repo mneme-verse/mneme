@@ -221,7 +221,7 @@ void main() {
         await tester.scrollUntilVisible(
           modelTile,
           200,
-          scrollable: find.byType(Scrollable).last,
+          scrollable: find.byType(Scrollable).first,
         );
         await tester.ensureVisible(modelTile);
         await tester.pumpAndSettle();
@@ -551,7 +551,11 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('home-settings-button')));
         await tester.pumpAndSettle();
         final ruCheckbox = find.byKey(const ValueKey('settings-lang-ru'));
-        await tester.scrollUntilVisible(ruCheckbox, 200);
+        await tester.scrollUntilVisible(
+          ruCheckbox,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
         await tester.pumpAndSettle();
         await tester.tap(ruCheckbox);
         await tester.pumpAndSettle();

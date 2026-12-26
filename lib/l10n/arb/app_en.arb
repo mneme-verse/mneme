@@ -1876,6 +1876,34 @@
     "discardChanges": "Discard",
     "@discardChanges": {
         "description": "Destructive button confirming discarding unsaved editor changes"
+    },
+    "searchSettingsHint": "Search settings",
+    "@searchSettingsHint": {
+        "description": "Placeholder text for the search input on the Settings screen"
+    },
+    "settingsNoResults": "No matching settings",
+    "@settingsNoResults": {
+        "description": "Empty state message shown when settings search matches no items"
+    },
+    "settingsSectionAppearance": "Appearance & reading",
+    "@settingsSectionAppearance": {
+        "description": "Section header grouping theme, app language, and reading font settings"
+    },
+    "settingsSectionStudy": "Study",
+    "@settingsSectionStudy": {
+        "description": "Section header grouping study pacing settings"
+    },
+    "settingsSectionOfflineData": "Library & offline data",
+    "@settingsSectionOfflineData": {
+        "description": "Section header grouping corpus languages, auto-download policy, and offline search indexes"
+    },
+    "settingsSectionSpeech": "Speech recognition",
+    "@settingsSectionSpeech": {
+        "description": "Section header grouping speech recognition model settings"
+    },
+    "settingsSectionAbout": "About & attribution",
+    "@settingsSectionAbout": {
+        "description": "Section header grouping data sources and license attribution"
     }
 }
 

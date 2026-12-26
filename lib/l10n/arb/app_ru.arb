@@ -363,6 +363,13 @@
     "poemLinesShort": "{count} стр.",
     "discardUnsavedTitle": "Отменить изменения?",
     "discardUnsavedBody": "Несохранённые правки будут потеряны.",
-    "discardChanges": "Не сохранять"
+    "discardChanges": "Не сохранять",
+    "searchSettingsHint": "Поиск по настройкам",
+    "settingsNoResults": "Настройки не найдены",
+    "settingsSectionAppearance": "Оформление и чтение",
+    "settingsSectionStudy": "Обучение",
+    "settingsSectionOfflineData": "Библиотека и офлайн-данные",
+    "settingsSectionSpeech": "Распознавание речи",
+    "settingsSectionAbout": "О приложении и источниках"
 }
 

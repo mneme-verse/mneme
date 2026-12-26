@@ -1051,6 +1051,86 @@ void main() {
     );
 
     testWidgets(
+      'masks upcoming lines in free mode, resets peek on next poem, and '
+      'reveals full text on stop',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await seedDatabase(db, language: 'en');
+        await db.customStatement(
+          "UPDATE poems SET body = 'It was many\nand many a year ago' "
+          'WHERE id = 2',
+        );
+        await db.customStatement(
+          'INSERT INTO poem_passages '
+          '(poem_id, start_token, end_token, search_text) '
+          "VALUES (2, 0, 7, 'it was many and many a year ago')",
+        );
+        await db.customStatement(
+          'INSERT INTO passages_fts (rowid, search_text) '
+          'SELECT id, search_text FROM poem_passages',
+        );
+        final multiPoetry = PoetryRepository(db);
+        final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
+
+        await tester.pumpWidget(
+          RepositoryProvider<PoetryRepository>.value(
+            value: multiPoetry,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(driver: driver),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await driver.onTranscript('It was many');
+        await tester.pumpAndSettle();
+
+        String bodyText() => tester
+            .widget<Text>(find.byKey(const ValueKey('recitation-poem-body')))
+            .textSpan!
+            .toPlainText();
+
+        expect(bodyText(), contains('It was many'));
+        expect(bodyText(), isNot(contains('year ago')));
+        expect(
+          find.byKey(const ValueKey('recitation-peek-line')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-read-aloud-toggle')),
+          findsOneWidget,
+        );
+
+        // Peek reveals the next line while still listening.
+        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        await tester.pumpAndSettle();
+        expect(bodyText(), contains('year ago'));
+
+        // Next poem resets peek so the newly located poem starts masked again.
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.pumpAndSettle();
+        await driver.onTranscript('It was many It was many');
+        await tester.pumpAndSettle();
+        expect(bodyText(), isNot(contains('year ago')));
+
+        // Stopping reveals the full poem text.
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+        expect(bodyText(), contains('year ago'));
+        expect(
+          find.byKey(const ValueKey('recitation-peek-line')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
       'unmounting while driver.start() is pending does not throw',
       (tester) async {
         final gate = Completer<Stream<Uint8List>>();

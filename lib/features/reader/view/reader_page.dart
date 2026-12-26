@@ -984,7 +984,11 @@ class _ReaderBody extends StatelessWidget {
                       style: MnemeTypography.poemStyle(context),
                     ),
                   ),
-                  if (poemAttributionFromKey(poem.poemKey) case final source?)
+                  if (poemAttributionFromKey(
+                        poem.poemKey,
+                        poetreeId: poem.poetreeId,
+                      )
+                      case final source?)
                     _buildSourceAttribution(context, source)
                   else if (userSourceUrl != null)
                     _buildSourceFooter(
@@ -1062,6 +1066,7 @@ class _ReaderBody extends StatelessWidget {
       context,
       label: label,
       url: attribution.sourceUrl,
+      poemUrl: attribution.poemUrl,
     );
   }
 
@@ -1069,6 +1074,7 @@ class _ReaderBody extends StatelessWidget {
     BuildContext context, {
     required String label,
     required String? url,
+    String? poemUrl,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -1076,6 +1082,9 @@ class _ReaderBody extends StatelessWidget {
       color: scheme.onSurfaceVariant,
     );
     final validUrl = url != null ? validateExternalHttpUrl(url) : null;
+    final validPoemUrl = poemUrl != null
+        ? validateExternalHttpUrl(poemUrl)
+        : null;
 
     return Padding(
       padding: const EdgeInsets.only(top: 28),
@@ -1089,6 +1098,24 @@ class _ReaderBody extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SelectionArea(child: Text(label, style: style)),
+              if (validPoemUrl != null) ...[
+                const SizedBox(height: 2),
+                InkWell(
+                  key: const ValueKey('reader-source-poem-url-link'),
+                  onTap: () => unawaited(_openOrCopyUrl(context, validPoemUrl)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      poemUrl!,
+                      style: style?.copyWith(
+                        color: scheme.primary,
+                        decoration: TextDecoration.underline,
+                        decorationColor: scheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               if (url != null) ...[
                 const SizedBox(height: 2),
                 if (validUrl != null)

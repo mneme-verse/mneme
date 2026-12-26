@@ -471,7 +471,7 @@ void main() {
       await tester.scrollUntilVisible(
         modelTile,
         200,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
       final tileNode = tester.getSemantics(modelTile);

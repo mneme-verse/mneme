@@ -655,6 +655,7 @@ void main() {
         );
         final extractedZips = <String>[];
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           client: mockClient,
           dbOutputDir: tempDir.path,
           archiveCache: cache,
@@ -696,6 +697,7 @@ void main() {
         );
         final extractedZips = <String>[];
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           client: mockClient,
           dbOutputDir: tempDir.path,
           archiveCache: cache,
@@ -722,7 +724,10 @@ void main() {
 
     test('builds database from json files', () async {
       // Setup
-      final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
+      final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
+        dbOutputDir: tempDir.path,
+      );
       const lang = 'en';
       final langDir = Directory(path.join(tempDir.path, lang))..createSync();
 
@@ -778,6 +783,7 @@ void main() {
       'persists normalized typography into poems, poems_fts, and passages',
       () async {
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           dbOutputDir: tempDir.path,
           minPoemsForStanzaCheck: 1,
         );
@@ -844,7 +850,10 @@ void main() {
 
     test('builds database correctly handling multiple authors', () async {
       // Setup
-      final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
+      final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
+        dbOutputDir: tempDir.path,
+      );
       const lang = 'en';
       final langDir = Directory(path.join(tempDir.path, lang))..createSync();
 
@@ -955,6 +964,7 @@ void main() {
             );
 
       final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
         dbOutputDir: tempDir.path,
         authorNamesDir: snapshotDir.path,
         authorOverridesPath: overridesFile.path,
@@ -1055,6 +1065,7 @@ void main() {
       'buildDatabase fails and removes db when corpus has zero stanza breaks',
       () async {
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           dbOutputDir: tempDir.path,
           minPoemsForStanzaCheck: 2,
         );
@@ -1085,6 +1096,7 @@ void main() {
 
     test('buildDatabase succeeds when stanza_id breaks are present', () async {
       final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
         dbOutputDir: tempDir.path,
         minPoemsForStanzaCheck: 2,
       );
@@ -1129,7 +1141,10 @@ void main() {
     });
 
     test('generateManifest creates manifest with license', () async {
-      final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
+      final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
+        dbOutputDir: tempDir.path,
+      );
       // Create a dummy .db.gz file so generateManifest calculates hash/size and writes file
       File(path.join(tempDir.path, 'en.db.gz')).writeAsBytesSync([1, 2, 3]);
 
@@ -1160,7 +1175,10 @@ void main() {
     test(
       'generateManifest reads uncompressed_size from sibling .db file',
       () async {
-        final builder = PoeTreeBuilder(dbOutputDir: tempDir.path);
+        final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
+          dbOutputDir: tempDir.path,
+        );
         File(path.join(tempDir.path, 'en.db'))
             .writeAsBytesSync(List<int>.filled(10, 42));
         File(path.join(tempDir.path, 'en.db.gz')).writeAsBytesSync([1, 2, 3]);
@@ -1181,6 +1199,7 @@ void main() {
       'buildDatabases and generateManifest record Russian Wikisource license',
       () async {
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           dbOutputDir: tempDir.path,
           authorNamesDir: path.join(tempDir.path, 'missing_snapshots'),
           authorOverridesPath: path.join(
@@ -1230,6 +1249,7 @@ void main() {
       'buildDatabases and generateManifest record English Wikisource license',
       () async {
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           dbOutputDir: tempDir.path,
           authorNamesDir: path.join(tempDir.path, 'missing_snapshots'),
           authorOverridesPath: path.join(
@@ -1292,6 +1312,7 @@ void main() {
       final compressedFiles = <String>[];
 
       final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
         dbOutputDir: tempDir.path,
         compressor: (filePath) async {
           compressedFiles.add(path.basename(filePath));
@@ -1315,6 +1336,7 @@ void main() {
       final compressedFiles = <String>[];
 
       final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
         dbOutputDir: tempDir.path,
         compressor: (filePath) async {
           compressedFiles.add(path.basename(filePath));
@@ -1340,6 +1362,7 @@ void main() {
       final compressedFiles = <String>[];
 
       final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
         dbOutputDir: tempDir.path,
         compressor: (filePath) async {
           compressedFiles.add(path.basename(filePath));
@@ -1367,6 +1390,7 @@ void main() {
       final compressedFiles = <String>[];
 
       final builder = PoeTreeBuilder(
+        resolvePoeTreeIds: false,
         dbOutputDir: tempDir.path,
         compressor: (filePath) async {
           compressedFiles.add(path.basename(filePath));
@@ -1423,6 +1447,7 @@ void main() {
           }),
         );
         final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
           dbOutputDir: tempDir.path,
           popularityDir: popDir.path,
           compressor: (filePath) async {
@@ -1463,7 +1488,7 @@ void main() {
           File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
         ) as Map<String, dynamic>;
         final en = manifestJson['en'] as Map<String, dynamic>;
-        expect(en['schema_version'], 5);
+        expect(en['schema_version'], corpusSchemaVersion);
         final modules = en['modules'] as Map<String, dynamic>;
         expect(modules['catalog'], isNotNull);
         expect(modules['fts'], isNotNull);
@@ -1523,6 +1548,55 @@ void main() {
         expect(after.firstLine, 'Waves roll across the deep blue sea');
       },
     );
+
+    test('extractPoemData captures positive integer id_ as poetree_id', () {
+      final result = extractPoemData({
+        'id': 'pu3-188',
+        'id_': 39044,
+        'title': 'Test Poem',
+        'author': {'name': 'Pushkin'},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+      }, 'ru');
+      expect(result, isNotNull);
+      expect(result!['poemKey'], 'poetree:ru:pu3-188');
+      expect(result['poetree_id'], 39044);
+    });
+
+    test('fetchPoeTreePoemIds maps JSON id to numeric id_ via API', () async {
+      when(
+        mockClient.get(
+          Uri.https('poetree.org', '/api/sources', {'corpus': 'ru'}),
+        ),
+      ).thenAnswer(
+        (_) async => http.Response(
+          json.encode([
+            {'id_': 152},
+          ]),
+          200,
+        ),
+      );
+      when(
+        mockClient.get(
+          Uri.https('poetree.org', '/api/poems', {
+            'corpus': 'ru',
+            'id_source': '152',
+          }),
+        ),
+      ).thenAnswer(
+        (_) async => http.Response(
+          json.encode([
+            {'id': 'pu3-188', 'id_': 39044},
+            {'id': 'ignored', 'id_': 0},
+          ]),
+          200,
+        ),
+      );
+
+      final ids = await fetchPoeTreePoemIds('ru', client: mockClient);
+      expect(ids, {'pu3-188': 39044});
+    });
   });
 }
 
@@ -1554,7 +1628,7 @@ class TestPoeTreeBuilder extends PoeTreeBuilder {
     super.client,
     super.dbOutputDir,
     super.archiveCache,
-  });
+  }) : super(resolvePoeTreeIds: false);
 
   final List<String> extractedZips;
 }

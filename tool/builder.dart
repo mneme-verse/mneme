@@ -364,6 +364,7 @@ class PoeTreeBuilder {
     this.authorOverridesPath = defaultAuthorOverridesPath,
     this.popularityDir = 'tool/popularity',
     this.minPoemsForStanzaCheck = 100,
+    this.resolvePoeTreeIds = true,
     this.archiveCache,
     Future<void> Function(String, String)? zipExtractor,
     Future<void> Function(String)? compressor,
@@ -384,6 +385,10 @@ class PoeTreeBuilder {
   /// poem with blank-line stanza breaks. Small synthetic test corpora skip the
   /// guard, while real corpora fail loudly instead of publishing flat text.
   final int minPoemsForStanzaCheck;
+
+  /// Whether to query `poetree.org` during `buildDatabases` to resolve numeric
+  /// `id_` values for direct poem links. Disabled in offline unit tests.
+  final bool resolvePoeTreeIds;
   final Future<void> Function(String, String) zipExtractor;
   final Future<void> Function(String) compressor;
 
@@ -1010,6 +1015,9 @@ class PoeTreeBuilder {
         overridesPath: authorOverridesPath,
       );
       final popularitySnapshot = _loadPopularitySnapshot(langCode);
+      final poetreeIds = resolvePoeTreeIds
+          ? await fetchPoeTreePoemIds(langCode, client: client)
+          : const <String, int>{};
       final authorNameToId = <String, int>{};
       final authorIdToCount = <int, int>{};
       var nextAuthorId = 1;
@@ -1068,9 +1076,16 @@ class PoeTreeBuilder {
               }
               final poemId = nextPoemId++;
               p['id'] = poemId; // Assign manual ID
-              final poemPop = popularitySnapshot.poems[p['poemKey'] as String];
+              final poemPop = popularitySnapshot.poems[poemKey];
               if (poemPop != null) {
                 p['popularity'] = poemPop;
+              }
+              final prefix = 'poetree:$langCode:';
+              if (p['poetree_id'] == null && poemKey.startsWith(prefix)) {
+                final mappedId = poetreeIds[poemKey.substring(prefix.length)];
+                if (mappedId != null) {
+                  p['poetree_id'] = mappedId;
+                }
               }
 
               final rawAuthors = p['raw_authors'] as List<String>;
@@ -1381,10 +1396,12 @@ class PoeTreeBuilder {
             r['name'] as String,
         };
         final hasPoemPop = poemCols.contains('popularity');
+        final hasPoemPoeTreeId = poemCols.contains('poetree_id');
         final poemRows = source.select(
           'SELECT id, title, author_names, body, year, alt_titles, '
           'poem_key, language, content_hash, first_line'
-          '${hasPoemPop ? ', popularity' : ''} '
+          '${hasPoemPop ? ', popularity' : ''}'
+          '${hasPoemPoeTreeId ? ', poetree_id' : ''} '
           'FROM poems ORDER BY id ASC',
         );
 
@@ -1411,7 +1428,7 @@ class PoeTreeBuilder {
           }
         }
 
-        // 1. Build L0 catalog database (schema v4 via AppDatabase).
+        // 1. Build L0 catalog database (schema v6 via AppDatabase).
         final catalogFile = File(path.join(dbDir.path, '$lang.catalog.db'));
         if (catalogFile.existsSync()) catalogFile.deleteSync();
         final catalogDb = AppDatabase(NativeDatabase(catalogFile));
@@ -1471,6 +1488,7 @@ class PoeTreeBuilder {
                 'body_downloaded': 0,
                 'first_line': r['first_line'],
                 if (hasPoemPop) 'popularity': r['popularity'],
+                if (hasPoemPoeTreeId) 'poetree_id': r['poetree_id'],
               },
           ];
           for (var i = 0; i < catalogPoems.length; i += _dbInsertBatchSize) {
@@ -2098,6 +2116,8 @@ Map<String, dynamic>? extractPoemData(
     final keyPrefix = sourceCorpus != null && sourceCorpus.isNotEmpty
         ? sourceCorpus
         : 'poetree';
+    final rawDbId = data['id_'];
+    final poetreeId = rawDbId is int && rawDbId > 0 ? rawDbId : null;
 
     return {
       'title': cleaned.title,
@@ -2109,10 +2129,81 @@ Map<String, dynamic>? extractPoemData(
       'language': langCode,
       'contentHash': contentHash,
       'first_line': cleaned.firstLine,
+      'poetree_id': ?poetreeId,
     };
   } catch (_) {
     // Skip malformed poems
     return null;
+  }
+}
+
+/// Fetches the mapping from PoeTree JSON string `id` to numeric database `id_`
+/// for [langCode] via `poetree.org` so the Reader can link directly to
+/// `https://poetree.org/browser/poem?corpus=<lang>&id=<id_>`.
+///
+/// Returns an empty map on any network/HTTP error so offline builds keep going.
+Future<Map<String, int>> fetchPoeTreePoemIds(
+  String langCode, {
+  http.Client? client,
+  int batchSize = 8,
+}) async {
+  final ownsClient = client == null;
+  final httpClient = client ?? http.Client();
+  final result = <String, int>{};
+  try {
+    final sourcesUri = Uri.https('poetree.org', '/api/sources', {
+      'corpus': langCode,
+    });
+    final sourcesResp = await httpClient
+        .get(sourcesUri)
+        .timeout(const Duration(seconds: 20));
+    if (sourcesResp.statusCode != 200) return const <String, int>{};
+    final sourcesJson = json.decode(sourcesResp.body);
+    if (sourcesJson is! List) return const <String, int>{};
+    final sourceIds = <int>[
+      for (final item in sourcesJson)
+        if (item is Map && item['id_'] is int) item['id_'] as int,
+    ];
+    for (var i = 0; i < sourceIds.length; i += batchSize) {
+      final batch = sourceIds.skip(i).take(batchSize).toList();
+      await Future.wait([
+        for (final sourceId in batch)
+          () async {
+            final uri = Uri.https('poetree.org', '/api/poems', {
+              'corpus': langCode,
+              'id_source': '$sourceId',
+            });
+            final resp = await httpClient
+                .get(uri)
+                .timeout(const Duration(seconds: 20));
+            if (resp.statusCode != 200) return;
+            final decoded = json.decode(resp.body);
+            if (decoded is! List) return;
+            for (final poem in decoded) {
+              if (poem is! Map) continue;
+              final stringId = poem['id']?.toString();
+              final numericId = poem['id_'];
+              if (stringId != null &&
+                  stringId.isNotEmpty &&
+                  numericId is int &&
+                  numericId > 0) {
+                result[stringId] = numericId;
+              }
+            }
+          }(),
+      ]);
+    }
+    if (result.isNotEmpty) {
+      print(
+        '     ℹ️  Resolved ${result.length} PoeTree numeric poem IDs '
+        'for $langCode',
+      );
+    }
+    return result;
+  } catch (_) {
+    return const <String, int>{};
+  } finally {
+    if (ownsClient) httpClient.close();
   }
 }
 

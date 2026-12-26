@@ -337,19 +337,32 @@ int _compareNaturalRaw(String a, String b) {
   return (lenA - ia).compareTo(lenB - ib);
 }
 
+int _compareNaturalParts(
+  String natA,
+  String normA,
+  String rawA,
+  String natB,
+  String normB,
+  String rawB,
+) {
+  final keyCmp = _compareNaturalRaw(natA, natB);
+  if (keyCmp != 0) return keyCmp;
+  final normCmp = _compareNaturalRaw(normA, normB);
+  if (normCmp != 0) return normCmp;
+  return rawA.compareTo(rawB);
+}
+
 /// Compares [a] and [b] in natural human order: case-insensitive with `ё`
 /// folded to `е`, ignoring leading/trailing punctuation when possible, and
 /// comparing embedded Arabic digit runs numerically without integer overflow.
-int compareNatural(String a, String b) {
-  final keyCmp = _compareNaturalRaw(_naturalSortKey(a), _naturalSortKey(b));
-  if (keyCmp != 0) return keyCmp;
-  final normCmp = _compareNaturalRaw(
-    normalizeForSearch(a),
-    normalizeForSearch(b),
-  );
-  if (normCmp != 0) return normCmp;
-  return a.compareTo(b);
-}
+int compareNatural(String a, String b) => _compareNaturalParts(
+  _naturalSortKey(a),
+  normalizeForSearch(a),
+  a,
+  _naturalSortKey(b),
+  normalizeForSearch(b),
+  b,
+);
 
 List<T> _sortByMetadata<T>(
   List<T> items,
@@ -365,42 +378,95 @@ List<T> _sortByMetadata<T>(
       (sort == PoemSortOrder.defaultOrder && !defaultBrowse)) {
     return List<T>.of(items);
   }
-  final result = List<T>.of(items);
+  final decorated = [
+    for (final item in items)
+      () {
+        final title = titleOf(item);
+        return (
+          item: item,
+          title: title,
+          natKey: _naturalSortKey(title),
+          normKey: normalizeForSearch(title),
+          isUser:
+              sort == PoemSortOrder.defaultOrder && isUserPoemKey(keyOf(item)),
+          popularity: sort == PoemSortOrder.defaultOrder
+              ? popularityOf(item)
+              : 0,
+          year: sort == PoemSortOrder.yearAsc ? _parseYear(yearOf(item)) : null,
+          progress: sort == PoemSortOrder.studyProgress
+              ? (progressByKey[keyOf(item)] ?? -1.0)
+              : 0.0,
+        );
+      }(),
+  ];
   switch (sort) {
     case PoemSortOrder.defaultOrder:
-      result.sort((a, b) {
-        final aUser = isUserPoemKey(keyOf(a));
-        final bUser = isUserPoemKey(keyOf(b));
-        if (aUser != bUser) return aUser ? -1 : 1;
-        final popCmp = popularityOf(b).compareTo(popularityOf(a));
+      decorated.sort((a, b) {
+        if (a.isUser != b.isUser) return a.isUser ? -1 : 1;
+        final popCmp = b.popularity.compareTo(a.popularity);
         if (popCmp != 0) return popCmp;
-        return compareNatural(titleOf(a), titleOf(b));
+        return _compareNaturalParts(
+          a.natKey,
+          a.normKey,
+          a.title,
+          b.natKey,
+          b.normKey,
+          b.title,
+        );
       });
     case PoemSortOrder.titleAsc:
-      result.sort((a, b) => compareNatural(titleOf(a), titleOf(b)));
+      decorated.sort(
+        (a, b) => _compareNaturalParts(
+          a.natKey,
+          a.normKey,
+          a.title,
+          b.natKey,
+          b.normKey,
+          b.title,
+        ),
+      );
     case PoemSortOrder.yearAsc:
-      result.sort((a, b) {
-        final ya = _parseYear(yearOf(a));
-        final yb = _parseYear(yearOf(b));
+      decorated.sort((a, b) {
+        final ya = a.year;
+        final yb = b.year;
         if (ya == null && yb == null) {
-          return compareNatural(titleOf(a), titleOf(b));
+          return _compareNaturalParts(
+            a.natKey,
+            a.normKey,
+            a.title,
+            b.natKey,
+            b.normKey,
+            b.title,
+          );
         }
         if (ya == null) return 1;
         if (yb == null) return -1;
         final cmp = ya.compareTo(yb);
         if (cmp != 0) return cmp;
-        return compareNatural(titleOf(a), titleOf(b));
+        return _compareNaturalParts(
+          a.natKey,
+          a.normKey,
+          a.title,
+          b.natKey,
+          b.normKey,
+          b.title,
+        );
       });
     case PoemSortOrder.studyProgress:
-      result.sort((a, b) {
-        final pa = progressByKey[keyOf(a)] ?? -1;
-        final pb = progressByKey[keyOf(b)] ?? -1;
-        final cmp = pb.compareTo(pa);
+      decorated.sort((a, b) {
+        final cmp = b.progress.compareTo(a.progress);
         if (cmp != 0) return cmp;
-        return compareNatural(titleOf(a), titleOf(b));
+        return _compareNaturalParts(
+          a.natKey,
+          a.normKey,
+          a.title,
+          b.natKey,
+          b.normKey,
+          b.title,
+        );
       });
   }
-  return result;
+  return [for (final entry in decorated) entry.item];
 }
 
 /// Returns a new list of [poems] ordered according to [sort].

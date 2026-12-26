@@ -968,6 +968,7 @@ void main() {
             if (id == vectorIndexFileFor('en')) return semInstalled;
             return false;
           });
+          when(() => resources.states).thenAnswer((_) => const Stream.empty());
           when(
             () => resources.installModule(
               any(),
@@ -1069,7 +1070,7 @@ void main() {
             findsNothing,
           );
 
-          // Switch to Library -> shows recent poems strip and quick actions.
+          // Switch to Library -> no inline recent poems carousel.
           await tester.tap(
             find.descendant(
               of: find.byKey(const ValueKey('home-section-switcher')),
@@ -1079,12 +1080,30 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             find.byKey(const ValueKey('home-recent-poems-section')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('home-recent-button')),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(const ValueKey('home-recent-button')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('recent-poems-sheet')),
             findsOneWidget,
           );
           expect(
             find.byKey(const ValueKey('recent-poem-card-en:raven')),
             findsOneWidget,
           );
+          await tester.tap(
+            find.byKey(const ValueKey('recent-poem-card-en:raven')),
+          );
+          await tester.pumpAndSettle();
+          if (find.byType(ReaderPage).evaluate().isNotEmpty) {
+            await tester.pageBack();
+            await tester.pumpAndSettle();
+          }
 
           // Search triggers inline index prompt.
           await tester.enterText(
@@ -1446,6 +1465,7 @@ void main() {
           );
           when(() => manifestClient.fallbackResourceUrl(any()))
               .thenReturn(null);
+          when(() => resources.states).thenAnswer((_) => const Stream.empty());
           when(
             () => resources.isModulePresent(
               any(),
@@ -1606,13 +1626,15 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Switch to Library & tap recent poem card.
+          // Switch to Library, open Recent poems sheet, & tap recent poem card.
           await tester.tap(
             find.descendant(
               of: find.byKey(const ValueKey('home-section-switcher')),
               matching: find.text('Library'),
             ),
           );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('home-recent-button')));
           await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(const ValueKey('recent-poem-card-en:s:1')),
