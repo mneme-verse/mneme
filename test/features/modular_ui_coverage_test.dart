@@ -879,5 +879,72 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'App reloads FTS database on onFtsModuleChanged and closes on unmount',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_languages': ['en'],
+          'installed_corpus_version': corpusDataVersion,
+          'speech_model_deferred': true,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(() => resources.isLanguageInstalled('en')).thenReturn(true);
+        when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(manifestClient.fetchManifest).thenAnswer(
+          (_) async => const CorpusManifest(packs: {}),
+        );
+
+        final first = _FakeFtsDatabase();
+        final second = _FakeFtsDatabase();
+        final third = _FakeFtsDatabase();
+        final lateCompleter = Completer<FtsDatabase?>();
+        var calls = 0;
+        final openedDbs = <AppDatabase>[];
+
+        await tester.pumpWidget(
+          App(
+            prefs: Future.value(prefs),
+            resources: resources,
+            manifestClient: manifestClient,
+            databaseOpener: (_) {
+              final db = AppDatabase(NativeDatabase.memory());
+              openedDbs.add(db);
+              return db;
+            },
+            ftsDatabaseOpener: (_) async {
+              calls++;
+              if (calls == 1) return first;
+              if (calls == 2) return second;
+              return lateCompleter.future;
+            },
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        await home.onFtsModuleChanged!('en');
+        await tester.pump();
+        expect(first.closed, isTrue);
+        expect(second.closed, isFalse);
+
+        final pendingReload = home.onFtsModuleChanged!('en');
+        await tester.pump();
+        expect(second.closed, isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+        lateCompleter.complete(third);
+        await pendingReload;
+        expect(third.closed, isTrue);
+
+        for (final db in openedDbs) {
+          await db.close();
+        }
+      },
+    );
   });
 }

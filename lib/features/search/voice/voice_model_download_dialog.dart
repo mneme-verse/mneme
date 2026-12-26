@@ -31,7 +31,7 @@ String? resolveSpeechModelForVoice(
   if (overrideModelId != null) return overrideModelId;
   try {
     final holder = context.read<SelectedSpeechModel>();
-    return holder.byLanguage[language] ?? holder.value;
+    return holder.byLanguage[language] ?? speechModelIdForLanguage(language);
   } on ProviderNotFoundException {
     return null;
   }

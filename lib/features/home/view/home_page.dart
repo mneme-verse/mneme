@@ -27,6 +27,7 @@ import 'package:mneme/features/search/widgets/missing_poem_hint.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
@@ -53,6 +54,7 @@ class HomePage extends StatelessWidget {
     this.speechModelId,
     this.onSpeechModelChanged,
     this.onToggleLanguage,
+    this.onFtsModuleChanged,
     this.pendingShare,
     this.onPendingShareConsumed,
     this.voiceDriverFactory,
@@ -63,9 +65,10 @@ class HomePage extends StatelessWidget {
   final List<String>? languages;
   final List<String>? corpusLanguages;
   final String? speechModelId;
-  final void Function(String modelId)? onSpeechModelChanged;
+  final void Function(String modelId, {String? language})? onSpeechModelChanged;
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final Future<void> Function(String language)? onFtsModuleChanged;
   final IncomingShare? pendingShare;
   final VoidCallback? onPendingShareConsumed;
   final VoiceDriverFactory? voiceDriverFactory;
@@ -75,9 +78,10 @@ class HomePage extends StatelessWidget {
     List<String>? languages,
     List<String>? corpusLanguages,
     String? speechModelId,
-    void Function(String modelId)? onSpeechModelChanged,
+    void Function(String modelId, {String? language})? onSpeechModelChanged,
     Future<void> Function(String language, {required bool enabled})?
     onToggleLanguage,
+    Future<void> Function(String language)? onFtsModuleChanged,
     IncomingShare? pendingShare,
     VoidCallback? onPendingShareConsumed,
     VoiceDriverFactory? voiceDriverFactory,
@@ -90,6 +94,7 @@ class HomePage extends StatelessWidget {
         speechModelId: speechModelId,
         onSpeechModelChanged: onSpeechModelChanged,
         onToggleLanguage: onToggleLanguage,
+        onFtsModuleChanged: onFtsModuleChanged,
         pendingShare: pendingShare,
         onPendingShareConsumed: onPendingShareConsumed,
         voiceDriverFactory: voiceDriverFactory,
@@ -138,6 +143,7 @@ class HomePage extends StatelessWidget {
         speechModelId: speechModelId,
         onSpeechModelChanged: onSpeechModelChanged,
         onToggleLanguage: onToggleLanguage,
+        onFtsModuleChanged: onFtsModuleChanged,
         pendingShare: pendingShare,
         onPendingShareConsumed: onPendingShareConsumed,
         voiceDriverFactory: voiceDriverFactory,
@@ -155,6 +161,7 @@ class HomeView extends StatefulWidget {
     this.speechModelId,
     this.onSpeechModelChanged,
     this.onToggleLanguage,
+    this.onFtsModuleChanged,
     this.pendingShare,
     this.onPendingShareConsumed,
     this.voiceDriverFactory,
@@ -165,9 +172,10 @@ class HomeView extends StatefulWidget {
   final List<String>? languages;
   final List<String>? corpusLanguages;
   final String? speechModelId;
-  final void Function(String modelId)? onSpeechModelChanged;
+  final void Function(String modelId, {String? language})? onSpeechModelChanged;
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final Future<void> Function(String language)? onFtsModuleChanged;
   final IncomingShare? pendingShare;
   final VoidCallback? onPendingShareConsumed;
   final VoiceDriverFactory? voiceDriverFactory;
@@ -190,8 +198,10 @@ class _HomeViewState extends State<HomeView> {
   SearchResultCategory? _manualCategory;
   WebSessionController? _webSession;
   Poem? _selectedPoem;
+  bool _selectedPoemReviewMode = false;
   List<StudyChunkItem>? _selectedChunks;
   int _selectedChunkIndex = 0;
+  int? _lastDesktopChunkId;
   String? _pendingPoemKey;
   int? _pendingChunkId;
   ChunkDisplayMode? _embeddedChunkDisplayMode;
@@ -293,7 +303,9 @@ class _HomeViewState extends State<HomeView> {
                   ChunkReviewPage.route(
                     chunks: items,
                     initialIndex: clampedIndex,
-                    speechModelId: widget.speechModelId,
+                    speechModelId: _resolveSpeechModelId(
+                      items[clampedIndex].language,
+                    ),
                     onAuthorTap: (author) =>
                         _openAuthor(author, isDesktop: false),
                     initialDisplayMode: _parseChunkDisplayMode(
@@ -340,13 +352,14 @@ class _HomeViewState extends State<HomeView> {
               );
             }
           }
+          final recitationLang = saved.language ?? _activeLanguages.first;
           unawaited(
             Navigator.of(context)
                 .push(
                   RecitationPage.route(
-                    language: saved.language ?? _activeLanguages.first,
+                    language: recitationLang,
                     availableLanguages: _activeLanguages,
-                    modelId: widget.speechModelId,
+                    modelId: _resolveSpeechModelId(recitationLang),
                     target: target,
                     autoStart: false,
                   ),
@@ -429,7 +442,7 @@ class _HomeViewState extends State<HomeView> {
   String? _resolveSpeechModelId(String language) => resolveSpeechModelForVoice(
     context,
     language: language,
-    overrideModelId: widget.speechModelId,
+    overrideModelId: language == widget.language ? widget.speechModelId : null,
   );
 
   Future<bool> _confirmVoiceModelDownload(String modelName, int sizeMb) {
@@ -486,7 +499,7 @@ class _HomeViewState extends State<HomeView> {
               handoff: handoff,
               language: lang,
               availableLanguages: _activeLanguages,
-              modelId: widget.speechModelId,
+              modelId: _resolveSpeechModelId(lang),
               escalatedFromSearch: true,
               onBackToSearch: _applyReturnedSearchQuery,
               onAuthorTap: isDesktop
@@ -793,6 +806,14 @@ class _HomeViewState extends State<HomeView> {
     return _openImport(initialDraft: draft, clearQueryOnSave: true);
   }
 
+  SelectedSpeechModel? _maybeReadSelectedSpeechModel(BuildContext context) {
+    try {
+      return context.read<SelectedSpeechModel>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   Future<void> _openImport({
     ImportedWorkDraft? initialDraft,
     String? initialUrl,
@@ -813,6 +834,7 @@ class _HomeViewState extends State<HomeView> {
         _filters.author != null &&
         normalizeForSearch(poem.authorNames) !=
             normalizeForSearch(_filters.author!);
+    final isMyWork = result is ImportPoemSaved || isUserPoemKey(poem.poemKey);
     setState(() {
       if (clearQueryOnSave) {
         _searchController.clear();
@@ -823,15 +845,14 @@ class _HomeViewState extends State<HomeView> {
       }
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
-        source: PoemSourceFilter.my,
+        source: isMyWork ? PoemSourceFilter.my : PoemSourceFilter.all,
         clearAuthor: clearAuthor,
       );
       _selectedPoem = poem;
+      _selectedPoemReviewMode = false;
       _selectedChunks = null;
     });
-    if (clearQueryOnSave) {
-      _syncHomeSession();
-    }
+    _syncHomeSession();
     _load(immediate: true);
     if (!isDesktop) {
       _openReaderMobile(poem);
@@ -840,6 +861,7 @@ class _HomeViewState extends State<HomeView> {
 
   void _openSettings() {
     _stopVoiceIfOpen();
+    final selectedModel = _maybeReadSelectedSpeechModel(context);
     unawaited(
       Navigator.of(context)
           .push(
@@ -847,8 +869,12 @@ class _HomeViewState extends State<HomeView> {
               language: widget.language,
               languages: widget.corpusLanguages ?? _activeLanguages,
               initialModelId: widget.speechModelId,
+              initialModelsByLanguage: selectedModel?.byLanguage,
               onModelChanged: widget.onSpeechModelChanged,
+              onLanguageModelChanged: (lang, id) =>
+                  widget.onSpeechModelChanged?.call(id, language: lang),
               onToggleLanguage: widget.onToggleLanguage,
+              onFtsModuleChanged: widget.onFtsModuleChanged,
             ),
           )
           .then((_) {
@@ -878,7 +904,10 @@ class _HomeViewState extends State<HomeView> {
               onPoemChanged: _refreshAfterChange,
               onPoemDeleted: () {
                 if (_selectedPoem?.poemKey == poemKey) {
-                  setState(() => _selectedPoem = null);
+                  setState(() {
+                    _selectedPoem = null;
+                    _selectedPoemReviewMode = false;
+                  });
                   _syncHomeSession();
                 }
                 _refreshAfterChange();
@@ -891,11 +920,12 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  void _openReaderMobile(Poem poem) {
+  void _openReaderMobile(Poem poem, {bool reviewMode = false}) {
     _openReaderRoute(
       poemId: poem.id,
       poemKey: poem.poemKey,
       language: poem.language,
+      reviewMode: reviewMode,
     );
   }
 
@@ -903,6 +933,7 @@ class _HomeViewState extends State<HomeView> {
     String poemKey,
     String lang, {
     required bool isDesktop,
+    bool reviewMode = false,
   }) async {
     _stopVoiceIfOpen();
     final poetry = context.read<PoetryRepository>();
@@ -911,13 +942,14 @@ class _HomeViewState extends State<HomeView> {
     if (isDesktop) {
       setState(() {
         _selectedPoem = poem;
+        _selectedPoemReviewMode = reviewMode;
         _selectedChunks = null;
         _pendingPoemKey = null;
         _pendingChunkId = null;
       });
       _syncHomeSession();
     } else {
-      _openReaderMobile(poem);
+      _openReaderMobile(poem, reviewMode: reviewMode);
     }
   }
 
@@ -933,6 +965,7 @@ class _HomeViewState extends State<HomeView> {
         _selectedChunks = chunks;
         _selectedChunkIndex = index;
         _selectedPoem = null;
+        _selectedPoemReviewMode = false;
         _pendingPoemKey = null;
         _pendingChunkId = null;
       });
@@ -945,7 +978,7 @@ class _HomeViewState extends State<HomeView> {
             ChunkReviewPage.route(
               chunks: chunks,
               initialIndex: index,
-              speechModelId: widget.speechModelId,
+              speechModelId: _resolveSpeechModelId(chunks[index].language),
               onAuthorTap: (author) => _openAuthor(author, isDesktop: false),
             ),
           )
@@ -996,11 +1029,15 @@ class _HomeViewState extends State<HomeView> {
     if (selChunks != null && selChunks.isNotEmpty) {
       final safeIdx = _selectedChunkIndex.clamp(0, selChunks.length - 1);
       final target = selChunks[safeIdx];
-      final live = state.chunks
-          .where((c) => c.chunkId == target.chunkId)
-          .firstOrNull;
+      final liveById = <int, StudyChunkItem>{
+        for (final c in state.chunks) c.chunkId: c,
+      };
+      final live = liveById[target.chunkId];
       if (live != null) {
-        return (live, selChunks, safeIdx, null);
+        final refreshed = <StudyChunkItem>[
+          for (final item in selChunks) liveById[item.chunkId] ?? item,
+        ];
+        return (live, refreshed, safeIdx, null);
       }
     }
     if (_pendingChunkId != null) {
@@ -1658,6 +1695,8 @@ class _HomeViewState extends State<HomeView> {
               group.poemKey,
               group.language,
               isDesktop: isDesktop,
+              reviewMode:
+                  group.wholePoemDue != null && _filters.status.isChunkQueue,
             ),
           ),
           onPracticePoem: () =>
@@ -1713,6 +1752,22 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  void _handleDesktopChunkCompleted(
+    int chunkId,
+    List<StudyChunkItem> currentList,
+  ) {
+    final remaining = currentList.where((c) => c.chunkId != chunkId).toList();
+    if (remaining.isNotEmpty) {
+      setState(() {
+        _selectedChunks = remaining;
+        _selectedChunkIndex = 0;
+        _pendingChunkId = remaining.first.chunkId;
+      });
+      _syncHomeSession();
+    }
+    _refreshAfterChange();
+  }
+
   Widget _buildDesktopDetailPane() {
     final l10n = context.l10n;
     final theme = Theme.of(context);
@@ -1725,14 +1780,23 @@ class _HomeViewState extends State<HomeView> {
             state,
           );
           if (chunk != null) {
+            if (chunk.chunkId != _lastDesktopChunkId) {
+              if (_lastDesktopChunkId != null) {
+                _embeddedChunkDisplayMode = null;
+                _embeddedChunkBeforeContext = 0;
+                _embeddedChunkAfterContext = 0;
+              }
+              _lastDesktopChunkId = chunk.chunkId;
+            }
             return ChunkReviewPage(
               key: ValueKey('desktop-chunk-${chunk.chunkId}'),
               chunks: chunkList,
               initialIndex: chunkIdx,
-              speechModelId: widget.speechModelId,
+              speechModelId: _resolveSpeechModelId(chunk.language),
               embedded: true,
               onAuthorTap: (author) => _openAuthor(author, isDesktop: true),
-              onCompleted: _refreshAfterChange,
+              onCompleted: () =>
+                  _handleDesktopChunkCompleted(chunk.chunkId, chunkList),
               initialDisplayMode: _embeddedChunkDisplayMode,
               initialBeforeContext: _embeddedChunkBeforeContext,
               initialAfterContext: _embeddedChunkAfterContext,
@@ -1745,14 +1809,28 @@ class _HomeViewState extends State<HomeView> {
             );
           }
           if (poem != null) {
+            final isReview =
+                _selectedPoemReviewMode &&
+                _selectedPoem?.poemKey == poem.poemKey;
             return _EmbeddedPoemPreview(
-              key: ValueKey('desktop-poem-${poem.poemKey}'),
+              key: ValueKey('desktop-poem-${poem.poemKey}-$isReview'),
               poem: poem,
+              reviewMode: isReview,
               onAuthorTap: (author) => _openAuthor(author, isDesktop: true),
               onStudyChanged: _refreshAfterChange,
               onPoemChanged: _refreshAfterChange,
+              onReviewCompleted: () {
+                setState(() {
+                  _selectedPoem = null;
+                  _selectedPoemReviewMode = false;
+                });
+                _refreshAfterChange();
+              },
               onPoemDeleted: () {
-                setState(() => _selectedPoem = null);
+                setState(() {
+                  _selectedPoem = null;
+                  _selectedPoemReviewMode = false;
+                });
                 _refreshAfterChange();
               },
             );
@@ -2035,6 +2113,8 @@ class _EmbeddedPoemPreview extends StatelessWidget {
     required this.onStudyChanged,
     required this.onPoemChanged,
     required this.onPoemDeleted,
+    this.reviewMode = false,
+    this.onReviewCompleted,
     super.key,
   });
 
@@ -2043,6 +2123,8 @@ class _EmbeddedPoemPreview extends StatelessWidget {
   final VoidCallback onStudyChanged;
   final VoidCallback onPoemChanged;
   final VoidCallback onPoemDeleted;
+  final bool reviewMode;
+  final VoidCallback? onReviewCompleted;
 
   StudyRepository? _maybeReadStudy(BuildContext context) {
     try {
@@ -2066,12 +2148,13 @@ class _EmbeddedPoemPreview extends StatelessWidget {
             language: poem.language,
           ),
       child: ReaderView(
-        reviewMode: false,
+        reviewMode: reviewMode,
         embedded: true,
         onAuthorTap: onAuthorTap,
         onStudyChanged: onStudyChanged,
         onPoemChanged: onPoemChanged,
         onPoemDeleted: onPoemDeleted,
+        onReviewCompleted: onReviewCompleted,
       ),
     );
   }

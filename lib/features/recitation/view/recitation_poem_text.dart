@@ -26,6 +26,8 @@ class RecitationPoemText extends StatelessWidget {
   const RecitationPoemText({
     required this.normalizedText,
     required this.feedback,
+    this.hidePending = false,
+    this.revealUpToToken,
     super.key,
   });
 
@@ -34,6 +36,14 @@ class RecitationPoemText extends StatelessWidget {
 
   /// Per-word feedback keyed by token index in [normalizedText].
   final List<WordFeedback> feedback;
+
+  /// When true, unreached pending tokens at or after the spoken/peeked frontier
+  /// are masked so targeted recitation stays closed-book.
+  final bool hidePending;
+
+  /// Optional exclusive token index revealed by user peeks when [hidePending]
+  /// is true.
+  final int? revealUpToToken;
 
   @override
   Widget build(BuildContext context) {
@@ -83,6 +93,11 @@ class RecitationPoemText extends StatelessWidget {
       firstRecited ??= item.tokenIndex;
       lastRecited = item.tokenIndex;
     }
+    final spokenFrontier = lastRecited == null ? 0 : lastRecited + 1;
+    final effectiveFrontier =
+        revealUpToToken != null && revealUpToToken! > spokenFrontier
+        ? revealUpToToken!
+        : spokenFrontier;
 
     final spans = <InlineSpan>[];
     var cursor = 0;
@@ -95,9 +110,14 @@ class RecitationPoemText extends StatelessWidget {
             lastRecited != null &&
             i >= firstRecited &&
             i <= lastRecited;
+        final rawGap = original.substring(cursor, token.start);
+        final hideGap = hidePending && i >= effectiveFrontier;
+        final gapText = hideGap
+            ? rawGap.replaceAll(RegExp(r'[^\n ]'), '')
+            : rawGap;
         spans.add(
           TextSpan(
-            text: original.substring(cursor, token.start),
+            text: gapText,
             style: inRecited ? punctuationStyle : pendingStyle,
           ),
         );
@@ -106,6 +126,10 @@ class RecitationPoemText extends StatelessWidget {
       final word = feedbackByToken[i];
       final verdict = word?.verdict ?? WordVerdict.pending;
       final heard = word?.heard;
+      final isHidden =
+          hidePending &&
+          verdict == WordVerdict.pending &&
+          i >= effectiveFrontier;
       final surface = original.substring(token.start, token.end);
       final tokenStyle = switch (verdict) {
         WordVerdict.correct => correctStyle,
@@ -123,7 +147,7 @@ class RecitationPoemText extends StatelessWidget {
       };
       spans.add(
         TextSpan(
-          text: surface,
+          text: isHidden ? '____' : surface,
           style: tokenStyle,
           semanticsLabel: semanticsLabel,
         ),
@@ -160,9 +184,11 @@ class RecitationPoemText extends StatelessWidget {
     }
 
     if (cursor < original.length) {
+      final rawTail = original.substring(cursor);
+      final hideTail = hidePending && tokens.length > effectiveFrontier;
       spans.add(
         TextSpan(
-          text: original.substring(cursor),
+          text: hideTail ? rawTail.replaceAll(RegExp(r'[^\n ]'), '') : rawTail,
           style: pendingStyle,
         ),
       );
