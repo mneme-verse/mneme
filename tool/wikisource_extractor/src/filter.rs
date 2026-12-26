@@ -16,6 +16,10 @@ static RE_EN_BORN_CAT: LazyLock<Regex> = LazyLock::new(|| {
 static RE_EN_DIED_CAT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:Category:)?(?:\d{3,4} deaths|Authors died in (\d{3,4}))$").unwrap()
 });
+static RE_EN_AUTHOR_TITLE_DATES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\(\s*(\d{3,4})\s*[—–\-]\s*(\d{3,4})\s*\)\s*$").unwrap());
+static RE_TRAILING_PAREN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\([^)]*\)\s*$").unwrap());
 static RE_LEADING_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{3,4})\b").unwrap());
 static RE_PRE1918_HARD_SIGN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[а-яА-ЯёЁ]ъ(?:[\s.,;:!?»)—–\-]|$)").unwrap());
@@ -146,6 +150,18 @@ pub fn norm_author_key(name: &str) -> String {
     RE_MULTI_SPACE.replace_all(lower.trim(), " ").into_owned()
 }
 
+/// Strips a trailing parenthetical disambiguator (e.g. `" (1564-1616)"`)
+/// from a normalized author key, returning `None` when none is present.
+pub fn strip_author_disambiguator(norm_key: &str) -> Option<String> {
+    let stripped = RE_TRAILING_PAREN.replace(norm_key, "");
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() || trimmed == norm_key {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 pub fn norm_page_key(name: &str) -> String {
     RE_MULTI_SPACE
         .replace_all(name.trim().replace('_', " ").to_lowercase().trim(), " ")
@@ -257,12 +273,28 @@ fn extract_author_page_ru(article: &EnterpriseArticle) -> Option<(String, Author
 
 fn extract_author_page_en(article: &EnterpriseArticle) -> Option<(String, AuthorInfo)> {
     let is_author_ns = article.name.starts_with("Author:");
+    if article.templates.iter().any(|t| {
+        let bare = t
+            .name
+            .strip_prefix("Template:")
+            .or_else(|| t.name.strip_prefix("template:"))
+            .unwrap_or(&t.name);
+        let lower = bare.to_lowercase();
+        lower == "disambiguation" || lower == "disambig"
+    }) {
+        return None;
+    }
+
     let mut born = None;
     let mut died = None;
     let mut has_author_cat = is_author_ns;
 
     for cat in &article.categories {
         let name = cat.name.as_str();
+        let bare_lower = strip_en_category_prefix(name).to_lowercase();
+        if is_en_disambig_category(&bare_lower) {
+            return None;
+        }
         if born.is_none() && RE_EN_BORN_CAT.is_match(name) {
             born = RE_LEADING_YEAR
                 .find(strip_en_category_prefix(name))
@@ -285,6 +317,16 @@ fn extract_author_page_en(article: &EnterpriseArticle) -> Option<(String, Author
         .name
         .strip_prefix("Author:")
         .unwrap_or(&article.name);
+    if (born.is_none() || died.is_none())
+        && let Some(caps) = RE_EN_AUTHOR_TITLE_DATES.captures(clean_name)
+    {
+        if born.is_none() {
+            born = caps[1].parse::<i32>().ok();
+        }
+        if died.is_none() {
+            died = caps[2].parse::<i32>().ok();
+        }
+    }
     let key = norm_author_key(clean_name);
     if key.is_empty() {
         return None;
@@ -404,11 +446,11 @@ fn is_en_rejected_template(name: &str, include_translations: bool) -> Option<Rej
         .strip_prefix("Template:")
         .or_else(|| name.strip_prefix("template:"))
         .unwrap_or(name);
-    let lower = bare.to_lowercase();
+    let lower = bare.replace('_', " ").to_lowercase();
     if lower == "disambiguation" || lower == "disambig" {
         return Some(RejectReason::Disambiguation);
     }
-    if lower == "versions" || lower.ends_with("versions") {
+    if (lower == "versions" || lower.ends_with("versions")) && !lower.contains("other versions") {
         return Some(RejectReason::RevisionHub);
     }
     if !include_translations && (lower == "translation" || lower == "translated") {
