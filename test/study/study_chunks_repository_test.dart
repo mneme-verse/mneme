@@ -235,6 +235,71 @@ void main() {
         asOf: t0.add(const Duration(minutes: 4)),
       );
       expect(dueNow, isEmpty);
+
+      // Again with non-empty voiceMistakes persists mistakes and score.
+      final afterAgainVoice = await repo.submitChunkReview(
+        chunkId: unlearnedChunk.id,
+        rating: fsrs.Rating.again,
+        voiceMistakes: const [(tokenIndex: 3, heard: 'oops')],
+        voiceScore: 0.5,
+        reviewDateTime: t0.add(const Duration(minutes: 5)),
+      );
+      expect(afterAgainVoice.status, 'mistake');
+      expect(afterAgainVoice.wrongWordsCount, 1);
+      expect(afterAgainVoice.lastScore, 0.5);
+      expect(afterAgainVoice.lastMistakesJson, isA<String>());
+
+      // Again with voiceMistakes and omitted voiceScore keeps lastScore.
+      final afterAgainKeepScore = await repo.submitChunkReview(
+        chunkId: unlearnedChunk.id,
+        rating: fsrs.Rating.again,
+        voiceMistakes: const [(tokenIndex: 3, heard: 'oops')],
+        reviewDateTime: t0.add(const Duration(minutes: 5, seconds: 30)),
+      );
+      expect(afterAgainKeepScore.lastScore, 0.5);
+
+      // Again with empty voiceMistakes clears mistakes and sets unlearned.
+      final afterAgainEmptyVoice = await repo.submitChunkReview(
+        chunkId: unlearnedChunk.id,
+        rating: fsrs.Rating.again,
+        voiceMistakes: const [],
+        voiceScore: 0,
+        reviewDateTime: t0.add(const Duration(minutes: 6)),
+      );
+      expect(afterAgainEmptyVoice.status, 'unlearned');
+      expect(afterAgainEmptyVoice.wrongWordsCount, 0);
+      expect(afterAgainEmptyVoice.lastMistakesJson, isNull);
+
+      // Hard with non-empty voiceMistakes keeps mistake status and saves them.
+      final afterHardVoiceMistakes = await repo.submitChunkReview(
+        chunkId: unlearnedChunk.id,
+        rating: fsrs.Rating.hard,
+        voiceMistakes: const [(tokenIndex: 3, heard: 'miss')],
+        voiceScore: 0.6,
+        reviewDateTime: t0.add(const Duration(minutes: 7)),
+      );
+      expect(afterHardVoiceMistakes.status, 'mistake');
+      expect(afterHardVoiceMistakes.wrongWordsCount, 1);
+      expect(afterHardVoiceMistakes.lastScore, 0.6);
+
+      // Hard with voiceMistakes and omitted voiceScore keeps lastScore.
+      final afterHardKeepScore = await repo.submitChunkReview(
+        chunkId: unlearnedChunk.id,
+        rating: fsrs.Rating.hard,
+        voiceMistakes: const [(tokenIndex: 3, heard: 'miss')],
+        reviewDateTime: t0.add(const Duration(minutes: 7, seconds: 30)),
+      );
+      expect(afterHardKeepScore.lastScore, 0.6);
+
+      // Hard on mistake without voiceMistakes clears stale mistake metadata.
+      final afterHardClearMistake = await repo.submitChunkReview(
+        chunkId: unlearnedChunk.id,
+        rating: fsrs.Rating.hard,
+        reviewDateTime: t0.add(const Duration(minutes: 8)),
+      );
+      expect(afterHardClearMistake.status, 'unlearned');
+      expect(afterHardClearMistake.wrongWordsCount, 0);
+      expect(afterHardClearMistake.lastMistakesJson, isNull);
     });
 
     test(

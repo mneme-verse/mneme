@@ -12,6 +12,7 @@ class FsrsGradeBar extends StatelessWidget {
   const FsrsGradeBar({
     required this.onGrade,
     this.enabled = true,
+    this.recommendedRating,
     this.padding = const EdgeInsets.fromLTRB(16, 12, 16, 12),
     super.key,
   });
@@ -21,6 +22,9 @@ class FsrsGradeBar extends StatelessWidget {
 
   /// Whether buttons are interactive.
   final bool enabled;
+
+  /// Optional rating suggested after a voice check, highlighted visually.
+  final fsrs.Rating? recommendedRating;
 
   /// Outer padding surrounding the grade buttons.
   final EdgeInsetsGeometry padding;
@@ -38,6 +42,7 @@ class FsrsGradeBar extends StatelessWidget {
         label: l10n.gradeAgain,
         backgroundColor: scheme.errorContainer,
         foregroundColor: scheme.onErrorContainer,
+        recommended: recommendedRating == fsrs.Rating.again,
         onPressed: enabled ? () => onGrade(fsrs.Rating.again) : null,
       ),
       _GradeButton(
@@ -45,6 +50,7 @@ class FsrsGradeBar extends StatelessWidget {
         label: l10n.gradeHard,
         backgroundColor: semantics.warningContainer,
         foregroundColor: semantics.onWarningContainer,
+        recommended: recommendedRating == fsrs.Rating.hard,
         onPressed: enabled ? () => onGrade(fsrs.Rating.hard) : null,
       ),
       _GradeButton(
@@ -52,6 +58,7 @@ class FsrsGradeBar extends StatelessWidget {
         label: l10n.gradeGood,
         backgroundColor: semantics.successContainer,
         foregroundColor: semantics.onSuccessContainer,
+        recommended: recommendedRating == fsrs.Rating.good,
         onPressed: enabled ? () => onGrade(fsrs.Rating.good) : null,
       ),
       _GradeButton(
@@ -59,6 +66,7 @@ class FsrsGradeBar extends StatelessWidget {
         label: l10n.gradeEasy,
         backgroundColor: scheme.primaryContainer,
         foregroundColor: scheme.onPrimaryContainer,
+        recommended: recommendedRating == fsrs.Rating.easy,
         onPressed: enabled ? () => onGrade(fsrs.Rating.easy) : null,
       ),
     ];
@@ -119,6 +127,7 @@ class _GradeButton extends StatelessWidget {
     required this.backgroundColor,
     required this.foregroundColor,
     required this.onPressed,
+    this.recommended = false,
     super.key,
   });
 
@@ -126,6 +135,7 @@ class _GradeButton extends StatelessWidget {
   final Color backgroundColor;
   final Color foregroundColor;
   final VoidCallback? onPressed;
+  final bool recommended;
 
   @override
   Widget build(BuildContext context) {
@@ -136,6 +146,9 @@ class _GradeButton extends StatelessWidget {
         foregroundColor: foregroundColor,
         minimumSize: const Size(48, 48),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        side: recommended
+            ? BorderSide(color: foregroundColor, width: 2)
+            : BorderSide.none,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),

@@ -975,6 +975,79 @@ void main() {
     });
 
     testWidgets(
+      'masks upcoming lines in targeted mode and supports peek and read-aloud',
+      (tester) async {
+        final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
+        await tester.pumpWidget(
+          RepositoryProvider<PoetryRepository>.value(
+            value: poetry,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                driver: driver,
+                target: const RecitationTarget(
+                  poemId: 1,
+                  poemKey: 'poetree:en:raven',
+                  poemTitle: 'The Raven',
+                  poemBody: 'Once upon\na midnight\ndreary night',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await driver.onTranscript('Once');
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('recitation-peek-line')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-read-aloud-toggle')),
+          findsOneWidget,
+        );
+        String bodyText() => tester
+            .widget<Text>(find.byKey(const ValueKey('recitation-poem-body')))
+            .textSpan!
+            .toPlainText();
+
+        expect(bodyText(), contains('Once'));
+        expect(bodyText(), isNot(contains('midnight')));
+        expect(bodyText(), isNot(contains('dreary')));
+
+        // Peek reveals the rest of the current line, then next line.
+        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        await tester.pumpAndSettle();
+        expect(bodyText(), contains('upon'));
+        expect(bodyText(), isNot(contains('midnight')));
+
+        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        await tester.pumpAndSettle();
+        expect(bodyText(), contains('midnight'));
+        expect(bodyText(), isNot(contains('dreary')));
+
+        // Tapping peek through the end reaches no-op guard cleanly.
+        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        await tester.pumpAndSettle();
+        expect(bodyText(), contains('dreary'));
+        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        await tester.pumpAndSettle();
+
+        // Read-aloud toggle switches off peek button and reveals full text.
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-read-aloud-toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('recitation-peek-line')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
       'unmounting while driver.start() is pending does not throw',
       (tester) async {
         final gate = Completer<Stream<Uint8List>>();

@@ -329,9 +329,10 @@ class ReaderView extends StatelessWidget {
     }
   }
 
-  void _recite(BuildContext context, ReaderLoaded loaded) {
+  Future<void> _recite(BuildContext context, ReaderLoaded loaded) async {
     final poem = loaded.poem;
-    Navigator.of(context).push(
+    final cubit = context.read<ReaderCubit>();
+    await Navigator.of(context).push(
       RecitationPage.route(
         language: poem.language,
         target: RecitationTarget(
@@ -344,6 +345,9 @@ class ReaderView extends StatelessWidget {
         onAuthorTap: onAuthorTap,
       ),
     );
+    if (!context.mounted) return;
+    await cubit.load(poem.id, poemKey: poem.poemKey, language: poem.language);
+    onStudyChanged?.call();
   }
 
   Future<void> _practice(BuildContext context, ReaderLoaded loaded) async {
@@ -354,14 +358,15 @@ class ReaderView extends StatelessWidget {
       study = null;
     }
     if (study == null) {
-      _recite(context, loaded);
+      await _recite(context, loaded);
       return;
     }
     final poem = loaded.poem;
+    final cubit = context.read<ReaderCubit>();
     final rows = await study.chunksForPoem(poem.poemKey);
     if (!context.mounted) return;
     if (rows.isEmpty) {
-      _recite(context, loaded);
+      await _recite(context, loaded);
       return;
     }
     final items = [
@@ -389,6 +394,9 @@ class ReaderView extends StatelessWidget {
     ];
     await Navigator.of(context)
         .push(ChunkReviewPage.route(chunks: items, onAuthorTap: onAuthorTap));
+    if (!context.mounted) return;
+    await cubit.load(poem.id, poemKey: poem.poemKey, language: poem.language);
+    onStudyChanged?.call();
   }
 
   Future<void> _addToStudy(BuildContext context) async {
@@ -441,16 +449,27 @@ class ReaderView extends StatelessWidget {
 
   void Function(fsrs.Rating) _grade(BuildContext context) {
     return (rating) {
-      // ignore: discarded_futures -- the page closes or advances regardless
-      context.read<ReaderCubit>().grade(rating).whenComplete(() {
-        if (!context.mounted) return;
-        if (onReviewCompleted != null) {
-          onReviewCompleted!();
-        } else {
-          Navigator.of(context).pop(true);
-        }
-      });
+      unawaited(_submitGrade(context, rating));
     };
+  }
+
+  Future<void> _submitGrade(BuildContext context, fsrs.Rating rating) async {
+    try {
+      await context.read<ReaderCubit>().grade(rating);
+      onStudyChanged?.call();
+      if (!context.mounted) return;
+      if (onReviewCompleted != null) {
+        onReviewCompleted!();
+      } else {
+        Navigator.of(context).pop(true);
+      }
+    } on Object {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.reviewSaveFailed)),
+        );
+      }
+    }
   }
 }
 

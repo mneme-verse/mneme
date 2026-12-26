@@ -134,6 +134,8 @@ class _RecitationPageState extends State<RecitationPage> {
   int _boostedFrontier = 0;
   int _savedCompletedCount = 0;
   int _savedPoemsCount = 0;
+  bool _readAloudMode = false;
+  int _peekedLineEndToken = 0;
   Future<void> _saveChain = Future<void>.value();
 
   SavedRecitationRoute get _savedRoute => SavedRecitationRoute(
@@ -459,6 +461,7 @@ class _RecitationPageState extends State<RecitationPage> {
     setState(() {
       _error = null;
       _studySummary = null;
+      _peekedLineEndToken = 0;
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
       );
@@ -653,6 +656,35 @@ class _RecitationPageState extends State<RecitationPage> {
     Navigator.of(context).pop(false);
   }
 
+  void _peekNextLine() {
+    final located = _cubit.state.located;
+    if (located == null) return;
+    final tokens = located.normalizedText.tokens;
+    final original = located.normalizedText.original;
+    var lastRecited = -1;
+    for (final item in _cubit.state.feedback) {
+      if (item.verdict != WordVerdict.pending &&
+          item.tokenIndex > lastRecited) {
+        lastRecited = item.tokenIndex;
+      }
+    }
+    final spokenFrontier = lastRecited + 1;
+    final currentFrontier = _peekedLineEndToken > spokenFrontier
+        ? _peekedLineEndToken
+        : spokenFrontier;
+    if (currentFrontier >= tokens.length) return;
+    var end = currentFrontier + 1;
+    while (end < tokens.length) {
+      final between = original.substring(
+        tokens[end - 1].end,
+        tokens[end].start,
+      );
+      if (between.contains('\n')) break;
+      end++;
+    }
+    setState(() => _peekedLineEndToken = end);
+  }
+
   @override
   Widget build(BuildContext context) {
     final languages = widget.availableLanguages ?? const <String>[];
@@ -679,6 +711,11 @@ class _RecitationPageState extends State<RecitationPage> {
         onBackToSearch: showBackToSearch
             ? () => unawaited(_returnToSearch())
             : null,
+        readAloudMode: _readAloudMode,
+        peekedLineEndToken: _peekedLineEndToken,
+        onToggleReadAloud: () =>
+            setState(() => _readAloudMode = !_readAloudMode),
+        onPeekNextLine: _peekNextLine,
       ),
     );
   }
@@ -701,6 +738,10 @@ class _RecitationView extends StatelessWidget {
     required this.onStop,
     required this.onNextPoem,
     required this.onAuthorTap,
+    required this.readAloudMode,
+    required this.peekedLineEndToken,
+    required this.onToggleReadAloud,
+    required this.onPeekNextLine,
     this.onBackToSearch,
   });
 
@@ -720,6 +761,10 @@ class _RecitationView extends StatelessWidget {
   final VoidCallback onNextPoem;
   final ValueChanged<String> onAuthorTap;
   final VoidCallback? onBackToSearch;
+  final bool readAloudMode;
+  final int peekedLineEndToken;
+  final VoidCallback onToggleReadAloud;
+  final VoidCallback onPeekNextLine;
 
   @override
   Widget build(BuildContext context) {
@@ -858,10 +903,37 @@ class _RecitationView extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
+                if (target != null && isListening) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      FilterChip(
+                        key: const ValueKey('recitation-read-aloud-toggle'),
+                        label: Text(l10n.readAloudMode),
+                        selected: readAloudMode,
+                        onSelected: (_) => onToggleReadAloud(),
+                      ),
+                      if (!readAloudMode)
+                        TextButton.icon(
+                          key: const ValueKey('recitation-peek-line'),
+                          onPressed: onPeekNextLine,
+                          icon: const Icon(Icons.visibility_outlined, size: 18),
+                          label: Text(l10n.peekNextLine),
+                        ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 20),
                 RecitationPoemText(
                   normalizedText: located.normalizedText,
                   feedback: state.feedback,
+                  hidePending: target != null && isListening && !readAloudMode,
+                  revealUpToToken: peekedLineEndToken > 0
+                      ? peekedLineEndToken
+                      : null,
                 ),
               ] else if (state.hypothesis.isNotEmpty)
                 Text(
