@@ -328,11 +328,16 @@ class PoetryRepository {
             ),
           );
 
+    corpusMatches = await _applyOverridesToPoems(corpusMatches);
+    final resolvedHighConfidence = highConfidencePoem == null
+        ? null
+        : (await _applyOverridesToPoems([highConfidencePoem])).first;
+
     if (userMatches.isEmpty) {
       if (offset >= corpusMatches.length) {
         return SearchPoemsResult(
           poems: const <Poem>[],
-          highConfidencePoem: highConfidencePoem,
+          highConfidencePoem: resolvedHighConfidence,
         );
       }
       final end = offset + limit;
@@ -341,7 +346,7 @@ class PoetryRepository {
           offset,
           end > corpusMatches.length ? corpusMatches.length : end,
         ),
-        highConfidencePoem: highConfidencePoem,
+        highConfidencePoem: resolvedHighConfidence,
       );
     }
 
@@ -355,7 +360,7 @@ class PoetryRepository {
     if (offset >= combined.length) {
       return SearchPoemsResult(
         poems: const <Poem>[],
-        highConfidencePoem: highConfidencePoem,
+        highConfidencePoem: resolvedHighConfidence,
       );
     }
     final end = offset + limit;
@@ -364,7 +369,7 @@ class PoetryRepository {
         offset,
         end > combined.length ? combined.length : end,
       ),
-      highConfidencePoem: highConfidencePoem,
+      highConfidencePoem: resolvedHighConfidence,
     );
   }
 
@@ -812,6 +817,7 @@ class PoetryRepository {
     final rows = await query.get();
     final counts = <String, ({int count, String language})>{};
     for (final row in rows) {
+      if (!isUserPoemKey(row.poemKey)) continue;
       for (final raw in row.authorNames.split(',')) {
         final name = raw.trim();
         if (name.isEmpty) continue;
@@ -1195,8 +1201,15 @@ class PoetryRepository {
           ]).then((perDb) => [for (final list in perDb) ...list]);
     final userHits = await userFuture;
     final corpusHits = await corpusFuture;
-    if (userHits.isEmpty) return corpusHits.take(limit).toList();
-    return [...userHits, ...corpusHits].take(limit).toList();
+    final overrideKeys = await _overriddenCorpusKeys();
+    final filteredCorpus = overrideKeys.isEmpty
+        ? corpusHits
+        : [
+            for (final hit in corpusHits)
+              if (!overrideKeys.contains(hit.poemKey)) hit,
+          ];
+    if (userHits.isEmpty) return filteredCorpus.take(limit).toList();
+    return [...userHits, ...filteredCorpus].take(limit).toList();
   }
 
   Future<List<RecitationCandidate>> _findPassagesInUserDb(
@@ -1852,6 +1865,84 @@ class PoetryRepository {
     return (downloaded: downloaded, total: poems.length);
   }
 
+  Poem _applyUserOverride(Poem corpus, UserPoem override) {
+    return corpus.copyWith(
+      title: override.title,
+      authorNames: override.authorNames,
+      body: override.body,
+      year: Value(override.year),
+      contentHash: override.contentHash,
+      bodyDownloaded: true,
+      firstLine: const Value(null),
+    );
+  }
+
+  Future<UserPoem?> _getUserOverride(String poemKey) async {
+    final db = userPoemsDb;
+    if (db == null) return null;
+    return (db.select(
+      db.userPoems,
+    )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+  }
+
+  Future<Map<String, UserPoem>> _getUserOverridesForKeys(
+    Iterable<String> keys,
+  ) async {
+    final db = userPoemsDb;
+    if (db == null) return const <String, UserPoem>{};
+    final list = keys.toSet().toList();
+    if (list.isEmpty) return const <String, UserPoem>{};
+    final rows = await (db.select(
+      db.userPoems,
+    )..where((t) => t.poemKey.isIn(list))).get();
+    return {for (final row in rows) row.poemKey: row};
+  }
+
+  Future<Set<String>> _overriddenCorpusKeys() async {
+    final db = userPoemsDb;
+    if (db == null) return const <String>{};
+    final rows = await db.select(db.userPoems).get();
+    return {
+      for (final row in rows)
+        if (!isUserPoemKey(row.poemKey)) row.poemKey,
+    };
+  }
+
+  Future<List<Poem>> _applyOverridesToPoems(List<Poem> poems) async {
+    if (userPoemsDb == null || poems.isEmpty) return poems;
+    final overrides = await _getUserOverridesForKeys(
+      poems.map((p) => p.poemKey),
+    );
+    if (overrides.isEmpty) return poems;
+    return [
+      for (final poem in poems)
+        if (overrides[poem.poemKey] case final override?)
+          _applyUserOverride(poem, override)
+        else
+          poem,
+    ];
+  }
+
+  /// Reads the unmodified corpus poem for [poemKey], ignoring any local edit
+  /// override stored in [userPoemsDb].
+  Future<Poem?> getOriginalCorpusPoemByKey(
+    String poemKey, {
+    String? language,
+  }) async {
+    final entries = _entriesFor(
+      language == null ? null : <String>[language],
+      restrictToExisting: false,
+    );
+    for (final entry in entries) {
+      final db = entry.value;
+      final poem = await (db.select(
+        db.poems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      if (poem != null) return _applyPendingBody(poem);
+    }
+    return null;
+  }
+
   /// One poem by database id, null when absent.
   ///
   /// Negative IDs resolve user-imported works from [userPoemsDb].
@@ -1875,7 +1966,12 @@ class PoetryRepository {
       final poem = await (db.select(
         db.poems,
       )..where((t) => t.id.equals(id))).getSingleOrNull();
-      if (poem != null) return _applyPendingBody(poem);
+      if (poem != null) {
+        final override = await _getUserOverride(poem.poemKey);
+        return override != null
+            ? _applyUserOverride(poem, override)
+            : _applyPendingBody(poem);
+      }
     }
     return null;
   }
@@ -1883,25 +1979,19 @@ class PoetryRepository {
   /// One poem by stable builder key or `user:` key, null when absent.
   Future<Poem?> getPoemByKey(String poemKey, {String? language}) async {
     if (isUserPoemKey(poemKey)) {
-      final db = userPoemsDb;
-      if (db == null) return null;
-      final row = await (db.select(
-        db.userPoems,
-      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      final row = await _getUserOverride(poemKey);
       return row == null ? null : userPoemToPoem(row);
     }
-    final entries = _entriesFor(
-      language == null ? null : <String>[language],
-      restrictToExisting: false,
+    final override = await _getUserOverride(poemKey);
+    final corpus = await getOriginalCorpusPoemByKey(
+      poemKey,
+      language: language,
     );
-    for (final entry in entries) {
-      final db = entry.value;
-      final poem = await (db.select(
-        db.poems,
-      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
-      if (poem != null) return _applyPendingBody(poem);
+    if (override != null && corpus != null) {
+      return _applyUserOverride(corpus, override);
     }
-    return null;
+    if (override != null) return userPoemToPoem(override);
+    return corpus;
   }
 
   /// Finds any user-imported or corpus poem whose normalized body matches
@@ -1969,6 +2059,7 @@ class PoetryRepository {
     String? language,
   }) async {
     final result = <Poem>[];
+    final overrideKeys = <String>{};
     final userDb = userPoemsDb;
     if (userDb != null) {
       final query = userDb.select(userDb.userPoems);
@@ -1978,6 +2069,7 @@ class PoetryRepository {
       final targetNorm = normalizeForSearch(authorName.trim());
       final rows = await query.get();
       for (final row in rows) {
+        if (!isUserPoemKey(row.poemKey)) overrideKeys.add(row.poemKey);
         final hasMatch = row.authorNames
             .split(',')
             .any((part) => normalizeForSearch(part.trim()) == targetNorm);
@@ -1994,9 +2086,11 @@ class PoetryRepository {
         innerJoin(db.authors, db.authors.id.equalsExp(db.poemAuthors.authorId)),
         innerJoin(db.poems, db.poems.id.equalsExp(db.poemAuthors.poemId)),
       ])..where(db.authors.name.equals(authorName))).get();
-      result.addAll(
-        rows.map((row) => _applyPendingBody(row.readTable(db.poems))),
-      );
+      for (final row in rows) {
+        final poem = row.readTable(db.poems);
+        if (overrideKeys.contains(poem.poemKey)) continue;
+        result.add(_applyPendingBody(poem));
+      }
     }
     return result;
   }
@@ -2012,14 +2106,20 @@ class PoetryRepository {
     final result = <PoemSortEntry>[];
 
     final userDb = userPoemsDb;
-    if (includeUser && userDb != null) {
+    if (userDb != null && (includeUser || includeLibrary)) {
       final hasLang = activeLanguages.isNotEmpty;
       final placeholders = List.filled(activeLanguages.length, '?').join(', ');
-      final langClause = hasLang ? 'WHERE language IN ($placeholders)' : '';
+      final conditions = <String>[
+        if (hasLang) 'language IN ($placeholders)',
+        if (!includeUser) "poem_key NOT LIKE '$userPoemKeyPrefix%'",
+      ];
+      final whereClause = conditions.isEmpty
+          ? ''
+          : 'WHERE ${conditions.join(' AND ')}';
       final rows = await userDb
           .customSelect(
             'SELECT poem_key, title, year, language FROM user_poems '
-            '$langClause',
+            '$whereClause',
             variables: [
               if (hasLang)
                 for (final lang in activeLanguages) Variable.withString(lang),
@@ -2081,24 +2181,15 @@ class PoetryRepository {
   ) async {
     if (poemKeys.isEmpty) return const <Poem>[];
 
-    final userKeys = <String>[];
+    final byKey = <String, Poem>{};
+    final overrides = await _getUserOverridesForKeys(poemKeys);
     final corpusKeys = <String>[];
     for (final key in poemKeys) {
-      if (isUserPoemKey(key)) {
-        userKeys.add(key);
-      } else {
+      final override = overrides[key];
+      if (override != null) {
+        byKey[key] = userPoemToPoem(override);
+      } else if (!isUserPoemKey(key)) {
         corpusKeys.add(key);
-      }
-    }
-
-    final byKey = <String, Poem>{};
-    final userDb = userPoemsDb;
-    if (userKeys.isNotEmpty && userDb != null) {
-      final rows = await (userDb.select(
-        userDb.userPoems,
-      )..where((t) => t.poemKey.isIn(userKeys))).get();
-      for (final row in rows) {
-        byKey[row.poemKey] = userPoemToPoem(row);
       }
     }
 

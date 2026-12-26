@@ -1483,6 +1483,7 @@ class _HomeViewState extends State<HomeView> {
           return PoemListTile(
             poem: poem,
             inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+            isEdited: state.editedCorpusPoemKeys.contains(poem.poemKey),
             showLangBadge: showLangBadge,
             selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
             onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
@@ -1626,6 +1627,7 @@ class _HomeViewState extends State<HomeView> {
         return PoemListTile(
           poem: poem,
           inStudy: state.studiedPoemKeys.contains(poem.poemKey),
+          isEdited: state.editedCorpusPoemKeys.contains(poem.poemKey),
           showLangBadge: showLangBadge,
           selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
           onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),

@@ -15,13 +15,14 @@ part 'study_database.g.dart';
     RecentPoems,
     UserPoems,
     UserPoemPassages,
+    StudyChunkReviewLogs,
   ],
 )
 class StudyDatabase extends _$StudyDatabase {
   StudyDatabase(super.e);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -40,6 +41,9 @@ class StudyDatabase extends _$StudyDatabase {
         await m.createTable(userPoems);
         await m.createTable(userPoemPassages);
         await createUserPoemSearchObjects();
+      }
+      if (from < 5) {
+        await m.createTable(studyChunkReviewLogs);
       }
     },
   );

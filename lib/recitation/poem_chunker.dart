@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
@@ -90,8 +91,16 @@ class ChunkRecitationEvaluation {
   final bool wasAttempted;
 }
 
+/// Maximum number of lines kept in a single un-stanzaed chunk before
+/// auto-splitting into balanced sub-chunks.
+const int maxChunkLines = 8;
+
+/// Target line count per sub-chunk when splitting a long un-stanzaed stanza.
+const int targetSubChunkLines = 6;
+
 /// Splits [normalized] into memorization chunks by blank-line stanzas from the
-/// corpus, keeping each stanza intact regardless of line count.
+/// corpus, automatically subdividing stanzas longer than [maxChunkLines] lines
+/// into balanced chunks.
 ///
 /// Returns an empty list for poems with no tokens.
 List<PoemChunk> splitPoemIntoChunks(NormalizedText normalized) {
@@ -104,14 +113,50 @@ List<PoemChunk> splitPoemIntoChunks(NormalizedText normalized) {
   for (var i = 1; i < tokens.length; i++) {
     final gap = original.substring(tokens[i - 1].end, tokens[i].start);
     if (_hasBlankLine(gap)) {
-      chunks.add(_buildChunk(chunks.length, normalized, stanzaStart, i));
+      _appendStanzaChunks(chunks, normalized, stanzaStart, i);
       stanzaStart = i;
     }
   }
-  chunks.add(
-    _buildChunk(chunks.length, normalized, stanzaStart, tokens.length),
-  );
+  _appendStanzaChunks(chunks, normalized, stanzaStart, tokens.length);
   return chunks;
+}
+
+void _appendStanzaChunks(
+  List<PoemChunk> chunks,
+  NormalizedText normalized,
+  int stanzaStart,
+  int stanzaEnd,
+) {
+  final tokens = normalized.tokens;
+  final lineSpans = <({int startToken, int endToken})>[];
+  var lineStart = stanzaStart;
+  var currentLine = tokens[stanzaStart].lineIndex;
+  for (var i = stanzaStart + 1; i < stanzaEnd; i++) {
+    final line = tokens[i].lineIndex;
+    if (line != currentLine) {
+      lineSpans.add((startToken: lineStart, endToken: i));
+      lineStart = i;
+      currentLine = line;
+    }
+  }
+  lineSpans.add((startToken: lineStart, endToken: stanzaEnd));
+
+  if (lineSpans.length <= maxChunkLines) {
+    chunks.add(_buildChunk(chunks.length, normalized, stanzaStart, stanzaEnd));
+    return;
+  }
+
+  final groupCount = (lineSpans.length / targetSubChunkLines).ceil();
+  final base = lineSpans.length ~/ groupCount;
+  final remainder = lineSpans.length % groupCount;
+  var cursor = 0;
+  for (var g = 0; g < groupCount; g++) {
+    final size = base + (g < remainder ? 1 : 0);
+    final groupStart = lineSpans[cursor].startToken;
+    final groupEnd = lineSpans[cursor + size - 1].endToken;
+    chunks.add(_buildChunk(chunks.length, normalized, groupStart, groupEnd));
+    cursor += size;
+  }
 }
 
 /// Evaluates every chunk of [normalized] against live/final [feedback].
@@ -309,6 +354,84 @@ String buildChunkHintText(String chunkText) {
     result.add('${parts.first} $hidden');
   }
   return result.join('\n');
+}
+
+final RegExp _concealableRunePattern = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+/// Computes a stable seed for uniform letter concealment of a chunk.
+int chunkConcealmentSeed(int chunkId, int startToken) =>
+    (chunkId * 31) ^ (startToken * 17) ^ 0x517cc1b7;
+
+/// Deterministically hides a uniform [fraction] (`0.0..1.0`) of letter/digit
+/// runes inside [word], keeping punctuation and word length intact.
+///
+/// For a fixed [seed], raising [fraction] only masks additional letters over
+/// the exact same shuffled order so dragging a slider never makes letters jump.
+String concealWordLetters(
+  String word, {
+  required double fraction,
+  required int seed,
+  String maskChar = '_',
+}) {
+  if (fraction <= 0) return word;
+  final runes = word.runes.toList();
+  final indices = <int>[
+    for (var i = 0; i < runes.length; i++)
+      if (_concealableRunePattern.hasMatch(String.fromCharCode(runes[i]))) i,
+  ];
+  if (indices.isEmpty) return word;
+  final hideCount = fraction >= 1
+      ? indices.length
+      : (indices.length * fraction).round().clamp(0, indices.length);
+  if (hideCount == 0) return word;
+
+  final rng = Random(seed);
+  for (var i = indices.length - 1; i > 0; i--) {
+    final j = rng.nextInt(i + 1);
+    final tmp = indices[i];
+    indices[i] = indices[j];
+    indices[j] = tmp;
+  }
+  final maskRune = maskChar.runes.first;
+  for (var i = 0; i < hideCount; i++) {
+    runes[indices[i]] = maskRune;
+  }
+  return String.fromCharCodes(runes);
+}
+
+/// Builds a uniformly concealed version of [normalized] preserving spacing and
+/// punctuation verbatim, leaving any token index in [peekedTokens] visible.
+String buildConcealedChunkText(
+  NormalizedText normalized, {
+  required double fraction,
+  required int seed,
+  Set<int> peekedTokens = const <int>{},
+}) {
+  final original = normalized.original;
+  final tokens = normalized.tokens;
+  final buffer = StringBuffer();
+  var cursor = 0;
+  for (var i = 0; i < tokens.length; i++) {
+    final token = tokens[i];
+    if (token.start > cursor) {
+      buffer.write(original.substring(cursor, token.start));
+    }
+    final surface = original.substring(token.start, token.end);
+    buffer.write(
+      peekedTokens.contains(i)
+          ? surface
+          : concealWordLetters(
+              surface,
+              fraction: fraction,
+              seed: seed ^ (i * 0x9e3779b1),
+            ),
+    );
+    cursor = token.end;
+  }
+  if (cursor < original.length) {
+    buffer.write(original.substring(cursor));
+  }
+  return buffer.toString();
 }
 
 /// Serializes [mistakes] as compact JSON for database storage.

@@ -50,7 +50,7 @@ void main() {
     });
 
     test(
-      'keeps long stanzas intact without subdividing into 4-line chunks',
+      'balances long stanzas above maxChunkLines into evenly sized chunks',
       () {
         final firstStanza = [
           for (var i = 1; i <= 14; i++) 'Line $i word here',
@@ -61,9 +61,11 @@ void main() {
         final body = '$firstStanza\n\n$secondStanza';
         final chunks = splitPoemIntoChunks(normalizeRecitationText(body));
 
-        expect(chunks, hasLength(2));
-        expect((chunks[0].startLine, chunks[0].endLine), (0, 13));
-        expect((chunks[1].startLine, chunks[1].endLine), (15, 19));
+        expect(chunks, hasLength(4));
+        expect((chunks[0].startLine, chunks[0].endLine), (0, 4));
+        expect((chunks[1].startLine, chunks[1].endLine), (5, 9));
+        expect((chunks[2].startLine, chunks[2].endLine), (10, 13));
+        expect((chunks[3].startLine, chunks[3].endLine), (15, 19));
       },
     );
   });
@@ -149,6 +151,55 @@ void main() {
       expect(
         buildChunkHintText(text),
         'Once ____ ____ ____\n\nSingle',
+      );
+    });
+
+    test('concealWordLetters is deterministic, monotonic, and keeps punct', () {
+      final seed = chunkConcealmentSeed(7, 12);
+      expect(concealWordLetters('Hello!', fraction: 0, seed: seed), 'Hello!');
+      expect(concealWordLetters('---', fraction: 1, seed: seed), '---');
+      expect(concealWordLetters('a', fraction: 0.1, seed: seed), 'a');
+      expect(concealWordLetters('Hello!', fraction: 1, seed: seed), '_____!');
+
+      final quarter = concealWordLetters(
+        'abcdefgh',
+        fraction: 0.25,
+        seed: seed,
+      );
+      final half = concealWordLetters('abcdefgh', fraction: 0.5, seed: seed);
+      final threeQuarter = concealWordLetters(
+        'abcdefgh',
+        fraction: 0.75,
+        seed: seed,
+      );
+      expect('_'.allMatches(quarter).length, 2);
+      expect('_'.allMatches(half).length, 4);
+      expect('_'.allMatches(threeQuarter).length, 6);
+      for (var i = 0; i < quarter.length; i++) {
+        if (quarter[i] == '_') expect(half[i], '_');
+        if (half[i] == '_') expect(threeQuarter[i], '_');
+      }
+    });
+
+    test('buildConcealedChunkText respects peekedTokens and punctuation', () {
+      final normalized = normalizeRecitationText('Alpha, beta!');
+      final seed = chunkConcealmentSeed(1, 0);
+      expect(
+        buildConcealedChunkText(
+          normalized,
+          fraction: 1,
+          seed: seed,
+        ),
+        '_____, ____!',
+      );
+      expect(
+        buildConcealedChunkText(
+          normalized,
+          fraction: 1,
+          seed: seed,
+          peekedTokens: const {0},
+        ),
+        'Alpha, ____!',
       );
     });
   });

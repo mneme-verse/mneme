@@ -135,6 +135,18 @@ class MainActivity : FlutterActivity() {
                     pendingSharePayload = null
                     result.success(payload)
                 }
+                "openAppSettings" -> {
+                    try {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
+                        )
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

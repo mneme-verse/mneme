@@ -832,6 +832,10 @@ void main() {
         when(() => mockVoice.activeLanguage).thenReturn('en');
         when(() => mockVoice.transcript).thenReturn('');
         when(() => mockVoice.errorMessage).thenReturn(null);
+        when(() => mockVoice.isPermissionDenied).thenReturn(false);
+        when(
+          () => mockVoice.silenceProgress,
+        ).thenReturn(ValueNotifier<double?>(null));
         when(() => mockVoice.addListener(any())).thenReturn(null);
         when(() => mockVoice.removeListener(any())).thenReturn(null);
 

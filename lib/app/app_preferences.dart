@@ -67,6 +67,7 @@ class AppPreferencesState {
     this.autoDownloadPolicy = AutoDownloadPolicy.always,
     this.cellularAutoDownloadPromptShown = false,
     this.searchCopyrightHintDismissed = false,
+    this.dailyNewChunkLimit = AppPreferencesCubit.defaultDailyNewChunkLimit,
   });
 
   /// Selected Material theme mode.
@@ -93,6 +94,9 @@ class AppPreferencesState {
   /// Whether the compact copyright hint footer in search has been dismissed.
   final bool searchCopyrightHintDismissed;
 
+  /// Maximum number of new (never-reviewed) chunks unlocked per day.
+  final int dailyNewChunkLimit;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
@@ -102,6 +106,7 @@ class AppPreferencesState {
     AutoDownloadPolicy? autoDownloadPolicy,
     bool? cellularAutoDownloadPromptShown,
     bool? searchCopyrightHintDismissed,
+    int? dailyNewChunkLimit,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
@@ -115,6 +120,7 @@ class AppPreferencesState {
           this.cellularAutoDownloadPromptShown,
       searchCopyrightHintDismissed:
           searchCopyrightHintDismissed ?? this.searchCopyrightHintDismissed,
+      dailyNewChunkLimit: dailyNewChunkLimit ?? this.dailyNewChunkLimit,
     );
   }
 
@@ -130,7 +136,9 @@ class AppPreferencesState {
             other.autoDownloadPolicy == autoDownloadPolicy &&
             other.cellularAutoDownloadPromptShown ==
                 cellularAutoDownloadPromptShown &&
-            other.searchCopyrightHintDismissed == searchCopyrightHintDismissed;
+            other.searchCopyrightHintDismissed ==
+                searchCopyrightHintDismissed &&
+            other.dailyNewChunkLimit == dailyNewChunkLimit;
   }
 
   @override
@@ -143,13 +151,14 @@ class AppPreferencesState {
     autoDownloadPolicy,
     cellularAutoDownloadPromptShown,
     searchCopyrightHintDismissed,
+    dailyNewChunkLimit,
   );
 }
 
 /// Manages persisted appearance and locale settings (`theme_mode`,
 /// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`,
 /// `auto_download_policy`, `cellular_auto_download_prompt_shown`,
-/// `search_copyright_hint_dismissed`).
+/// `search_copyright_hint_dismissed`, `daily_new_chunk_limit`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({
     Future<SharedPreferences>? prefs,
@@ -166,6 +175,15 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
            ),
          ),
        );
+
+  /// Default number of new chunks unlocked per day.
+  static const int defaultDailyNewChunkLimit = 4;
+
+  /// Minimum configurable daily new chunk limit.
+  static const int minDailyNewChunkLimit = 1;
+
+  /// Maximum configurable daily new chunk limit.
+  static const int maxDailyNewChunkLimit = 20;
 
   /// SharedPreferences key for theme mode (`system`, `light`, `dark`).
   static const String themeModeKey = 'theme_mode';
@@ -196,6 +214,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   static const String searchCopyrightHintDismissedKey =
       'search_copyright_hint_dismissed';
 
+  /// SharedPreferences key for the daily new chunk pacing limit.
+  static const String dailyNewChunkLimitKey = 'daily_new_chunk_limit';
+
   final Future<SharedPreferences> _prefsFuture;
   final bool _isWeb;
   final TargetPlatform? _targetPlatform;
@@ -213,6 +234,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         prefs.getBool(cellularAutoDownloadPromptShownKey) ?? false;
     final hintDismissed =
         prefs.getBool(searchCopyrightHintDismissedKey) ?? false;
+    final rawDailyLimit = prefs.getInt(dailyNewChunkLimitKey);
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -240,6 +262,10 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
       MnemeTypography.minPoemFontSize,
       MnemeTypography.maxPoemFontSize,
     );
+    final dailyLimit = (rawDailyLimit ?? defaultDailyNewChunkLimit).clamp(
+      minDailyNewChunkLimit,
+      maxDailyNewChunkLimit,
+    );
     emit(
       AppPreferencesState(
         themeMode: mode,
@@ -252,6 +278,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         autoDownloadPolicy: policy,
         cellularAutoDownloadPromptShown: promptShown,
         searchCopyrightHintDismissed: hintDismissed,
+        dailyNewChunkLimit: dailyLimit,
       ),
     );
   }
@@ -339,5 +366,16 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     }
     final prefs = await _prefsFuture;
     unawaited(prefs.setBool(searchCopyrightHintDismissedKey, true));
+  }
+
+  /// Clamps, updates, and persists [limit] for daily new chunk pacing.
+  Future<void> setDailyNewChunkLimit(int limit) async {
+    final clamped = limit.clamp(
+      minDailyNewChunkLimit,
+      maxDailyNewChunkLimit,
+    );
+    emit(state.copyWith(dailyNewChunkLimit: clamped));
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setInt(dailyNewChunkLimitKey, clamped));
   }
 }

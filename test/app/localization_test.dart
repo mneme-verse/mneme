@@ -861,7 +861,10 @@ void main() {
       await tester.tap(find.text('Читать вслух').first);
       await tester.pumpAndSettle();
 
-      expect(find.text('Нет доступа к микрофону'), findsOneWidget);
+      expect(
+        find.textContaining('Нет доступа к микрофону.'),
+        findsOneWidget,
+      );
       expect(driver.notificationText, 'Слушаю чтение вслух…');
     });
 
@@ -930,7 +933,10 @@ void main() {
       await tester.tap(find.text('Проверить голосом'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Нет доступа к микрофону'), findsOneWidget);
+      expect(
+        find.textContaining('Нет доступа к микрофону.'),
+        findsOneWidget,
+      );
       expect(driver.notificationText, 'Слушаю чтение вслух…');
     });
   });

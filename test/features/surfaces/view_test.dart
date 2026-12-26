@@ -420,6 +420,12 @@ void main() {
       registerFallbackValue(fsrs.Rating.good);
       when(() => study.isStudyingPoem(any())).thenAnswer((_) async => true);
       when(
+        () => study.hasCorpusOverride(any()),
+      ).thenAnswer((_) async => false);
+      when(
+        () => study.previewPoemIntervals(any()),
+      ).thenAnswer((_) async => const {});
+      when(
         () => study.submitReview(
           poemKey: any(named: 'poemKey'),
           rating: any(named: 'rating'),

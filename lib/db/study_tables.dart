@@ -175,3 +175,14 @@ class UserPoemPassages extends Table {
   IntColumn get endToken => integer()();
   TextColumn get searchText => text()();
 }
+
+/// Per-chunk review history powering daily review counts, streaks,
+/// new-chunk pacing budgets, and grade undo.
+class StudyChunkReviewLogs extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get chunkId => integer()();
+  TextColumn get poemKey => text().withLength(min: 1, max: 256)();
+  IntColumn get rating => integer()();
+  IntColumn get reviewMillis => integer()();
+  BoolColumn get wasNewChunk => boolean().withDefault(const Constant(false))();
+}
