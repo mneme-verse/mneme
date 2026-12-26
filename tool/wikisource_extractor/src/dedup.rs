@@ -85,9 +85,20 @@ fn edition_score(poem: &ParsedPoem, word_count: usize) -> (i32, usize, std::cmp:
     (score, word_count, std::cmp::Reverse(poem.identifier))
 }
 
+fn six_gram_dice(words_a: &[String], words_b: &[String]) -> (usize, usize, usize) {
+    let set_a: HashSet<String> = all_six_grams(words_a).collect();
+    let set_b: HashSet<String> = all_six_grams(words_b).collect();
+    let shared = if set_a.len() <= set_b.len() {
+        set_a.iter().filter(|g| set_b.contains(*g)).count()
+    } else {
+        set_b.iter().filter(|g| set_a.contains(*g)).count()
+    };
+    (shared, set_a.len(), set_b.len())
+}
+
 /// Collapses duplicate Wikisource editions of the same poem (same author)
-/// by exact normalized body OR 6-word-gram overlap, keeping the richest edition
-/// and merging distinct titles into `alt_titles`.
+/// by exact normalized body OR 6-word-gram Dice overlap (>= 0.40), keeping the
+/// richest edition and merging distinct titles into `alt_titles`.
 pub fn collapse_editions(mut poems: Vec<ParsedPoem>) -> (Vec<ParsedPoem>, usize) {
     // Deterministic ordering before grouping.
     poems.sort_by_key(|p| p.identifier);
@@ -135,7 +146,7 @@ pub fn collapse_editions(mut poems: Vec<ParsedPoem>) -> (Vec<ParsedPoem>, usize)
     }
 
     let mut by_exact: HashMap<(String, String), usize> = HashMap::new();
-    let mut by_gram: HashMap<(String, String), usize> = HashMap::new();
+    let mut by_gram: HashMap<(String, String), Vec<usize>> = HashMap::new();
 
     for (idx, pm) in meta.iter().enumerate() {
         if !pm.full.is_empty() {
@@ -147,13 +158,49 @@ pub fn collapse_editions(mut poems: Vec<ParsedPoem>) -> (Vec<ParsedPoem>, usize)
             }
         }
         if pm.words.len() >= 6 {
+            let mut seen_sampled: HashSet<String> = HashSet::new();
             for gram in sampled_six_grams(&pm.words) {
-                let key = (pm.auth_key.clone(), gram);
-                if let Some(&prev) = by_gram.get(&key) {
-                    union(&mut parent, prev, idx);
-                } else {
-                    by_gram.insert(key, idx);
+                if seen_sampled.insert(gram.clone()) {
+                    by_gram
+                        .entry((pm.auth_key.clone(), gram))
+                        .or_default()
+                        .push(idx);
                 }
+            }
+        }
+    }
+
+    let mut verified_pairs: HashSet<(usize, usize)> = HashSet::new();
+    for (idx, pm) in meta.iter().enumerate() {
+        if pm.words.len() < 6 {
+            continue;
+        }
+        let mut seen_grams: HashSet<String> = HashSet::new();
+        let mut candidate_peers: HashSet<usize> = HashSet::new();
+        for gram in all_six_grams(&pm.words) {
+            if !seen_grams.insert(gram.clone()) {
+                continue;
+            }
+            let Some(peers) = by_gram.get(&(pm.auth_key.clone(), gram)) else {
+                continue;
+            };
+            if peers.len() > 200 {
+                continue;
+            }
+            for &prev in peers {
+                if prev != idx && find(&mut parent, prev) != find(&mut parent, idx) {
+                    candidate_peers.insert(prev);
+                }
+            }
+        }
+        for prev in candidate_peers {
+            let pair = if prev < idx { (prev, idx) } else { (idx, prev) };
+            if !verified_pairs.insert(pair) {
+                continue;
+            }
+            let (shared, na, nb) = six_gram_dice(&meta[idx].words, &meta[prev].words);
+            if shared > 0 && shared.saturating_mul(5) >= na.saturating_add(nb) {
+                union(&mut parent, prev, idx);
             }
         }
     }
@@ -228,12 +275,19 @@ fn flip_last_first_name(raw: &str) -> Option<String> {
     Some(format!("{first} {last}"))
 }
 
+#[derive(Debug)]
+enum GramPosting {
+    One(u32),
+    Many(Vec<u32>),
+}
+
 /// Index built from an existing PoeTree corpus (`.zip` or directory).
 #[derive(Debug, Default)]
 pub struct PoeTreeIndex {
     pub poems_indexed: usize,
     pub exact_full: HashSet<String>,
-    pub six_grams: HashSet<String>,
+    six_grams: HashMap<String, GramPosting>,
+    poem_sampled_counts: Vec<u32>,
     /// Author metadata harvested from PoeTree records (`born`, `died`, `wikidata_id`).
     pub authors: HashMap<String, AuthorInfo>,
     /// Tracks ambiguous death years (`None` means conflicting death years were seen).
@@ -457,9 +511,30 @@ impl PoeTreeIndex {
     pub fn add_words(&mut self, words: &[String]) {
         self.poems_indexed += 1;
         self.exact_full.insert(norm_full(words));
-        for gram in sampled_six_grams(words) {
-            self.six_grams.insert(gram);
+        if words.len() < 6 {
+            self.poem_sampled_counts.push(0);
+            return;
         }
+        let pid = self.poem_sampled_counts.len() as u32;
+        let mut unique_grams: HashSet<String> = HashSet::new();
+        for gram in sampled_six_grams(words) {
+            if unique_grams.insert(gram.clone()) {
+                match self.six_grams.get_mut(&gram) {
+                    Some(GramPosting::One(first)) => {
+                        let prev = *first;
+                        self.six_grams
+                            .insert(gram, GramPosting::Many(vec![prev, pid]));
+                    }
+                    Some(GramPosting::Many(list)) => {
+                        list.push(pid);
+                    }
+                    None => {
+                        self.six_grams.insert(gram, GramPosting::One(pid));
+                    }
+                }
+            }
+        }
+        self.poem_sampled_counts.push(unique_grams.len() as u32);
     }
 
     pub fn matches_text(&self, body: &str) -> bool {
@@ -470,11 +545,39 @@ impl PoeTreeIndex {
         if self.exact_full.contains(&norm_full(&words)) {
             return true;
         }
-        if words.len() >= 6 {
-            for gram in all_six_grams(&words) {
-                if self.six_grams.contains(&gram) {
-                    return true;
+        if words.len() < 6 {
+            return false;
+        }
+        let cand_sampled = 1 + (words.len() - 6) / 3;
+        let mut seen_grams: HashSet<String> = HashSet::new();
+        let mut hits_by_pid: HashMap<u32, usize> = HashMap::new();
+        for gram in all_six_grams(&words) {
+            if !seen_grams.insert(gram.clone()) {
+                continue;
+            }
+            match self.six_grams.get(&gram) {
+                Some(GramPosting::One(pid)) => {
+                    *hits_by_pid.entry(*pid).or_insert(0) += 1;
                 }
+                Some(GramPosting::Many(list)) if list.len() <= 500 => {
+                    for &pid in list {
+                        *hits_by_pid.entry(pid).or_insert(0) += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (pid, hits) in hits_by_pid {
+            let pt_sampled = self
+                .poem_sampled_counts
+                .get(pid as usize)
+                .copied()
+                .unwrap_or(0) as usize;
+            if cand_sampled <= 2 && pt_sampled <= 2 && hits >= 1 {
+                return true;
+            }
+            if hits >= 2 && hits.saturating_mul(40) >= cand_sampled.saturating_add(pt_sampled) * 7 {
+                return true;
             }
         }
         false

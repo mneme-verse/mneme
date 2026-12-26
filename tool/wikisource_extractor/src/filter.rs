@@ -525,10 +525,75 @@ pub fn has_en_poetry_category(categories: &[String]) -> bool {
     false
 }
 
+pub fn is_en_editorial_subpage(page_name: &str) -> bool {
+    if !page_name.contains('/') {
+        return false;
+    }
+    let last = page_name.rsplit('/').next().unwrap_or(page_name);
+    let no_paren = RE_TRAILING_PAREN.replace(last, "");
+    let normalized = RE_MULTI_SPACE
+        .replace_all(no_paren.trim(), " ")
+        .to_lowercase()
+        .replace('’', "'");
+    matches!(
+        normalized.as_str(),
+        "notes"
+            | "note"
+            | "endnotes"
+            | "footnotes"
+            | "editorial notes"
+            | "textual notes"
+            | "explanatory notes"
+            | "critical notes"
+            | "biographical note"
+            | "biographical notes"
+            | "publisher's note"
+            | "editor's note"
+            | "author's note"
+            | "index"
+            | "indices"
+            | "general index"
+            | "index of first lines"
+            | "index of titles"
+            | "index of authors"
+            | "index of poems"
+            | "glossary"
+            | "vocabulary"
+            | "errata"
+            | "corrigenda"
+            | "addenda"
+            | "appendix"
+            | "appendices"
+            | "bibliography"
+            | "chronology"
+            | "abbreviations"
+            | "commentary"
+            | "contents"
+            | "table of contents"
+            | "title page"
+            | "half-title"
+            | "half title"
+            | "frontispiece"
+            | "front matter"
+            | "back matter"
+            | "colophon"
+            | "imprint"
+            | "copyright"
+            | "cover"
+            | "list of illustrations"
+            | "illustrations"
+            | "text"
+            | "the text"
+    )
+}
+
 fn classify_poem_candidate_en(
     article: &EnterpriseArticle,
     cfg: &FilterConfig,
 ) -> Result<CandidateKind, RejectReason> {
+    if is_en_editorial_subpage(&article.name) {
+        return Err(RejectReason::TableOfContents);
+    }
     if let Some(reason) = check_en_hard_reject(article, cfg.include_translations) {
         return Err(reason);
     }
@@ -675,9 +740,13 @@ pub fn is_en_imprint_body(body: &str) -> bool {
         "ltd.",
         "published by",
         "printed by",
+        "printed for",
+        "price bound",
         "london & new york",
         "all rights reserved",
         "enter'd at stationers",
+        "entered at stationers",
+        "bookseller",
     ];
     IMPRINT_PHRASES.iter().any(|p| lower.contains(p))
 }

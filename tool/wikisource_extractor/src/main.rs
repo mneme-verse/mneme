@@ -1187,6 +1187,30 @@ fn finalize_extraction(
         resolved_candidates.push(poem);
     }
 
+    if cfg.lang == WikisourceLang::En {
+        let mut child_counts: HashMap<String, usize> = HashMap::new();
+        for poem in &resolved_candidates {
+            let mut prefix_end = poem.page_name.len();
+            while let Some(slash_idx) = poem.page_name[..prefix_end].rfind('/') {
+                let ancestor = poem.page_name[..slash_idx].trim();
+                if !ancestor.is_empty() {
+                    *child_counts.entry(norm_page_key(ancestor)).or_insert(0) += 1;
+                }
+                prefix_end = slash_idx;
+            }
+        }
+        resolved_candidates.retain(|poem| {
+            let key = norm_page_key(&poem.page_name);
+            let is_container = child_counts.get(&key).copied().unwrap_or(0) >= 2;
+            if is_container {
+                *rejects.entry(RejectReason::TableOfContents).or_insert(0) += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     // Backfill unambiguous inline life dates per author (Wikisource author pages
     // live in namespace 102, which is not included in namespace 0 dumps).
     // Any conflicting death year across poems marks the author as ambiguous
@@ -3234,5 +3258,356 @@ mod tests {
         assert_eq!(doc["author"][0]["died"], 1616);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn en_cleanup_strips_wst_pline_and_cleans_subpage_titles() {
+        let sonnet_html = r#"
+            <span class="header-section-text">The Text : Sonnet 18</span>
+            <span id="ws-author">William Shakespeare</span>
+            <div class="poem"><p>Shall I compare thee to a summer's day?<br/>
+Thou art more lovely and more temperate:<br/>
+Rough winds do shake the darling buds of May,<br/>
+And summer's lease hath all too short a date: <span class="wst-pline wst-pline-r wst-pline-default3">4</span></p></div>
+        "#;
+        let parsed = html_parser::extract_from_article_for_lang(
+            "Shakespeare's Sonnets (1923) Yale/Text/Sonnet 18",
+            sonnet_html,
+            None,
+            &["Category:Subpages".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "Sonnet 18");
+        assert_eq!(
+            parsed.stanzas[0][3],
+            "And summer's lease hath all too short a date:"
+        );
+
+        let clarel_html = r#"
+            <span class="header-section-text">Part 1, Canto 19: The Fulfillment</span>
+            <span id="ws-author">Herman Melville</span>
+            <div class="poem"><p>Such passion! But have hearts forgot<br/>That ties may hold their quiet lot <span class="wst-pline wst-pline-r">5</span></p></div>
+        "#;
+        let clarel = html_parser::extract_from_article_for_lang(
+            "Clarel/Part 1/Canto 19",
+            clarel_html,
+            None,
+            &["Category:Subpages".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(clarel.title, "Canto 19: The Fulfillment");
+        assert_eq!(clarel.stanzas[0][1], "That ties may hold their quiet lot");
+
+        // Do not chop a word that merely starts with the parent segment name.
+        let parting_html = r#"
+            <span class="header-section-text">Parting Words</span>
+            <span id="ws-author">Anonymous</span>
+            <div class="poem"><p>Farewell until we meet again<br/>Beyond the valley and the plain.</p></div>
+        "#;
+        let parting = html_parser::extract_from_article_for_lang(
+            "Anthology/Part/Parting Words",
+            parting_html,
+            None,
+            &["Category:Poems".into()],
+            WikisourceLang::En,
+        )
+        .unwrap();
+        assert_eq!(parting.title, "Parting Words");
+    }
+
+    #[test]
+    fn en_cleanup_rejects_editorial_subpages_while_keeping_child_sonnets() {
+        let dir = std::env::temp_dir().join(format!("ws_en_editorial_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let out_dir = dir.join("out");
+
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            max_undated_poem_year: WikisourceLang::En.default_max_undated_poem_year(),
+            ..FilterConfig::default()
+        };
+
+        for bad in [
+            "Shakespeare's Sonnets (1883)/Notes",
+            "Shakespeare's Sonnets (1883)/Index",
+            "Some Book/Glossary",
+            "Some Book/Errata",
+            "Shakespeare's Sonnets (1923) Yale/Text",
+        ] {
+            assert!(filter::is_en_editorial_subpage(bad), "expected {bad}");
+            let art: schema::EnterpriseArticle = serde_json::from_str(&make_en_article_json(
+                1,
+                bad,
+                &["Category:Poems"],
+                &[],
+                "",
+                None,
+            ))
+            .unwrap();
+            assert_eq!(
+                classify_poem_candidate(&art, &cfg),
+                Err(RejectReason::TableOfContents)
+            );
+        }
+
+        // Full pipeline: `/Text` is rejected as a candidate itself, yet its children still inherit
+        // from the root poetry parent `Shakespeare's Sonnets (1923) Yale`!
+        let root_page = make_en_article_json(
+            200,
+            "Shakespeare's Sonnets (1923) Yale",
+            &["Category:Sonnets", "Category:1923 works", "Category:PD-old"],
+            &[],
+            r#"<span id="ws-author">William Shakespeare (1564-1616)</span><span id="ws-year">1923</span><div class="poem"><p>Root sample verse line one<br/>Root sample verse line two<br/>Root sample verse line three<br/>Root sample verse line four</p></div>"#,
+            None,
+        );
+        let text_hub = make_en_article_json(
+            201,
+            "Shakespeare's Sonnets (1923) Yale/Text",
+            &["Category:Subpages"],
+            &[],
+            r#"<span id="ws-author">William Shakespeare</span><div class="poem"><p>1 Onlie begetter: only inspirer<br/>3 Mr. W. H.; cf. n.</p></div>"#,
+            None,
+        );
+        let child_1 = make_en_article_json(
+            202,
+            "Shakespeare's Sonnets (1923) Yale/Text/Sonnet 1",
+            &["Category:Subpages"],
+            &["Template:Other versions"],
+            r#"<span class="header-section-text">The Text : Sonnet 1</span><span id="ws-author">William Shakespeare</span><div class="poem"><p>From fairest creatures we desire increase,<br/>That thereby beauty's rose might never die,<br/>But as the riper should by time decease,<br/>His tender heir might bear his memory.</p></div>"#,
+            None,
+        );
+        let child_2 = make_en_article_json(
+            203,
+            "Shakespeare's Sonnets (1923) Yale/Text/Sonnet 2",
+            &["Category:Subpages"],
+            &["Template:Other versions"],
+            r#"<span class="header-section-text">The Text : Sonnet 2</span><span id="ws-author">William Shakespeare</span><div class="poem"><p>When forty winters shall besiege thy brow,<br/>And dig deep trenches in thy beauty's field,<br/>Thy youth's proud livery, so gazed on now,<br/>Will be a tattered weed, of small worth held.</p></div>"#,
+            None,
+        );
+        let notes = make_en_article_json(
+            204,
+            "Shakespeare's Sonnets (1923) Yale/Notes",
+            &["Category:Subpages"],
+            &[],
+            r#"<span id="ws-author">William Shakespeare</span><div class="poem"><p>Quoted line one<br/>Quoted line two</p></div>"#,
+            None,
+        );
+        let author = serde_json::json!({
+            "name": "Author:William Shakespeare (1564-1616)",
+            "identifier": 205,
+            "main_entity": {"identifier": "Q692"},
+            "categories": [],
+            "templates": [],
+        })
+        .to_string();
+
+        fs::write(
+            &input_path,
+            format!("{author}\n{root_page}\n{text_hub}\n{child_1}\n{child_2}\n{notes}\n"),
+        )
+        .unwrap();
+
+        let report = run_extract(&input_path, &out_dir, None, None, None, &cfg).unwrap();
+        assert_eq!(report.written, 2);
+        assert!(!out_dir.join("ws_200.json").exists()); // container with 2 children dropped
+        assert!(!out_dir.join("ws_201.json").exists()); // /Text editorial subpage dropped
+        assert!(!out_dir.join("ws_204.json").exists()); // /Notes editorial subpage dropped
+        let s1: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_202.json")).unwrap())
+                .unwrap();
+        assert_eq!(s1["title"], "Sonnet 1");
+        assert!(out_dir.join("ws_203.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn en_cleanup_rejects_prose_dominated_pages_and_imprints() {
+        let prose_para = "This is a lengthy critical introduction discussing the historical reception, editorial variants, typography, and bibliographical context of the nineteenth-century edition in exhaustive scholarly detail. ";
+        let long_prose = prose_para.repeat(12);
+        let prose_html = format!(
+            r#"<span id="ws-title">Introduction</span><span id="ws-author">Edward Thomas</span><p>{long_prose}</p><div class="poem"><p>A short quoted verse line<br/>Another quoted verse line</p></div>"#
+        );
+        assert!(
+            html_parser::extract_from_article_for_lang(
+                "Edition/Introduction",
+                &prose_html,
+                None,
+                &["Category:Poetry".into()],
+                WikisourceLang::En,
+            )
+            .is_none()
+        );
+
+        let verse_intro_html = r#"
+            <span id="ws-title">Introduction</span>
+            <span id="ws-author">Letitia Elizabeth Landon</span>
+            <p>A brief editorial note explaining the original publication year of this poem without overwhelming the verse.</p>
+            <div class="poem"><p>Another year—again our page<br/>Goes wandering over sea and land,<br/>And gathers, in its pilgrimage,<br/>The shells on many a distant strand.</p></div>
+        "#;
+        assert!(
+            html_parser::extract_from_article_for_lang(
+                "Book/Introduction",
+                verse_intro_html,
+                None,
+                &["Category:Poetry".into()],
+                WikisourceLang::En,
+            )
+            .is_some()
+        );
+
+        assert_eq!(
+            filter::check_body_for_lang(
+                "Printed for Bernard Lintott, at the Cross-\nKeys between the Two Temple Gates in\nFleetstreet.\nPrice bound One Shilling Six-pence.",
+                4,
+                WikisourceLang::En
+            ),
+            Err(RejectReason::TooFewLines)
+        );
+    }
+
+    #[test]
+    fn collapse_editions_keeps_sonnets_sharing_a_closing_couplet() {
+        let make_sonnet = |id: i64, title: &str, lines: &[&str]| ParsedPoem {
+            identifier: id,
+            page_name: format!("Sonnets/{title}"),
+            url: None,
+            title: title.to_string(),
+            author_name: "William Shakespeare".to_string(),
+            inline_born: Some(1564),
+            inline_died: Some(1616),
+            resolved_born: Some(1564),
+            resolved_died: Some(1616),
+            wikidata_id: Some("Q692".to_string()),
+            year_created: Some(1609),
+            quality: 75,
+            stanzas: vec![lines.iter().map(|s| (*s).to_string()).collect()],
+            has_yo_tag: false,
+            alt_titles: Vec::new(),
+            is_explicit_pd_old: true,
+            has_us_only_pd: false,
+            has_long_s: false,
+            needs_parent_poetry_check: false,
+        };
+
+        let s36 = make_sonnet(
+            1,
+            "Sonnet 36",
+            &[
+                "Let me confess that we two must be twain,",
+                "Although our undivided loves are one:",
+                "So shall those blots that do with me remain,",
+                "Without thy help, by me be borne alone.",
+                "In our two loves there is but one respect,",
+                "Though in our lives a separable spite,",
+                "Which though it alter not love's sole effect,",
+                "Yet doth it steal sweet hours from love's delight.",
+                "I may not evermore acknowledge thee,",
+                "Lest my bewailed guilt should do thee shame,",
+                "Nor thou with public kindness honour me,",
+                "Unless thou take that honour from thy name:",
+                "But do not so; I love thee in such sort,",
+                "As thou being mine, mine is thy good report.",
+            ],
+        );
+        let s96 = make_sonnet(
+            2,
+            "Sonnet 96",
+            &[
+                "Some say thy fault is youth, some wantonness;",
+                "Some say thy grace is youth and gentle sport;",
+                "Both grace and faults are loved of more and less;",
+                "Thou makest faults graces that to thee resort.",
+                "As on the finger of a throned queen",
+                "The basest jewel will be well esteemed,",
+                "So are those errors that in thee are seen",
+                "To truths translated, and for true things deemed.",
+                "How many lambs might the stern wolf betray,",
+                "If like a lamb he could his looks translate!",
+                "How many gazers mightst thou lead away,",
+                "If thou wouldst use the strength of all thy state!",
+                "But do not so; I love thee in such sort,",
+                "As thou being mine, mine is thy good report.",
+            ],
+        );
+        let s36_dup = make_sonnet(
+            3,
+            "Sonnet XXXVI",
+            &[
+                "Let me confess that we two must be twain,",
+                "Although our undivided loves are one:",
+                "So shall those blots that do with me remain,",
+                "Without thy help, by me be borne alone.",
+                "In our two loves there is but one respect,",
+                "Though in our lives a separable spite,",
+                "Which though it alter not love's sole effect,",
+                "Yet doth it steal sweet hours from love's delight.",
+                "I may not evermore acknowledge thee,",
+                "Lest my bewailed guilt should do thee shame,",
+                "Nor thou with public kindness honour me,",
+                "Unless thou take that honour from thy name:",
+                "But do not so, I love thee in such sort,",
+                "As thou being mine, mine is thy good report.",
+            ],
+        );
+
+        let (winners, collapsed) = collapse_editions(vec![s36, s96, s36_dup]);
+        assert_eq!(collapsed, 1);
+        assert_eq!(winners.len(), 2);
+        let titles: Vec<&str> = winners.iter().map(|p| p.title.as_str()).collect();
+        assert!(titles.contains(&"Sonnet 36"));
+        assert!(titles.contains(&"Sonnet 96"));
+    }
+
+    #[test]
+    fn poetree_index_does_not_drop_sonnet_for_short_quoted_overlap() {
+        let mut idx = PoeTreeIndex::default();
+        let unrelated_words = dedup::norm_words(
+            "In ancient halls where shadows softly fell\n\
+             The wandering bard recalled a passing tune\n\
+             About the stars that shimmered in the well\n\
+             Beneath the quietsilver harvest moon\n\
+             And whispered to the evening air alone\n\
+             Love is not love which alters when it alteration finds\n\
+             Then turned away into the misty glen\n\
+             Where silent pines kept watch beside the stream\n\
+             No echo answered from the hills again\n\
+             Save fading embers of a bygone dream",
+        );
+        idx.add_words(&unrelated_words);
+
+        let sonnet_116 = "\
+Let me not to the marriage of true minds
+Admit impediments. Love is not love
+Which alters when it alteration finds,
+Or bends with the remover to remove:
+O no! it is an ever-fixed mark
+That looks on tempests and is never shaken;
+It is the star to every wandering bark,
+Whose worth's unknown, although his height be taken.
+Love's not Time's fool, though rosy lips and cheeks
+Within his bending sickle's compass come:
+Love alters not with his brief hours and weeks,
+But bears it out even to the edge of doom.
+If this be error and upon me proved,
+I never writ, nor no man ever loved.";
+        assert!(!idx.matches_text(sonnet_116));
+
+        let dup_sonnet = dedup::norm_words(sonnet_116);
+        idx.add_words(&dup_sonnet);
+        assert!(idx.matches_text(
+            "Let me not to the marriage of true minds\n\
+             Admit impediments. Love is not love\n\
+             Which alters when it alteration finds,\n\
+             Or bends with the remover to remove;\n\
+             O, no, it is an ever-fixed mark\n\
+             That looks on tempests and is never shaken;\n\
+             It is the star to every wandering bark,\n\
+             Whose worth's unknown, although his height be taken."
+        ));
     }
 }
