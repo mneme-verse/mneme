@@ -733,7 +733,7 @@ jobs:
             --arg ws_date "${WS_DATE:-cached}" \
             --argjson rebuilt "${REBUILT_VEC:-false}" \
             '{lang: $lang, ws_date: $ws_date, rebuilt_vectors: $rebuilt}' > "$stage/meta.${lang}.json"
-          ls -lh "$stage/assets/" | head -n 20
+          ls -lh "$stage/assets/" | head -n 20 || true
 
       - name: ⬆️ Upload corpus-pack-${{ matrix.lang }}
         uses: actions/upload-artifact@v4
@@ -899,7 +899,7 @@ jobs:
           EOF
 
           rm -f /tmp/prev_manifest.json
-          ls -lh assets/database/ | head -n 30
+          ls -lh assets/database/ | head -n 30 || true
 
       - name: ☁️ Upload refreshed corpus release to Cloudflare R2
         if: inputs.publish_r2 != false && vars.CLOUDFLARE_R2_BUCKET != ''
