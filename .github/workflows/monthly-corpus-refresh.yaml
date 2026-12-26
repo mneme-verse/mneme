@@ -987,6 +987,7 @@ jobs:
               )
           path.write_text(text, encoding="utf-8")
           EOF
+          git checkout -- assets/database/.gitkeep
           git diff --stat
 
       - name: 📬 Create Pull Request
