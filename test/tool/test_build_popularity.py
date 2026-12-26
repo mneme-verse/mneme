@@ -841,6 +841,76 @@ class BuildPopularityTest(unittest.TestCase):
             self.assertIn("2026-11", summary_path.read_text(encoding="utf-8"))
             self.assertIn("Евгений Онегин", summary_path.read_text(encoding="utf-8"))
 
+    def test_stream_early_stop_and_gz_dump_file(self) -> None:
+        import gzip
+
+        lines = (
+            "aa.wikipedia Ignore 1 desktop 50 A50\n"
+            "en.wikipedia John_Keats 1 desktop 90 A90\n"
+            "en.wikisource Ode_on_a_Grecian_Urn 1 mobile-web 40 A40\n"
+            "ru.wikipedia Пушкин 1 desktop 999 A999\n"
+        ).encode("utf-8")
+        compressed = bz2.compress(lines)
+
+        class _FakeResponse:
+            def __init__(self, data: bytes) -> None:
+                self._buf = io.BytesIO(data)
+                self.headers = {"Content-Length": str(len(data))}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def close(self) -> None:
+                self._buf.close()
+
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Pure-Python early stop path.
+            views_py = bp.stream_and_aggregate_monthly_dumps(
+                [(2026, 11)],
+                root,
+                {"en.wikipedia", "en.wikisource"},
+                allowed_norm_bases={"john keats", "ode on a grecian urn"},
+                rust_aggregator=None,
+                opener=lambda req, timeout=120: _FakeResponse(compressed),
+            )
+            self.assertEqual(views_py["en.wikipedia"]["John Keats"], 90)
+            self.assertEqual(views_py["en.wikisource"]["Ode on a Grecian Urn"], 40)
+            self.assertNotIn("ru.wikipedia", views_py)
+
+            # Reading a filtered .txt.gz dump file via --dump-files.
+            db_dir = root / "dbs"
+            out_dir = root / "out"
+            db_dir.mkdir()
+            _create_sample_corpus_db(db_dir / "ru.db")
+            gz_dump = root / "ru.txt.gz"
+            gz_dump.write_bytes(
+                gzip.compress(
+                    "ru.wikisource Евгений_Онегин_(Пушкин) desktop 777 A1\n".encode(
+                        "utf-8"
+                    )
+                )
+            )
+            code = bp.main(
+                [
+                    "--languages=ru",
+                    "--months=2026-11",
+                    f"--dump-files={gz_dump}",
+                    f"--db-dir={db_dir}",
+                    f"--output-dir={out_dir}",
+                    "--apply-db",
+                ]
+            )
+            self.assertEqual(code, 0)
+            data = json.loads((out_dir / "ru.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["poems"], {"ru:onegin": 777})
+
 
 if __name__ == "__main__":
     unittest.main()

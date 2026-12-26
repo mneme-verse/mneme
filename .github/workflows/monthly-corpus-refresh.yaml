@@ -160,8 +160,101 @@ jobs:
           )
           EOF
 
-  build-lang:
+  pageviews-cache:
     needs: plan
+    if: inputs.skip_popularity != true
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🔍 Check R2 filtered pageviews cache
+        id: pv_check
+        env:
+          MONTHS: ${{ needs.plan.outputs.months }}
+          BUILD_MATRIX: ${{ needs.plan.outputs.build_matrix }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ] || [ -z "${CACHE_BUCKET:-}" ]; then
+            echo "::warning::R2 cache credentials missing; skipping pageviews pre-cache."
+            echo "missing_langs=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+          missing=()
+          langs=$(echo "$BUILD_MATRIX" | jq -r '.[]')
+          for lang in $langs; do
+            if curl -fsI \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "${r2_base}/objects/pageviews/${MONTHS}/${lang}.txt.gz" > /dev/null 2>&1; then
+              echo "[${lang}] R2 pageviews cache HIT (pageviews/${MONTHS}/${lang}.txt.gz)."
+            else
+              echo "[${lang}] R2 pageviews cache MISS (pageviews/${MONTHS}/${lang}.txt.gz)."
+              missing+=("$lang")
+            fi
+          done
+          joined=$(IFS=','; echo "${missing[*]}")
+          echo "missing_langs=$joined" >> "$GITHUB_OUTPUT"
+
+      - name: ⚡ Install lbzip2
+        if: steps.pv_check.outputs.missing_langs != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lbzip2
+
+      - name: 🦀 Setup Rust toolchain
+        if: steps.pv_check.outputs.missing_langs != ''
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 📦 Cache Cargo & extractor build
+        if: steps.pv_check.outputs.missing_langs != ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "tool/wikisource_extractor -> target"
+          shared-key: "wikisource-extractor-release"
+
+      - name: 🌐 Stream and cache filtered pageviews in R2
+        if: steps.pv_check.outputs.missing_langs != ''
+        env:
+          MISSING_LANGS: ${{ steps.pv_check.outputs.missing_langs }}
+          MONTHS: ${{ needs.plan.outputs.months }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          set -euo pipefail
+          cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
+          rm -rf /tmp/pv_cache
+          mkdir -p /tmp/pv_cache
+          python3 tool/build_popularity.py \
+            --languages="$MISSING_LANGS" \
+            --months="$MONTHS" \
+            --stream-dumps \
+            --cache-filtered-dumps-dir=/tmp/pv_cache
+
+          r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+          IFS=',' read -ra cached_langs <<< "$MISSING_LANGS"
+          for lang in "${cached_langs[@]}"; do
+            [ -z "$lang" ] && continue
+            gz="/tmp/pv_cache/${lang}.txt.gz"
+            if [ -f "$gz" ]; then
+              ls -lh "$gz"
+              echo "[$lang] Uploading pageviews/${MONTHS}/${lang}.txt.gz to R2 cache..."
+              curl -fsS --retry 3 --retry-delay 2 --retry-all-errors -X PUT \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                -H "Content-Type: application/gzip" \
+                --upload-file "$gz" \
+                "${r2_base}/objects/pageviews/${MONTHS}/${lang}.txt.gz" > /dev/null
+            fi
+          done
+          rm -rf /tmp/pv_cache
+
+  build-lang:
+    needs: [plan, pageviews-cache]
+    if: always() && needs.plan.result == 'success' && (needs.pageviews-cache.result == 'success' || needs.pageviews-cache.result == 'skipped')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
@@ -171,10 +264,10 @@ jobs:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
-      - name: ⚡ Install lbzip2
+      - name: ⚡ Install lbzip2, pigz, and unzip
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lbzip2
+          sudo apt-get install -y -qq lbzip2 pigz unzip
 
       - name: 🔍 Check if Wikisource snapshot (${{ matrix.lang }}) has updated
         id: ws_check
@@ -362,13 +455,16 @@ jobs:
           CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
         run: |
           set -euo pipefail
-          dart run tool/builder.dart --languages="$LANG_CODE" --clean-before=db,gz
+          dart run tool/builder.dart --languages="$LANG_CODE" --clean-before=db,gz --no-compress
 
       - name: 📊 Enrich database with popularity (${{ matrix.lang }})
         env:
           LANG_CODE: ${{ matrix.lang }}
           MONTHS: ${{ needs.plan.outputs.months }}
           SKIP_POP: ${{ inputs.skip_popularity }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
         run: |
           set -euo pipefail
           if [ "${SKIP_POP:-false}" = "true" ] && [ -f "tool/popularity/${LANG_CODE}.json" ]; then
@@ -380,8 +476,35 @@ jobs:
               --output-dir=tool/popularity \
               --apply-db \
               --summary-file="$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
+          pv_gz="/tmp/pv_${LANG_CODE}.txt.gz"
+          rm -f "$pv_gz"
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CACHE_BUCKET:-}" ]; then
+            r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+            if curl -fsSL --retry 3 --retry-delay 2 \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "${r2_base}/objects/pageviews/${MONTHS}/${LANG_CODE}.txt.gz" \
+              -o "$pv_gz"; then
+              echo "[$LANG_CODE] Using cached filtered pageviews from R2 (pageviews/${MONTHS}/${LANG_CODE}.txt.gz)."
+            else
+              rm -f "$pv_gz"
+            fi
+          fi
+
+          if [ -s "$pv_gz" ]; then
+            python3 tool/build_popularity.py \
+              --languages="$LANG_CODE" \
+              --months="$MONTHS" \
+              --dump-files="$pv_gz" \
+              --db-dir=assets/database \
+              --output-dir=tool/popularity \
+              --apply-db \
+              --summary-file="$GITHUB_STEP_SUMMARY"
+            rm -f "$pv_gz"
           else
-            cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
             python3 tool/build_popularity.py \
               --languages="$LANG_CODE" \
               --months="$MONTHS" \
@@ -486,16 +609,16 @@ jobs:
               fh.write(f"prev_model_id={prev_model_id or ''}\n")
           EOF
 
-      - name: 📦 Cache pip & HuggingFace model
+      - name: 📦 Cache BERT venv & HuggingFace model
         if: steps.vec_plan.outputs.should_rebuild == 'true'
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cache/pip
+            ~/.cache/mneme-bert-venv
             ~/.cache/huggingface
-          key: bert-vec-${{ runner.os }}-rubert-mini-frida-v1
+          key: bert-venv-${{ runner.os }}-py312-rubert-mini-frida-v1
           restore-keys: |
-            bert-vec-${{ runner.os }}-
+            bert-venv-${{ runner.os }}-py312-
 
       - name: 🧩 Finalize modular pack and carry over/rebuild vectors (${{ matrix.lang }})
         env:
@@ -542,16 +665,22 @@ jobs:
               curl -fsSL --retry 3 --max-time 300 "${base}/${PREV_VEC_FILE}" -o "/tmp/prev_vec/${lang}.vec.bin.gz" || true
             fi
 
-            echo "[$lang] Installing CPU PyTorch & sentence-transformers for incremental vector build..."
-            python3 -m pip install -q --upgrade pip
-            python3 -m pip install -q \
-              --extra-index-url https://download.pytorch.org/whl/cpu \
-              torch sentence-transformers numpy
+            VENV_DIR="$HOME/.cache/mneme-bert-venv"
+            if [ ! -x "$VENV_DIR/bin/python" ]; then
+              echo "[$lang] Creating cached CPU PyTorch & sentence-transformers venv..."
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/python" -m pip install -q --no-cache-dir --upgrade pip
+              "$VENV_DIR/bin/python" -m pip install -q --no-cache-dir \
+                --extra-index-url https://download.pytorch.org/whl/cpu \
+                torch sentence-transformers numpy
+            else
+              echo "[$lang] Reusing cached BERT venv at $VENV_DIR."
+            fi
             model_arg=()
             if [ -n "${EMB_FILE:-}" ]; then
               model_arg=(--model-file "assets/database/${EMB_FILE}")
             fi
-            python3 tool/build_vectors.py \
+            "$VENV_DIR/bin/python" tool/build_vectors.py \
               --model-type bert \
               --model-id sergeyzh/rubert-mini-frida \
               "${model_arg[@]}" \

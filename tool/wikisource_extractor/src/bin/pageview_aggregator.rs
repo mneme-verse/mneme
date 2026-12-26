@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use flate2::Compression;
 use flate2::read::MultiGzDecoder;
+use flate2::write::GzEncoder;
 use rayon::prelude::*;
 use unicode_normalization::UnicodeNormalization;
 
@@ -153,6 +155,14 @@ struct Args {
     #[arg(long = "output", short = 'o')]
     output: Option<PathBuf>,
 
+    /// Optional directory to emit compact per-language `<lang>.txt.gz` filtered dumps.
+    #[arg(long = "filter-dump-dir")]
+    filter_dump_dir: Option<PathBuf>,
+
+    /// Stop reading a sorted Wikimedia dump once the wiki column passes the max target wiki.
+    #[arg(long = "early-stop")]
+    early_stop: bool,
+
     /// Optional label shown in progress output (useful for stdin streams).
     #[arg(long = "label")]
     label: Option<String>,
@@ -168,22 +178,36 @@ struct Args {
 
 struct MatcherConfig {
     target_wikis: HashSet<Vec<u8>>,
+    max_target_wiki: Option<Vec<u8>>,
+    early_stop: bool,
     skip_namespaces: HashSet<&'static str>,
     author_namespaces: HashSet<&'static str>,
     allowed_norm_bases: Option<HashSet<String>>,
 }
 
 impl MatcherConfig {
+    #[cfg(test)]
     fn new(wikis: &[String], allowed_norm_bases: Option<HashSet<String>>) -> Self {
-        let target_wikis = wikis
+        Self::with_early_stop(wikis, allowed_norm_bases, false)
+    }
+
+    fn with_early_stop(
+        wikis: &[String],
+        allowed_norm_bases: Option<HashSet<String>>,
+        early_stop: bool,
+    ) -> Self {
+        let target_wikis: HashSet<Vec<u8>> = wikis
             .iter()
             .map(|w| w.trim().to_ascii_lowercase().into_bytes())
             .filter(|w| !w.is_empty())
             .collect();
+        let max_target_wiki = target_wikis.iter().max().cloned();
         let skip_namespaces = SKIP_NAMESPACE_PREFIXES.iter().copied().collect();
         let author_namespaces = AUTHOR_NAMESPACE_PREFIXES.iter().copied().collect();
         Self {
             target_wikis,
+            max_target_wiki,
+            early_stop,
             skip_namespaces,
             author_namespaces,
             allowed_norm_bases,
@@ -666,14 +690,30 @@ fn merge_maps(
     }
 }
 
+fn first_line_wiki_lower(chunk: &[u8]) -> Option<Vec<u8>> {
+    for raw_line in chunk.split(|&b| b == b'\n') {
+        if raw_line.is_empty() {
+            continue;
+        }
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let wiki_raw = line.split(|&b| b == b' ').next()?;
+        if wiki_raw.is_empty() {
+            continue;
+        }
+        return Some(wiki_raw.iter().map(|b| b.to_ascii_lowercase()).collect());
+    }
+    None
+}
+
 fn process_reader<R: Read>(
     mut reader: R,
     cfg: &MatcherConfig,
     progress: &ProgressState,
     totals: &mut HashMap<String, HashMap<String, u64>>,
-) -> Result<()> {
+) -> Result<bool> {
     let batch_size = (rayon::current_num_threads() * 2).max(4);
     let mut batch: Vec<Vec<u8>> = Vec::with_capacity(batch_size);
+    let mut stopped_early = false;
 
     let flush_batch = |chunks: &mut Vec<Vec<u8>>,
                        dst: &mut HashMap<String, HashMap<String, u64>>| {
@@ -705,13 +745,201 @@ fn process_reader<R: Read>(
         if chunk.is_empty() {
             break;
         }
+        if cfg.early_stop
+            && let Some(max_w) = &cfg.max_target_wiki
+            && let Some(first_w) = first_line_wiki_lower(&chunk)
+            && first_w.as_slice() > max_w.as_slice()
+        {
+            stopped_early = true;
+            break;
+        }
         batch.push(chunk);
         if batch.len() >= batch_size {
             flush_batch(&mut batch, totals);
         }
     }
     flush_batch(&mut batch, totals);
-    Ok(())
+    Ok(stopped_early)
+}
+
+fn filter_reader_to_dir<R: Read>(
+    mut reader: R,
+    cfg: &MatcherConfig,
+    out_dir: &Path,
+    progress: &ProgressState,
+) -> Result<bool> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("Failed to create filter output dir {}", out_dir.display()))?;
+
+    let mut writers: HashMap<String, GzEncoder<BufWriter<File>>> = HashMap::new();
+    for wiki_bytes in &cfg.target_wikis {
+        let wiki_str = String::from_utf8_lossy(wiki_bytes);
+        let lang = wiki_str
+            .split('.')
+            .next()
+            .unwrap_or(wiki_str.as_ref())
+            .to_string();
+        if lang.is_empty() || writers.contains_key(&lang) {
+            continue;
+        }
+        let path = out_dir.join(format!("{lang}.txt.gz"));
+        let file = File::create(&path)
+            .with_context(|| format!("Failed to create filtered dump {}", path.display()))?;
+        let enc = GzEncoder::new(
+            BufWriter::with_capacity(1024 * 1024, file),
+            Compression::fast(),
+        );
+        writers.insert(lang, enc);
+    }
+
+    let mut cur_wiki: Vec<u8> = Vec::new();
+    let mut cur_lang = String::new();
+    let mut cur_title: Vec<u8> = Vec::new();
+    let mut cur_views: u64 = 0;
+    let mut stopped_early = false;
+
+    let flush_cur = |writers: &mut HashMap<String, GzEncoder<BufWriter<File>>>,
+                     wiki: &[u8],
+                     lang: &str,
+                     title: &[u8],
+                     views: &mut u64|
+     -> Result<u64> {
+        if *views == 0 || title.is_empty() || wiki.is_empty() {
+            *views = 0;
+            return Ok(0);
+        }
+        let v = *views;
+        *views = 0;
+        if let Some(enc) = writers.get_mut(lang) {
+            enc.write_all(wiki)?;
+            enc.write_all(b" ")?;
+            enc.write_all(title)?;
+            writeln!(enc, " desktop {v} A1")?;
+            return Ok(1);
+        }
+        Ok(0)
+    };
+
+    loop {
+        let chunk = read_newline_aligned_chunk(&mut reader, CHUNK_TARGET_BYTES)?;
+        if chunk.is_empty() {
+            break;
+        }
+        if cfg.early_stop
+            && let Some(max_w) = &cfg.max_target_wiki
+            && let Some(first_w) = first_line_wiki_lower(&chunk)
+            && first_w.as_slice() > max_w.as_slice()
+        {
+            stopped_early = true;
+            break;
+        }
+
+        let mut lines_delta = 0u64;
+        let mut matched_delta = 0u64;
+        for raw_line in chunk.split(|&b| b == b'\n') {
+            if raw_line.is_empty() {
+                continue;
+            }
+            lines_delta += 1;
+            let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+            let mut cols: [&[u8]; 6] = [&[]; 6];
+            let mut n_cols = 0usize;
+            let mut too_many = false;
+            for part in line.split(|&b| b == b' ') {
+                if n_cols == 6 {
+                    too_many = true;
+                    break;
+                }
+                cols[n_cols] = part;
+                n_cols += 1;
+            }
+            if too_many || (n_cols != 5 && n_cols != 6) {
+                continue;
+            }
+            let access = cols[n_cols - 3];
+            if !is_valid_access(access) {
+                continue;
+            }
+            let wiki_lower: Vec<u8> = cols[0].iter().map(|b| b.to_ascii_lowercase()).collect();
+            if cfg.early_stop
+                && let Some(max_w) = &cfg.max_target_wiki
+                && wiki_lower.as_slice() > max_w.as_slice()
+            {
+                stopped_early = true;
+                break;
+            }
+            if !cfg.target_wikis.contains(&wiki_lower) {
+                continue;
+            }
+            let raw_title = cols[1];
+            let decoded = percent_decode(raw_title);
+            let title_norm = decoded.replace('_', " ");
+            let trimmed = title_norm.trim();
+            if trimmed.is_empty() || trimmed == "-" {
+                continue;
+            }
+            let (ns, _rest) = split_namespace(trimmed);
+            if let Some(ns_str) = ns
+                && cfg.skip_namespaces.contains(ns_str.as_str())
+            {
+                continue;
+            }
+            let Some(views) = parse_u64_ascii(cols[n_cols - 2]) else {
+                continue;
+            };
+            if views == 0 {
+                continue;
+            }
+
+            if wiki_lower == cur_wiki && raw_title == cur_title.as_slice() {
+                cur_views = cur_views.saturating_add(views);
+            } else {
+                matched_delta += flush_cur(
+                    &mut writers,
+                    &cur_wiki,
+                    &cur_lang,
+                    &cur_title,
+                    &mut cur_views,
+                )?;
+                cur_wiki = wiki_lower;
+                let wiki_str = String::from_utf8_lossy(&cur_wiki);
+                cur_lang = wiki_str
+                    .split('.')
+                    .next()
+                    .unwrap_or(wiki_str.as_ref())
+                    .to_string();
+                cur_title.clear();
+                cur_title.extend_from_slice(raw_title);
+                cur_views = views;
+            }
+        }
+        progress
+            .lines_seen
+            .fetch_add(lines_delta, Ordering::Relaxed);
+        progress
+            .matched_titles
+            .fetch_add(matched_delta, Ordering::Relaxed);
+        if stopped_early {
+            break;
+        }
+    }
+
+    let final_matched = flush_cur(
+        &mut writers,
+        &cur_wiki,
+        &cur_lang,
+        &cur_title,
+        &mut cur_views,
+    )?;
+    progress
+        .matched_titles
+        .fetch_add(final_matched, Ordering::Relaxed);
+
+    for (_lang, enc) in writers {
+        let mut bw = enc.finish().context("Failed finishing gzip stream")?;
+        bw.flush().context("Failed flushing filtered dump")?;
+    }
+    Ok(stopped_early)
 }
 
 fn find_bzip2_tool() -> Option<&'static str> {
@@ -731,6 +959,7 @@ fn process_input(
     label_override: Option<&str>,
     total_bytes_override: Option<u64>,
     totals: &mut HashMap<String, HashMap<String, u64>>,
+    filter_dump_dir: Option<&Path>,
 ) -> Result<()> {
     let bytes_read = Arc::new(AtomicU64::new(0));
     let is_stdin = input == Path::new("-");
@@ -765,7 +994,11 @@ fn process_input(
             1024 * 1024,
             CountingReader::new(stdin.lock(), Arc::clone(&bytes_read)),
         );
-        process_reader(reader, cfg, &progress, totals)
+        if let Some(dir) = filter_dump_dir {
+            filter_reader_to_dir(reader, cfg, dir, &progress)
+        } else {
+            process_reader(reader, cfg, &progress, totals)
+        }
     } else {
         let ext = input
             .extension()
@@ -773,14 +1006,25 @@ fn process_input(
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if ext == "bz2" {
-            process_bz2_file(input, cfg, &progress, Arc::clone(&bytes_read), totals)
+            process_bz2_file(
+                input,
+                cfg,
+                &progress,
+                Arc::clone(&bytes_read),
+                totals,
+                filter_dump_dir,
+            )
         } else if ext == "gz" {
             let file =
                 File::open(input).with_context(|| format!("Failed to open {}", input.display()))?;
             let counting = CountingReader::new(file, Arc::clone(&bytes_read));
             let decoder = MultiGzDecoder::new(counting);
             let reader = BufReader::with_capacity(1024 * 1024, decoder);
-            process_reader(reader, cfg, &progress, totals)
+            if let Some(dir) = filter_dump_dir {
+                filter_reader_to_dir(reader, cfg, dir, &progress)
+            } else {
+                process_reader(reader, cfg, &progress, totals)
+            }
         } else {
             let file =
                 File::open(input).with_context(|| format!("Failed to open {}", input.display()))?;
@@ -788,13 +1032,17 @@ fn process_input(
                 1024 * 1024,
                 CountingReader::new(file, Arc::clone(&bytes_read)),
             );
-            process_reader(reader, cfg, &progress, totals)
+            if let Some(dir) = filter_dump_dir {
+                filter_reader_to_dir(reader, cfg, dir, &progress)
+            } else {
+                process_reader(reader, cfg, &progress, totals)
+            }
         }
     };
 
     stop.store(true, Ordering::Relaxed);
     let _ = reporter.join();
-    res
+    res.map(|_| ())
 }
 
 fn process_bz2_file(
@@ -803,7 +1051,8 @@ fn process_bz2_file(
     progress: &ProgressState,
     bytes_read: Arc<AtomicU64>,
     totals: &mut HashMap<String, HashMap<String, u64>>,
-) -> Result<()> {
+    filter_dump_dir: Option<&Path>,
+) -> Result<bool> {
     let Some(tool) = find_bzip2_tool() else {
         bail!(
             "Neither lbzip2 nor bzip2 found on PATH for decompressing {}",
@@ -840,35 +1089,49 @@ fn process_bz2_file(
                 return Err(e.into());
             }
         }
-        writer.flush()?;
+        let _ = writer.flush();
         Ok(())
     });
 
-    let read_res = process_reader(
-        BufReader::with_capacity(1024 * 1024, child_stdout),
-        cfg,
-        progress,
-        totals,
-    );
-    let feeder_res = feeder
-        .join()
-        .map_err(|_| anyhow::anyhow!("bz2 feeder thread panicked"))?;
+    let read_res = if let Some(dir) = filter_dump_dir {
+        filter_reader_to_dir(
+            BufReader::with_capacity(1024 * 1024, child_stdout),
+            cfg,
+            dir,
+            progress,
+        )
+    } else {
+        process_reader(
+            BufReader::with_capacity(1024 * 1024, child_stdout),
+            cfg,
+            progress,
+            totals,
+        )
+    };
+    let stopped_early = read_res?;
+    if stopped_early {
+        let _ = child.kill();
+    }
     let output = child
         .wait_with_output()
         .context("Failed waiting for bzip2")?;
+    let feeder_res = feeder
+        .join()
+        .map_err(|_| anyhow::anyhow!("bz2 feeder thread panicked"))?;
 
-    read_res?;
-    feeder_res?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "{tool} failed on {} (exit {:?}): {}",
-            input.display(),
-            output.status.code(),
-            err.trim()
-        );
+    if !stopped_early {
+        feeder_res?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "{tool} failed on {} (exit {:?}): {}",
+                input.display(),
+                output.status.code(),
+                err.trim()
+            );
+        }
     }
-    Ok(())
+    Ok(stopped_early)
 }
 
 fn load_allowed_bases(path: &Path) -> Result<HashSet<String>> {
@@ -891,7 +1154,7 @@ fn main() -> Result<()> {
         Some(path) => Some(load_allowed_bases(path)?),
         None => None,
     };
-    let cfg = MatcherConfig::new(&args.wikis, allowed);
+    let cfg = MatcherConfig::with_early_stop(&args.wikis, allowed, args.early_stop);
 
     let mut totals: HashMap<String, HashMap<String, u64>> = HashMap::new();
     for input in &args.inputs {
@@ -901,7 +1164,12 @@ fn main() -> Result<()> {
             args.label.as_deref(),
             args.total_bytes,
             &mut totals,
+            args.filter_dump_dir.as_deref(),
         )?;
+    }
+
+    if args.filter_dump_dir.is_some() {
+        return Ok(());
     }
 
     let json = serde_json::to_vec(&totals).context("Failed to serialize aggregated views JSON")?;
@@ -1041,5 +1309,105 @@ mod tests {
         assert_eq!(views["de.wikipedia"]["Goethe"], 50);
         assert!(!views.contains_key("cs.wikipedia"));
         assert!(!views.contains_key("hu.wikipedia"));
+    }
+
+    #[test]
+    fn test_early_stop_skips_later_wikis() {
+        let cfg = MatcherConfig::with_early_stop(
+            &["en.wikipedia".to_string(), "en.wikisource".to_string()],
+            None,
+            true,
+        );
+        let data = [
+            "aa.wikipedia Skip 1 desktop 10 A10",
+            "en.wikipedia Keats 1 desktop 120 A120",
+            "en.wikisource Ode 1 mobile-web 45 A45",
+            "ru.wikipedia ShouldNotStopMissing 1 desktop 999 A999",
+        ]
+        .join("\n");
+        let progress = ProgressState::new("test".to_string(), None, Arc::new(AtomicU64::new(0)));
+        let mut totals = HashMap::new();
+        let stopped = process_reader(
+            io::Cursor::new(data.as_bytes()),
+            &cfg,
+            &progress,
+            &mut totals,
+        )
+        .unwrap();
+        assert!(!stopped); // single chunk still filters strictly in parse_chunk
+        assert_eq!(totals["en.wikipedia"]["Keats"], 120);
+        assert_eq!(totals["en.wikisource"]["Ode"], 45);
+        assert!(!totals.contains_key("ru.wikipedia"));
+
+        // Verify chunk-level early stop triggers when a subsequent chunk starts past max_target_wiki.
+        let pad = "aa.wikipedia Filler 1 desktop 1 A1\n".repeat(300_000);
+        let combined = format!("{pad}en.wikisource Ode 1 desktop 55 A55\n");
+        let mut after_en = Vec::new();
+        after_en.extend_from_slice(combined.as_bytes());
+        after_en.extend_from_slice(
+            "ru.wikipedia Later 1 desktop 777 A777\n"
+                .repeat(50_000)
+                .as_bytes(),
+        );
+        let mut totals2 = HashMap::new();
+        let dir = std::env::temp_dir().join(format!("pv_early_stop_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let stopped_filter =
+            filter_reader_to_dir(io::Cursor::new(after_en.as_slice()), &cfg, &dir, &progress)
+                .unwrap();
+        assert!(stopped_filter);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = process_reader(
+            io::Cursor::new("ru.wikipedia Later 1 desktop 1 A1\n"),
+            &cfg,
+            &progress,
+            &mut totals2,
+        )
+        .unwrap();
+        assert!(totals2.is_empty());
+    }
+
+    #[test]
+    fn test_filter_dump_dir_and_parity() {
+        let dir = std::env::temp_dir().join(format!("pv_filter_dir_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = MatcherConfig::with_early_stop(
+            &[
+                "en.wikipedia".to_string(),
+                "en.wikisource".to_string(),
+                "ru.wikipedia".to_string(),
+            ],
+            None,
+            true,
+        );
+        let data = [
+            "aa.wikipedia Ignore 1 desktop 99 A99",
+            "en.wikipedia Special:Search 1 desktop 500 A500",
+            "en.wikipedia William_Shakespeare 1 desktop 100 A100",
+            "en.wikipedia William_Shakespeare 1 mobile-web 50 A50",
+            "en.wikisource Sonnet_18_(Shakespeare) 1 mobile-app 30 A30",
+            "fr.wikipedia Ignored 1 desktop 200 A200",
+            "ru.wikipedia Пушкин 1 desktop 80 A80",
+            "zz.wikipedia Tail 1 desktop 400 A400",
+        ]
+        .join("\n");
+
+        let progress = ProgressState::new("filter".to_string(), None, Arc::new(AtomicU64::new(0)));
+        let stopped =
+            filter_reader_to_dir(io::Cursor::new(data.as_bytes()), &cfg, &dir, &progress).unwrap();
+        assert!(stopped);
+        assert!(dir.join("en.txt.gz").is_file());
+        assert!(dir.join("ru.txt.gz").is_file());
+
+        // Re-aggregate the compact filtered dumps and confirm identical totals.
+        let mut totals = HashMap::new();
+        process_input(&dir.join("en.txt.gz"), &cfg, None, None, &mut totals, None).unwrap();
+        process_input(&dir.join("ru.txt.gz"), &cfg, None, None, &mut totals, None).unwrap();
+        assert_eq!(totals["en.wikipedia"]["William Shakespeare"], 150);
+        assert_eq!(totals["en.wikisource"]["Sonnet 18 (Shakespeare)"], 30);
+        assert!(!totals["en.wikipedia"].contains_key("Special:Search"));
+        assert_eq!(totals["ru.wikipedia"]["Пушкин"], 80);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

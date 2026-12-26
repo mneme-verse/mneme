@@ -677,8 +677,10 @@ def _aggregate_lines_python(
     views_by_wiki: dict[str, dict[str, int]],
     *,
     label: str = "Aggregating",
+    early_stop: bool = False,
 ) -> None:
     target_wikis_bytes = {w.lower().encode("ascii") for w in target_wikis}
+    max_wiki_b = max(target_wikis_bytes) if (early_stop and target_wikis_bytes) else None
     valid_access_bytes = VALID_ACCESS_METHODS_BYTES
     prev_wiki_b: bytes | None = None
     prev_raw_title_b: bytes | None = None
@@ -697,6 +699,8 @@ def _aggregate_lines_python(
         if n_parts != 6 and n_parts != 5:
             continue
         wiki_b = parts[0].lower()
+        if max_wiki_b is not None and wiki_b > max_wiki_b:
+            break
         if wiki_b not in target_wikis_bytes:
             continue
         if parts[-3] not in valid_access_bytes:
@@ -808,6 +812,7 @@ def stream_and_aggregate_monthly_dumps(
     *,
     allowed_norm_bases: set[str] | None = None,
     rust_aggregator: Path | None = None,
+    filter_dump_dir: Path | None = None,
     user_agent: str = USER_AGENT,
     sleep_fn: Callable[[float], None] = time.sleep,
     opener: Callable[..., object] = urllib.request.urlopen,
@@ -817,18 +822,26 @@ def stream_and_aggregate_monthly_dumps(
 
     Reuses already-cached `.bz2` files in ``dumps_dir`` when present, otherwise
     never saves the multi-GB compressed archive to disk.
+    When ``filter_dump_dir`` is set, emits compact per-language ``<lang>.txt.gz``
+    filtered dumps in a single streaming pass using the Rust aggregator.
     """
     decomp_tool = shutil.which("lbzip2") or shutil.which("bzip2")
     if not decomp_tool:
         raise RuntimeError(
             "Neither lbzip2 nor bzip2 found on PATH; required for --stream-dumps."
         )
+    if filter_dump_dir is not None and (
+        rust_aggregator is None or not rust_aggregator.is_file()
+    ):
+        raise RuntimeError(
+            "--cache-filtered-dumps-dir requires compiled pageview_aggregator binary."
+        )
 
     views_by_wiki: dict[str, dict[str, int]] = {}
     for year, month in months:
         filename = f"pageviews-{year:04d}{month:02d}-user.bz2"
         cached = dumps_dir / filename
-        if cached.is_file() and cached.stat().st_size > 0:
+        if filter_dump_dir is None and cached.is_file() and cached.stat().st_size > 0:
             print(f"Using cached dump {cached}...", file=sys.stderr)
             month_views = aggregate_dump_files(
                 [cached],
@@ -851,6 +864,7 @@ def stream_and_aggregate_monthly_dumps(
                     target_wikis=target_wikis,
                     allowed_norm_bases=allowed_norm_bases,
                     rust_aggregator=rust_aggregator,
+                    filter_dump_dir=filter_dump_dir,
                     opener=opener,
                 )
                 _merge_views(views_by_wiki, month_views)
@@ -888,6 +902,7 @@ def _stream_one_bz2_url(
     target_wikis: set[str],
     allowed_norm_bases: set[str] | None,
     rust_aggregator: Path | None,
+    filter_dump_dir: Path | None = None,
     opener: Callable[..., object],
 ) -> dict[str, dict[str, int]]:
     import threading
@@ -903,25 +918,27 @@ def _stream_one_bz2_url(
             bufsize=1024 * 1024,
         )
         assert decomp_proc.stdin is not None and decomp_proc.stdout is not None
+        stop_feeding = threading.Event()
         feed_error: list[BaseException] = []
 
         def _feed_http() -> None:
             downloaded = 0
             try:
                 assert decomp_proc.stdin is not None
-                while True:
+                while not stop_feeding.is_set():
                     chunk = response.read(1024 * 1024)
                     if not chunk:
                         break
                     try:
                         decomp_proc.stdin.write(chunk)
-                    except BrokenPipeError:
+                    except (BrokenPipeError, OSError):
                         break
                     downloaded += len(chunk)
                     progress.update(downloaded)
                 progress.finish(downloaded)
             except BaseException as exc:  # noqa: BLE001
-                feed_error.append(exc)
+                if not stop_feeding.is_set():
+                    feed_error.append(exc)
             finally:
                 try:
                     if decomp_proc.stdin is not None:
@@ -933,19 +950,26 @@ def _stream_one_bz2_url(
         feeder.start()
 
         month_views: dict[str, dict[str, int]] = {}
+        agg_ok = False
         try:
             if rust_aggregator is not None and rust_aggregator.is_file():
                 with tempfile.TemporaryDirectory(prefix="mneme-pv-stream-") as tmp:
                     tmp_dir = Path(tmp)
-                    output_json = tmp_dir / "views.json"
                     cmd = [str(rust_aggregator)]
                     for wiki in sorted(target_wikis):
                         cmd.extend(["--wiki", wiki])
-                    if allowed_norm_bases is not None:
+                    cmd.append("--early-stop")
+                    output_json = tmp_dir / "views.json"
+                    if filter_dump_dir is not None:
+                        filter_dump_dir.mkdir(parents=True, exist_ok=True)
+                        cmd.extend(["--filter-dump-dir", str(filter_dump_dir)])
+                    elif allowed_norm_bases is not None:
                         allowed_file = tmp_dir / "allowed.txt"
                         _write_allowed_bases_file(allowed_file, allowed_norm_bases)
                         cmd.extend(["--allowed-bases-file", str(allowed_file)])
-                    cmd.extend(["--label", f"Parsing {filename}", "--output", str(output_json), "-"])
+                    if filter_dump_dir is None:
+                        cmd.extend(["--output", str(output_json)])
+                    cmd.extend(["--label", f"Parsing {filename}", "-"])
                     agg_proc = subprocess.Popen(cmd, stdin=decomp_proc.stdout)
                     decomp_proc.stdout.close()
                     agg_rc = agg_proc.wait()
@@ -953,11 +977,13 @@ def _stream_one_bz2_url(
                         raise RuntimeError(
                             f"{rust_aggregator.name} failed on stream {filename} (exit {agg_rc})"
                         )
-                    raw = json.loads(output_json.read_text(encoding="utf-8"))
-                    month_views = {
-                        str(wiki): {str(title): int(views) for title, views in titles.items()}
-                        for wiki, titles in raw.items()
-                    }
+                    agg_ok = True
+                    if filter_dump_dir is None:
+                        raw = json.loads(output_json.read_text(encoding="utf-8"))
+                        month_views = {
+                            str(wiki): {str(title): int(views) for title, views in titles.items()}
+                            for wiki, titles in raw.items()
+                        }
             else:
                 _aggregate_lines_python(
                     decomp_proc.stdout,
@@ -965,10 +991,21 @@ def _stream_one_bz2_url(
                     allowed_norm_bases,
                     month_views,
                     label=f"Parsing {filename}",
+                    early_stop=True,
                 )
+                agg_ok = True
                 decomp_proc.stdout.close()
         finally:
-            feeder.join(timeout=30)
+            stop_feeding.set()
+            if decomp_proc.poll() is None:
+                decomp_proc.terminate()
+            try:
+                close_fn = getattr(response, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except OSError:
+                pass
+            feeder.join(timeout=10)
             decomp_err = decomp_proc.stderr.read() if decomp_proc.stderr is not None else b""
             if decomp_proc.stderr is not None:
                 decomp_proc.stderr.close()
@@ -976,7 +1013,7 @@ def _stream_one_bz2_url(
 
         if feed_error:
             raise feed_error[0]
-        if decomp_rc != 0:
+        if not agg_ok and decomp_rc != 0:
             raise RuntimeError(
                 f"{decomp_tool} failed on stream {filename} (exit {decomp_rc}): "
                 f"{decomp_err.decode('utf-8', errors='replace').strip()}"
@@ -1684,6 +1721,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--cache-filtered-dumps-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Stream monthly dumps once via Rust pageview_aggregator and emit compact "
+            "per-language <lang>.txt.gz filtered dumps into this directory."
+        ),
+    )
+    parser.add_argument(
         "--user-agent",
         default=USER_AGENT,
         help="HTTP User-Agent complying with Wikimedia User-Agent Policy.",
@@ -1766,6 +1812,24 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Provide either --months, --dump-files, or --reuse-snapshots.")
 
     target_wikis = all_target_wikis(languages)
+
+    if args.cache_filtered_dumps_dir is not None:
+        if not months:
+            parser.error("--cache-filtered-dumps-dir requires --months.")
+        stream_and_aggregate_monthly_dumps(
+            months,
+            args.dumps_dir,
+            target_wikis,
+            allowed_norm_bases=None,
+            rust_aggregator=rust_bin,
+            filter_dump_dir=args.cache_filtered_dumps_dir,
+            user_agent=args.user_agent,
+        )
+        print(
+            f"  ✓ Cached filtered pageview dumps for {languages} in "
+            f"{args.cache_filtered_dumps_dir}"
+        )
+        return 0
 
     if args.source_base_url.strip():
         if not args.target_version.strip():
