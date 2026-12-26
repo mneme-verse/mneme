@@ -22,9 +22,16 @@ QueryExecutor openCorpusConnection({
   bool demoMode = false,
 }) {
   final versionSlug = corpusDataVersion.replaceAll(RegExp('[^A-Za-z0-9]'), '_');
+  final activeSha = demoMode
+      ? null
+      : readCachedCorpusShaSync('$name.db.gz') ??
+            readCachedCorpusShaSync('$name.catalog.db.gz');
+  final shaTag = activeSha != null && activeSha.length >= 8
+      ? '_${activeSha.substring(0, 8)}'
+      : '';
   final dbName = demoMode
       ? 'corpus_demo_$name'
-      : 'corpus_${name}_v$versionSlug';
+      : 'corpus_${name}_v$versionSlug$shaTag';
 
   return LazyDatabase(() async {
     final result = await WasmDatabase.open(
@@ -71,8 +78,12 @@ Future<FtsDatabase?> openFtsConnection({
   if (bytes == null) return null;
 
   final versionSlug = corpusDataVersion.replaceAll(RegExp('[^A-Za-z0-9]'), '_');
+  final ftsSha = readCachedCorpusShaSync('$name.fts.db.gz');
+  final shaTag = ftsSha != null && ftsSha.length >= 8
+      ? '_${ftsSha.substring(0, 8)}'
+      : '';
   final result = await WasmDatabase.open(
-    databaseName: 'fts_${name}_v$versionSlug',
+    databaseName: 'fts_${name}_v$versionSlug$shaTag',
     sqlite3Uri: Uri.parse('sqlite3.wasm'),
     driftWorkerUri: Uri.parse('drift_worker.js'),
     initializeDatabase: () async => bytes,

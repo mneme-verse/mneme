@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -526,6 +526,8 @@ void main() {
           'onboarding_completed': true,
           'selected_language': 'en',
           'installed_corpus_version': corpusDataVersion,
+          installedCorpusVersionPrefKeyForLanguage('en'): corpusDataVersion,
+          installedCorpusVersionPrefKeyForLanguage('ru'): corpusDataVersion,
           'installed_model_id': model.id,
           'installed_model_sha256': model.sha256,
         });
@@ -551,6 +553,262 @@ void main() {
 
         final home = tester.widget<HomePage>(find.byType(HomePage));
         expect(home.languages, containsAll(['en', 'ru']));
+      },
+    );
+
+    testWidgets(
+      'corpus bump purges stale packs and modules and restores selected '
+      'languages in onboarding',
+      (tester) async {
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          selectedLanguagesPrefKey: ['en'],
+          'installed_corpus_version': '0.0+0',
+          installedCorpusVersionPrefKeyForLanguage('en'): '0.0+0',
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+        final staleCatalog = File('${harness.corpusDir.path}/en.catalog.db.gz')
+          ..writeAsStringSync('stale-catalog');
+        final staleFts = File('${harness.corpusDir.path}/en.fts.db.gz')
+          ..writeAsStringSync('stale-fts');
+        final staleVec = File('${harness.corpusDir.path}/en.vec.bin.gz')
+          ..writeAsStringSync('stale-vec');
+        final staleFull = File('${harness.corpusDir.path}/en.db.gz');
+
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select Language'), findsOneWidget);
+        expect(staleFull.existsSync(), isFalse);
+        expect(staleCatalog.existsSync(), isFalse);
+        expect(staleFts.existsSync(), isFalse);
+        expect(staleVec.existsSync(), isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          isNull,
+        );
+        expect(find.text('Continue (1)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'self-heals mismatched packs and modules against manifest when '
+      'per-language version is missing',
+      (tester) async {
+        final ruCatalogBytes = utf8.encode('ru-v12-catalog');
+        final enCatalogBytes = utf8.encode('en-v12-catalog');
+        final ruFullBytes = utf8.encode('ru-v12-full');
+        final enFullBytes = utf8.encode('en-v12-full');
+        final ruFtsBytes = utf8.encode('ru-v12-fts');
+        final ruVecBytes = utf8.encode('ru-v12-vec');
+        final manifestJson = json.encode({
+          'ru': {
+            'file': 'ru.db.gz',
+            'size': ruFullBytes.length,
+            'sha256': sha256.convert(ruFullBytes).toString(),
+            'version': corpusDataVersion,
+            'schema_version': 3,
+            'modules': {
+              'catalog': {
+                'file': 'ru.catalog.db.gz',
+                'size': ruCatalogBytes.length,
+                'sha256': sha256.convert(ruCatalogBytes).toString(),
+              },
+              'fts': {
+                'file': 'ru.fts.db.gz',
+                'size': ruFtsBytes.length,
+                'sha256': sha256.convert(ruFtsBytes).toString(),
+              },
+              'vectors': {
+                'file': 'ru.vec.bin.gz',
+                'size': ruVecBytes.length,
+                'sha256': sha256.convert(ruVecBytes).toString(),
+                'model_id': defaultEmbeddingModelId,
+                'dims': 32,
+              },
+            },
+          },
+          'en': {
+            'file': 'en.db.gz',
+            'size': enFullBytes.length,
+            'sha256': sha256.convert(enFullBytes).toString(),
+            'version': corpusDataVersion,
+            'schema_version': 3,
+            'modules': {
+              'catalog': {
+                'file': 'en.catalog.db.gz',
+                'size': enCatalogBytes.length,
+                'sha256': sha256.convert(enCatalogBytes).toString(),
+              },
+            },
+          },
+        });
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('manifest.json')) {
+            return http.Response(manifestJson, 200);
+          }
+          if (req.url.path.endsWith('en.catalog.db.gz')) {
+            return http.Response.bytes(enCatalogBytes, 200);
+          }
+          return http.Response('not found', 404);
+        });
+
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          selectedLanguagesPrefKey: ['ru', 'en'],
+          'installed_corpus_version': corpusDataVersion,
+          'speech_model_deferred': true,
+        });
+        final harness = _AppHarness();
+        final ruCatalog = File('${harness.corpusDir.path}/ru.catalog.db.gz')
+          ..writeAsBytesSync(ruCatalogBytes);
+        final staleRuFull = File('${harness.corpusDir.path}/ru.db.gz')
+          ..writeAsStringSync('stale-ru-full');
+        final staleEnCatalog = File(
+          '${harness.corpusDir.path}/en.catalog.db.gz',
+        )..writeAsStringSync('stale-en-catalog');
+        final staleRuFts = File('${harness.corpusDir.path}/ru.fts.db.gz')
+          ..writeAsStringSync('stale-ru-fts');
+        final staleRuVec = File('${harness.corpusDir.path}/ru.vec.bin.gz')
+          ..writeAsStringSync('stale-ru-vec');
+        final staleEnFts = File('${harness.corpusDir.path}/en.fts.db.gz')
+          ..writeAsStringSync('stale-en-fts');
+        final staleEnVec = File('${harness.corpusDir.path}/en.vec.bin.gz')
+          ..writeAsStringSync('stale-en-vec');
+
+        await tester.pumpWidget(harness.build(client: client));
+        for (
+          var i = 0;
+          i < 40 && find.text('Select Language').evaluate().isEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select Language'), findsOneWidget);
+        expect(ruCatalog.existsSync(), isTrue);
+        expect(staleRuFull.existsSync(), isFalse);
+        expect(staleEnCatalog.existsSync(), isFalse);
+        expect(staleRuFts.existsSync(), isFalse);
+        expect(staleRuVec.existsSync(), isFalse);
+        expect(staleEnFts.existsSync(), isFalse);
+        expect(staleEnVec.existsSync(), isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('ru')),
+          corpusDataVersion,
+        );
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'toggleLanguage reinstalls stale pack, removes alternate pack, and '
+      'stamps per-language version',
+      (tester) async {
+        final enCatalogBytes = utf8.encode('en-v12-catalog');
+        final enFullBytes = utf8.encode('en-v12-full');
+        final ruFullBytes = utf8.encode('ru-v12-full');
+        final manifestJson = json.encode({
+          'ru': {
+            'file': 'ru.db.gz',
+            'size': ruFullBytes.length,
+            'sha256': sha256.convert(ruFullBytes).toString(),
+            'version': corpusDataVersion,
+            'schema_version': 3,
+          },
+          'en': {
+            'file': 'en.db.gz',
+            'size': enFullBytes.length,
+            'sha256': sha256.convert(enFullBytes).toString(),
+            'version': corpusDataVersion,
+            'schema_version': 3,
+            'modules': {
+              'catalog': {
+                'file': 'en.catalog.db.gz',
+                'size': enCatalogBytes.length,
+                'sha256': sha256.convert(enCatalogBytes).toString(),
+              },
+            },
+          },
+        });
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('manifest.json')) {
+            return http.Response(manifestJson, 200);
+          }
+          if (req.url.path.endsWith('en.catalog.db.gz')) {
+            return http.Response.bytes(enCatalogBytes, 200);
+          }
+          return http.Response('not found', 404);
+        });
+
+        final ruModel = speechModelForLanguage('ru');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          selectedLanguagesPrefKey: ['ru'],
+          'installed_corpus_version': corpusDataVersion,
+          installedCorpusVersionPrefKeyForLanguage('ru'): corpusDataVersion,
+          'installed_model_id': ruModel.id,
+          'installed_model_sha256': ruModel.sha256,
+        });
+        final harness = _AppHarness()
+          ..installGateFiles(language: 'ru', modelId: ruModel.id);
+        final staleEnFull = File('${harness.corpusDir.path}/en.db.gz')
+          ..writeAsStringSync('stale-en-full');
+        final enCatalog = File('${harness.corpusDir.path}/en.catalog.db.gz')
+          ..writeAsStringSync('stale-en-catalog');
+
+        await tester.pumpWidget(harness.build(client: client));
+        await tester.pumpAndSettle();
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        await tester.runAsync(
+          () => home.onToggleLanguage!('en', enabled: true),
+        );
+        await tester.pumpAndSettle();
+
+        expect(enCatalog.readAsBytesSync(), enCatalogBytes);
+        expect(staleEnFull.existsSync(), isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          corpusDataVersion,
+        );
+      },
+    );
+
+    testWidgets(
+      'keeps active app open when manifest verification fails offline',
+      (tester) async {
+        final client = MockClient((_) async => http.Response('offline', 503));
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+
+        await tester.pumpWidget(harness.build(client: client));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HomePage), findsOneWidget);
+        expect(harness.openedLanguages, ['en']);
       },
     );
   });

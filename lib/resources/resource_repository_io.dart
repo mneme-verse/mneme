@@ -72,6 +72,10 @@ class ResourceRepository {
   /// as [isModelPresent].
   bool isCorpusPackPresent(String id) => _corpora.exists(id);
 
+  /// True when corpus pack [id] exists and matches [expectedSha256].
+  Future<bool> isCorpusPackInstalled(String id, String expectedSha256) =>
+      _corpora.isInstalled(id, expectedSha256);
+
   /// True when either the full `<lang>.db.gz` pack or the L0
   /// `<lang>.catalog.db.gz` pack is installed for [language].
   bool isLanguageInstalled(String language) =>
@@ -104,6 +108,13 @@ class ResourceRepository {
   /// True when module [id] exists locally (cheap launch gate).
   bool isModulePresent(String id, {bool isModel = false}) =>
       (isModel ? _models : _corpora).exists(id);
+
+  /// True when module [id] exists locally and matches [expectedSha256].
+  Future<bool> isModuleInstalled(
+    String id,
+    String expectedSha256, {
+    bool isModel = false,
+  }) => (isModel ? _models : _corpora).isInstalled(id, expectedSha256);
 
   /// Removes module [id] from local storage.
   Future<void> uninstallModule(String id, {bool isModel = false}) =>

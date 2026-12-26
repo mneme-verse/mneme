@@ -676,6 +676,67 @@ void main() {
         expect(requested, ['https://primary.example.com/mod.bin']);
       },
     );
+
+    test(
+      'isCorpusPackInstalled and isModuleInstalled verify SHA-256 digests',
+      () async {
+        final payload = Uint8List.fromList([1, 2, 3, 4]);
+        final goodSha = sha256.convert(payload).toString();
+        final badSha = '0' * 64;
+        final repo = ResourceRepository(
+          modelDir: modelDir,
+          corpusDir: corpusDir,
+          client: MockClient((_) async => http.Response.bytes(payload, 200)),
+        );
+        addTearDown(repo.dispose);
+
+        await repo.installCorpusPack(
+          'en.catalog.db.gz',
+          'https://example.com/en.catalog.db.gz',
+          goodSha,
+          sizeBytes: payload.length,
+        );
+        expect(
+          await repo.isCorpusPackInstalled('en.catalog.db.gz', goodSha),
+          isTrue,
+        );
+        expect(
+          await repo.isCorpusPackInstalled('en.catalog.db.gz', badSha),
+          isFalse,
+        );
+
+        await repo.installModule(
+          'en.fts.db.gz',
+          'https://example.com/en.fts.db.gz',
+          goodSha,
+          sizeBytes: payload.length,
+        );
+        expect(
+          await repo.isModuleInstalled('en.fts.db.gz', goodSha),
+          isTrue,
+        );
+        expect(
+          await repo.isModuleInstalled('en.fts.db.gz', badSha),
+          isFalse,
+        );
+
+        await repo.installModule(
+          'emb.bin.gz',
+          'https://example.com/emb.bin.gz',
+          goodSha,
+          sizeBytes: payload.length,
+          isModel: true,
+        );
+        expect(
+          await repo.isModuleInstalled('emb.bin.gz', goodSha, isModel: true),
+          isTrue,
+        );
+        expect(
+          await repo.isModuleInstalled('emb.bin.gz', badSha, isModel: true),
+          isFalse,
+        );
+      },
+    );
   });
 }
 

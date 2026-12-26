@@ -229,10 +229,19 @@ void main() {
         4,
       );
 
+      final staleFull = File('${tempDir.path}/corpora/ru.db.gz')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('stale-full');
+
       await cubit.installLanguages(const ['ru']);
       expect(cubit.state.phase, OnboardingPhase.completed);
       expect(resources.isCorpusPackPresent('ru.catalog.db.gz'), isTrue);
+      expect(staleFull.existsSync(), isFalse);
       expect(resources.isCorpusPackPresent('ru.db.gz'), isFalse);
+      expect(
+        prefs.getString(installedCorpusVersionPrefKeyForLanguage('ru')),
+        corpusDataVersion,
+      );
       expect(prefs.getBool('speech_model_deferred'), isTrue);
       expect(requestedFiles, contains('ru.catalog.db.gz'));
 
@@ -426,6 +435,91 @@ void main() {
       await cubit.removeFtsModule('ru');
       expect(cubit.state.ftsInstalledByLanguage['ru'], isFalse);
       expect(ftsReloaded, ['ru', 'ru']);
+    },
+  );
+
+  test(
+    'SettingsCubit.load purges stale FTS and vector modules on SHA mismatch',
+    () async {
+      final ftsBytes = utf8.encode('fts-v12');
+      final vecBytes = utf8.encode('vec-v12');
+      final dbBytes = utf8.encode('db-v12');
+      final ftsReloaded = <String>[];
+      final tempDir = Directory.systemTemp.createTempSync('mneme_stale_mod_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      final corporaDir = Directory('${tempDir.path}/corpora')
+        ..createSync(recursive: true);
+      final staleFts = File('${corporaDir.path}/ru.fts.db.gz')
+        ..writeAsStringSync('stale-fts');
+      final staleVec = File('${corporaDir.path}/ru.vec.bin.gz')
+        ..writeAsStringSync('stale-vec');
+
+      final httpClient = MockClient((request) async {
+        final name = request.url.pathSegments.last;
+        if (name == 'manifest.json') {
+          return http.Response(
+            jsonEncode({
+              'ru': {
+                'file': 'ru.db.gz',
+                'size': dbBytes.length,
+                'sha256': sha256.convert(dbBytes).toString(),
+                'version': corpusDataVersion,
+                'schema_version': 3,
+                'modules': {
+                  'fts': {
+                    'file': 'ru.fts.db.gz',
+                    'size': ftsBytes.length,
+                    'sha256': sha256.convert(ftsBytes).toString(),
+                  },
+                  'vectors': {
+                    'file': 'ru.vec.bin.gz',
+                    'size': vecBytes.length,
+                    'sha256': sha256.convert(vecBytes).toString(),
+                    'model_id': defaultEmbeddingModelId,
+                    'dims': 32,
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final resources = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/models'),
+        corpusDir: corporaDir,
+        client: httpClient,
+      );
+      addTearDown(resources.dispose);
+      final manifestClient = CorpusManifestClient(
+        client: httpClient,
+        manifestUrl: Uri.parse('https://example.com/data/manifest.json'),
+      );
+      final semantic = SemanticSearchService(
+        isModulePresent: (_) => false,
+        readModuleBytes: (_) async => null,
+      );
+      final cubit = SettingsCubit(
+        language: 'ru',
+        languages: const ['ru'],
+        resources: resources,
+        manifestClient: manifestClient,
+        semanticSearch: semantic,
+        onFtsModuleChanged: (lang) async => ftsReloaded.add(lang),
+        prefs: await SharedPreferences.getInstance(),
+        isWeb: false,
+      );
+      addTearDown(cubit.close);
+
+      await cubit.load();
+      expect(staleFts.existsSync(), isFalse);
+      expect(staleVec.existsSync(), isFalse);
+      expect(ftsReloaded, ['ru']);
+      expect(cubit.state.ftsInstalledByLanguage['ru'], isFalse);
+      expect(cubit.state.vectorsInstalledByLanguage['ru'], isFalse);
     },
   );
 

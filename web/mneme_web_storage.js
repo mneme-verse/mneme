@@ -39,6 +39,14 @@
     }
   }
 
+  function getShaSync(namespace, id) {
+    try {
+      return localStorage.getItem(metaKey(namespace, id));
+    } catch (_) {
+      return null;
+    }
+  }
+
   function markReadySync(namespace, id, sha256) {
     try {
       localStorage.setItem(metaKey(namespace, id), String(sha256 || 'ready').toLowerCase());
@@ -285,6 +293,7 @@
 
   global.MnemeWebStorage = {
     hasKeySync: hasKeySync,
+    getShaSync: getShaSync,
     markReadySync: markReadySync,
     hasMatchingSha: hasMatchingSha,
     downloadAndStore: downloadAndStore,
