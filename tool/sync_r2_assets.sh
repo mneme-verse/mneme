@@ -48,12 +48,22 @@ r2_put() {
   local file="$2"
   local content_type="$3"
   local cache_control="${4:-public, max-age=31536000, immutable}"
-  npx --yes wrangler@4 r2 object put \
-    "${CLOUDFLARE_R2_BUCKET}/${key}" \
-    --remote \
-    --file "$file" \
-    --content-type "$content_type" \
-    --cache-control "$cache_control"
+  if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+    local url="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CLOUDFLARE_R2_BUCKET}/objects/${key}"
+    curl -fsS --retry 3 --retry-delay 2 --retry-all-errors -X PUT \
+      -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+      -H "Content-Type: ${content_type}" \
+      -H "Cache-Control: ${cache_control}" \
+      --upload-file "$file" \
+      "$url" > /dev/null
+  else
+    npx --yes wrangler@4 r2 object put \
+      "${CLOUDFLARE_R2_BUCKET}/${key}" \
+      --remote \
+      --file "$file" \
+      --content-type "$content_type" \
+      --cache-control "$cache_control"
+  fi
 }
 
 if [ -n "$SYNC_CORPORA" ]; then
@@ -72,7 +82,7 @@ if [ -n "$SYNC_CORPORA" ]; then
       --clobber
   fi
 
-  CONCURRENCY="${R2_SYNC_CONCURRENCY:-6}"
+  CONCURRENCY="${R2_SYNC_CONCURRENCY:-12}"
   pids=()
   names=()
   failed=0

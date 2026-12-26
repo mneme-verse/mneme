@@ -1074,27 +1074,155 @@ def encode_mnv1_numpy(
     return bytes(out)
 
 
-def build_bert_vector_index(
-    model_id: str,
-    db_path: Path,
-    vec_out: Path,
+def decode_mnv1(data: bytes) -> tuple[list[str], int, bool, list[tuple[bytes, bytes, bytes]]]:
+    """Decodes an MNV1 payload into (poem_keys, dims, has_int8, rows).
+
+    Each row is `(code_bytes, scale_bytes, q_bytes)`, with empty `scale_bytes`
+    and `q_bytes` when `has_int8` is False.
+    """
+    if len(data) < 32 or data[0:4] != MNV1_MAGIC:
+        raise ValueError("Invalid MNV1 magic header")
+    (
+        version,
+        count,
+        dims,
+        flags,
+        unique_keys_count,
+        keys_section_bytes,
+        _reserved,
+    ) = struct.unpack_from("<7I", data, 4)
+    if version != MNV1_VERSION:
+        raise ValueError(f"Unsupported MNV1 version: {version}")
+    if dims <= 0 or dims % 32 != 0:
+        raise ValueError(f"Invalid MNV1 dims: {dims}")
+
+    offset = 32
+    keys_end = 32 + keys_section_bytes
+    if keys_end > len(data):
+        raise ValueError("Truncated MNV1 key section")
+    unique_keys: list[str] = []
+    for _ in range(unique_keys_count):
+        if offset + 2 > keys_end:
+            raise ValueError("Truncated MNV1 key length")
+        (klen,) = struct.unpack_from("<H", data, offset)
+        offset += 2
+        if offset + klen > keys_end:
+            raise ValueError("Truncated MNV1 key bytes")
+        unique_keys.append(data[offset : offset + klen].decode("utf-8"))
+        offset += klen
+
+    idx_offset = _align4(keys_end)
+    idx_end = idx_offset + count * 4
+    code_row_bytes = dims // 8
+    codes_end = idx_end + count * code_row_bytes
+    if codes_end > len(data):
+        raise ValueError("Truncated MNV1 indices or sign codes")
+
+    key_indices = struct.unpack_from(f"<{count}I", data, idx_offset) if count else ()
+    poem_keys = [unique_keys[ki] for ki in key_indices]
+
+    has_int8 = bool(flags & MNV1_FLAG_HAS_INT8)
+    scales_offset = codes_end
+    q_offset = scales_offset + count * 4
+    if has_int8 and q_offset + count * dims > len(data):
+        raise ValueError("Truncated MNV1 int8 rescore section")
+
+    rows: list[tuple[bytes, bytes, bytes]] = []
+    for i in range(count):
+        c_start = idx_end + i * code_row_bytes
+        code_bytes = bytes(data[c_start : c_start + code_row_bytes])
+        if has_int8:
+            s_start = scales_offset + i * 4
+            q_start = q_offset + i * dims
+            scale_bytes = bytes(data[s_start : s_start + 4])
+            q_bytes = bytes(data[q_start : q_start + dims])
+        else:
+            scale_bytes = b""
+            q_bytes = b""
+        rows.append((code_bytes, scale_bytes, q_bytes))
+    return poem_keys, dims, has_int8, rows
+
+
+def encode_mnv1_raw(
+    poem_keys: Sequence[str],
+    dims: int,
+    rows: Sequence[tuple[bytes, bytes, bytes]],
     *,
-    model_id_name: str = DEFAULT_BERT_MODEL_FILENAME,
-    output_dims: int = 320,
-    doc_prefix: str = "search_document: ",
-    max_seq_length: int = 192,
-    max_chunks_per_poem: int = 2,
-    batch_size: int = 64,
-    quantize_cpu: bool = False,
     include_int8_rescore: bool = True,
-) -> dict[str, object]:
-    """Encodes all poems in db_path with a SentenceTransformer BERT model into MNV1."""
-    import numpy as np  # type: ignore[import-not-found]
-    import torch  # type: ignore[import-not-found]
-    from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
+) -> bytes:
+    """Assembles an MNV1 payload from pre-encoded per-row byte tuples."""
+    count = len(poem_keys)
+    if len(rows) != count:
+        raise ValueError(f"poem_keys len {count} != rows len {len(rows)}")
+    if dims <= 0 or dims % 32 != 0:
+        raise ValueError(f"dims must be a positive multiple of 32: {dims}")
 
-    torch.set_num_threads(max(1, os.cpu_count() or 4))
+    code_row_bytes = dims // 8
+    key_to_idx: dict[str, int] = {}
+    unique_keys_bytes: list[bytes] = []
+    key_indices: list[int] = []
+    for key in poem_keys:
+        idx = key_to_idx.get(key)
+        if idx is None:
+            kb = key.encode("utf-8")
+            if len(kb) > 0xFFFF:
+                raise ValueError(f"Poem key exceeds uint16 UTF-8 length: {len(kb)}")
+            idx = len(unique_keys_bytes)
+            key_to_idx[key] = idx
+            unique_keys_bytes.append(kb)
+        key_indices.append(idx)
 
+    keys_section_bytes = sum(2 + len(b) for b in unique_keys_bytes)
+    keys_end = 32 + keys_section_bytes
+    pad = _align4(keys_end) - keys_end
+
+    flags = MNV1_FLAG_HAS_INT8 if include_int8_rescore else 0
+    out = bytearray()
+    out.extend(MNV1_MAGIC)
+    out.extend(
+        struct.pack(
+            "<7I",
+            MNV1_VERSION,
+            count,
+            dims,
+            flags,
+            len(unique_keys_bytes),
+            keys_section_bytes,
+            0,
+        )
+    )
+    for kb in unique_keys_bytes:
+        out.extend(struct.pack("<H", len(kb)))
+        out.extend(kb)
+    if pad:
+        out.extend(b"\x00" * pad)
+    if count:
+        out.extend(struct.pack(f"<{count}I", *key_indices))
+    for code_bytes, _s, _q in rows:
+        if len(code_bytes) != code_row_bytes:
+            raise ValueError(
+                f"code_bytes len {len(code_bytes)} != expected {code_row_bytes}"
+            )
+        out.extend(code_bytes)
+    if include_int8_rescore:
+        for _c, scale_bytes, _q in rows:
+            if len(scale_bytes) != 4:
+                raise ValueError(f"scale_bytes len {len(scale_bytes)} != expected 4")
+            out.extend(scale_bytes)
+        for _c, _s, q_bytes in rows:
+            if len(q_bytes) != dims:
+                raise ValueError(f"q_bytes len {len(q_bytes)} != expected {dims}")
+            out.extend(q_bytes)
+    return bytes(out)
+
+
+def _extract_bert_chunks(
+    db_path: Path,
+    *,
+    doc_prefix: str = "search_document: ",
+    max_chunks_per_poem: int = 2,
+) -> tuple[list[str], list[str]]:
+    """Reads `(poem_keys, texts)` for BERT indexing in deterministic `ORDER BY id`."""
     conn, tmp_path = _open_db(db_path)
     try:
         rows = conn.execute(
@@ -1119,40 +1247,209 @@ def build_bert_vector_index(
         else:
             poem_keys.append(poem_key)
             texts.append(f"{doc_prefix}{t}")
+    return poem_keys, texts
 
-    model = SentenceTransformer(model_id, device="cpu")
-    model.max_seq_length = max_seq_length
-    if quantize_cpu:
-        model[0].auto_model = torch.ao.quantization.quantize_dynamic(
-            model[0].auto_model,
-            {torch.nn.Linear},
-            dtype=torch.qint8,
+
+def _load_prev_vector_cache(
+    prev_db: Path,
+    prev_vectors: Path,
+    *,
+    output_dims: int,
+    doc_prefix: str,
+    max_chunks_per_poem: int,
+    include_int8_rescore: bool,
+) -> dict[bytes, tuple[bytes, bytes, bytes]]:
+    """Builds a `blake2b(chunk_text) -> raw_mnv1_row` cache from a previous release."""
+    try:
+        raw = (
+            gzip.open(prev_vectors, "rb").read()
+            if prev_vectors.suffix == ".gz"
+            else prev_vectors.read_bytes()
         )
-
-    # Sort by text length to minimize padding overhead on CPU.
-    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
-    sorted_texts = [texts[i] for i in order]
-    embs_sorted = model.encode(
-        sorted_texts,
-        batch_size=batch_size,
-        show_progress_bar=True,
-        convert_to_numpy=True,
-        normalize_embeddings=True,
-    ).astype(np.float32)
-
-    hidden_size = embs_sorted.shape[1]
-    if output_dims < hidden_size or output_dims % 32 != 0:
-        raise ValueError(
-            f"output_dims ({output_dims}) must be >= {hidden_size} and multiple of 32"
+        decoded_keys, prev_dims, has_int8, prev_rows = decode_mnv1(raw)
+    except Exception as exc:
+        print(
+            f"  ! Ignoring previous vector cache ({prev_vectors}): {exc}",
+            file=sys.stderr,
         )
+        return {}
 
-    padded = np.zeros((len(texts), output_dims), dtype=np.float32)
-    for sorted_pos, orig_idx in enumerate(order):
-        padded[orig_idx, :hidden_size] = embs_sorted[sorted_pos]
+    if prev_dims != output_dims:
+        print(
+            f"  ! Ignoring previous vector cache: dims {prev_dims} != {output_dims}",
+            file=sys.stderr,
+        )
+        return {}
+    if include_int8_rescore and not has_int8:
+        print(
+            "  ! Ignoring previous vector cache: missing int8 rescore data",
+            file=sys.stderr,
+        )
+        return {}
 
-    payload = encode_mnv1_numpy(
+    try:
+        prev_keys, prev_texts = _extract_bert_chunks(
+            prev_db,
+            doc_prefix=doc_prefix,
+            max_chunks_per_poem=max_chunks_per_poem,
+        )
+    except Exception as exc:
+        print(
+            f"  ! Ignoring previous DB cache ({prev_db}): {exc}",
+            file=sys.stderr,
+        )
+        return {}
+
+    if prev_keys != decoded_keys:
+        print(
+            f"  ! Ignoring previous vector cache: poem_keys mismatch "
+            f"(db={len(prev_keys)} vs vec={len(decoded_keys)})",
+            file=sys.stderr,
+        )
+        return {}
+
+    cache: dict[bytes, tuple[bytes, bytes, bytes]] = {}
+    for text, row in zip(prev_texts, prev_rows):
+        digest = hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
+        if digest not in cache:
+            if include_int8_rescore:
+                cache[digest] = row
+            else:
+                cache[digest] = (row[0], b"", b"")
+    return cache
+
+
+def build_bert_vector_index(
+    model_id: str,
+    db_path: Path,
+    vec_out: Path,
+    *,
+    model_id_name: str = DEFAULT_BERT_MODEL_FILENAME,
+    output_dims: int = 320,
+    doc_prefix: str = "search_document: ",
+    max_seq_length: int = 192,
+    max_chunks_per_poem: int = 2,
+    batch_size: int = 64,
+    quantize_cpu: bool = False,
+    include_int8_rescore: bool = True,
+    prev_db: Path | None = None,
+    prev_vectors: Path | None = None,
+) -> dict[str, object]:
+    """Encodes poems in db_path with a SentenceTransformer BERT model into MNV1.
+
+    When both `prev_db` and `prev_vectors` are provided and valid, unchanged
+    chunks are reused losslessly without running neural inference.
+    """
+    poem_keys, texts = _extract_bert_chunks(
+        db_path,
+        doc_prefix=doc_prefix,
+        max_chunks_per_poem=max_chunks_per_poem,
+    )
+
+    cache: dict[bytes, tuple[bytes, bytes, bytes]] = {}
+    if prev_db is not None and prev_vectors is not None:
+        if prev_db.exists() and prev_vectors.exists():
+            cache = _load_prev_vector_cache(
+                prev_db,
+                prev_vectors,
+                output_dims=output_dims,
+                doc_prefix=doc_prefix,
+                max_chunks_per_poem=max_chunks_per_poem,
+                include_int8_rescore=include_int8_rescore,
+            )
+
+    rows_out: list[tuple[bytes, bytes, bytes] | None] = [None] * len(texts)
+    miss_indices: list[int] = []
+    if cache:
+        for i, text in enumerate(texts):
+            digest = hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
+            hit = cache.get(digest)
+            if hit is not None:
+                rows_out[i] = hit
+            else:
+                miss_indices.append(i)
+    else:
+        miss_indices = list(range(len(texts)))
+
+    reused = len(texts) - len(miss_indices)
+    print(
+        f"  Vector cache: reused={reused:,} / {len(texts):,} chunks "
+        f"(to_encode={len(miss_indices):,})"
+    )
+
+    if miss_indices:
+        import numpy as np  # type: ignore[import-not-found]
+        import torch  # type: ignore[import-not-found]
+        from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
+
+        torch.set_num_threads(max(1, os.cpu_count() or 4))
+        model = SentenceTransformer(model_id, device="cpu")
+        model.max_seq_length = max_seq_length
+        if quantize_cpu:
+            model[0].auto_model = torch.ao.quantization.quantize_dynamic(
+                model[0].auto_model,
+                {torch.nn.Linear},
+                dtype=torch.qint8,
+            )
+
+        # Sort misses by text length to minimize padding overhead on CPU.
+        order = sorted(miss_indices, key=lambda i: len(texts[i]))
+        sorted_texts = [texts[i] for i in order]
+        embs_sorted = model.encode(
+            sorted_texts,
+            batch_size=batch_size,
+            show_progress_bar=True,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        ).astype(np.float32)
+
+        hidden_size = embs_sorted.shape[1]
+        if output_dims < hidden_size or output_dims % 32 != 0:
+            raise ValueError(
+                f"output_dims ({output_dims}) must be >= {hidden_size} and multiple of 32"
+            )
+
+        padded = np.zeros((len(order), output_dims), dtype=np.float32)
+        padded[:, :hidden_size] = embs_sorted
+        norms = np.linalg.norm(padded, axis=1, keepdims=True)
+        inv_norms = np.where(norms > 0.0, 1.0 / np.maximum(norms, 1e-30), 0.0)
+        normed = padded * inv_norms
+
+        bits = (normed >= 0.0).astype(np.uint8)
+        packed = np.packbits(
+            bits.reshape(len(order), output_dims // 8, 8), axis=2, bitorder="little"
+        )
+        codes = (
+            packed.reshape(len(order), output_dims // 32, 4)
+            .view("<u4")
+            .reshape(len(order), output_dims // 32)
+        )
+        if include_int8_rescore:
+            scales, q = _quantize_matrix_int8(normed)
+        else:
+            scales = None
+            q = None
+
+        for sorted_pos, orig_idx in enumerate(order):
+            c_bytes = codes[sorted_pos].tobytes()
+            if include_int8_rescore and scales is not None and q is not None:
+                s_bytes = scales[sorted_pos].tobytes()
+                q_bytes = q[sorted_pos].tobytes()
+            else:
+                s_bytes = b""
+                q_bytes = b""
+            rows_out[orig_idx] = (c_bytes, s_bytes, q_bytes)
+
+    final_rows: list[tuple[bytes, bytes, bytes]] = []
+    for row in rows_out:
+        if row is None:
+            raise RuntimeError("Missing encoded vector row")
+        final_rows.append(row)
+
+    payload = encode_mnv1_raw(
         poem_keys,
-        padded,
+        output_dims,
+        final_rows,
         include_int8_rescore=include_int8_rescore,
     )
     vec_out.parent.mkdir(parents=True, exist_ok=True)
@@ -1202,6 +1499,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Comma-separated language codes to index from --db-dir.",
     )
     parser.add_argument("--no-int8-rescore", action="store_true")
+    parser.add_argument(
+        "--prev-db",
+        default=None,
+        help="Previous corpus SQLite DB (.db or .db.gz) for incremental BERT caching (--db mode).",
+    )
+    parser.add_argument(
+        "--prev-vectors",
+        default=None,
+        help="Previous MNV1 vector index (.bin or .bin.gz) for incremental BERT caching (--db mode).",
+    )
+    parser.add_argument(
+        "--prev-dir",
+        default=None,
+        help="Directory holding previous <lang>.db(.gz) and <lang>.vec.bin.gz for incremental BERT caching.",
+    )
     parser.add_argument("--update-manifest", default=None)
     args = parser.parse_args(argv)
 
@@ -1243,7 +1555,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         print(f"  ✓ Exported {model_info['size']} bytes (sha256={model_info['sha256']})")
 
-    def _index_one(db_path: Path, vec_out: Path) -> dict[str, object]:
+    def _index_one(
+        db_path: Path,
+        vec_out: Path,
+        *,
+        prev_db: Path | None = None,
+        prev_vectors: Path | None = None,
+    ) -> dict[str, object]:
         if is_bert:
             return build_bert_vector_index(
                 model_id,
@@ -1257,6 +1575,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 batch_size=args.batch_size,
                 quantize_cpu=args.quantize_cpu,
                 include_int8_rescore=not args.no_int8_rescore,
+                prev_db=prev_db,
+                prev_vectors=prev_vectors,
             )
         model = StaticModel.from_file(model_path)
         return build_vector_index(
@@ -1271,13 +1591,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.db and args.vec_out:
         db_path = Path(args.db)
         vec_out = Path(args.vec_out)
+        prev_db = Path(args.prev_db) if args.prev_db else None
+        prev_vec = Path(args.prev_vectors) if args.prev_vectors else None
         print(f"Indexing {db_path} -> {vec_out}...")
-        info = _index_one(db_path, vec_out)
+        info = _index_one(db_path, vec_out, prev_db=prev_db, prev_vectors=prev_vec)
         lang = db_path.name.replace(".db.gz", "").replace(".db", "")
         vector_infos[lang] = info
         print(f"  ✓ Indexed {info['count']} vectors ({info['size']} bytes)")
     elif args.languages:
         db_dir = Path(args.db_dir)
+        prev_dir = Path(args.prev_dir) if args.prev_dir else None
         for lang in [item.strip() for item in args.languages.split(",") if item.strip()]:
             db_path = db_dir / f"{lang}.db"
             if not db_path.exists():
@@ -1290,8 +1613,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     continue
                 db_path = gz_path
             vec_out = db_dir / f"{lang}.vec.bin.gz"
+            prev_db = None
+            prev_vec = None
+            if prev_dir is not None:
+                cand_db = prev_dir / f"{lang}.db.gz"
+                if not cand_db.exists():
+                    cand_db = prev_dir / f"{lang}.db"
+                cand_vec = prev_dir / f"{lang}.vec.bin.gz"
+                if cand_db.exists() and cand_vec.exists():
+                    prev_db = cand_db
+                    prev_vec = cand_vec
             print(f"Indexing {lang} ({db_path}) -> {vec_out}...")
-            info = _index_one(db_path, vec_out)
+            info = _index_one(db_path, vec_out, prev_db=prev_db, prev_vectors=prev_vec)
             vector_infos[lang] = info
             print(f"  ✓ Indexed {info['count']} vectors ({info['size']} bytes)")
 

@@ -788,6 +788,59 @@ class BuildPopularityTest(unittest.TestCase):
             # Streaming mode must not persist the .bz2 archive on disk.
             self.assertEqual(list(dumps_dir.iterdir()), [])
 
+    def test_main_reuse_snapshots_applies_db_and_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_dir = root / "dbs"
+            out_dir = root / "pop"
+            summary_path = root / "summary.md"
+            db_dir.mkdir()
+            out_dir.mkdir()
+            db_path = db_dir / "ru.db"
+            _create_sample_corpus_db(db_path)
+            (out_dir / "ru.json").write_text(
+                json.dumps(
+                    {
+                        "source": "test",
+                        "license": "CC0-1.0",
+                        "language": "ru",
+                        "months": ["2026-11"],
+                        "authors": {"Александр Сергеевич Пушкин": 999},
+                        "poems": {"ru:onegin": 432},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code = bp.main(
+                [
+                    "--languages=ru",
+                    "--reuse-snapshots",
+                    f"--db-dir={db_dir}",
+                    f"--output-dir={out_dir}",
+                    "--apply-db",
+                    f"--summary-file={summary_path}",
+                ]
+            )
+            self.assertEqual(code, 0)
+            conn = sqlite3.connect(str(db_path))
+            try:
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT popularity FROM poems WHERE poem_key = 'ru:onegin'"
+                    ).fetchone()[0],
+                    432,
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT popularity FROM authors WHERE name = 'Александр Сергеевич Пушкин'"
+                    ).fetchone()[0],
+                    999,
+                )
+            finally:
+                conn.close()
+            self.assertIn("2026-11", summary_path.read_text(encoding="utf-8"))
+            self.assertIn("Евгений Онегин", summary_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

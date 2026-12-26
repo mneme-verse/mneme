@@ -1676,6 +1676,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Force pure-Python dump aggregation even when pageview_aggregator is available.",
     )
     parser.add_argument(
+        "--reuse-snapshots",
+        action="store_true",
+        help=(
+            "Skip downloading/streaming Wikimedia dumps and apply existing "
+            "<output-dir>/<lang>.json snapshots to --db-dir."
+        ),
+    )
+    parser.add_argument(
         "--user-agent",
         default=USER_AGENT,
         help="HTTP User-Agent complying with Wikimedia User-Agent Policy.",
@@ -1691,6 +1699,49 @@ def main(argv: list[str] | None = None) -> int:
     for lang in languages:
         if lang not in SUPPORTED_LANGUAGES:
             parser.error(f"Unsupported language: {lang}")
+
+    if args.reuse_snapshots:
+        month_override = (
+            [m.strip() for m in args.months.split(",") if m.strip()]
+            if args.months.strip()
+            else None
+        )
+        summaries: list[str] = []
+        for lang in languages:
+            snap_path = args.output_dir / f"{lang}.json"
+            if not snap_path.is_file():
+                parser.error(f"--reuse-snapshots requested but missing {snap_path}")
+            snap = json.loads(snap_path.read_text(encoding="utf-8"))
+            result = {
+                "authors": dict(snap.get("authors") or {}),
+                "poems": dict(snap.get("poems") or {}),
+            }
+            snap_months = month_override or list(snap.get("months") or [])
+            db_path = args.db_dir / f"{lang}.db"
+            if not db_path.is_file():
+                print(f"  ! Skipping {lang}: {db_path} not found", file=sys.stderr)
+                continue
+            if args.apply_db:
+                apply_popularity_to_db(db_path, result)
+            print(
+                f"  ✓ {lang}: reused snapshot ({len(result['authors'])} authors, "
+                f"{len(result['poems'])} poems) from {snap_path}"
+            )
+            if args.summary_file is not None:
+                summaries.append(
+                    _build_markdown_summary(
+                        lang,
+                        db_path,
+                        result,
+                        month_labels=snap_months,
+                        target_version=args.target_version.strip() or None,
+                    )
+                )
+        if summaries and args.summary_file is not None:
+            args.summary_file.parent.mkdir(parents=True, exist_ok=True)
+            with args.summary_file.open("a", encoding="utf-8") as handle:
+                handle.write("\n".join(summaries) + "\n")
+        return 0
 
     rust_bin = None if args.no_rust else find_rust_aggregator(args.rust_aggregator)
     if rust_bin is not None:
@@ -1712,7 +1763,7 @@ def main(argv: list[str] | None = None) -> int:
         months = [parse_month_spec(m) for m in month_specs]
         month_labels = month_specs
     else:
-        parser.error("Provide either --months or --dump-files.")
+        parser.error("Provide either --months, --dump-files, or --reuse-snapshots.")
 
     target_wikis = all_target_wikis(languages)
 
