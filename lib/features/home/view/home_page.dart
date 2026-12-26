@@ -23,6 +23,7 @@ import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
+import 'package:mneme/features/search/widgets/missing_poem_hint.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
@@ -181,6 +182,7 @@ class _HomeViewState extends State<HomeView> {
   final List<String> _desktopAuthorStack = <String>[];
   VoiceSearchController? _voice;
   bool _isDesktop = false;
+  bool _localSearchHintDismissed = false;
 
   late PoemFilterState _defaultFilters;
   late PoemFilterState _filters;
@@ -773,9 +775,28 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
+  void _dismissSearchCopyrightHint() {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      unawaited(prefs.dismissSearchCopyrightHint());
+    } else {
+      setState(() => _localSearchHintDismissed = true);
+    }
+  }
+
+  Future<void> _openImportFromSearch() {
+    final draft = buildSearchImportDraft(
+      author: _filters.author,
+      filterLanguage: _filters.language,
+      activeLanguages: _activeLanguages,
+    );
+    return _openImport(initialDraft: draft, clearQueryOnSave: true);
+  }
+
   Future<void> _openImport({
     ImportedWorkDraft? initialDraft,
     String? initialUrl,
+    bool clearQueryOnSave = false,
   }) async {
     _stopVoiceIfOpen();
     final result = await Navigator.of(context).push(
@@ -787,14 +808,30 @@ class _HomeViewState extends State<HomeView> {
     if (!mounted || result == null) return;
     final isDesktop = MediaQuery.sizeOf(context).width >= 840;
     final poem = result.poem;
+    final clearAuthor =
+        clearQueryOnSave &&
+        _filters.author != null &&
+        normalizeForSearch(poem.authorNames) !=
+            normalizeForSearch(_filters.author!);
     setState(() {
+      if (clearQueryOnSave) {
+        _searchController.clear();
+        _query = '';
+        _manualCategory = null;
+        _pendingPoemKey = null;
+        _pendingChunkId = null;
+      }
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
         source: PoemSourceFilter.my,
+        clearAuthor: clearAuthor,
       );
       _selectedPoem = poem;
       _selectedChunks = null;
     });
+    if (clearQueryOnSave) {
+      _syncHomeSession();
+    }
     _load(immediate: true);
     if (!isDesktop) {
       _openReaderMobile(poem);
@@ -1268,6 +1305,30 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  Widget _buildSearchCopyrightFooter() {
+    Widget buildBar() {
+      final voice = _voice;
+      final bar = MissingPoemFooterBar(
+        onAdd: () => unawaited(_openImportFromSearch()),
+        onDismiss: _dismissSearchCopyrightHint,
+      );
+      if (voice == null) return bar;
+      return ListenableBuilder(
+        listenable: voice,
+        builder: (context, _) => voice.isOpen ? const SizedBox.shrink() : bar,
+      );
+    }
+
+    if (_maybeReadPrefs() == null) {
+      return _localSearchHintDismissed ? const SizedBox.shrink() : buildBar();
+    }
+    return BlocSelector<AppPreferencesCubit, AppPreferencesState, bool>(
+      selector: (state) => state.searchCopyrightHintDismissed,
+      builder: (context, dismissed) =>
+          dismissed ? const SizedBox.shrink() : buildBar(),
+    );
+  }
+
   Widget _buildLoadedContent(
     SearchLoaded state, {
     required bool isDesktop,
@@ -1277,6 +1338,22 @@ class _HomeViewState extends State<HomeView> {
     final showLangBadge =
         _activeLanguages.length > 1 && _filters.language == null;
     const bottomPad = 24.0;
+    final counts = state.wholeLibraryCounts;
+    final hasRestrictedLibraryMatches =
+        state.filters.restrictsLibrary &&
+        counts != null &&
+        (counts.authors > 0 || counts.poems > 0);
+    final supportsCopyrightHint =
+        hasQuery &&
+        (category == SearchResultCategory.poems ||
+            category == SearchResultCategory.authors) &&
+        !hasRestrictedLibraryMatches;
+    final categoryHasResults = switch (category) {
+      SearchResultCategory.poems => state.poems.isNotEmpty,
+      SearchResultCategory.authors => state.authors.isNotEmpty,
+      SearchResultCategory.passages => state.studyGroups.isNotEmpty,
+      null => false,
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1297,6 +1374,7 @@ class _HomeViewState extends State<HomeView> {
                   isDesktop: isDesktop,
                   showLangBadge: showLangBadge,
                   bottomPad: bottomPad,
+                  showCopyrightHint: supportsCopyrightHint,
                 )
               : _buildBrowseBody(
                   state,
@@ -1305,6 +1383,8 @@ class _HomeViewState extends State<HomeView> {
                   bottomPad: bottomPad,
                 ),
         ),
+        if (supportsCopyrightHint && categoryHasResults)
+          _buildSearchCopyrightFooter(),
       ],
     );
   }
@@ -1315,6 +1395,7 @@ class _HomeViewState extends State<HomeView> {
     required bool isDesktop,
     required bool showLangBadge,
     required double bottomPad,
+    required bool showCopyrightHint,
   }) {
     final counts = state.wholeLibraryCounts;
     final banner =
@@ -1387,7 +1468,12 @@ class _HomeViewState extends State<HomeView> {
     final items = switch (category) {
       SearchResultCategory.authors =>
         state.authors.isEmpty
-            ? <Widget>[_buildEmptySearch(showClear: banner == null)]
+            ? <Widget>[
+                _buildEmptySearch(
+                  showClear: banner == null,
+                  showCopyrightHint: showCopyrightHint,
+                ),
+              ]
             : <Widget>[
                 for (final item in state.authors)
                   AuthorListTile(
@@ -1401,11 +1487,19 @@ class _HomeViewState extends State<HomeView> {
                   ),
               ],
       SearchResultCategory.poems => <Widget>[
-        _buildEmptySearch(showClear: banner == null),
+        _buildEmptySearch(
+          showClear: banner == null,
+          showCopyrightHint: showCopyrightHint,
+        ),
       ],
       SearchResultCategory.passages =>
         state.studyGroups.isEmpty
-            ? <Widget>[_buildEmptySearch(showClear: banner == null)]
+            ? <Widget>[
+                _buildEmptySearch(
+                  showClear: banner == null,
+                  showCopyrightHint: showCopyrightHint,
+                ),
+              ]
             : _buildStudyGroupWidgets(
                 state,
                 isDesktop: isDesktop,
@@ -1608,30 +1702,14 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildEmptySearch({required bool showClear}) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.search_off,
-            size: 40,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: 12),
-          Text(l10n.noSearchResults, style: theme.textTheme.titleMedium),
-          if (showClear) ...[
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: _clearQuery,
-              child: Text(l10n.clearSearch),
-            ),
-          ],
-        ],
-      ),
+  Widget _buildEmptySearch({
+    required bool showClear,
+    required bool showCopyrightHint,
+  }) {
+    return MissingPoemEmptyState(
+      showCopyrightHint: showCopyrightHint,
+      onAdd: () => unawaited(_openImportFromSearch()),
+      onClear: showClear ? _clearQuery : null,
     );
   }
 

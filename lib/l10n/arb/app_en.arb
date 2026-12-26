@@ -1536,5 +1536,25 @@
     "autoDownloadAllowAlways": "Allow always",
     "@autoDownloadAllowAlways": {
         "description": "SnackBar action switching auto-download policy to Always"
+    },
+    "searchCopyrightHintCompact": "Can't find a poem? It may be under copyright — you can add it yourself.",
+    "@searchCopyrightHintCompact": {
+        "description": "Compact footer hint shown below non-empty search results explaining copyright and inviting manual addition"
+    },
+    "searchCopyrightHintEmpty": "The built-in library only includes public-domain texts. If a poem is under copyright, we can't distribute it — but you can add it yourself for personal study.",
+    "@searchCopyrightHintEmpty": {
+        "description": "Expanded empty-state explanation shown when search finds no matches"
+    },
+    "addPoemAction": "Add",
+    "@addPoemAction": {
+        "description": "Short button label on the compact search copyright footer bar"
+    },
+    "addPoemFullAction": "Add poem",
+    "@addPoemFullAction": {
+        "description": "Button label on the empty search state to open manual poem import"
+    },
+    "dismissHintTooltip": "Dismiss hint",
+    "@dismissHintTooltip": {
+        "description": "Tooltip and semantics label for dismissing the compact search copyright hint"
     }
 }

@@ -66,6 +66,7 @@ class AppPreferencesState {
     this.lastVoiceLanguage,
     this.autoDownloadPolicy = AutoDownloadPolicy.always,
     this.cellularAutoDownloadPromptShown = false,
+    this.searchCopyrightHintDismissed = false,
   });
 
   /// Selected Material theme mode.
@@ -89,6 +90,9 @@ class AppPreferencesState {
   /// Whether the one-time cellular Wi-Fi-only SnackBar has already been shown.
   final bool cellularAutoDownloadPromptShown;
 
+  /// Whether the compact copyright hint footer in search has been dismissed.
+  final bool searchCopyrightHintDismissed;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
@@ -97,6 +101,7 @@ class AppPreferencesState {
     String? lastVoiceLanguage,
     AutoDownloadPolicy? autoDownloadPolicy,
     bool? cellularAutoDownloadPromptShown,
+    bool? searchCopyrightHintDismissed,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
@@ -108,6 +113,8 @@ class AppPreferencesState {
       cellularAutoDownloadPromptShown:
           cellularAutoDownloadPromptShown ??
           this.cellularAutoDownloadPromptShown,
+      searchCopyrightHintDismissed:
+          searchCopyrightHintDismissed ?? this.searchCopyrightHintDismissed,
     );
   }
 
@@ -122,7 +129,8 @@ class AppPreferencesState {
             other.lastVoiceLanguage == lastVoiceLanguage &&
             other.autoDownloadPolicy == autoDownloadPolicy &&
             other.cellularAutoDownloadPromptShown ==
-                cellularAutoDownloadPromptShown;
+                cellularAutoDownloadPromptShown &&
+            other.searchCopyrightHintDismissed == searchCopyrightHintDismissed;
   }
 
   @override
@@ -134,12 +142,14 @@ class AppPreferencesState {
     lastVoiceLanguage,
     autoDownloadPolicy,
     cellularAutoDownloadPromptShown,
+    searchCopyrightHintDismissed,
   );
 }
 
 /// Manages persisted appearance and locale settings (`theme_mode`,
 /// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`,
-/// `auto_download_policy`, `cellular_auto_download_prompt_shown`).
+/// `auto_download_policy`, `cellular_auto_download_prompt_shown`,
+/// `search_copyright_hint_dismissed`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({
     Future<SharedPreferences>? prefs,
@@ -181,6 +191,11 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   static const String cellularAutoDownloadPromptShownKey =
       'cellular_auto_download_prompt_shown';
 
+  /// SharedPreferences key tracking whether the compact search copyright hint
+  /// footer has been dismissed.
+  static const String searchCopyrightHintDismissedKey =
+      'search_copyright_hint_dismissed';
+
   final Future<SharedPreferences> _prefsFuture;
   final bool _isWeb;
   final TargetPlatform? _targetPlatform;
@@ -196,6 +211,8 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     final rawPolicy = prefs.getString(autoDownloadPolicyKey);
     final promptShown =
         prefs.getBool(cellularAutoDownloadPromptShownKey) ?? false;
+    final hintDismissed =
+        prefs.getBool(searchCopyrightHintDismissedKey) ?? false;
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -234,6 +251,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
             : rawVoiceLang,
         autoDownloadPolicy: policy,
         cellularAutoDownloadPromptShown: promptShown,
+        searchCopyrightHintDismissed: hintDismissed,
       ),
     );
   }
@@ -312,5 +330,14 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     }
     final prefs = await _prefsFuture;
     unawaited(prefs.setBool(cellularAutoDownloadPromptShownKey, true));
+  }
+
+  /// Persists that the compact search copyright hint footer was dismissed.
+  Future<void> dismissSearchCopyrightHint() async {
+    if (!state.searchCopyrightHintDismissed) {
+      emit(state.copyWith(searchCopyrightHintDismissed: true));
+    }
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setBool(searchCopyrightHintDismissedKey, true));
   }
 }

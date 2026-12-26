@@ -215,7 +215,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       _editorMode = _EditorMode.blocks;
       _replaceBlocksFromTexts(splitBodyIntoBlocks(draft.body));
     } else {
-      _language = 'ru';
+      _language = draft?.language == 'en' ? 'en' : 'ru';
       _languageManuallySet = false;
       _editorMode = _EditorMode.text;
     }
