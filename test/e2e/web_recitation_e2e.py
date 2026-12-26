@@ -538,6 +538,22 @@ def wait_for_text(page: Page, substring: str, timeout_s: float = 25.0) -> None:
     )
 
 
+def scroll_until_text(page: Page, substring: str, timeout_s: float = 20.0) -> None:
+    """Scrolls the main viewport downward until substring appears in semantics."""
+    deadline = time.monotonic() + timeout_s
+    lower = substring.lower()
+    page.mouse.move(640, 400)
+    while time.monotonic() < deadline:
+        if any(lower in s.lower() for s in all_labels(page)):
+            return
+        page.mouse.wheel(0, 450)
+        page.wait_for_timeout(250)
+    raise AssertionError(
+        f"Timed out scrolling to text containing {substring!r}. "
+        f"Visible semantics: {all_labels(page)[:25]}"
+    )
+
+
 def click_semantic(
     page: Page, substring: str, *, role: str | None = None, exact: bool = False,
     last: bool = False, min_x: float = 0.0, timeout_s: float = 15.0,
@@ -616,14 +632,16 @@ def type_in_search(page: Page, text: str) -> None:
 
 
 def complete_english_onboarding(page: Page) -> None:
-    """Selects only English on multi-select onboarding and starts install."""
+    """Confirms English on locale-aware onboarding and lands on Home."""
     wait_for_text(page, "Select Language", timeout_s=20)
-    # Default selection is Русский; toggle it off and enable English.
-    click_semantic(page, "Русский")
-    click_semantic(page, "English")
+    # en-US locale preselects English; click Continue directly.
     wait_for_text(page, "Continue (1)", timeout_s=10)
     click_semantic(page, "Continue (1)", role="button")
-    wait_for_text(page, "Due", timeout_s=30)
+    # Empty study queue smart-lands on Library; switch to Study for Due flow.
+    wait_for_text(page, "Library", timeout_s=30)
+    wait_for_text(page, "Status: All", timeout_s=30)
+    click_semantic(page, "Study")
+    wait_for_text(page, "Due", timeout_s=20)
 
 
 def select_status(page: Page, status_name: str) -> None:
@@ -721,6 +739,7 @@ def run_e2e(
             browser = _launch_browser(p, short_wav)
             context = browser.new_context(
                 permissions=["microphone"],
+                locale="en-US",
                 viewport={"width": 1280, "height": 800},
             )
             _install_routes(context)
@@ -758,13 +777,15 @@ def run_e2e(
             # 2) Settings: verify GigaAM v4 / WebAssembly and reload persistence
             print("Step 2: Settings -> GigaAM v4 / WebAssembly -> reload persistence")
             click_semantic(page, "Settings", role="button")
-            wait_for_text(page, "GigaAM v4", timeout_s=10)
+            wait_for_text(page, "Appearance & reading", timeout_s=10)
+            scroll_until_text(page, "GigaAM v4", timeout_s=15)
             wait_for_text(page, "WebAssembly", timeout_s=10)
             page.wait_for_timeout(300)
 
             page.reload(wait_until="load", timeout=60000)
             enable_semantics(page)
-            wait_for_text(page, "GigaAM v4", timeout_s=30)
+            wait_for_text(page, "Appearance & reading", timeout_s=30)
+            scroll_until_text(page, "GigaAM v4", timeout_s=15)
             wait_for_text(page, "WebAssembly", timeout_s=10)
             assert not any("Select Language" == s for s in all_labels(page)), (
                 "Reloading returned to onboarding!"
@@ -954,6 +975,7 @@ def run_e2e(
             long_browser = _launch_browser(p, long_wav)
             long_context = long_browser.new_context(
                 permissions=["microphone"],
+                locale="en-US",
                 viewport={"width": 1280, "height": 800},
             )
             _install_routes(long_context)

@@ -16,6 +16,7 @@ class Poems extends Table {
       boolean().withDefault(const Constant(true))();
   TextColumn get firstLine => text().nullable()();
   IntColumn get popularity => integer().nullable()();
+  IntColumn get poetreeId => integer().nullable()();
 
   @override
   List<Set<Column>> get uniqueKeys => [

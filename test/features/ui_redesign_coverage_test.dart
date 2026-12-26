@@ -885,7 +885,8 @@ void main() {
         // Cover retry button fallback when selectedLanguages is empty.
         when(() => manifest.packFor('ru')).thenThrow(StateError('retry fail'));
         await tester.tap(find.text('Retry'));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
       },
     );
   });

@@ -586,6 +586,7 @@ void main() {
         expect(poems, hasLength(1));
         expect(poems.single.poemKey, 'ru:1');
         expect(poems.single.firstLine, isNull);
+        expect(poems.single.poetreeId, isNull);
 
         final version =
             (await db.customSelect('PRAGMA user_version').getSingle())

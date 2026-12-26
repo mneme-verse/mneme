@@ -221,7 +221,7 @@ void main() {
         await tester.scrollUntilVisible(
           modelTile,
           200,
-          scrollable: find.byType(Scrollable).last,
+          scrollable: find.byType(Scrollable).first,
         );
         await tester.ensureVisible(modelTile);
         await tester.pumpAndSettle();
@@ -281,9 +281,11 @@ void main() {
         harness.build(speechModel: model, client: client),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Русский'));
-      await tester.pump();
-      await tester.tap(find.text('English'));
+      final deferSwitch = find.byKey(
+        const ValueKey('onboarding-defer-speech-switch'),
+      );
+      await tester.ensureVisible(deferSwitch);
+      await tester.tap(deferSwitch);
       await tester.pump();
       await tester.ensureVisible(
         find.byKey(const ValueKey('onboarding-continue-button')),
@@ -378,10 +380,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Русский'));
-        await tester.pump();
-        await tester.tap(find.text('English'));
-        await tester.pump();
         final continueBtn = find.byKey(
           const ValueKey('onboarding-continue-button'),
         );
@@ -553,7 +551,11 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('home-settings-button')));
         await tester.pumpAndSettle();
         final ruCheckbox = find.byKey(const ValueKey('settings-lang-ru'));
-        await tester.scrollUntilVisible(ruCheckbox, 200);
+        await tester.scrollUntilVisible(
+          ruCheckbox,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
         await tester.pumpAndSettle();
         await tester.tap(ruCheckbox);
         await tester.pumpAndSettle();

@@ -189,6 +189,92 @@ void main() {
       expect(none.firstMatchedHypothesisIndex, -1);
       expect(none.lastMatchedHypothesisIndex, -1);
     });
+
+    test('refuses to skip multiple words to cherry-pick one isolated word', () {
+      final result = alignRecitation(
+        expectedKeys: const ['я', 'вас', 'любил', 'любовь', 'еще', 'быть'],
+        hypothesisKeys: const ['я', 'быть'],
+      );
+
+      expect(result.matchedWords, 1);
+      expect(result.words[0].verdict, WordVerdict.correct);
+      expect(result.words[1].verdict, WordVerdict.wrong);
+      expect(result.words[1].heard, 'быть');
+      expect(
+        result.words.sublist(2).map((w) => w.verdict),
+        everyElement(WordVerdict.pending),
+      );
+    });
+
+    test('accepts skipping two words to match a contiguous two-word chunk', () {
+      final result = alignRecitation(
+        expectedKeys: const ['я', 'вас', 'любил', 'любовь', 'еще', 'быть'],
+        hypothesisKeys: const ['я', 'любовь', 'еще'],
+      );
+
+      expect(result.matchedWords, 3);
+      expect(result.words[0].verdict, WordVerdict.correct);
+      expect(result.words[1].verdict, WordVerdict.wrong);
+      expect(result.words[2].verdict, WordVerdict.wrong);
+      expect(result.words[3].verdict, WordVerdict.correct);
+      expect(result.words[4].verdict, WordVerdict.correct);
+      expect(result.words[5].verdict, WordVerdict.pending);
+    });
+
+    test(
+      'computes longestCorrectRun, matchedRunCount, and isolatedMatches',
+      () {
+        // Mid-array isolated word + multi-word run + trailing isolated word.
+        final mixed = alignRecitation(
+          expectedKeys: const ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+          hypothesisKeys: const ['a', 'x', 'c', 'd', 'e', 'y', 'g'],
+        );
+        expect(mixed.longestCorrectRun, 3);
+        expect(mixed.matchedRunCount, 3);
+        expect(mixed.isolatedMatches, 2);
+
+        // Trailing multi-word run closes cleanly at loop end.
+        final trailingChunk = alignRecitation(
+          expectedKeys: const ['a', 'b', 'c', 'd', 'e'],
+          hypothesisKeys: const ['x', 'b', 'c', 'd', 'e'],
+        );
+        expect(trailingChunk.longestCorrectRun, 4);
+        expect(trailingChunk.matchedRunCount, 1);
+        expect(trailingChunk.isolatedMatches, 0);
+
+        // No matches leaves all contiguity metrics zero.
+        final none = alignRecitation(
+          expectedKeys: const ['a', 'b'],
+          hypothesisKeys: const ['x', 'y'],
+        );
+        expect(none.longestCorrectRun, 0);
+        expect(none.matchedRunCount, 0);
+        expect(none.isolatedMatches, 0);
+      },
+    );
+
+    test(
+      'banded DP semi-global prefix refuses isolated trailing cherry-pick',
+      () {
+        final expected = List<String>.generate(4000, (i) => 'слово$i')
+          ..[200] = 'маяк';
+        final heard = [...expected.sublist(0, 100), 'маяк'];
+
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+        );
+
+        expect(result.matchedWords, 100);
+        expect(result.words[100].verdict, WordVerdict.wrong);
+        expect(result.words[100].heard, 'маяк');
+        expect(result.words[200].verdict, WordVerdict.pending);
+        expect(
+          result.words.sublist(101).map((w) => w.verdict),
+          everyElement(WordVerdict.pending),
+        );
+      },
+    );
   });
 
   group('scoreRecitation and isLocated', () {

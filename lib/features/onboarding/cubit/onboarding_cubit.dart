@@ -42,6 +42,19 @@ enum OnboardingPhase {
 /// Which resource is currently being installed.
 enum OnboardingResource { corpus, speechModel }
 
+/// Returns default onboarding languages derived from the active UI locale.
+///
+/// Defaults to Russian when [languageCode] is `null` or starts with `ru`, and
+/// English otherwise.
+List<String> defaultOnboardingLanguagesForLocale(String? languageCode) {
+  if (languageCode == null ||
+      languageCode.isEmpty ||
+      languageCode.toLowerCase().startsWith('ru')) {
+    return const <String>['ru'];
+  }
+  return const <String>['en'];
+}
+
 /// Typed onboarding state. Byte progress refers to the resource named by
 /// [resource].
 class OnboardingState {
@@ -51,19 +64,21 @@ class OnboardingState {
     this.selectedLanguages = const <String>['ru'],
     this.installedLanguages = const <String>[],
     this.fastStart = false,
-    this.deferSpeechModel = false,
+    this.deferSpeechModel = true,
     this.corpusPackBytes = const <String, int>{},
     this.catalogPackBytes = const <String, int>{},
     this.resource,
     this.receivedBytes = 0,
     this.totalBytes = 0,
+    this.currentStep = 0,
+    this.totalSteps = 0,
     this.error,
   });
 
   const OnboardingState.languageSelection({
     this.selectedLanguages = const <String>['ru'],
     this.fastStart = false,
-    this.deferSpeechModel = false,
+    this.deferSpeechModel = true,
     this.corpusPackBytes = const <String, int>{},
     this.catalogPackBytes = const <String, int>{},
   }) : phase = OnboardingPhase.languageSelection,
@@ -72,6 +87,8 @@ class OnboardingState {
        resource = null,
        receivedBytes = 0,
        totalBytes = 0,
+       currentStep = 0,
+       totalSteps = 0,
        error = null;
 
   final OnboardingPhase phase;
@@ -85,6 +102,8 @@ class OnboardingState {
   final OnboardingResource? resource;
   final int receivedBytes;
   final int totalBytes;
+  final int currentStep;
+  final int totalSteps;
   final Object? error;
 
   OnboardingState copyWith({
@@ -99,6 +118,8 @@ class OnboardingState {
     OnboardingResource? resource,
     int? receivedBytes,
     int? totalBytes,
+    int? currentStep,
+    int? totalSteps,
     Object? error,
   }) {
     return OnboardingState(
@@ -113,6 +134,8 @@ class OnboardingState {
       resource: resource,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
+      currentStep: currentStep ?? this.currentStep,
+      totalSteps: totalSteps ?? this.totalSteps,
       error: error,
     );
   }
@@ -170,6 +193,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     this._prefs,
     DeviceWakeLock? wakeLock,
     BackgroundDownloadService? backgroundDownloadService,
+    List<String>? initialSelectedLanguages,
     this.isWeb = kIsWeb,
   }) : _speechModelOverride = speechModel,
        _vadModel = vadModel ?? sileroVadModel,
@@ -177,7 +201,15 @@ class OnboardingCubit extends Cubit<OnboardingState> {
        _backgroundDownloadService =
            backgroundDownloadService ??
            const PlatformBackgroundDownloadService(),
-       super(const OnboardingState.languageSelection());
+       super(
+         OnboardingState.languageSelection(
+           selectedLanguages:
+               initialSelectedLanguages != null &&
+                   initialSelectedLanguages.isNotEmpty
+               ? List<String>.unmodifiable(initialSelectedLanguages)
+               : const <String>['ru'],
+         ),
+       );
 
   final ResourceRepository _resources;
   final CorpusManifestClient _manifestClient;
@@ -396,6 +428,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       }
     });
 
+    final totalSteps = normalized.length + modelsToInstall.length;
+    var currentStep = 0;
+
     emit(
       OnboardingState(
         phase: OnboardingPhase.installing,
@@ -406,6 +441,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         corpusPackBytes: state.corpusPackBytes,
         catalogPackBytes: state.catalogPackBytes,
         resource: OnboardingResource.corpus,
+        currentStep: 1,
+        totalSteps: totalSteps,
       ),
     );
 
@@ -442,6 +479,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         final targetSha = catalog?.sha256 ?? pack.sha256;
         final targetSize = catalog?.sizeBytes ?? pack.sizeBytes;
         if (run.token.isCanceled) throw InstallCanceledException(targetFile);
+        currentStep++;
         lastCorpusVersion = pack.version;
         emit(
           state.copyWith(
@@ -449,6 +487,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
             resource: OnboardingResource.corpus,
             receivedBytes: 0,
             totalBytes: targetSize,
+            currentStep: currentStep,
+            totalSteps: totalSteps,
           ),
         );
         await _resources.installCorpusPack(
@@ -468,11 +508,14 @@ class OnboardingCubit extends Cubit<OnboardingState> {
 
       for (final entry in modelsToInstall.values) {
         if (run.token.isCanceled) throw InstallCanceledException(entry.id);
+        currentStep++;
         emit(
           state.copyWith(
             resource: OnboardingResource.speechModel,
             receivedBytes: 0,
             totalBytes: entry.sizeBytes,
+            currentStep: currentStep,
+            totalSteps: totalSteps,
           ),
         );
         await _resources.installSpeechModel(entry);
