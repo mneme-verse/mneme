@@ -178,8 +178,10 @@ void main(List<String> args) async {
         print('\n🗄️  Building databases...');
         await builder.buildDatabase(tempDir, selectedLanguages, cleanBefore);
 
-        print('\n🗜️  Compressing databases...');
-        await builder.compressDatabases(selectedLanguages);
+        if (results['compress'] as bool) {
+          print('\n🗜️  Compressing databases...');
+          await builder.compressDatabases(selectedLanguages);
+        }
 
         if (results['modular'] as bool) {
           print('\n🧩 Building modular catalog, shard, and FTS packs...');
@@ -227,6 +229,11 @@ ArgParser _buildArgParser() {
       'manifest-only',
       negatable: false,
       help: 'Only regenerate manifest.json from existing artifacts.',
+    )
+    ..addFlag(
+      'compress',
+      defaultsTo: true,
+      help: 'Compress built .db files to .db.gz (disable with --no-compress).',
     )
     ..addFlag(
       'modular',
@@ -361,7 +368,7 @@ class PoeTreeBuilder {
     Future<void> Function(String, String)? zipExtractor,
     Future<void> Function(String)? compressor,
   }) : client = client ?? http.Client(),
-       zipExtractor = zipExtractor ?? extractFileToDisk,
+       zipExtractor = zipExtractor ?? _defaultZipExtractor,
        compressor = compressor ?? _defaultCompressor;
 
   final http.Client client;
@@ -2123,17 +2130,54 @@ Future<int> buildPassages(AppDatabase db) async {
       )
       .get();
 
+  final plainRows = [
+    for (final row in rows) (row.read<int>('id'), row.read<String>('body')),
+  ];
+  if (plainRows.isEmpty) return 0;
+
+  const poemsPerChunk = 1000;
+  final chunks = <List<(int, String)>>[];
+  for (var i = 0; i < plainRows.length; i += poemsPerChunk) {
+    final end = math.min(i + poemsPerChunk, plainRows.length);
+    chunks.add(plainRows.sublist(i, end));
+  }
+
+  final maxWorkers = math.max(1, Platform.numberOfProcessors);
   var count = 0;
   var batch = <Map<String, dynamic>>[];
-  for (final row in rows) {
-    final poemId = row.read<int>('id');
-    final body = row.read<String>('body');
+  for (var i = 0; i < chunks.length; i += maxWorkers) {
+    final end = math.min(i + maxWorkers, chunks.length);
+    final chunkResults = await Future.wait([
+      for (final chunk in chunks.sublist(i, end))
+        Isolate.run(() => _buildPassageChunk(chunk)),
+    ]);
+    for (final passages in chunkResults) {
+      for (final item in passages) {
+        batch.add(item);
+        if (batch.length >= _dbInsertBatchSize) {
+          await db.batchInsertPassages(batch);
+          count += batch.length;
+          batch = <Map<String, dynamic>>[];
+        }
+      }
+    }
+  }
+  if (batch.isNotEmpty) {
+    await db.batchInsertPassages(batch);
+    count += batch.length;
+  }
+  return count;
+}
+
+List<Map<String, dynamic>> _buildPassageChunk(List<(int, String)> rows) {
+  final out = <Map<String, dynamic>>[];
+  for (final (poemId, body) in rows) {
     final tokens = normalizeRecitationText(body).tokens;
     if (tokens.isEmpty) continue;
 
     for (var start = 0; start < tokens.length; start += passageStrideTokens) {
       final end = math.min(start + passageWindowTokens, tokens.length);
-      batch.add({
+      out.add({
         'poem_id': poemId,
         'start_token': start,
         'end_token': end,
@@ -2142,19 +2186,10 @@ Future<int> buildPassages(AppDatabase db) async {
             .map((token) => token.key)
             .join(' '),
       });
-      if (batch.length >= _dbInsertBatchSize) {
-        await db.batchInsertPassages(batch);
-        count += batch.length;
-        batch = <Map<String, dynamic>>[];
-      }
       if (end == tokens.length) break;
     }
   }
-  if (batch.isNotEmpty) {
-    await db.batchInsertPassages(batch);
-    count += batch.length;
-  }
-  return count;
+  return out;
 }
 
 class DuplicateHarvestResult {
@@ -2289,14 +2324,43 @@ Future<List<Map<String, dynamic>>> runBatchInIsolate(
   return Isolate.run(() => processBatch(filePaths, langCode, altTitlesMap));
 }
 
-/// Compress a single file using GZip.
+Future<void> _defaultZipExtractor(String zipPath, String outputDir) async {
+  Directory(outputDir).createSync(recursive: true);
+  try {
+    final result = await Process.run('unzip', [
+      '-qq',
+      '-o',
+      zipPath,
+      '-d',
+      outputDir,
+    ]);
+    if (result.exitCode == 0) return;
+  } on ProcessException {
+    // Fall back to pure-Dart extraction when `unzip` is unavailable.
+  }
+  await extractFileToDisk(zipPath, outputDir);
+}
+
+/// Compress a single file using multi-threaded `pigz` when available,
+/// falling back to `dart:io` [GZipCodec].
 ///
 /// GZip decodes with `dart:io` on every platform (including Android), where
 /// the previously used Zstandard native blob cannot load.
 Future<void> compressFile(String filePath) async {
-  final input = File(filePath);
   final output = File('$filePath.gz');
-
+  try {
+    final result = await Process.run('pigz', [
+      '-k',
+      '-f',
+      '-9',
+      '-n',
+      filePath,
+    ]);
+    if (result.exitCode == 0 && output.existsSync()) return;
+  } on ProcessException {
+    // Fall back to pure-Dart GZip when `pigz` is unavailable.
+  }
+  final input = File(filePath);
   final bytes = await input.readAsBytes();
   final compressed = GZipCodec(level: 9).encode(bytes);
   await output.writeAsBytes(compressed);
