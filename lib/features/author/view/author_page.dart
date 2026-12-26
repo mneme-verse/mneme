@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
@@ -13,6 +14,7 @@ import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
+import 'package:mneme/features/search/widgets/missing_poem_hint.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
@@ -125,6 +127,7 @@ class _AuthorViewState extends State<AuthorView> {
   int _downloadTotal = 0;
   int _autoDownloadEpoch = 0;
   bool _autoDownloadTriggered = false;
+  bool _localSearchHintDismissed = false;
 
   bool get _hasStudy => _maybeReadStudy() != null;
 
@@ -212,6 +215,34 @@ class _AuthorViewState extends State<AuthorView> {
     if (_voice.isOpen) {
       unawaited(_voice.stopAndKeepQuery());
     }
+  }
+
+  void _dismissSearchCopyrightHint() {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      unawaited(prefs.dismissSearchCopyrightHint());
+    } else {
+      setState(() => _localSearchHintDismissed = true);
+    }
+  }
+
+  Future<void> _openImportFromSearch() async {
+    _stopVoiceIfOpen();
+    final draft = buildSearchImportDraft(
+      author: widget.authorName,
+      filterLanguage: _filters.language,
+      activeLanguages: widget.activeLanguages,
+    );
+    final result = await Navigator.of(context).push(
+      ImportPoemPage.route(initialDraft: draft),
+    );
+    if (!mounted || result == null) return;
+    _searchController.clear();
+    setState(() => _query = '');
+    widget.onStudyChanged?.call();
+    _load(immediate: true);
+    unawaited(_loadStats());
+    unawaited(_openPoem(result.poem));
   }
 
   void _clearQueryState() {
@@ -839,10 +870,34 @@ class _AuthorViewState extends State<AuthorView> {
     );
   }
 
+  Widget _buildSearchCopyrightFooter() {
+    Widget buildBar() {
+      final bar = MissingPoemFooterBar(
+        onAdd: () => unawaited(_openImportFromSearch()),
+        onDismiss: _dismissSearchCopyrightHint,
+      );
+      return ListenableBuilder(
+        listenable: _voice,
+        builder: (context, _) => _voice.isOpen ? const SizedBox.shrink() : bar,
+      );
+    }
+
+    if (_maybeReadPrefs() == null) {
+      return _localSearchHintDismissed ? const SizedBox.shrink() : buildBar();
+    }
+    return BlocSelector<AppPreferencesCubit, AppPreferencesState, bool>(
+      selector: (state) => state.searchCopyrightHintDismissed,
+      builder: (context, dismissed) =>
+          dismissed ? const SizedBox.shrink() : buildBar(),
+    );
+  }
+
   Widget _buildList(SearchLoaded state) {
     final l10n = context.l10n;
     final showLangBadge =
         widget.activeLanguages.length > 1 && _filters.language == null;
+    final hasQuery = state.queryText.isNotEmpty;
+    final showCopyrightHint = hasQuery && !state.filters.restrictsLibrary;
 
     if (_filters.status.isChunkQueue) {
       if (state.studyGroups.isEmpty) {
@@ -896,6 +951,16 @@ class _AuthorViewState extends State<AuthorView> {
     }
 
     if (state.poems.isEmpty) {
+      if (showCopyrightHint) {
+        return Center(
+          child: SingleChildScrollView(
+            child: MissingPoemEmptyState(
+              onAdd: () => unawaited(_openImportFromSearch()),
+              onClear: _clearQueryState,
+            ),
+          ),
+        );
+      }
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -904,7 +969,7 @@ class _AuthorViewState extends State<AuthorView> {
       );
     }
 
-    return ListView.builder(
+    final listView = ListView.builder(
       itemCount: state.poems.length + (state.hasMorePoems ? 1 : 0),
       itemBuilder: (context, index) {
         if (index >= state.poems.length) {
@@ -923,6 +988,15 @@ class _AuthorViewState extends State<AuthorView> {
           onTap: () => unawaited(_openPoem(poem)),
         );
       },
+    );
+
+    if (!showCopyrightHint) return listView;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: listView),
+        _buildSearchCopyrightFooter(),
+      ],
     );
   }
 }

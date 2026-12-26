@@ -301,5 +301,10 @@
     "autoDownloadWifiOnly": "Только Wi-Fi",
     "autoDownloadOff": "Выкл",
     "autoDownloadWifiOnlyNotice": "Автоскачивание доступно только по Wi-Fi",
-    "autoDownloadAllowAlways": "Разрешить всегда"
+    "autoDownloadAllowAlways": "Разрешить всегда",
+    "searchCopyrightHintCompact": "Не нашли нужное? Возможно, текст защищён авторским правом — вы можете добавить его самостоятельно.",
+    "searchCopyrightHintEmpty": "В библиотеке собраны тексты в общественном достоянии. Если стихотворение защищено авторским правом, мы не можем его распространять — но вы можете добавить его самостоятельно для личного изучения.",
+    "addPoemAction": "Добавить",
+    "addPoemFullAction": "Добавить стихотворение",
+    "dismissHintTooltip": "Скрыть подсказку"
 }
