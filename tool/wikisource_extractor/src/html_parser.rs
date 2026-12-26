@@ -68,6 +68,12 @@ const SKIP_CLASSES: &[&str] = &[
     "licenseContainer",
     "licensetpl",
     "plainSister",
+    "wst-pline",
+    "wst-sidenote",
+    "wst-sidenote-inner",
+    "sidenote",
+    "wst-rh",
+    "running-header",
 ];
 
 /// Strips Parsoid `data-mw` and `data-parsoid` attributes before parsing with `tl`.
@@ -272,9 +278,22 @@ pub fn extract_from_article_for_lang(
     let year_created = extract_year(&dom, parser, wikitext, categories, lang);
     let quality = extract_quality_for_lang(categories, html, lang);
     let mut stanzas = extract_stanzas(&dom, parser, &title);
+    let from_poem_div = !stanzas.is_empty();
 
     if stanzas.is_empty() && lang == WikisourceLang::En {
         stanzas = extract_en_proofread_fallback(&dom, parser, &title);
+    }
+
+    if lang == WikisourceLang::En && from_poem_div {
+        let poem_chars: usize = stanzas
+            .iter()
+            .flat_map(|s| s.iter())
+            .map(|l| l.chars().count())
+            .sum();
+        let non_poem_prose_chars = count_en_non_poem_prose_chars(&dom, parser);
+        if non_poem_prose_chars >= 1500 && poem_chars.saturating_mul(5) < non_poem_prose_chars {
+            return None;
+        }
     }
 
     if stanzas.is_empty() && !is_translation {
@@ -356,29 +375,52 @@ fn clean_en_title(raw_title: &str, page_name: &str, author_name: &str) -> String
         }
     }
 
-    // Strip leading parent path segment (e.g. "Hesperides To His Muse" on ".../Hesperides/To His Muse").
+    // Strip leading parent path segment (e.g. "Hesperides To His Muse" on ".../Hesperides/To His Muse",
+    // "The Text: Sonnet 18" on ".../Text/Sonnet 18", or "Part 1, Canto 19" on ".../Part 1/Canto 19").
     let parts: Vec<&str> = page_name.split('/').map(str::trim).collect();
     if parts.len() >= 3 {
         let parent = parts[parts.len() - 2];
         let last = parts[parts.len() - 1];
-        if !parent.is_empty()
-            && !last.to_lowercase().starts_with(&parent.to_lowercase())
-            && t.len() > parent.len() + 1
-        {
-            let lower_t = t.to_lowercase();
-            let lower_p = parent.to_lowercase();
-            if lower_t.starts_with(&lower_p) {
-                let rest = t[parent.len()..].trim_start_matches(|c: char| {
-                    c.is_whitespace() || c == ':' || c == '—' || c == '–' || c == '-'
-                });
-                if !rest.is_empty() {
+        if !parent.is_empty() && !last.to_lowercase().starts_with(&parent.to_lowercase()) {
+            let the_parent = format!("The {parent}");
+            for prefix in [the_parent.as_str(), parent] {
+                if let Some(rest) = strip_prefix_with_separator(&t, prefix)
+                    && !rest.is_empty()
+                {
                     t = rest.to_string();
+                    break;
                 }
             }
         }
     }
 
+    let trimmed_sep = t.trim_start_matches([',', ';', ':']);
+    if trimmed_sep.len() < t.len() {
+        let rest = trimmed_sep.trim_start();
+        if !rest.is_empty() {
+            t = rest.to_string();
+        }
+    }
+
     t.trim().to_string()
+}
+
+fn strip_prefix_with_separator<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let prefix_chars = prefix.chars().count();
+    let (byte_end, _) = text.char_indices().nth(prefix_chars)?;
+    if !text[..byte_end].eq_ignore_ascii_case(prefix)
+        && text[..byte_end].to_lowercase() != prefix.to_lowercase()
+    {
+        return None;
+    }
+    let after = &text[byte_end..];
+    let first_after = after.chars().next()?;
+    let is_sep =
+        |c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';' | '—' | '–' | '-' | '/');
+    if !is_sep(first_after) {
+        return None;
+    }
+    Some(after.trim_start_matches(is_sep))
 }
 
 fn extract_title(
@@ -729,6 +771,43 @@ fn extract_stanzas(dom: &VDom<'_>, parser: &Parser<'_>, title: &str) -> Vec<Vec<
     stanzas
 }
 
+fn count_en_non_poem_prose_chars(dom: &VDom<'_>, parser: &Parser<'_>) -> usize {
+    let mut total = 0usize;
+    for handle in dom.children() {
+        if let Some(node) = handle.get(parser) {
+            sum_en_prose_node(node, parser, &mut total);
+        }
+    }
+    total
+}
+
+fn sum_en_prose_node(node: &Node<'_>, parser: &Parser<'_>, total: &mut usize) {
+    let Some(tag) = node.as_tag() else { return };
+    if should_skip_tag(tag)
+        || has_class(tag, "poem")
+        || has_class(tag, "wst-poem")
+        || has_class(tag, "toc")
+        || has_class(tag, "wst-toc")
+    {
+        return;
+    }
+    let raw_name = tag.name().as_utf8_str();
+    let name = raw_name.trim_end_matches('/');
+    if name.eq_ignore_ascii_case("p") {
+        let txt = clean_inline_text(&collect_plain_text_from_tag(tag, parser));
+        let len = txt.chars().count();
+        if len >= 80 {
+            *total += len;
+        }
+        return;
+    }
+    for child in tag.children().top().iter() {
+        if let Some(child_node) = child.get(parser) {
+            sum_en_prose_node(child_node, parser, total);
+        }
+    }
+}
+
 /// Strict fallback for English ProofreadPage poems formatted without `<div class="poem">`
 /// (e.g. `wst-block-center` or `prp-pages-output` containing `<p>` blocks broken by `<br>`).
 fn extract_en_proofread_fallback(
@@ -774,10 +853,14 @@ fn is_valid_fallback_verse(stanzas: &[Vec<String>], br_breaks: usize) -> bool {
         "ltd.",
         "published by",
         "printed by",
+        "printed for",
+        "price bound",
         "london & new york",
         "all rights reserved",
         "copyright",
         "enter'd at stationers",
+        "entered at stationers",
+        "bookseller",
     ];
     let mut lengths: Vec<usize> = Vec::new();
     let mut alpha_lines = 0usize;
