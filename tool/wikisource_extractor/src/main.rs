@@ -1230,6 +1230,45 @@ fn finalize_extraction(
         }
     }
 
+    // Backfill unambiguous base author keys from disambiguated author pages
+    // (e.g. "william shakespeare (1564-1616)" -> "william shakespeare"), while
+    // leaving conflicting homonymous authors untouched.
+    let mut disambig_backfill: HashMap<String, Option<AuthorInfo>> = HashMap::new();
+    for (key, info) in &authors {
+        let Some(died) = info.died else { continue };
+        let Some(base) = filter::strip_author_disambiguator(key) else {
+            continue;
+        };
+        disambig_backfill
+            .entry(base)
+            .and_modify(|existing| {
+                if let Some(prev) = existing
+                    && prev.died != Some(died)
+                {
+                    *existing = None;
+                }
+            })
+            .or_insert_with(|| Some(info.clone()));
+    }
+    for (base, info_opt) in disambig_backfill {
+        if let Some(info) = info_opt {
+            authors
+                .entry(base)
+                .and_modify(|existing| {
+                    if existing.died.is_none() {
+                        existing.died = info.died;
+                    }
+                    if existing.born.is_none() {
+                        existing.born = info.born;
+                    }
+                    if existing.wikidata_id.is_none() {
+                        existing.wikidata_id = info.wikidata_id.clone();
+                    }
+                })
+                .or_insert(info);
+        }
+    }
+
     // Load PoeTree index before the PD gate so we can reuse authoritative author
     // birth/death years from PoeTree without making external network requests.
     let pt_index = if let Some(pt_path) = poetree_path {
@@ -2956,6 +2995,243 @@ mod tests {
         assert!(!out_dir.join("ws_1.json").exists());
         assert!(out_dir.join("ws_2.json").exists());
         assert!(!out_dir.join("ws_3.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn en_other_versions_template_kept_while_version_hubs_rejected() {
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            max_undated_poem_year: WikisourceLang::En.default_max_undated_poem_year(),
+            ..FilterConfig::default()
+        };
+        let make = |name: &str, cats: &[&str], tmpls: &[&str]| EnterpriseArticle {
+            name: name.into(),
+            identifier: 1,
+            url: None,
+            main_entity: None,
+            categories: cats
+                .iter()
+                .map(|c| NamedRef { name: (*c).into() })
+                .collect(),
+            templates: tmpls
+                .iter()
+                .map(|t| NamedRef { name: (*t).into() })
+                .collect(),
+            article_body: None,
+        };
+
+        assert_eq!(
+            classify_poem_candidate(
+                &make(
+                    "Shakespeare's Sonnets (1883)/Sonnet 18",
+                    &["Category:Renaissance poetry"],
+                    &["Template:Other versions"],
+                ),
+                &cfg
+            ),
+            Ok(CandidateKind::Direct)
+        );
+        assert_eq!(
+            classify_poem_candidate(
+                &make(
+                    "Shakespeare's Sonnets (1883)/Sonnet 18",
+                    &["Category:Renaissance poetry"],
+                    &["Template:Other_versions"],
+                ),
+                &cfg
+            ),
+            Ok(CandidateKind::Direct)
+        );
+
+        let parent_cats = vec!["Category:Sonnets".to_string()];
+        let (_, parent_info) = build_parent_page_info_en(
+            &make(
+                "Shakespeare's Sonnets (1883)",
+                &["Category:Sonnets"],
+                &["Template:Other versions"],
+            ),
+            &parent_cats,
+            false,
+            Some("William Shakespeare".into()),
+            Some(1564),
+            Some(1616),
+            Some(1883),
+        )
+        .expect("parent info should be indexed");
+        assert!(parent_info.is_poetry_collection);
+        assert!(!parent_info.is_rejected_parent);
+
+        assert_eq!(
+            check_poem_candidate(
+                &make(
+                    "Sonnet 18 (Shakespeare)",
+                    &["Category:Sonnets"],
+                    &["Template:Versions"],
+                ),
+                &cfg
+            ),
+            Err(RejectReason::RevisionHub)
+        );
+        assert_eq!(
+            check_poem_candidate(
+                &make(
+                    "Sonnet 18 (Shakespeare)",
+                    &["Category:Sonnets"],
+                    &["Template:ShakespeareSonnetVersions"],
+                ),
+                &cfg
+            ),
+            Err(RejectReason::RevisionHub)
+        );
+    }
+
+    #[test]
+    fn en_author_extraction_skips_disambiguation_and_parses_title_dates() {
+        let disambig = EnterpriseArticle {
+            name: "Author:William Shakespeare".into(),
+            identifier: 10,
+            url: None,
+            main_entity: Some(schema::EntityRef {
+                identifier: Some("Q8018312".into()),
+            }),
+            categories: vec![NamedRef {
+                name: "Category:Author disambiguation pages".into(),
+            }],
+            templates: Vec::new(),
+            article_body: None,
+        };
+        assert!(extract_author_page_for_lang(&disambig, WikisourceLang::En).is_none());
+
+        let shakespeare = EnterpriseArticle {
+            name: "Author:William Shakespeare (1564-1616)".into(),
+            identifier: 11,
+            url: None,
+            main_entity: Some(schema::EntityRef {
+                identifier: Some("Q692".into()),
+            }),
+            categories: Vec::new(),
+            templates: Vec::new(),
+            article_body: None,
+        };
+        let (key, info) = extract_author_page_for_lang(&shakespeare, WikisourceLang::En)
+            .expect("disambiguated author should be extracted");
+        assert_eq!(key, "william shakespeare (1564-1616)");
+        assert_eq!(info.born, Some(1564));
+        assert_eq!(info.died, Some(1616));
+        assert_eq!(info.wikidata_id.as_deref(), Some("Q692"));
+    }
+
+    #[test]
+    fn en_extract_keeps_shakespeare_sonnets_and_isolates_homonymous_authors() {
+        let dir = std::env::temp_dir().join(format!("ws_en_sonnets_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let out_dir = dir.join("out");
+
+        let author_disambig = serde_json::json!({
+            "name": "Author:William Shakespeare",
+            "identifier": 100,
+            "main_entity": {"identifier": "Q8018312"},
+            "categories": [{"name": "Category:Author disambiguation pages"}],
+            "templates": [{"name": "Template:Disambiguation"}],
+        })
+        .to_string();
+        let author_shakespeare = serde_json::json!({
+            "name": "Author:William Shakespeare (1564-1616)",
+            "identifier": 101,
+            "main_entity": {"identifier": "Q692"},
+            "categories": [],
+            "templates": [],
+        })
+        .to_string();
+        let parent_1883 = make_en_article_json(
+            102,
+            "Shakespeare's Sonnets (1883)",
+            &["Category:Sonnets"],
+            &["Template:Other versions"],
+            r#"<span id="ws-author">William Shakespeare</span><span id="ws-year">1883</span>"#,
+            None,
+        );
+        let sonnet_html = r#"<span id="ws-author">William Shakespeare</span><span id="header_section_text">Sonnet 18</span><div class="poem"><p>Shall I compare thee to a summer's day?<br/>Thou art more lovely and more temperate:<br/>Rough winds do shake the darling buds of May,<br/>And summer's lease hath all too short a date;</p></div>"#;
+        let sonnet_1883 = make_en_article_json(
+            103,
+            "Shakespeare's Sonnets (1883)/Sonnet 18",
+            &["Category:Renaissance poetry", "Category:1883 works"],
+            &["Template:Other versions"],
+            sonnet_html,
+            None,
+        );
+        let sonnet_1923 = make_en_article_json(
+            104,
+            "Shakespeare's Sonnets (1923) Yale/Text/Sonnet 18",
+            &["Category:Renaissance poetry", "Category:1923 works"],
+            &["Template:Other versions"],
+            sonnet_html,
+            None,
+        );
+        let sonnet_hub = make_en_article_json(
+            105,
+            "Sonnet 18 (Shakespeare)",
+            &["Category:Sonnets", "Category:Versions pages"],
+            &["Template:ShakespeareSonnetVersions"],
+            "",
+            None,
+        );
+        let john_smith_old = serde_json::json!({
+            "name": "Author:John Smith (1600-1650)",
+            "identifier": 106,
+            "categories": [],
+            "templates": [],
+        })
+        .to_string();
+        let john_smith_new = serde_json::json!({
+            "name": "Author:John Smith (1900-1980)",
+            "identifier": 107,
+            "categories": [],
+            "templates": [],
+        })
+        .to_string();
+        let john_smith_poem = make_en_article_json(
+            108,
+            "Ambiguous Poem",
+            &["Category:Poems"],
+            &[],
+            r#"<span id="ws-author">John Smith</span><span id="ws-title">Ambiguous Poem</span><div class="poem"><p>Undated line one<br/>Undated line two</p></div>"#,
+            None,
+        );
+
+        fs::write(
+            &input_path,
+            format!(
+                "{author_disambig}\n{author_shakespeare}\n{parent_1883}\n{sonnet_1883}\n{sonnet_1923}\n{sonnet_hub}\n{john_smith_old}\n{john_smith_new}\n{john_smith_poem}\n"
+            ),
+        )
+        .unwrap();
+
+        let cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            max_undated_poem_year: WikisourceLang::En.default_max_undated_poem_year(),
+            ..FilterConfig::default()
+        };
+        let report = run_extract(&input_path, &out_dir, None, None, None, &cfg).unwrap();
+        assert_eq!(report.written, 1);
+        assert_eq!(report.collapsed_editions, 1);
+        assert_eq!(
+            report.rejected_by_reason.get("revision_hub").copied(),
+            Some(1)
+        );
+        assert!(!out_dir.join("ws_105.json").exists());
+        assert!(!out_dir.join("ws_108.json").exists());
+
+        let doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_103.json")).unwrap())
+                .unwrap();
+        assert_eq!(doc["author"][0]["name"], "William Shakespeare");
+        assert_eq!(doc["author"][0]["born"], 1564);
+        assert_eq!(doc["author"][0]["died"], 1616);
 
         let _ = fs::remove_dir_all(&dir);
     }

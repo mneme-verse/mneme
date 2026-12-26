@@ -143,10 +143,13 @@ def main() -> int:
             page = pages_by_title.get(t)
             if not page:
                 continue
+            cats = page.get("categories") or []
+            if any("disambiguation" in (c.get("title") or "").lower() for c in cats):
+                continue
             qid = (page.get("pageprops") or {}).get("wikibase_item")
             born = None
             died = None
-            for cat in page.get("categories") or []:
+            for cat in cats:
                 m = CAT_YEAR_RE.match(cat.get("title") or "")
                 if m:
                     yr = int(m.group(1))
