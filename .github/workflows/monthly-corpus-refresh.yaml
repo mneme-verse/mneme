@@ -7,12 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       force_wikisource:
-        description: 'Re-extract Wikisource caches (ru/en) even if snapshot date matches cache'
+        description: "Re-extract Wikisource caches ('false', 'true'/'all', or comma-separated langs like 'en')"
+        required: false
+        default: 'false'
+        type: string
+      skip_wikisource:
+        description: 'Skip Wikisource extraction and reuse cached wikisource/latest/<lang>.zip'
         required: false
         default: false
         type: boolean
-      skip_wikisource:
-        description: 'Skip Wikisource extraction and reuse cached wikisource/latest/<lang>.zip'
+      skip_popularity:
+        description: 'Reuse existing tool/popularity/<lang>.json snapshots instead of streaming dumps'
         required: false
         default: false
         type: boolean
@@ -26,7 +31,7 @@ on:
           - always
           - never
       languages:
-        description: 'Comma-separated corpus languages to rebuild'
+        description: 'Comma-separated corpus languages to rebuild (untouched languages are carried over)'
         required: false
         default: 'ru,en'
         type: string
@@ -65,72 +70,118 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  refresh-corpus:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      prev_version: ${{ steps.params.outputs.prev_version }}
+      target_version: ${{ steps.params.outputs.target_version }}
+      months: ${{ steps.params.outputs.months }}
+      build_matrix: ${{ steps.params.outputs.build_matrix }}
+      carryover_langs: ${{ steps.params.outputs.carryover_langs }}
+      all_langs: ${{ steps.params.outputs.all_langs }}
+      force_ws_raw: ${{ steps.params.outputs.force_ws_raw }}
     steps:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
-      - name: 🔧 Resolve version and month parameters
+      - name: 🔧 Resolve version, months, and language matrix
         id: params
         env:
           INPUT_TARGET: ${{ inputs.target_version }}
           INPUT_MONTHS: ${{ inputs.months }}
           INPUT_LANGS: ${{ inputs.languages }}
+          INPUT_FORCE_WS: ${{ inputs.force_wikisource }}
           R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
         run: |
           set -euo pipefail
-          prev_version=$(python3 - <<'EOF'
-          import re
-          from pathlib import Path
-          text = Path("lib/resources/corpus_manifest.dart").read_text(encoding="utf-8")
-          m = re.search(r"const corpusDataVersion = '([^']+)';", text)
-          if not m:
-              raise SystemExit("Could not find corpusDataVersion")
-          print(m.group(1))
-          EOF
-          )
-          if [ -n "${INPUT_TARGET:-}" ]; then
-            target_version="$INPUT_TARGET"
-          else
-            target_version=$(python3 -c '
-          import sys
-          v = sys.argv[1]
-          base, build = v.split("+")
-          print(f"{base}+{int(build) + 1}")
-          ' "$prev_version")
-          fi
-          if [[ ! "$target_version" =~ ^[0-9]+\.[0-9]+\+[0-9]+$ ]]; then
-            echo "::error::Invalid target_version: $target_version (expected X.Y+Z)"
-            exit 1
-          fi
-          if [ -n "${INPUT_MONTHS:-}" ]; then
-            months="$INPUT_MONTHS"
-          else
-            months=$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y-%m)
-          fi
-          languages="${INPUT_LANGS:-ru,en}"
           if [ -z "${R2_BASE_URL:-}" ]; then
             echo "::error::MNEME_CORPUS_BASE_URL repository variable is empty"
             exit 1
           fi
-          echo "prev_version=$prev_version" >> "$GITHUB_OUTPUT"
-          echo "target_version=$target_version" >> "$GITHUB_OUTPUT"
-          echo "months=$months" >> "$GITHUB_OUTPUT"
-          echo "languages=$languages" >> "$GITHUB_OUTPUT"
-          echo "Resolved: prev=$prev_version target=$target_version months=$months languages=$languages"
+          python3 - <<'EOF'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          text = Path("lib/resources/corpus_manifest.dart").read_text(encoding="utf-8")
+          m = re.search(r"const corpusDataVersion = '([^']+)';", text)
+          if not m:
+              raise SystemExit("Could not find corpusDataVersion")
+          prev_version = m.group(1)
+
+          input_target = (os.environ.get("INPUT_TARGET") or "").strip()
+          if input_target:
+              target_version = input_target
+          else:
+              base, build = prev_version.split("+")
+              target_version = f"{base}+{int(build) + 1}"
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\+[0-9]+", target_version):
+              raise SystemExit(f"Invalid target_version: {target_version} (expected X.Y+Z)")
+
+          input_months = (os.environ.get("INPUT_MONTHS") or "").strip()
+          if input_months:
+              months = input_months
+          else:
+              months = subprocess.check_output(
+                  ["date", "-u", "-d", subprocess.check_output(["date", "-u", "+%Y-%m-01"], text=True).strip() + " -1 day", "+%Y-%m"],
+                  text=True,
+              ).strip()
+
+          raw_langs = (os.environ.get("INPUT_LANGS") or "ru,en").strip()
+          requested = []
+          for item in raw_langs.split(","):
+              lang = item.strip()
+              if lang and lang not in requested:
+                  requested.append(lang)
+          if not requested:
+              requested = ["ru", "en"]
+
+          base_langs = ["ru", "en"]
+          all_langs = []
+          for lang in base_langs + requested:
+              if lang not in all_langs:
+                  all_langs.append(lang)
+          carryover_langs = [lang for lang in base_langs if lang not in requested]
+
+          force_ws_raw = (os.environ.get("INPUT_FORCE_WS") or "false").strip().lower()
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"prev_version={prev_version}\n")
+              fh.write(f"target_version={target_version}\n")
+              fh.write(f"months={months}\n")
+              fh.write(f"build_matrix={json.dumps(requested)}\n")
+              fh.write(f"carryover_langs={','.join(carryover_langs)}\n")
+              fh.write(f"all_langs={','.join(all_langs)}\n")
+              fh.write(f"force_ws_raw={force_ws_raw}\n")
+
+          print(
+              f"Resolved: prev={prev_version} target={target_version} months={months} "
+              f"build={requested} carryover={carryover_langs} all={all_langs} force_ws={force_ws_raw}"
+          )
+          EOF
+
+  build-lang:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        lang: ${{ fromJson(needs.plan.outputs.build_matrix) }}
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
 
       - name: ⚡ Install lbzip2
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq lbzip2
 
-      - name: 🔍 Check if Wikisource snapshots (ru/en) have updated
+      - name: 🔍 Check if Wikisource snapshot (${{ matrix.lang }}) has updated
         id: ws_check
         env:
+          LANG_CODE: ${{ matrix.lang }}
           SKIP_WS: ${{ inputs.skip_wikisource }}
-          FORCE_WS: ${{ inputs.force_wikisource }}
-          LANGUAGES: ${{ steps.params.outputs.languages }}
+          FORCE_WS_RAW: ${{ needs.plan.outputs.force_ws_raw }}
           WME_USERNAME: ${{ secrets.WME_USERNAME }}
           WME_PASSWORD: ${{ secrets.WME_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -138,20 +189,35 @@ jobs:
           CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
         run: |
           set -euo pipefail
-          if [ "${SKIP_WS:-false}" = "true" ]; then
+          lang="$LANG_CODE"
+          if [ "${SKIP_WS:-false}" = "true" ] || { [ "$lang" != "ru" ] && [ "$lang" != "en" ]; }; then
             echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
-            echo "langs_to_refresh=" >> "$GITHUB_OUTPUT"
-            echo "ws_dates=" >> "$GITHUB_OUTPUT"
-            echo "Skipping Wikisource refresh (skip_wikisource=true)."
+            echo "ws_date=" >> "$GITHUB_OUTPUT"
+            echo "[$lang] Skipping Wikisource refresh."
             exit 0
           fi
+
+          force_this=false
+          raw="${FORCE_WS_RAW:-false}"
+          if [ "$raw" = "true" ] || [ "$raw" = "all" ]; then
+            force_this=true
+          elif [ "$raw" != "false" ] && [ -n "$raw" ]; then
+            IFS=',' read -ra forced_list <<< "$raw"
+            for f in "${forced_list[@]}"; do
+              if [ "$(echo "$f" | xargs)" = "$lang" ]; then
+                force_this=true
+                break
+              fi
+            done
+          fi
+
           if [ -z "${WME_USERNAME:-}" ] || [ -z "${WME_PASSWORD:-}" ]; then
-            echo "::warning::WME_USERNAME/WME_PASSWORD not set; reusing cached wikisource/latest/<lang>.zip."
+            echo "::warning::WME_USERNAME/WME_PASSWORD not set; reusing cached wikisource/latest/${lang}.zip."
             echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
-            echo "langs_to_refresh=" >> "$GITHUB_OUTPUT"
-            echo "ws_dates=" >> "$GITHUB_OUTPUT"
+            echo "ws_date=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           token=$(python3 - <<'EOF' | curl -fsSL -X POST -H "Content-Type: application/json" --data-binary @- https://auth.enterprise.wikimedia.com/v1/login | jq -r '.access_token // empty'
           import json, os
           print(json.dumps({"username": os.environ["WME_USERNAME"], "password": os.environ["WME_PASSWORD"]}))
@@ -162,49 +228,32 @@ jobs:
             exit 1
           fi
 
-          langs_to_refresh=()
-          ws_dates=()
-          IFS=',' read -ra requested_langs <<< "$LANGUAGES"
-          for raw_lang in "${requested_langs[@]}"; do
-            lang="$(echo "$raw_lang" | xargs)"
-            if [ "$lang" != "ru" ] && [ "$lang" != "en" ]; then
-              continue
-            fi
-            snapshot="${lang}wikisource_namespace_0"
-            remote_date=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
-              curl -fsSL -K - "https://api.enterprise.wikimedia.com/v2/snapshots/${snapshot}" | \
-              jq -r '.date_modified[0:10] // empty')
-            cached_date=""
-            if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CACHE_BUCKET:-}" ]; then
-              r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+          snapshot="${lang}wikisource_namespace_0"
+          remote_date=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
+            curl -fsSL -K - "https://api.enterprise.wikimedia.com/v2/snapshots/${snapshot}" | \
+            jq -r '.date_modified[0:10] // empty')
+          cached_date=""
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CACHE_BUCKET:-}" ]; then
+            r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+            cached_date=$(curl -sfS \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "${r2_base}/objects/wikisource/latest/${lang}.meta.json" \
+              | jq -r '.snapshot_date // empty' || true)
+            if [ -z "$cached_date" ] && [ "$lang" = "ru" ]; then
               cached_date=$(curl -sfS \
                 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-                "${r2_base}/objects/wikisource/latest/${lang}.meta.json" \
+                "${r2_base}/objects/wikisource/latest/meta.json" \
                 | jq -r '.snapshot_date // empty' || true)
-              if [ -z "$cached_date" ] && [ "$lang" = "ru" ]; then
-                cached_date=$(curl -sfS \
-                  -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-                  "${r2_base}/objects/wikisource/latest/meta.json" \
-                  | jq -r '.snapshot_date // empty' || true)
-              fi
             fi
-            ws_dates+=("${lang}=${remote_date:-${cached_date:-cached}}")
-            if [ "${FORCE_WS:-false}" = "true" ] || [ -z "$cached_date" ] || [ "$remote_date" != "$cached_date" ]; then
-              langs_to_refresh+=("$lang")
-              echo "[$lang] Wikisource refresh needed (remote=$remote_date, cached=${cached_date:-none}, force=${FORCE_WS:-false})."
-            else
-              echo "[$lang] Wikisource cache is already up to date ($cached_date)."
-            fi
-          done
-
-          joined_refresh=$(IFS=','; echo "${langs_to_refresh[*]}")
-          joined_dates=$(IFS=','; echo "${ws_dates[*]}")
-          echo "langs_to_refresh=$joined_refresh" >> "$GITHUB_OUTPUT"
-          echo "ws_dates=$joined_dates" >> "$GITHUB_OUTPUT"
-          if [ -n "$joined_refresh" ]; then
+          fi
+          ws_date="${remote_date:-${cached_date:-cached}}"
+          echo "ws_date=$ws_date" >> "$GITHUB_OUTPUT"
+          if [ "$force_this" = "true" ] || [ -z "$cached_date" ] || [ "$remote_date" != "$cached_date" ]; then
             echo "needs_refresh=true" >> "$GITHUB_OUTPUT"
+            echo "[$lang] Wikisource refresh needed (remote=$remote_date, cached=${cached_date:-none}, force=$force_this)."
           else
             echo "needs_refresh=false" >> "$GITHUB_OUTPUT"
+            echo "[$lang] Wikisource cache is already up to date ($cached_date)."
           fi
 
       - name: 🦀 Setup Rust toolchain
@@ -216,10 +265,10 @@ jobs:
           workspaces: "tool/wikisource_extractor -> target"
           shared-key: "wikisource-extractor-release"
 
-      - name: 📜 Stream and refresh Wikisource caches (ru/en)
+      - name: 📜 Stream and refresh Wikisource cache (${{ matrix.lang }})
         if: steps.ws_check.outputs.needs_refresh == 'true'
         env:
-          LANGS_TO_REFRESH: ${{ steps.ws_check.outputs.langs_to_refresh }}
+          LANG_CODE: ${{ matrix.lang }}
           WME_USERNAME: ${{ secrets.WME_USERNAME }}
           WME_PASSWORD: ${{ secrets.WME_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -227,63 +276,59 @@ jobs:
           CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
         run: |
           set -euo pipefail
+          lang="$LANG_CODE"
           cargo build --release --manifest-path tool/wikisource_extractor/Cargo.toml
           r2_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CACHE_BUCKET}"
+          snapshot="${lang}wikisource_namespace_0"
+          echo "[$lang] Downloading PoeTree ${lang}.zip for dedup & author death years..."
+          curl -fsSL \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "${r2_base}/objects/poetree/17414036/${lang}.zip" \
+            -o "/tmp/poetree_${lang}.zip"
 
-          IFS=',' read -ra refresh_langs <<< "$LANGS_TO_REFRESH"
-          for lang in "${refresh_langs[@]}"; do
-            [ -z "$lang" ] && continue
-            snapshot="${lang}wikisource_namespace_0"
-            echo "[$lang] Downloading PoeTree ${lang}.zip for dedup & author death years..."
-            curl -fsSL \
+          rm -rf "/tmp/ws_extracted_${lang}" "/tmp/ws_chunks_${lang}" "/tmp/ws_${lang}.zip"
+          author_dates_arg=()
+          if [ -f "tool/wikisource_author_dates/${lang}.json" ]; then
+            author_dates_arg=(--author-dates "tool/wikisource_author_dates/${lang}.json")
+          fi
+          ./tool/wikisource_extractor/target/release/wikisource_extractor extract-enterprise \
+            --lang "$lang" \
+            --snapshot "$snapshot" \
+            --poetree "/tmp/poetree_${lang}.zip" \
+            "${author_dates_arg[@]}" \
+            --output-dir "/tmp/ws_extracted_${lang}/${lang}" \
+            --report "/tmp/ws_${lang}_report.json" \
+            --meta-out "/tmp/ws_${lang}_meta.json" \
+            --temp-dir "/tmp/ws_chunks_${lang}"
+
+          (cd "/tmp/ws_extracted_${lang}" && zip -qr "/tmp/ws_${lang}.zip" "$lang")
+          ws_date=$(jq -r '.snapshot_date' "/tmp/ws_${lang}_meta.json")
+          echo "[$lang] Uploading Wikisource snapshot ${ws_date} to R2 cache..."
+          for prefix in "wikisource/${ws_date}" "wikisource/latest"; do
+            curl -fsS --retry 3 --retry-delay 2 --retry-all-errors -X PUT \
               -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-              "${r2_base}/objects/poetree/17414036/${lang}.zip" \
-              -o "/tmp/poetree_${lang}.zip"
-
-            rm -rf "/tmp/ws_extracted_${lang}" "/tmp/ws_chunks_${lang}" "/tmp/ws_${lang}.zip"
-            author_dates_arg=()
-            if [ -f "tool/wikisource_author_dates/${lang}.json" ]; then
-              author_dates_arg=(--author-dates "tool/wikisource_author_dates/${lang}.json")
-            fi
-            ./tool/wikisource_extractor/target/release/wikisource_extractor extract-enterprise \
-              --lang "$lang" \
-              --snapshot "$snapshot" \
-              --poetree "/tmp/poetree_${lang}.zip" \
-              "${author_dates_arg[@]}" \
-              --output-dir "/tmp/ws_extracted_${lang}/${lang}" \
-              --report "/tmp/ws_${lang}_report.json" \
-              --meta-out "/tmp/ws_${lang}_meta.json" \
-              --temp-dir "/tmp/ws_chunks_${lang}"
-
-            (cd "/tmp/ws_extracted_${lang}" && zip -qr "/tmp/ws_${lang}.zip" "$lang")
-            ws_date=$(jq -r '.snapshot_date' "/tmp/ws_${lang}_meta.json")
-            echo "[$lang] Uploading Wikisource snapshot ${ws_date} to R2 cache..."
-            for prefix in "wikisource/${ws_date}" "wikisource/latest"; do
-              curl -fsS -X PUT \
-                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-                -H "Content-Type: application/zip" \
-                --upload-file "/tmp/ws_${lang}.zip" \
-                "${r2_base}/objects/${prefix}/${lang}.zip" > /dev/null
-              curl -fsS -X PUT \
-                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-                -H "Content-Type: application/json" \
-                --upload-file "/tmp/ws_${lang}_report.json" \
-                "${r2_base}/objects/${prefix}/${lang}.report.json" > /dev/null
-              curl -fsS -X PUT \
-                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-                -H "Content-Type: application/json" \
-                --upload-file "/tmp/ws_${lang}_meta.json" \
-                "${r2_base}/objects/${prefix}/${lang}.meta.json" > /dev/null
-            done
-            rm -rf "/tmp/ws_extracted_${lang}" "/tmp/ws_chunks_${lang}" "/tmp/ws_${lang}.zip" "/tmp/poetree_${lang}.zip"
+              -H "Content-Type: application/zip" \
+              --upload-file "/tmp/ws_${lang}.zip" \
+              "${r2_base}/objects/${prefix}/${lang}.zip" > /dev/null
+            curl -fsS --retry 3 --retry-delay 2 --retry-all-errors -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --upload-file "/tmp/ws_${lang}_report.json" \
+              "${r2_base}/objects/${prefix}/${lang}.report.json" > /dev/null
+            curl -fsS --retry 3 --retry-delay 2 --retry-all-errors -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --upload-file "/tmp/ws_${lang}_meta.json" \
+              "${r2_base}/objects/${prefix}/${lang}.meta.json" > /dev/null
           done
+          rm -rf "/tmp/ws_extracted_${lang}" "/tmp/ws_chunks_${lang}" "/tmp/ws_${lang}.zip" "/tmp/poetree_${lang}.zip"
 
       - name: 🐦 Setup Flutter
         uses: ./.github/actions/setup-flutter
 
       - name: 🔖 Stamp target corpusDataVersion for build
         env:
-          TARGET_VERSION: ${{ steps.params.outputs.target_version }}
+          TARGET_VERSION: ${{ needs.plan.outputs.target_version }}
         run: |
           set -euo pipefail
           python3 - <<'EOF'
@@ -309,40 +354,52 @@ jobs:
           p.write_text(text, encoding="utf-8")
           EOF
 
-      - name: 🌳 Build fresh corpus databases (PoeTree + Wikisource overlay)
+      - name: 🌳 Build fresh corpus database (${{ matrix.lang }})
         env:
-          LANGUAGES: ${{ steps.params.outputs.languages }}
+          LANG_CODE: ${{ matrix.lang }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
         run: |
           set -euo pipefail
-          dart run tool/builder.dart --languages="$LANGUAGES" --clean-before=db,gz
+          dart run tool/builder.dart --languages="$LANG_CODE" --clean-before=db,gz
 
-      - name: 📊 Enrich databases with Wikimedia pageview_complete popularity
+      - name: 📊 Enrich database with popularity (${{ matrix.lang }})
         env:
-          LANGUAGES: ${{ steps.params.outputs.languages }}
-          MONTHS: ${{ steps.params.outputs.months }}
+          LANG_CODE: ${{ matrix.lang }}
+          MONTHS: ${{ needs.plan.outputs.months }}
+          SKIP_POP: ${{ inputs.skip_popularity }}
         run: |
           set -euo pipefail
-          cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
-          python3 tool/build_popularity.py \
-            --languages="$LANGUAGES" \
-            --months="$MONTHS" \
-            --stream-dumps \
-            --db-dir=assets/database \
-            --output-dir=tool/popularity \
-            --apply-db \
-            --summary-file="$GITHUB_STEP_SUMMARY"
+          if [ "${SKIP_POP:-false}" = "true" ] && [ -f "tool/popularity/${LANG_CODE}.json" ]; then
+            echo "[$LANG_CODE] Reusing existing popularity snapshot tool/popularity/${LANG_CODE}.json."
+            python3 tool/build_popularity.py \
+              --languages="$LANG_CODE" \
+              --reuse-snapshots \
+              --db-dir=assets/database \
+              --output-dir=tool/popularity \
+              --apply-db \
+              --summary-file="$GITHUB_STEP_SUMMARY"
+          else
+            cargo build --release --bin pageview_aggregator --manifest-path tool/wikisource_extractor/Cargo.toml
+            python3 tool/build_popularity.py \
+              --languages="$LANG_CODE" \
+              --months="$MONTHS" \
+              --stream-dumps \
+              --db-dir=assets/database \
+              --output-dir=tool/popularity \
+              --apply-db \
+              --summary-file="$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: 📦 Determine vector rebuilds, finalize modular packs, and carry over/rebuild assets
-        id: vectors
+      - name: 🧮 Determine vector rebuild plan (${{ matrix.lang }})
+        id: vec_plan
         env:
-          PREV_VERSION: ${{ steps.params.outputs.prev_version }}
-          LANGUAGES: ${{ steps.params.outputs.languages }}
+          LANG_CODE: ${{ matrix.lang }}
+          PREV_VERSION: ${{ needs.plan.outputs.prev_version }}
           R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
           REBUILD_VECTORS: ${{ inputs.rebuild_vectors || 'auto' }}
-          REFRESHED_WS_LANGS: ${{ steps.ws_check.outputs.langs_to_refresh }}
+          WS_REFRESHED: ${{ steps.ws_check.outputs.needs_refresh }}
         run: |
           set -euo pipefail
           rm -f assets/database/*.gz \
@@ -351,21 +408,19 @@ jobs:
                 assets/database/*.fts.db \
                 assets/database/manifest.json \
                 /tmp/prev_manifest.json \
-                /tmp/vector_plan.json
+                /tmp/vec_plan.json
 
           python3 - <<'EOF'
           import json, os, sqlite3, subprocess
           from pathlib import Path
 
+          lang = os.environ["LANG_CODE"]
           base = os.environ["R2_BASE_URL"].rstrip("/") + "/data-v" + os.environ["PREV_VERSION"]
           out_dir = Path("assets/database")
           out_dir.mkdir(parents=True, exist_ok=True)
           prev_manifest_path = Path("/tmp/prev_manifest.json")
           mode = (os.environ.get("REBUILD_VECTORS") or "auto").strip().lower()
-          refreshed_ws = {
-              x.strip() for x in os.environ.get("REFRESHED_WS_LANGS", "").split(",") if x.strip()
-          }
-          langs = [x.strip() for x in os.environ["LANGUAGES"].split(",") if x.strip()]
+          ws_refreshed = (os.environ.get("WS_REFRESHED") or "false").strip().lower() == "true"
 
           manifest = {}
           try:
@@ -378,149 +433,346 @@ jobs:
           except Exception as exc:
               print(f"::warning::Could not fetch previous manifest ({base}/manifest.json): {exc}")
 
-          def fetch(filename):
-              dest = out_dir / filename
-              print(f"Carrying over {filename} from {base}...")
-              subprocess.run(
-                  ["curl", "-fsSL", "--retry", "3", "--max-time", "300",
-                   f"{base}/{filename}", "-o", str(dest)],
-                  check=True,
-              )
-
           emb = manifest.get("embedding_model")
           emb_file = emb.get("file") if isinstance(emb, dict) else None
-          if emb_file:
-              fetch(emb_file)
+          prev_vec = (manifest.get(lang) or {}).get("modules", {}).get("vectors")
+          prev_count = prev_vec.get("count") if isinstance(prev_vec, dict) else None
+          prev_file = prev_vec.get("file") if isinstance(prev_vec, dict) else None
+          prev_model_id = prev_vec.get("model_id") if isinstance(prev_vec, dict) else None
 
-          def expected_bert_chunk_count(db_path: Path) -> int | None:
-              if not db_path.exists():
-                  return None
+          db_path = out_dir / f"{lang}.db"
+          chunk_count = None
+          if db_path.exists():
               conn = sqlite3.connect(str(db_path))
               try:
                   row = conn.execute(
                       "SELECT COALESCE(SUM(CASE WHEN length(trim(coalesce(body, ''))) > 1400 THEN 2 ELSE 1 END), 0) FROM poems"
                   ).fetchone()
-                  return int(row[0]) if row and row[0] is not None else 0
+                  chunk_count = int(row[0]) if row and row[0] is not None else 0
               finally:
                   conn.close()
 
-          rebuild_langs = []
-          carryover_langs = []
-          for lang in langs:
-              prev_vec = (manifest.get(lang) or {}).get("modules", {}).get("vectors")
-              prev_count = prev_vec.get("count") if isinstance(prev_vec, dict) else None
-              prev_file = prev_vec.get("file") if isinstance(prev_vec, dict) else None
-              chunk_count = expected_bert_chunk_count(out_dir / f"{lang}.db")
+          if mode == "always":
+              should_rebuild = True
+              reason = "rebuild_vectors=always"
+          elif mode == "never":
+              should_rebuild = False
+              reason = "rebuild_vectors=never"
+          elif ws_refreshed:
+              should_rebuild = True
+              reason = "wikisource refreshed"
+          elif not prev_file:
+              should_rebuild = True
+              reason = "missing previous vectors"
+          elif chunk_count is not None and prev_count != chunk_count:
+              should_rebuild = True
+              reason = f"chunk count changed ({prev_count} -> {chunk_count})"
+          else:
+              should_rebuild = False
+              reason = f"unchanged (chunks={chunk_count})"
 
-              if mode == "always":
-                  should_rebuild = True
-                  reason = "rebuild_vectors=always"
-              elif mode == "never":
-                  should_rebuild = False
-                  reason = "rebuild_vectors=never"
-              elif lang in refreshed_ws:
-                  should_rebuild = True
-                  reason = "wikisource refreshed"
-              elif not prev_file:
-                  should_rebuild = True
-                  reason = "missing previous vectors"
-              elif chunk_count is not None and prev_count != chunk_count:
-                  should_rebuild = True
-                  reason = f"chunk count changed ({prev_count} -> {chunk_count})"
-              else:
-                  should_rebuild = False
-                  reason = f"unchanged (chunks={chunk_count})"
-
-              print(f"[{lang}] vectors: {'REBUILD' if should_rebuild else 'CARRY OVER'} ({reason})")
-              if should_rebuild:
-                  rebuild_langs.append(lang)
-              else:
-                  if prev_file:
-                      fetch(prev_file)
-                  carryover_langs.append(lang)
-
+          print(f"[{lang}] vectors: {'REBUILD' if should_rebuild else 'CARRY OVER'} ({reason})")
           plan = {
               "emb_file": emb_file,
-              "rebuild_langs": rebuild_langs,
-              "carryover_langs": carryover_langs,
+              "prev_vec_file": prev_file,
+              "prev_model_id": prev_model_id,
+              "should_rebuild": should_rebuild,
           }
-          Path("/tmp/vector_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+          Path("/tmp/vec_plan.json").write_text(json.dumps(plan), encoding="utf-8")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"rebuild_langs={','.join(rebuild_langs)}\n")
-              fh.write(f"carryover_langs={','.join(carryover_langs)}\n")
+              fh.write(f"should_rebuild={'true' if should_rebuild else 'false'}\n")
+              fh.write(f"emb_file={emb_file or ''}\n")
+              fh.write(f"prev_vec_file={prev_file or ''}\n")
+              fh.write(f"prev_model_id={prev_model_id or ''}\n")
           EOF
 
-          dart run tool/builder.dart --languages="$LANGUAGES" --modular --clean-after=poetree,db
+      - name: 📦 Cache pip & HuggingFace model
+        if: steps.vec_plan.outputs.should_rebuild == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: bert-vec-${{ runner.os }}-rubert-mini-frida-v1
+          restore-keys: |
+            bert-vec-${{ runner.os }}-
 
-          python3 - <<'EOF'
-          import json
+      - name: 🧩 Finalize modular pack and carry over/rebuild vectors (${{ matrix.lang }})
+        env:
+          LANG_CODE: ${{ matrix.lang }}
+          PREV_VERSION: ${{ needs.plan.outputs.prev_version }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+          SHOULD_REBUILD: ${{ steps.vec_plan.outputs.should_rebuild }}
+          EMB_FILE: ${{ steps.vec_plan.outputs.emb_file }}
+          PREV_VEC_FILE: ${{ steps.vec_plan.outputs.prev_vec_file }}
+          PREV_MODEL_ID: ${{ steps.vec_plan.outputs.prev_model_id }}
+        run: |
+          set -euo pipefail
+          lang="$LANG_CODE"
+          base="${R2_BASE_URL%/}/data-v${PREV_VERSION}"
+
+          dart run tool/builder.dart --languages="$lang" --modular --clean-after=poetree,db
+
+          if [ -f /tmp/prev_manifest.json ]; then
+            python3 - <<'EOF'
+          import json, os
           from pathlib import Path
 
-          out_dir = Path("assets/database")
-          manifest_path = out_dir / "manifest.json"
+          lang = os.environ["LANG_CODE"]
+          manifest_path = Path("assets/database/manifest.json")
           manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-          prev_manifest_path = Path("/tmp/prev_manifest.json")
-          plan = json.loads(Path("/tmp/vector_plan.json").read_text(encoding="utf-8"))
-
-          if prev_manifest_path.exists():
-              prev = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
-              emb = prev.get("embedding_model")
-              if isinstance(emb, dict) and emb.get("file"):
-                  emb_file = out_dir / emb["file"]
-                  if emb_file.exists() and emb_file.stat().st_size == emb.get("size"):
-                      manifest["embedding_model"] = emb
-              for lang in plan.get("carryover_langs", []):
-                  prev_vec = (prev.get(lang) or {}).get("modules", {}).get("vectors")
-                  if isinstance(prev_vec, dict) and prev_vec.get("file"):
-                      vec_file = out_dir / prev_vec["file"]
-                      if vec_file.exists() and vec_file.stat().st_size == prev_vec.get("size"):
-                          manifest.setdefault(lang, {}).setdefault("modules", {})["vectors"] = prev_vec
-              manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          prev = json.loads(Path("/tmp/prev_manifest.json").read_text(encoding="utf-8"))
+          emb = prev.get("embedding_model")
+          if isinstance(emb, dict) and emb.get("file"):
+              manifest["embedding_model"] = emb
+          if os.environ.get("SHOULD_REBUILD") != "true":
+              prev_vec = (prev.get(lang) or {}).get("modules", {}).get("vectors")
+              if isinstance(prev_vec, dict) and prev_vec.get("file"):
+                  manifest.setdefault(lang, {}).setdefault("modules", {})["vectors"] = prev_vec
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           EOF
+          fi
 
-          rebuild_langs=$(jq -r '.rebuild_langs | join(",")' /tmp/vector_plan.json)
-          emb_file=$(jq -r '.emb_file // empty' /tmp/vector_plan.json)
-          if [ -n "$rebuild_langs" ]; then
-            echo "Installing CPU PyTorch & sentence-transformers to rebuild vectors for: ${rebuild_langs}..."
+          if [ "$SHOULD_REBUILD" = "true" ]; then
+            rm -rf /tmp/prev_vec
+            mkdir -p /tmp/prev_vec
+            if [ -n "${PREV_VEC_FILE:-}" ] && [ -n "${EMB_FILE:-}" ] && [ "${PREV_MODEL_ID:-}" = "$EMB_FILE" ]; then
+              echo "[$lang] Downloading previous DB & vectors for incremental BERT reuse..."
+              curl -fsSL --retry 3 --max-time 300 "${base}/${lang}.db.gz" -o "/tmp/prev_vec/${lang}.db.gz" || true
+              curl -fsSL --retry 3 --max-time 300 "${base}/${PREV_VEC_FILE}" -o "/tmp/prev_vec/${lang}.vec.bin.gz" || true
+            fi
+
+            echo "[$lang] Installing CPU PyTorch & sentence-transformers for incremental vector build..."
             python3 -m pip install -q --upgrade pip
             python3 -m pip install -q \
               --extra-index-url https://download.pytorch.org/whl/cpu \
               torch sentence-transformers numpy
             model_arg=()
-            if [ -n "$emb_file" ] && [ -f "assets/database/${emb_file}" ]; then
-              model_arg=(--model-file "assets/database/${emb_file}")
+            if [ -n "${EMB_FILE:-}" ]; then
+              model_arg=(--model-file "assets/database/${EMB_FILE}")
             fi
             python3 tool/build_vectors.py \
               --model-type bert \
               --model-id sergeyzh/rubert-mini-frida \
               "${model_arg[@]}" \
               --db-dir assets/database \
-              --languages "$rebuild_langs" \
+              --languages "$lang" \
+              --prev-dir /tmp/prev_vec \
               --quantize-cpu \
               --update-manifest assets/database/manifest.json
+            rm -rf /tmp/prev_vec
+          elif [ -n "${PREV_VEC_FILE:-}" ]; then
+            echo "[$lang] Carrying over ${PREV_VEC_FILE} from ${base}..."
+            curl -fsSL --retry 3 --max-time 300 "${base}/${PREV_VEC_FILE}" -o "assets/database/${PREV_VEC_FILE}"
           fi
 
           python3 - <<'EOF'
           import json, os
           from pathlib import Path
 
+          lang = os.environ["LANG_CODE"]
           manifest = json.loads(Path("assets/database/manifest.json").read_text(encoding="utf-8"))
-          langs = [l.strip() for l in os.environ["LANGUAGES"].split(",") if l.strip()]
-          assert "embedding_model" in manifest, "manifest.json missing embedding_model"
-          for lang in langs:
-              modules = (manifest.get(lang) or {}).get("modules") or {}
+          modules = (manifest.get(lang) or {}).get("modules") or {}
+          assert modules.get("catalog"), f"manifest.json missing {lang}.modules.catalog"
+          assert modules.get("vectors"), f"manifest.json missing {lang}.modules.vectors"
+          if lang in ("ru", "en"):
+              ws_license = ((manifest.get(lang) or {}).get("license") or {}).get("text", "")
+              assert "Wikisource" in ws_license, (
+                  f"manifest.json {lang}.license.text missing Wikisource attribution: {ws_license!r}"
+              )
+          print(f"[{lang}] Verified manifest entry.")
+          EOF
+
+      - name: 📤 Stage and upload language artifact (${{ matrix.lang }})
+        env:
+          LANG_CODE: ${{ matrix.lang }}
+          WS_DATE: ${{ steps.ws_check.outputs.ws_date }}
+          REBUILT_VEC: ${{ steps.vec_plan.outputs.should_rebuild }}
+        run: |
+          set -euo pipefail
+          lang="$LANG_CODE"
+          stage="/tmp/lang-artifact-${lang}"
+          rm -rf "$stage"
+          mkdir -p "$stage/assets" "$stage/popularity"
+          cp assets/database/"${lang}".* "$stage/assets/"
+          cp assets/database/manifest.json "$stage/manifest.${lang}.json"
+          if [ -f "tool/popularity/${lang}.json" ]; then
+            cp "tool/popularity/${lang}.json" "$stage/popularity/${lang}.json"
+          fi
+          jq -n \
+            --arg lang "$lang" \
+            --arg ws_date "${WS_DATE:-cached}" \
+            --argjson rebuilt "${REBUILT_VEC:-false}" \
+            '{lang: $lang, ws_date: $ws_date, rebuilt_vectors: $rebuilt}' > "$stage/meta.json"
+          ls -lh "$stage/assets/" | head -n 20
+
+      - name: ⬆️ Upload corpus-pack-${{ matrix.lang }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-pack-${{ matrix.lang }}
+          path: /tmp/lang-artifact-${{ matrix.lang }}
+          retention-days: 1
+
+  publish:
+    needs: [plan, build-lang]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: ⬇️ Download built language artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: corpus-pack-*
+          path: /tmp/packs
+
+      - name: 🧩 Assemble release pack and carry over untouched languages
+        id: assemble
+        env:
+          PREV_VERSION: ${{ needs.plan.outputs.prev_version }}
+          TARGET_VERSION: ${{ needs.plan.outputs.target_version }}
+          CARRYOVER_LANGS: ${{ needs.plan.outputs.carryover_langs }}
+          ALL_LANGS: ${{ needs.plan.outputs.all_langs }}
+          R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          rm -rf assets/database
+          mkdir -p assets/database tool/popularity
+
+          for pack_dir in /tmp/packs/corpus-pack-*; do
+            [ -d "$pack_dir" ] || continue
+            cp -a "$pack_dir/assets/." assets/database/
+            if [ -d "$pack_dir/popularity" ]; then
+              cp -a "$pack_dir/popularity/." tool/popularity/
+            fi
+          done
+
+          python3 - <<'EOF'
+          import concurrent.futures, json, os, subprocess
+          from pathlib import Path
+
+          base = os.environ["R2_BASE_URL"].rstrip("/") + "/data-v" + os.environ["PREV_VERSION"]
+          target_version = os.environ["TARGET_VERSION"]
+          carryover_langs = [x.strip() for x in os.environ.get("CARRYOVER_LANGS", "").split(",") if x.strip()]
+          all_langs = [x.strip() for x in os.environ.get("ALL_LANGS", "").split(",") if x.strip()]
+          out_dir = Path("assets/database")
+
+          prev_manifest_path = Path("/tmp/prev_manifest.json")
+          prev = {}
+          try:
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--max-time", "60",
+                   f"{base}/manifest.json", "-o", str(prev_manifest_path)],
+                  check=True,
+              )
+              prev = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+          except Exception as exc:
+              if carryover_langs:
+                  raise SystemExit(f"Cannot carry over {carryover_langs}: failed to fetch {base}/manifest.json: {exc}")
+              print(f"::warning::Could not fetch previous manifest ({base}/manifest.json): {exc}")
+
+          files_to_download: list[str] = []
+          def collect_files(node):
+              if isinstance(node, dict):
+                  f = node.get("file")
+                  if isinstance(f, str) and f:
+                      files_to_download.append(f)
+                  for v in node.values():
+                      collect_files(v)
+              elif isinstance(node, list):
+                  for item in node:
+                      collect_files(item)
+
+          merged: dict[str, object] = {}
+          if "license" in prev:
+              merged["license"] = prev["license"]
+          emb = prev.get("embedding_model")
+          if isinstance(emb, dict) and emb.get("file"):
+              merged["embedding_model"] = emb
+              files_to_download.append(emb["file"])
+
+          built_manifests: dict[str, dict] = {}
+          ws_dates = []
+          rebuilt_vectors = []
+          for pack_dir in sorted(Path("/tmp/packs").glob("corpus-pack-*")):
+              meta_path = pack_dir / "meta.json"
+              if meta_path.exists():
+                  meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                  lang = meta["lang"]
+                  ws_dates.append(f"{lang}={meta.get('ws_date', 'cached')}")
+                  if meta.get("rebuilt_vectors"):
+                      rebuilt_vectors.append(lang)
+                  mpath = pack_dir / f"manifest.{lang}.json"
+                  if mpath.exists():
+                      built_manifests[lang] = json.loads(mpath.read_text(encoding="utf-8"))
+
+          for lang, bm in built_manifests.items():
+              if "license" in bm and "license" not in merged:
+                  merged["license"] = bm["license"]
+              if "embedding_model" in bm and "embedding_model" not in merged:
+                  merged["embedding_model"] = bm["embedding_model"]
+
+          for lang in carryover_langs:
+              if lang not in prev:
+                  raise SystemExit(f"Cannot carry over '{lang}': missing from {base}/manifest.json")
+              entry = json.loads(json.dumps(prev[lang]))
+              entry["version"] = target_version
+              collect_files(entry)
+              merged[lang] = entry
+              print(f"[{lang}] Carrying over untouched release entry from data-v{os.environ['PREV_VERSION']}.")
+
+          for lang, bm in built_manifests.items():
+              if lang in bm:
+                  merged[lang] = bm[lang]
+
+          # Deterministic key order
+          ordered: dict[str, object] = {}
+          for k in ("license", "embedding_model"):
+              if k in merged:
+                  ordered[k] = merged[k]
+          for lang in all_langs:
+              if lang in merged:
+                  ordered[lang] = merged[lang]
+          for k, v in merged.items():
+              if k not in ordered:
+                  ordered[k] = v
+
+          unique_files = [f for f in dict.fromkeys(files_to_download) if not (out_dir / f).exists()]
+          if unique_files:
+              print(f"Downloading {len(unique_files)} carried-over asset(s) from {base} (12x parallel)...")
+              def fetch(fname: str) -> None:
+                  subprocess.run(
+                      ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "--max-time", "300",
+                       f"{base}/{fname}", "-o", str(out_dir / fname)],
+                      check=True,
+                  )
+              with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                  list(pool.map(fetch, unique_files))
+
+          manifest_path = out_dir / "manifest.json"
+          manifest_path.write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8")
+
+          assert "embedding_model" in ordered, "manifest.json missing embedding_model"
+          for lang in all_langs:
+              modules = (ordered.get(lang) or {}).get("modules") or {}
               assert modules.get("catalog"), f"manifest.json missing {lang}.modules.catalog"
               assert modules.get("vectors"), f"manifest.json missing {lang}.modules.vectors"
           for ws_lang in ("ru", "en"):
-              if ws_lang in langs:
-                  ws_license = ((manifest.get(ws_lang) or {}).get("license") or {}).get("text", "")
+              if ws_lang in all_langs:
+                  ws_license = ((ordered.get(ws_lang) or {}).get("license") or {}).get("text", "")
                   assert "Wikisource" in ws_license, (
                       f"manifest.json {ws_lang}.license.text missing Wikisource attribution: {ws_license!r}"
                   )
-          print("Verified manifest.json integrity (embedding_model, catalog & vectors modules, Wikisource attribution).")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"ws_dates={','.join(ws_dates)}\n")
+              fh.write(f"rebuilt_vectors={','.join(rebuilt_vectors)}\n")
+
+          print("Verified merged manifest.json integrity for:", all_langs)
           EOF
-          rm -f /tmp/prev_manifest.json /tmp/vector_plan.json
-          ls -lh assets/database/
+
+          rm -f /tmp/prev_manifest.json
+          ls -lh assets/database/ | head -n 30
 
       - name: ☁️ Upload refreshed corpus release to Cloudflare R2
         if: inputs.publish_r2 != false && vars.CLOUDFLARE_R2_BUCKET != ''
@@ -528,7 +780,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
-          TARGET_VERSION: ${{ steps.params.outputs.target_version }}
+          TARGET_VERSION: ${{ needs.plan.outputs.target_version }}
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
@@ -544,10 +796,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TARGET_VERSION: ${{ steps.params.outputs.target_version }}
-          MONTHS: ${{ steps.params.outputs.months }}
-          WS_DATES: ${{ steps.ws_check.outputs.ws_dates }}
-          REBUILT_VECTORS: ${{ steps.vectors.outputs.rebuild_langs }}
+          TARGET_VERSION: ${{ needs.plan.outputs.target_version }}
+          MONTHS: ${{ needs.plan.outputs.months }}
+          WS_DATES: ${{ steps.assemble.outputs.ws_dates }}
+          REBUILT_VECTORS: ${{ steps.assemble.outputs.rebuilt_vectors }}
         run: |
           set -euo pipefail
           tag="data-v${TARGET_VERSION}"
@@ -560,16 +812,33 @@ jobs:
             gh release upload "$tag" "${files[@]:i:batch_size}" --repo "$GH_REPO" --clobber
           done
 
-      - name: 🔁 Update fallback pack sizes in corpus_manifest.dart
+      - name: 🔁 Update corpusDataVersion and fallback pack sizes in corpus_manifest.dart
         if: inputs.open_pr != false
+        env:
+          TARGET_VERSION: ${{ needs.plan.outputs.target_version }}
         run: |
           set -euo pipefail
           python3 - <<'EOF'
-          import json, re
+          import json, os, re
           from pathlib import Path
+          target = os.environ["TARGET_VERSION"]
           manifest = json.loads(Path("assets/database/manifest.json").read_text(encoding="utf-8"))
           path = Path("lib/resources/corpus_manifest.dart")
           text = path.read_text(encoding="utf-8")
+          text, n = re.subn(
+              r"const corpusDataVersion = '[^']+';",
+              f"const corpusDataVersion = '{target}';",
+              text,
+              count=1,
+          )
+          if n != 1:
+              raise SystemExit("Failed to update corpusDataVersion")
+          text = re.sub(
+              r"/// Release tag for a corpus data version, e\.g\. `data-v[^`]+`\.",
+              f"/// Release tag for a corpus data version, e.g. `data-v{target}`.",
+              text,
+              count=1,
+          )
           for lang in ("ru", "en"):
               if lang not in manifest:
                   continue
@@ -591,21 +860,20 @@ jobs:
               )
           path.write_text(text, encoding="utf-8")
           EOF
-          dart format lib/resources/corpus_manifest.dart
           git diff --stat
 
       - name: 📬 Create Pull Request
         if: inputs.open_pr != false
         uses: peter-evans/create-pull-request@v8
         with:
-          branch: chore/monthly-corpus-data-v${{ steps.params.outputs.target_version }}
+          branch: chore/monthly-corpus-data-v${{ needs.plan.outputs.target_version }}
           delete-branch: true
-          commit-message: "feat: publish data-v${{ steps.params.outputs.target_version }} with wikisource and popularity refresh"
-          title: "feat: publish data-v${{ steps.params.outputs.target_version }} with wikisource and popularity refresh"
+          commit-message: "feat: publish data-v${{ needs.plan.outputs.target_version }} with wikisource and popularity refresh"
+          title: "feat: publish data-v${{ needs.plan.outputs.target_version }} with wikisource and popularity refresh"
           body: |
             ## Description
 
-            Automated monthly refresh of the corpus release to `data-v${{ steps.params.outputs.target_version }}` (Russian & English Wikisource snapshots `${{ steps.ws_check.outputs.ws_dates || 'cached' }}` + PoeTree + typography normalization + Wikimedia `pageview_complete` popularity for `${{ steps.params.outputs.months }}`; rebuilt vectors: `${{ steps.vectors.outputs.rebuild_langs || 'none' }}`).
+            Automated monthly refresh of the corpus release to `data-v${{ needs.plan.outputs.target_version }}` (Russian & English Wikisource snapshots `${{ steps.assemble.outputs.ws_dates || 'cached' }}` + PoeTree + typography normalization + Wikimedia `pageview_complete` popularity for `${{ needs.plan.outputs.months }}`; rebuilt vectors: `${{ steps.assemble.outputs.rebuilt_vectors || 'none' }}`).
 
             Updated files:
             - `lib/resources/corpus_manifest.dart` (`corpusDataVersion`, `fallbackCorpusPackBytes`, `fallbackCatalogPackBytes`)
