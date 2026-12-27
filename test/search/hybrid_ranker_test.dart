@@ -123,6 +123,14 @@ void main() {
       expect(kept.map((h) => h.poemKey).toList(), ['dup', 'other']);
       expect(kept.first.score, 0.80);
     });
+
+    test('preserves original discovery order on equal scores', () {
+      final kept = filterSemanticHits(const [
+        VectorSearchHit(poemKey: 'first', score: 0.80),
+        VectorSearchHit(poemKey: 'second', score: 0.80),
+      ]);
+      expect(kept.map((h) => h.poemKey).toList(), ['first', 'second']);
+    });
   });
 
   group('classifyExactMatch', () {
@@ -337,6 +345,32 @@ void main() {
 
       expect(ranked.first.poemKey, 'ru:lex');
       expect(ranked, hasLength(1 + semanticTailMaxResults));
+    });
+
+    test('tie-breaks equal relevance deterministically in level 1 and 2', () {
+      final level1A = _poem(key: 'ru:e1', title: 'Сон', popularity: 100);
+      final level1B = _poem(key: 'ru:e2', title: 'Сон', popularity: 100);
+      final level2C1 = _poem(key: 'ru:c1', title: 'Прочее');
+      final level2C2 = _poem(key: 'ru:c2', title: 'Прочее');
+      final level2User = _poem(key: 'user:u1', title: 'Прочее');
+
+      final ranked = rankHybridResults(
+        query: 'сон',
+        lexicalHits: [
+          LexicalSearchHit(poem: level1A),
+          LexicalSearchHit(poem: level1B),
+          LexicalSearchHit(poem: level2C1),
+          LexicalSearchHit(poem: level2C2),
+          LexicalSearchHit(poem: level2User),
+        ],
+        lexicalWeight: 0,
+        semanticWeight: 0,
+      );
+
+      expect(
+        ranked.map((r) => r.poemKey).toList(),
+        ['ru:e1', 'ru:e2', 'user:u1', 'ru:c1', 'ru:c2'],
+      );
     });
   });
 }

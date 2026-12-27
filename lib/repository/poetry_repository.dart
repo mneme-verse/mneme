@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -582,43 +583,21 @@ class PoetryRepository {
 
     for (final entry in entries) {
       final ftsDb = _ftsDatabases[entry.key];
+      if (ftsDb == null) continue;
       for (var i = 0; i < candidates.length; i += chunkSize) {
-        final end = i + chunkSize > candidates.length
-            ? candidates.length
-            : i + chunkSize;
+        final end = math.min(i + chunkSize, candidates.length);
         final chunk = candidates.sublist(i, end);
         final placeholders = List.filled(chunk.length, '?').join(', ');
         try {
-          if (ftsDb != null) {
-            final rows = await ftsDb.select(
-              'SELECT pi.poem_key FROM poems_fts '
-              'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
-              'WHERE poems_fts MATCH ? AND pi.poem_key IN ($placeholders)',
-              [phraseExpr, ...chunk],
-            );
-            for (final row in rows) {
-              final key = row['poem_key'];
-              if (key is String) matched.add(key);
-            }
-          } else {
-            final db = entry.value;
-            final rows = await db
-                .customSelect(
-                  'SELECT poems.poem_key FROM poems '
-                  'JOIN poems_fts ON poems.id = poems_fts.rowid '
-                  'WHERE poems_fts MATCH ? '
-                  'AND poems.poem_key IN ($placeholders)',
-                  variables: [
-                    Variable.withString(phraseExpr),
-                    for (final key in chunk) Variable.withString(key),
-                  ],
-                  readsFrom: {db.poems},
-                )
-                .get();
-            for (final row in rows) {
-              final key = row.data['poem_key'];
-              if (key is String) matched.add(key);
-            }
+          final rows = await ftsDb.select(
+            'SELECT pi.poem_key FROM poems_fts '
+            'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
+            'WHERE poems_fts MATCH ? AND pi.poem_key IN ($placeholders)',
+            [phraseExpr, ...chunk],
+          );
+          for (final row in rows) {
+            final key = row['poem_key'];
+            if (key is String) matched.add(key);
           }
         } on Object {
           // Ignore legacy/malformed FTS tables and fall back to in-memory

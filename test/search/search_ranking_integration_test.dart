@@ -338,4 +338,61 @@ void main() {
       expect(loaded.hasMorePoems, isFalse);
     },
   );
+
+  test(
+    'empty-query browse handles unmatched multi-DB languages and combines '
+    'user and corpus poems',
+    () async {
+      final enDb = AppDatabase(NativeDatabase.memory());
+      final ruDb = AppDatabase(NativeDatabase.memory());
+      final studyDb = StudyDatabase(NativeDatabase.memory());
+      addTearDown(enDb.close);
+      addTearDown(ruDb.close);
+      addTearDown(studyDb.close);
+
+      await enDb.batchInsertPoems([
+        {
+          'id': 1,
+          'title': 'Corpus Verse',
+          'author_names': 'Poet',
+          'body': 'Lines',
+          'poemKey': 'en:corpus',
+          'language': 'en',
+          'contentHash': 'a' * 64,
+          'body_downloaded': 1,
+        },
+      ]);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await studyDb
+          .into(studyDb.userPoems)
+          .insert(
+            UserPoemsCompanion.insert(
+              poemKey: 'user:mine',
+              language: 'en',
+              title: 'My Verse',
+              authorNames: const Value('Me'),
+              body: 'Custom lines',
+              contentHash: 'b' * 64,
+              createdAtMillis: now,
+              updatedAtMillis: now,
+            ),
+          );
+
+      final repo = PoetryRepository.multi({
+        'en': enDb,
+        'ru': ruDb,
+      }, userPoemsDb: studyDb);
+
+      // No matching corpus DB for 'de' -> returns empty user slice.
+      final unmatched = await repo.searchPoemsWithConfidence('', const ['de']);
+      expect(unmatched.poems, isEmpty);
+
+      // Matching language combines user poems ahead of corpus poems.
+      final combined = await repo.searchPoemsWithConfidence('', const ['en']);
+      expect(combined.poems.map((p) => p.poemKey).toList(), [
+        'user:mine',
+        'en:corpus',
+      ]);
+    },
+  );
 }
