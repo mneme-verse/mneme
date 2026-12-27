@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="." />
+        <include domain="root" path="app_flutter/study.db" />
+        <include domain="root" path="app_flutter/study.db-wal" />
+        <include domain="root" path="app_flutter/study.db-shm" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="." />
+        <include domain="root" path="app_flutter/study.db" />
+        <include domain="root" path="app_flutter/study.db-wal" />
+        <include domain="root" path="app_flutter/study.db-shm" />
+    </device-transfer>
+</data-extraction-rules>

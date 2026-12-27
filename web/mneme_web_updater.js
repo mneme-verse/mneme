@@ -9,7 +9,7 @@
 // short typing pause), flushes tab session state via `beforeReloadHandler`,
 // unregisters Flutter's service worker for the current base path, and clears
 // ONLY Flutter's own caches (`flutter-app-cache`, `flutter-temp-cache`) while
-// preserving `mneme-resources-v1-*` corpus/model caches.
+// preserving `mneme-resources-v1-*` corpus/model caches and `mneme-uccharan-v1`.
 (function (global) {
   'use strict';
 

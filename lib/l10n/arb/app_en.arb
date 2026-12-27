@@ -1904,6 +1904,9 @@
     "settingsSectionAbout": "About & attribution",
     "@settingsSectionAbout": {
         "description": "Section header grouping data sources and license attribution"
+    },
+    "speechModelDeleteTooltip": "Delete downloaded model",
+    "@speechModelDeleteTooltip": {
+        "description": "Tooltip for deleting an unused downloaded speech recognition model"
     }
 }
-

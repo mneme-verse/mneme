@@ -370,6 +370,6 @@
     "settingsSectionStudy": "Обучение",
     "settingsSectionOfflineData": "Библиотека и офлайн-данные",
     "settingsSectionSpeech": "Распознавание речи",
-    "settingsSectionAbout": "О приложении и источниках"
+    "settingsSectionAbout": "О приложении и источниках",
+    "speechModelDeleteTooltip": "Удалить скачанную модель"
 }
-

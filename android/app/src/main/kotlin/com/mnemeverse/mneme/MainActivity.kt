@@ -1,7 +1,9 @@
 package com.mnemeverse.mneme
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +18,7 @@ class MainActivity : FlutterActivity() {
     private var importChannel: MethodChannel? = null
     private var pendingFilePickResult: MethodChannel.Result? = null
     private var pendingSharePayload: Map<String, Any?>? = null
+    private var notificationPermissionRequested = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +39,7 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
+                    requestNotificationsPermissionIfNeeded()
                     val title = call.argument<String>("title") ?: "Mneme"
                     val text = call.argument<String>("text") ?: "Downloading offline resources…"
                     val received = (call.argument<Number>("receivedBytes") ?: 0).toLong()
@@ -89,6 +93,7 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
+                    requestNotificationsPermissionIfNeeded()
                     val title = call.argument<String>("title") ?: "Mneme"
                     val text = call.argument<String>("text") ?: "Listening to recitation…"
                     try {
@@ -310,6 +315,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestNotificationsPermissionIfNeeded() {
+        if (notificationPermissionRequested) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        notificationPermissionRequested = true
+        try {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQUEST_POST_NOTIFICATIONS,
+                )
+            }
+        } catch (_: Exception) {
+            // Best-effort: service notifications are optional on Android 13+.
+        }
+    }
+
     override fun onDestroy() {
         audioPlayer?.release()
         audioPlayer = null
@@ -324,6 +347,7 @@ class MainActivity : FlutterActivity() {
         private const val AUDIO_PLAYER_CHANNEL = "com.mnemeverse.mneme/audio_player"
         private const val IMPORT_CHANNEL = "com.mnemeverse.mneme/import"
         private const val REQUEST_PICK_TEXT_FILE = 4107
+        private const val REQUEST_POST_NOTIFICATIONS = 2002
         private const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
     }
 }

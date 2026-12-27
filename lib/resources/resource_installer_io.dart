@@ -217,6 +217,10 @@ class ResourceInstaller {
         staleBackup.deleteSync();
       }
       await partial.rename(destination.path);
+      final staleMarker = _shaMarkerFor(id);
+      if (staleMarker.existsSync()) {
+        staleMarker.deleteSync();
+      }
       return destination;
     } catch (error) {
       await sink.close();
@@ -263,7 +267,7 @@ class ResourceInstaller {
     if (destination.existsSync()) {
       destination.deleteSync();
     }
-    for (final suffix in ['.part', '.bak']) {
+    for (final suffix in ['.part', '.bak', '.sha256']) {
       final leftover = File('${destination.path}$suffix');
       if (leftover.existsSync()) {
         leftover.deleteSync();
@@ -271,14 +275,27 @@ class ResourceInstaller {
     }
   }
 
-  /// True when [id] is installed with the expected bytes.
+  /// True when [id] is installed with the expected bytes (either the raw
+  /// file or a `.sha256` sidecar written after unpacking and deleting `.gz`).
   Future<bool> isInstalled(String id, String expectedSha256) async {
-    return _fileMatches(_destinationFor(id), expectedSha256);
+    final destination = _destinationFor(id);
+    if (destination.existsSync()) {
+      return _fileMatches(destination, expectedSha256);
+    }
+    final marker = _shaMarkerFor(id);
+    if (marker.existsSync()) {
+      return marker.readAsStringSync().trim().toLowerCase() ==
+          expectedSha256.toLowerCase();
+    }
+    return false;
   }
 
-  /// True when a file exists for [id]. Launch gate only; use [isInstalled]
-  /// when the bytes must be verified.
-  bool exists(String id) => _destinationFor(id).existsSync();
+  /// True when a file (or its `.sha256` unpacked marker) exists for [id].
+  /// Launch gate only; use [isInstalled] when the bytes must be verified.
+  bool exists(String id) =>
+      _destinationFor(id).existsSync() || _shaMarkerFor(id).existsSync();
+
+  File _shaMarkerFor(String id) => File('${_destinationFor(id).path}.sha256');
 
   File _destinationFor(String id) {
     if (!_isSafeFileName(id)) {

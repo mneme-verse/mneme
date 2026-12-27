@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:flutter/foundation.dart';
@@ -40,13 +41,20 @@ QueryExecutor openCorpusConnection({
     // place: drop them so provisioning reinstalls the current schema.
     await invalidateStaleCorpusSchema(file);
 
-    if (activePack != null && !_packInstalled(file, activePack)) {
-      await _decompressAtomically(activePack, file);
-      await _markPackInstalled(file, activePack);
-      debugPrint(
-        'Decompressed installed corpus pack '
-        '"${p.basename(activePack.path)}" for "$name".',
-      );
+    if (activePack != null) {
+      if (!_packInstalled(file, activePack)) {
+        final sha = await _decompressAtomicallyAndHash(activePack, file);
+        await _markPackInstalled(file, activePack);
+        await _writePackShaMarker(activePack, sha);
+        debugPrint(
+          'Decompressed installed corpus pack '
+          '"${p.basename(activePack.path)}" for "$name".',
+        );
+      } else {
+        final sha = await _sha256File(activePack);
+        await _writePackShaMarker(activePack, sha);
+      }
+      await _deletePackArchive(activePack);
     } else if (!file.existsSync()) {
       try {
         // We expect the asset to be at 'assets/database/$name.db'
@@ -75,37 +83,92 @@ QueryExecutor openCorpusConnection({
 }
 
 /// Opens the optional L2 full-text index database for [name] if
-/// `<supportDir>/corpora/<name>.fts.db.gz` is installed.
+/// `<supportDir>/corpora/<name>.fts.db.gz` (or its unpacked `.sha256` marker
+/// and `.fts.db`) is installed.
 ///
-/// Returns `null` when the L2 FTS module is not present locally.
+/// Deletes orphaned `<name>.fts.db` files and returns `null` when the L2 FTS
+/// module is not present locally.
 Future<FtsDatabase?> openFtsConnection({
   required String name,
   required Directory supportDir,
   Directory? documentsDir,
 }) async {
   final pack = File(p.join(supportDir.path, 'corpora', '$name.fts.db.gz'));
-  if (!pack.existsSync()) return null;
-
+  final packSha = File('${pack.path}.sha256');
   final dbFolder = documentsDir ?? await getApplicationDocumentsDirectory();
   final file = File(p.join(dbFolder.path, '$name.fts.db'));
 
-  if (!_packInstalled(file, pack)) {
-    await _decompressAtomically(pack, file);
-    await _markPackInstalled(file, pack);
-    debugPrint('Decompressed installed FTS index pack for "$name".');
+  if (!pack.existsSync()) {
+    if (packSha.existsSync() && file.existsSync()) {
+      return SqliteFtsDatabase(
+        sqlite3.open(file.path, mode: OpenMode.readOnly),
+      );
+    }
+    await deleteFtsDatabaseFiles(file);
+    return null;
   }
+
+  if (!_packInstalled(file, pack)) {
+    final sha = await _decompressAtomicallyAndHash(pack, file);
+    await _markPackInstalled(file, pack);
+    await _writePackShaMarker(pack, sha);
+    debugPrint('Decompressed installed FTS index pack for "$name".');
+  } else {
+    final sha = await _sha256File(pack);
+    await _writePackShaMarker(pack, sha);
+  }
+  await _deletePackArchive(pack);
   return SqliteFtsDatabase(sqlite3.open(file.path, mode: OpenMode.readOnly));
 }
 
-Future<void> _decompressAtomically(File pack, File destination) async {
+/// Removes an unpacked FTS database and its sidecar files if present.
+Future<void> deleteFtsDatabaseFiles(File file) async {
+  for (final candidate in [
+    file,
+    File('${file.path}.pack'),
+    File('${file.path}-wal'),
+    File('${file.path}-shm'),
+  ]) {
+    if (candidate.existsSync()) {
+      await candidate.delete();
+    }
+  }
+}
+
+Future<String> _decompressAtomicallyAndHash(File pack, File destination) async {
   // Decompress to a temporary file and rename atomically, so an interruption
-  // can never leave a truncated live database behind.
-  final compressed = await Isolate.run(() {
-    return GZipCodec().decode(File(pack.path).readAsBytesSync());
+  // can never leave a truncated live database behind. Compute the SHA-256 of
+  // the compressed archive in the same isolate read before removing it.
+  final result = await Isolate.run(() {
+    final raw = File(pack.path).readAsBytesSync();
+    final hash = sha256.convert(raw).toString();
+    final decompressed = GZipCodec().decode(raw);
+    return (hash: hash, bytes: decompressed);
   });
   final staging = File('${destination.path}.tmp');
-  await staging.writeAsBytes(compressed, flush: true);
+  await staging.writeAsBytes(result.bytes, flush: true);
   await staging.rename(destination.path);
+  return result.hash;
+}
+
+Future<String> _sha256File(File pack) {
+  final path = pack.path;
+  return Isolate.run(
+    () => sha256.convert(File(path).readAsBytesSync()).toString(),
+  );
+}
+
+Future<void> _writePackShaMarker(File pack, String hexSha256) async {
+  await File('${pack.path}.sha256').writeAsString(
+    hexSha256.toLowerCase(),
+    flush: true,
+  );
+}
+
+Future<void> _deletePackArchive(File pack) async {
+  if (pack.existsSync()) {
+    await pack.delete();
+  }
 }
 
 Future<void> invalidateStaleCorpusSchema(File file) async {

@@ -228,6 +228,26 @@
     }
   }
 
+  var persistentStorageRequested = false;
+
+  function requestPersistentStorage() {
+    if (persistentStorageRequested) {
+      return Promise.resolve(false);
+    }
+    persistentStorageRequested = true;
+    try {
+      var nav = global.navigator;
+      if (nav && nav.storage && typeof nav.storage.persist === 'function') {
+        return Promise.resolve(nav.storage.persist()).catch(function () {
+          return false;
+        });
+      }
+    } catch (_) {
+      // Ignore restricted privacy mode errors.
+    }
+    return Promise.resolve(false);
+  }
+
   async function storeVerified(namespace, id, bytes, actualSha) {
     if ('caches' in global) {
       var cache = await caches.open(CACHE_PREFIX + namespace);
@@ -242,6 +262,7 @@
       );
     }
     markReadySync(namespace, id, actualSha);
+    requestPersistentStorage();
   }
 
   async function downloadAndStore(namespace, id, url, expectedSha256, expectedSize, onProgress) {
@@ -269,11 +290,8 @@
       expectedSize,
       onProgress
     );
-    var results = await Promise.all([
-      storeVerified(namespace, id, verified.bytes, verified.sha256),
-      gunzipBytes(verified.bytes),
-    ]);
-    return results[1];
+    await storeVerified(namespace, id, verified.bytes, verified.sha256);
+    return gunzipBytes(verified.bytes);
   }
 
   async function readGunzipped(namespace, id) {
@@ -296,6 +314,7 @@
     getShaSync: getShaSync,
     markReadySync: markReadySync,
     hasMatchingSha: hasMatchingSha,
+    requestPersistentStorage: requestPersistentStorage,
     downloadAndStore: downloadAndStore,
     downloadStoreAndGunzip: downloadStoreAndGunzip,
     readGunzipped: readGunzipped,

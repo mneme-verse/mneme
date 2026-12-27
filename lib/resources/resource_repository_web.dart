@@ -58,6 +58,9 @@ class ResourceRepository {
 
   Future<void> uninstallCorpusPack(String id) => _corpora.uninstall(id);
 
+  final _ongoing = <String, _OngoingInstall>{};
+  final _ongoingGunzip = <String, _OngoingGunzipInstall>{};
+
   Future<ResourceHandle> installModule(
     String id,
     String url,
@@ -79,14 +82,13 @@ class ResourceRepository {
       );
       return installer.pathFor(id);
     }
-    return _runInstall(
-      LockedResource(
-        id: id,
-        url: url,
-        sha256: sha256,
-        sizeBytes: sizeBytes ?? 0,
-      ),
-      installer,
+    return _installWithFallback(
+      id: id,
+      url: url,
+      fallbackUrl: fallbackUrl,
+      sha256: sha256,
+      sizeBytes: sizeBytes,
+      installer: installer,
     );
   }
 
@@ -127,25 +129,83 @@ class ResourceRepository {
   }) async {
     if (demoMode) return null;
     final installer = isModel ? _models : _corpora;
+    final primary = LockedResource(
+      id: id,
+      url: url,
+      sha256: sha256,
+      sizeBytes: sizeBytes ?? 0,
+    );
+    try {
+      return await _installAndReadSingleFlight(primary, installer);
+    } on InstallCanceledException {
+      rethrow;
+    } on Object {
+      if (fallbackUrl == null || fallbackUrl == url) rethrow;
+      return _installAndReadSingleFlight(
+        LockedResource(
+          id: id,
+          url: fallbackUrl,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    }
+  }
+
+  Future<Uint8List?> _installAndReadSingleFlight(
+    LockedResource resource,
+    ResourceInstaller installer,
+  ) async {
+    while (true) {
+      final ongoing = _ongoingGunzip[resource.id];
+      if (ongoing == null) break;
+      if (_sameBytes(ongoing.resource, resource)) {
+        return ongoing.future;
+      }
+      try {
+        await ongoing.future;
+      } on Exception catch (_) {
+        // Conflicting install failed; fall through and try ours.
+      }
+    }
+    late final Future<Uint8List?> future;
+    future = _runInstallAndRead(resource, installer).whenComplete(() {
+      final current = _ongoingGunzip[resource.id];
+      if (current != null && identical(current.future, future)) {
+        _ongoingGunzip.remove(resource.id);
+      }
+    });
+    _ongoingGunzip[resource.id] = _OngoingGunzipInstall(
+      resource: resource,
+      future: future,
+    );
+    return future;
+  }
+
+  Future<Uint8List?> _runInstallAndRead(
+    LockedResource resource,
+    ResourceInstaller installer,
+  ) async {
     final token = InstallCancelToken();
-    _cancelTokens[id] = token;
+    _cancelTokens[resource.id] = token;
     _emit(
-      ResourceState.notInstalled(id).copyWith(
+      ResourceState.notInstalled(resource.id).copyWith(
         phase: ResourcePhase.downloading,
-        totalBytes: sizeBytes ?? 0,
+        totalBytes: resource.sizeBytes,
       ),
     );
     try {
       final bytes = await installer.installAndReadGunzipped(
-        id,
-        Uri.parse(url),
-        sha256,
-        expectedSize: (sizeBytes ?? 0) > 0 ? sizeBytes : null,
+        resource.id,
+        Uri.parse(resource.url),
+        resource.sha256,
+        expectedSize: resource.sizeBytes > 0 ? resource.sizeBytes : null,
         cancelToken: token,
         onProgress: (progress) {
           _emit(
             ResourceState(
-              id: id,
+              id: resource.id,
               phase: ResourcePhase.downloading,
               receivedBytes: progress.receivedBytes,
               totalBytes: progress.totalBytes,
@@ -155,26 +215,26 @@ class ResourceRepository {
       );
       _emit(
         ResourceState(
-          id: id,
+          id: resource.id,
           phase: ResourcePhase.installed,
-          receivedBytes: sizeBytes ?? 0,
-          totalBytes: sizeBytes ?? 0,
+          receivedBytes: resource.sizeBytes,
+          totalBytes: resource.sizeBytes,
         ),
       );
       return bytes;
     } on InstallCanceledException {
-      _emit(ResourceState.notInstalled(id));
+      _emit(ResourceState.notInstalled(resource.id));
       rethrow;
     } catch (error) {
       _emit(
-        ResourceState.notInstalled(id).copyWith(
+        ResourceState.notInstalled(resource.id).copyWith(
           phase: ResourcePhase.failed,
           error: error,
         ),
       );
       rethrow;
     } finally {
-      _cancelTokens.remove(id);
+      _cancelTokens.remove(resource.id);
     }
   }
 
@@ -193,7 +253,7 @@ class ResourceRepository {
       );
       return _models.pathFor(model.id);
     }
-    return _runInstall(model, _models);
+    return _install(model, _models);
   }
 
   Future<ResourceHandle> installCorpusPack(
@@ -215,15 +275,78 @@ class ResourceRepository {
       );
       return _corpora.pathFor(id);
     }
-    return _runInstall(
-      LockedResource(
-        id: id,
-        url: url,
-        sha256: sha256,
-        sizeBytes: sizeBytes ?? 0,
-      ),
-      _corpora,
+    return _installWithFallback(
+      id: id,
+      url: url,
+      fallbackUrl: fallbackUrl,
+      sha256: sha256,
+      sizeBytes: sizeBytes,
+      installer: _corpora,
     );
+  }
+
+  Future<ResourceHandle> _installWithFallback({
+    required String id,
+    required String url,
+    required String sha256,
+    required ResourceInstaller installer,
+    int? sizeBytes,
+    String? fallbackUrl,
+  }) async {
+    try {
+      return await _install(
+        LockedResource(
+          id: id,
+          url: url,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    } on InstallCanceledException {
+      rethrow;
+    } on Object {
+      if (fallbackUrl == null || fallbackUrl == url) rethrow;
+      return _install(
+        LockedResource(
+          id: id,
+          url: fallbackUrl,
+          sha256: sha256,
+          sizeBytes: sizeBytes ?? 0,
+        ),
+        installer,
+      );
+    }
+  }
+
+  Future<ResourceHandle> _install(
+    LockedResource resource,
+    ResourceInstaller installer,
+  ) async {
+    while (true) {
+      final ongoing = _ongoing[resource.id];
+      if (ongoing == null) break;
+      if (_sameBytes(ongoing.resource, resource)) {
+        return ongoing.future;
+      }
+      try {
+        await ongoing.future;
+      } on Exception catch (_) {
+        // Conflicting install failed; fall through and try ours.
+      }
+    }
+    late final Future<ResourceHandle> future;
+    future = _runInstall(resource, installer).whenComplete(() {
+      final current = _ongoing[resource.id];
+      if (current != null && identical(current.future, future)) {
+        _ongoing.remove(resource.id);
+      }
+    });
+    _ongoing[resource.id] = _OngoingInstall(
+      resource: resource,
+      future: future,
+    );
+    return future;
   }
 
   void cancel(String id) {
@@ -315,3 +438,20 @@ class ResourceRepository {
     await _statesController.close();
   }
 }
+
+class _OngoingInstall {
+  const _OngoingInstall({required this.resource, required this.future});
+
+  final LockedResource resource;
+  final Future<ResourceHandle> future;
+}
+
+class _OngoingGunzipInstall {
+  const _OngoingGunzipInstall({required this.resource, required this.future});
+
+  final LockedResource resource;
+  final Future<Uint8List?> future;
+}
+
+bool _sameBytes(LockedResource a, LockedResource b) =>
+    a.url == b.url && a.sha256 == b.sha256 && a.sizeBytes == b.sizeBytes;
