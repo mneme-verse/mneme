@@ -180,7 +180,9 @@ class _AuthorViewState extends State<AuthorView> {
   String? _resolveSpeechModelId(String language) => resolveSpeechModelForVoice(
     context,
     language: language,
-    overrideModelId: widget.speechModelId,
+    overrideModelId: language == widget.activeLanguages.firstOrNull
+        ? widget.speechModelId
+        : null,
   );
 
   Future<bool> _confirmVoiceModelDownload(String modelName, int sizeMb) {
@@ -278,7 +280,7 @@ class _AuthorViewState extends State<AuthorView> {
               handoff: handoff,
               language: lang,
               availableLanguages: widget.activeLanguages,
-              modelId: widget.speechModelId,
+              modelId: _resolveSpeechModelId(lang),
               escalatedFromSearch: true,
               onBackToSearch: (query) {
                 if (!mounted) return;
@@ -445,7 +447,11 @@ class _AuthorViewState extends State<AuthorView> {
         },
       );
     } on Object {
-      if (!auto) rethrow;
+      if (!auto && mounted && activeEpoch == _autoDownloadEpoch) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.downloadFailedRetry)),
+        );
+      }
     } finally {
       if (mounted && activeEpoch == _autoDownloadEpoch) {
         setState(() => _downloading = false);
@@ -521,7 +527,7 @@ class _AuthorViewState extends State<AuthorView> {
       ChunkReviewPage.route(
         chunks: chunks,
         initialIndex: index,
-        speechModelId: widget.speechModelId,
+        speechModelId: _resolveSpeechModelId(chunks[index].language),
       ),
     );
     if (updated == true && mounted) {

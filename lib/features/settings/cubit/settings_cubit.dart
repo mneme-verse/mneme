@@ -437,7 +437,10 @@ class SettingsCubit extends Cubit<SettingsState> {
         state.selectedModelIdsByLanguage,
       );
       for (final lang in _languages) {
-        selectedMap.putIfAbsent(lang, () => speechModelIdForLanguage(lang));
+        selectedMap.putIfAbsent(
+          lang,
+          () => _isWeb ? russianSpeechModelId : speechModelIdForLanguage(lang),
+        );
       }
       emit(
         state.copyWith(
@@ -920,9 +923,9 @@ class SettingsCubit extends Cubit<SettingsState> {
     );
     if (language == _language) {
       await prefs.setString(selectedSpeechModelPrefKey, model.id);
+      await prefs.setString('installed_model_id', model.id);
+      await prefs.setString('installed_model_sha256', model.sha256);
     }
-    await prefs.setString('installed_model_id', model.id);
-    await prefs.setString('installed_model_sha256', model.sha256);
     await prefs.setBool('speech_model_deferred', false);
   }
 

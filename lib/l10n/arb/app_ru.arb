@@ -306,5 +306,12 @@
     "searchCopyrightHintEmpty": "В библиотеке собраны тексты в общественном достоянии. Если стихотворение защищено авторским правом, мы не можем его распространять — но вы можете добавить его самостоятельно для личного изучения.",
     "addPoemAction": "Добавить",
     "addPoemFullAction": "Добавить стихотворение",
-    "dismissHintTooltip": "Скрыть подсказку"
+    "dismissHintTooltip": "Скрыть подсказку",
+    "discardAndRetry": "Сбросить дубль",
+    "reviewSaveFailed": "Не удалось сохранить оценку. Попробуйте ещё раз.",
+    "peekNextLine": "Подсмотреть строку",
+    "readAloudMode": "Чтение вслух",
+    "downloadFailedRetry": "Не удалось скачать. Проверьте сеть и повторите попытку.",
+    "voiceCheckScoreMistakes": "{mistakes, plural, =0{Без ошибок · {score}%} one{{mistakes} ошибка · {score}%} few{{mistakes} ошибки · {score}%} many{{mistakes} ошибок · {score}%} other{{mistakes} ошибки · {score}%}}",
+    "voiceCheckNoWords": "Слова пока не распознаны"
 }

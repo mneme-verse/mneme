@@ -757,4 +757,79 @@ void main() {
       expect(find.text('UniquelyNamedSonnet'), findsWidgets);
     },
   );
+
+  testWidgets(
+    'manual download all failure shows error SnackBar without throwing',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.batchInsertAuthors([
+        {'id': 1, 'name': 'Err Poet', 'poem_count': 1, 'popularity': 0},
+      ]);
+      await db.batchInsertPoems([
+        {
+          'id': 1,
+          'title': 'Missing Poem',
+          'author_names': 'Err Poet',
+          'body': '',
+          'year': '1840',
+          'poemKey': 'en:miss',
+          'language': 'en',
+          'contentHash': 'e' * 64,
+          'shard_id': 's1',
+          'body_downloaded': 0,
+        },
+      ]);
+      await db.batchInsertPoemAuthors([
+        {'poem_id': 1, 'author_id': 1},
+      ]);
+      final prefs = AppPreferencesCubit();
+      addTearDown(prefs.close);
+      await prefs.setAutoDownloadPolicy(AutoDownloadPolicy.off);
+      final guard = AutoDownloadGuard(
+        preferences: prefs,
+        checkNetwork: () async => NetworkConnectionType.unmetered,
+        isWeb: false,
+      );
+      final poetry = _ThrowingDownloadPoetryRepo(db);
+
+      await tester.pumpWidget(
+        _wrap(
+          const AuthorPage(
+            authorName: 'Err Poet',
+            activeLanguages: ['en'],
+          ),
+          poetry: poetry,
+          prefs: prefs,
+          guard: guard,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('author-download-all')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Download failed. Check your connection and try again.'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _ThrowingDownloadPoetryRepo extends PoetryRepository {
+  _ThrowingDownloadPoetryRepo(super.db)
+    : super(shardLoader: _MapShardLoader(const {}));
+
+  @override
+  Future<int> downloadAuthorPoems(
+    String authorName, {
+    String? language,
+    List<String>? languages,
+    bool Function()? isCancelled,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    throw StateError('network down');
+  }
 }

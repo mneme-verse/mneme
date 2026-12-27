@@ -1556,5 +1556,41 @@
     "dismissHintTooltip": "Dismiss hint",
     "@dismissHintTooltip": {
         "description": "Tooltip and semantics label for dismissing the compact search copyright hint"
+    },
+    "discardAndRetry": "Discard & retry",
+    "@discardAndRetry": {
+        "description": "Button to discard the current voice check recording without saving and retry"
+    },
+    "reviewSaveFailed": "Couldn't save review. Please try again.",
+    "@reviewSaveFailed": {
+        "description": "Error message shown when submitting an FSRS review fails"
+    },
+    "peekNextLine": "Peek next line",
+    "@peekNextLine": {
+        "description": "Button during closed-book recitation to reveal the next line of the poem"
+    },
+    "readAloudMode": "Read aloud",
+    "@readAloudMode": {
+        "description": "Toggle during targeted recitation to show the full poem text instead of hiding upcoming words"
+    },
+    "downloadFailedRetry": "Download failed. Check your connection and try again.",
+    "@downloadFailedRetry": {
+        "description": "Error message shown when manually downloading an author's poems fails"
+    },
+    "voiceCheckScoreMistakes": "{mistakes, plural, =0{Perfect · {score}%} =1{1 mistake · {score}%} other{{mistakes} mistakes · {score}%}}",
+    "@voiceCheckScoreMistakes": {
+        "description": "Summary banner for a completed voice check before the user submits an FSRS grade",
+        "placeholders": {
+            "mistakes": {
+                "type": "int"
+            },
+            "score": {
+                "type": "int"
+            }
+        }
+    },
+    "voiceCheckNoWords": "No words matched yet",
+    "@voiceCheckNoWords": {
+        "description": "Summary banner when a voice check finishes with no recognized target words"
     }
 }

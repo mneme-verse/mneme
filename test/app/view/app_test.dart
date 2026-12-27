@@ -92,6 +92,15 @@ void main() {
     testWidgets('returns to onboarding after a corpus bump', (
       tester,
     ) async {
+      final client = MockClient(
+        (_) async => http.Response(
+          json.encode({
+            'version': corpusDataVersion,
+            'packs': <String, Object?>{},
+          }),
+          200,
+        ),
+      );
       final model = speechModelForLanguage('en');
       SharedPreferences.setMockInitialValues({
         'onboarding_completed': true,
@@ -102,7 +111,7 @@ void main() {
       });
       final harness = _AppHarness()..installGateFiles(language: 'en');
 
-      await tester.pumpWidget(harness.build());
+      await tester.pumpWidget(harness.build(client: client));
       await tester.pumpAndSettle();
 
       expect(find.text('Select Language'), findsOneWidget);
@@ -579,7 +588,16 @@ void main() {
           ..writeAsStringSync('stale-vec');
         final staleFull = File('${harness.corpusDir.path}/en.db.gz');
 
-        await tester.pumpWidget(harness.build());
+        final client = MockClient(
+          (_) async => http.Response(
+            json.encode({
+              'version': corpusDataVersion,
+              'packs': <String, Object?>{},
+            }),
+            200,
+          ),
+        );
+        await tester.pumpWidget(harness.build(client: client));
         await tester.pumpAndSettle();
 
         expect(find.text('Select Language'), findsOneWidget);
@@ -809,6 +827,32 @@ void main() {
 
         expect(find.byType(HomePage), findsOneWidget);
         expect(harness.openedLanguages, ['en']);
+      },
+    );
+
+    testWidgets(
+      'keeps installed corpus open when corpus version bumped while offline',
+      (tester) async {
+        final client = MockClient((_) async => http.Response('offline', 503));
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'installed_corpus_version': '0.0+0',
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+
+        await tester.pumpWidget(harness.build(client: client));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HomePage), findsOneWidget);
+        expect(harness.openedLanguages, ['en']);
+        expect(
+          File('${harness.corpusDir.path}/en.db.gz').existsSync(),
+          isTrue,
+        );
       },
     );
   });

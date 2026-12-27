@@ -262,16 +262,33 @@ class _AppState extends State<App> {
     }
   }
 
+  Future<bool> _canReachManifest() async {
+    try {
+      await widget.manifestClient.fetchManifest(retry: false);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<void> _restoreState() async {
     final prefs = await _resolvePrefs();
     final completed = prefs.getBool('onboarding_completed') ?? false;
     final corpusSkipped = prefs.getBool('corpus_skipped') ?? false;
     final installedVersion = prefs.getString('installed_corpus_version');
+    final storedLanguages = resolveSelectedLanguages(prefs);
+    var offlineStaleCorpusOk = false;
     if (installedVersion != null && installedVersion != corpusDataVersion) {
-      await _purgeStaleCorpusResources(prefs);
+      final hasInstalled = storedLanguages.any(
+        widget.resources.isLanguageInstalled,
+      );
+      if (!hasInstalled || await _canReachManifest()) {
+        await _purgeStaleCorpusResources(prefs);
+      } else {
+        offlineStaleCorpusOk = true;
+      }
       if (!mounted) return;
     }
-    final storedLanguages = resolveSelectedLanguages(prefs);
     if (!mounted) return;
 
     if (completed && corpusSkipped && storedLanguages.isEmpty) {
@@ -299,10 +316,13 @@ class _AppState extends State<App> {
             speechDeferred ||
             storedLanguages.length > 1 ||
             (model != null && widget.resources.isModelPresent(model.id));
+        final versionOk =
+            offlineStaleCorpusOk ||
+            prefs.getString('installed_corpus_version') == corpusDataVersion;
         final langIntact =
             modelReady &&
             widget.resources.isLanguageInstalled(lang) &&
-            prefs.getString('installed_corpus_version') == corpusDataVersion;
+            versionOk;
         if (langIntact) {
           validLanguages.add(lang);
           modelsByLanguage[lang] =
@@ -327,6 +347,7 @@ class _AppState extends State<App> {
     }
 
     if (intact &&
+        !offlineStaleCorpusOk &&
         validLanguages.any(
           (lang) =>
               prefs.getString(installedCorpusVersionPrefKeyForLanguage(lang)) !=
@@ -344,6 +365,24 @@ class _AppState extends State<App> {
     }
 
     _openLanguages(validLanguages, modelsByLanguage: modelsByLanguage);
+  }
+
+  Future<void> _reloadFtsDatabase(String language) async {
+    final opener = widget.ftsDatabaseOpener;
+    if (opener == null) return;
+    final previous = _ftsDatabases.remove(language);
+    if (previous != null) {
+      await previous.close();
+    }
+    final opened = await opener(language);
+    if (!mounted) {
+      await opened?.close();
+      return;
+    }
+    if (opened != null) {
+      _ftsDatabases[language] = opened;
+    }
+    setState(() {});
   }
 
   Future<void> _syncFtsDatabases(List<String> languages) async {
@@ -477,10 +516,12 @@ class _AppState extends State<App> {
         }
         await prefs.setString(
           installedCorpusVersionPrefKeyForLanguage(language),
-          pack.version,
+          corpusDataVersion,
         );
       }
       next.add(language);
+      await prefs.setString('installed_corpus_version', corpusDataVersion);
+      await prefs.setBool('onboarding_completed', true);
       await prefs.setBool('corpus_skipped', false);
     } else {
       if (next.length <= 1) return;
@@ -562,6 +603,7 @@ class _AppState extends State<App> {
               speechModelId: _speechModelId,
               onSpeechModelChanged: _onSpeechModelChanged,
               onToggleLanguage: _onToggleLanguage,
+              onFtsModuleChanged: _reloadFtsDatabase,
               pendingShare: _pendingShare,
               onPendingShareConsumed: _clearPendingShare,
             ),

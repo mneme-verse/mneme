@@ -334,13 +334,21 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(
-          find.byKey(const ValueKey('chunk-study-saved')),
+          find.byKey(const ValueKey('chunk-voice-result')),
           findsOneWidget,
         );
-        expect(find.text('Saved · 1 chunks mastered'), findsOneWidget);
+        expect(find.text('Perfect · 100%'), findsOneWidget);
+
+        // Discard & retry clears the pending take without mutating study DB.
+        await tester.tap(find.byKey(const ValueKey('chunk-discard-voice')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-voice-result')), findsNothing);
+        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
 
         // Start listening again in revealed mode to exercise live feedback and
         // grading while listening (auto-stops driver and advances to chunk 2).
+        await tester.tap(find.text('Reveal'));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
@@ -412,23 +420,35 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Saved · 1 chunks with mistakes'), findsOneWidget);
+        expect(find.text('1 mistake · 67%'), findsOneWidget);
 
-        // 2) Partial take -> shows generic saved banner.
+        // 2) Partial take -> shows percentage banner.
         when(() => bindings.streamText(any())).thenReturn('Alpha beta');
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-check-voice')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-stop-voice')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Saved to spaced repetition'), findsOneWidget);
+        expect(find.text('67%'), findsOneWidget);
 
         // 3) Permission denied -> shows error message.
         audio.permission = false;
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-check-voice')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         expect(find.text('Microphone permission denied'), findsOneWidget);
@@ -560,7 +580,17 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('persist failed'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-voice-result')),
+          findsOneWidget,
+        );
+        verifyNever(
+          () => failingStudy.recordRecitation(
+            poemKey: any(named: 'poemKey'),
+            normalizedText: any(named: 'normalizedText'),
+            feedback: any(named: 'feedback'),
+          ),
+        );
 
         // Missing ResourceRepository when no driver override is provided.
         await pumpApp(
@@ -590,6 +620,7 @@ void main() {
               .setMockMethodCallHandler(recordChannel, null),
         );
         final resources = _MockResourceRepository();
+        when(() => resources.isModelPresent(any())).thenReturn(true);
         when(() => resources.modelFile(any())).thenReturn(File('model.gguf'));
         await tester.pumpWidget(
           MultiRepositoryProvider(

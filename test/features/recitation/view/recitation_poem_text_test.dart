@@ -189,5 +189,37 @@ void main() {
       final once = spans.firstWhere((span) => span.text == 'Once');
       expect(once.style?.color, recitationCorrectColor(Brightness.dark));
     });
+
+    testWidgets(
+      'masks upcoming words, gaps, and trailing punctuation when hidePending '
+      'is enabled',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: normalizeRecitationText(
+                  'Once, upon\na midnight!',
+                ),
+                feedback: const [
+                  (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+                ],
+                hidePending: true,
+                revealUpToToken: 2,
+              ),
+            ),
+          ),
+        );
+
+        final rendered = textSpansOf(tester).map((s) => s.text ?? '').join();
+        expect(rendered, contains('Once, upon'));
+        expect(rendered, contains('____ ____'));
+        expect(rendered, isNot(contains('midnight')));
+        expect(rendered, isNot(contains('!')));
+      },
+    );
   });
 }

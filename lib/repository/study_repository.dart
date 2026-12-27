@@ -692,9 +692,15 @@ class StudyRepository {
 
   /// Applies an FSRS [rating] to the chunk with [chunkId] and updates its
   /// status and next due date.
+  ///
+  /// When the user completed a voice check before grading, pass [voiceMistakes]
+  /// and [voiceScore] so the take's diagnostics are persisted atomically with
+  /// this single FSRS review instead of triggering a second review.
   Future<StudyChunk> submitChunkReview({
     required int chunkId,
     required fsrs.Rating rating,
+    List<SavedWordMistake>? voiceMistakes,
+    double? voiceScore,
     DateTime? reviewDateTime,
   }) {
     final at = (reviewDateTime ?? DateTime.now().toUtc()).toUtc();
@@ -719,21 +725,42 @@ class StudyRepository {
 
       switch (rating) {
         case fsrs.Rating.again:
-          nextStatus = currentStatus == StudyChunkStatus.mistake
-              ? StudyChunkStatus.mistake
-              : StudyChunkStatus.unlearned;
+          if (voiceMistakes != null) {
+            nextStatus = voiceMistakes.isNotEmpty
+                ? StudyChunkStatus.mistake
+                : StudyChunkStatus.unlearned;
+            nextWrongWords = voiceMistakes.length;
+            nextMistakesJson = voiceMistakes.isEmpty
+                ? null
+                : encodeMistakesJson(voiceMistakes);
+            nextScore = voiceScore ?? existing.lastScore;
+          } else {
+            nextStatus = currentStatus == StudyChunkStatus.mistake
+                ? StudyChunkStatus.mistake
+                : StudyChunkStatus.unlearned;
+            nextWrongWords = existing.wrongWordsCount;
+            nextMistakesJson = existing.lastMistakesJson;
+            nextScore = existing.lastScore;
+          }
           nextDueMillis = atMillis;
-          nextWrongWords = existing.wrongWordsCount;
-          nextMistakesJson = existing.lastMistakesJson;
-          nextScore = existing.lastScore;
         case fsrs.Rating.hard:
-          nextStatus = currentStatus == StudyChunkStatus.mastered
-              ? StudyChunkStatus.mastered
-              : StudyChunkStatus.unlearned;
           nextDueMillis = reviewed.card.due.millisecondsSinceEpoch;
-          nextWrongWords = existing.wrongWordsCount;
-          nextMistakesJson = existing.lastMistakesJson;
-          nextScore = existing.lastScore;
+          if (currentStatus == StudyChunkStatus.mastered) {
+            nextStatus = StudyChunkStatus.mastered;
+            nextWrongWords = existing.wrongWordsCount;
+            nextMistakesJson = existing.lastMistakesJson;
+            nextScore = existing.lastScore;
+          } else if (voiceMistakes != null && voiceMistakes.isNotEmpty) {
+            nextStatus = StudyChunkStatus.mistake;
+            nextWrongWords = voiceMistakes.length;
+            nextMistakesJson = encodeMistakesJson(voiceMistakes);
+            nextScore = voiceScore ?? existing.lastScore;
+          } else {
+            nextStatus = StudyChunkStatus.unlearned;
+            nextWrongWords = 0;
+            nextMistakesJson = null;
+            nextScore = voiceScore ?? 0;
+          }
         case fsrs.Rating.good:
         case fsrs.Rating.easy:
           nextStatus = StudyChunkStatus.mastered;
