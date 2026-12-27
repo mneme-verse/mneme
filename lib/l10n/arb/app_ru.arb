@@ -343,7 +343,7 @@
     "searchIndexPromptTitle": "Поиск по текстам стихов",
     "searchIndexPromptBody": "Скачайте офлайн-индексы, чтобы искать точные цитаты или по смыслу.",
     "installFtsWithSize": "Полнотекстовый ({mb} МБ)",
-    "installSemanticWithSize": "Семантический ({mb} МБ)",
+    "installSemanticWithSize": "Смысловой ({mb} МБ)",
     "installingSearchIndex": "Скачивание индекса…",
     "searchIndexInstallFailed": "Не удалось скачать индекс. Попробуйте позже в настройках.",
     "onboardingStepProgress": "Шаг {current} из {total}",

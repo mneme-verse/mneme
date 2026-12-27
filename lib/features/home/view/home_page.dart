@@ -43,6 +43,31 @@ import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
 
+/// Picks the corpus language that the inline search-index prompt targets.
+String resolveSearchPromptLanguage({
+  required List<String> activeLanguages,
+  required String queryText,
+  String? languageFilter,
+  String? localeLanguageCode,
+}) {
+  if (languageFilter != null) return languageFilter;
+  if (activeLanguages.length > 1) {
+    if (activeLanguages.contains('ru') &&
+        RegExp(r'[\u0400-\u04FF]').hasMatch(queryText)) {
+      return 'ru';
+    }
+    if (activeLanguages.contains('en') &&
+        RegExp('[A-Za-z]').hasMatch(queryText)) {
+      return 'en';
+    }
+    if (localeLanguageCode != null &&
+        activeLanguages.contains(localeLanguageCode)) {
+      return localeLanguageCode;
+    }
+  }
+  return activeLanguages.first;
+}
+
 /// Top-level sections switched via the Material 3 segmented button.
 enum HomeSection { study, library }
 
@@ -510,8 +535,6 @@ class _HomeViewState extends State<HomeView> {
     return prefs?.state.searchIndexPromptDismissed ??
         _localSearchIndexPromptDismissed;
   }
-
-  String get _promptLanguage => _filters.language ?? _activeLanguages.first;
 
   void _maybeLoadIndexManifest() {
     if (_indexManifestAttempted || _indexManifest != null) return;
@@ -1266,7 +1289,10 @@ class _HomeViewState extends State<HomeView> {
             ),
           )
           .then((_) {
-            if (mounted) _refreshAfterChange();
+            if (mounted) {
+              setState(() {});
+              _refreshAfterChange();
+            }
           }),
     );
   }
@@ -1961,11 +1987,16 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildSearchIndexPrompt() {
+  Widget _buildSearchIndexPrompt(String queryText) {
     final resources = _maybeReadResources();
     final manifest = _indexManifest;
     if (resources == null || manifest == null) return const SizedBox.shrink();
-    final lang = _promptLanguage;
+    final lang = resolveSearchPromptLanguage(
+      activeLanguages: _activeLanguages,
+      queryText: queryText,
+      languageFilter: _filters.language,
+      localeLanguageCode: Localizations.localeOf(context).languageCode,
+    );
     final pack = manifest.packs[lang];
     final ftsInfo = pack?.modules?.fts;
     final vecInfo = pack?.modules?.vectors;
@@ -1985,6 +2016,9 @@ class _HomeViewState extends State<HomeView> {
       final l10n = context.l10n;
       final theme = Theme.of(context);
       final scheme = theme.colorScheme;
+      final bodyText = ftsMissing && semanticMissing
+          ? l10n.searchIndexPromptBody
+          : (ftsMissing ? l10n.ftsSearchDesc : l10n.semanticSearchDesc);
       final ftsMb = ftsInfo == null
           ? 0
           : (ftsInfo.sizeBytes / (1024 * 1024)).round().clamp(1, 9999);
@@ -2028,7 +2062,7 @@ class _HomeViewState extends State<HomeView> {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Text(
-                    l10n.searchIndexPromptBody,
+                    bodyText,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -2232,7 +2266,7 @@ class _HomeViewState extends State<HomeView> {
           )
         : null;
     final indexPrompt = state.queryText.isNotEmpty
-        ? _buildSearchIndexPrompt()
+        ? _buildSearchIndexPrompt(state.queryText)
         : null;
 
     if (category == SearchResultCategory.poems && state.poems.isNotEmpty) {
