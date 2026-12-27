@@ -712,7 +712,12 @@ void main() {
       shouldThrow = true;
       await tester.tap(find.byKey(const ValueKey('settings-lang-en')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('disk full'), findsOneWidget);
+      expect(
+        find.text(
+          'Download failed. Please check your connection and try again.',
+        ),
+        findsOneWidget,
+      );
       ScaffoldMessenger.of(
         tester.element(find.byType(SettingsView)),
       ).hideCurrentSnackBar();

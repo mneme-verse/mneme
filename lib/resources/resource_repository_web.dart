@@ -25,6 +25,9 @@ class ResourceRepository {
   final ResourceInstaller _models;
   final ResourceInstaller _corpora;
 
+  /// Localized notification text used on native platforms while downloading.
+  String backgroundNotificationText = 'Downloading offline resources…';
+
   final _statesController = StreamController<ResourceState>.broadcast(
     sync: true,
   );

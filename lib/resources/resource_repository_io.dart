@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/resource_installer_io.dart';
 import 'package:mneme/resources/resource_locks.dart';
 
@@ -19,6 +20,8 @@ class ResourceRepository {
     required Directory modelDir,
     required Directory corpusDir,
     http.Client? client,
+    BackgroundDownloadService? backgroundDownloadService,
+    this._notificationThrottle = const Duration(milliseconds: 400),
   }) : _models = ResourceInstaller(
          client: client ?? http.Client(),
          destinationDir: modelDir,
@@ -26,7 +29,10 @@ class ResourceRepository {
        _corpora = ResourceInstaller(
          client: client ?? http.Client(),
          destinationDir: corpusDir,
-       );
+       ),
+       _backgroundDownloadService =
+           backgroundDownloadService ??
+           const PlatformBackgroundDownloadService(owner: 'resources');
 
   /// Browser-only constructor; unavailable on native IO targets.
   // coverage:ignore-start
@@ -38,6 +44,11 @@ class ResourceRepository {
 
   final ResourceInstaller _models;
   final ResourceInstaller _corpora;
+  final BackgroundDownloadService _backgroundDownloadService;
+  final Duration _notificationThrottle;
+
+  /// Localized notification body shown on Android while downloads are active.
+  String backgroundNotificationText = 'Downloading offline resources…';
 
   // Synchronous delivery: progress states reach listeners in emission
   // order, so install markers never overtake the install they describe.
@@ -46,6 +57,9 @@ class ResourceRepository {
   );
   final _states = <String, ResourceState>{};
   final _cancelTokens = <String, InstallCancelToken>{};
+  final _activeDownloads = <String, ({int receivedBytes, int totalBytes})>{};
+  DateTime? _lastNotificationUpdate;
+  bool _backgroundRunning = false;
 
   /// Broadcast stream of state changes.
   Stream<ResourceState> get states => _statesController.stream;
@@ -271,6 +285,7 @@ class ResourceRepository {
         ResourceState(
           id: resource.id,
           phase: ResourcePhase.installed,
+          receivedBytes: resource.sizeBytes,
           totalBytes: resource.sizeBytes,
         ),
       );
@@ -279,6 +294,17 @@ class ResourceRepository {
 
     final token = InstallCancelToken();
     _cancelTokens[resource.id] = token;
+    _activeDownloads[resource.id] = (
+      receivedBytes: 0,
+      totalBytes: resource.sizeBytes,
+    );
+    if (!_backgroundRunning) {
+      _backgroundRunning = true;
+      _lastNotificationUpdate = null;
+      unawaited(_syncBackgroundDownload(starting: true));
+    } else {
+      unawaited(_syncBackgroundDownload(starting: false));
+    }
     _emit(
       ResourceState.notInstalled(resource.id).copyWith(
         phase: ResourcePhase.downloading,
@@ -294,6 +320,21 @@ class ResourceRepository {
         expectedSize: resource.sizeBytes > 0 ? resource.sizeBytes : null,
         cancelToken: token,
         onProgress: (progress) {
+          _activeDownloads[resource.id] = (
+            receivedBytes: progress.receivedBytes,
+            totalBytes: progress.totalBytes,
+          );
+          final now = DateTime.now();
+          final finished =
+              progress.totalBytes > 0 &&
+              progress.receivedBytes >= progress.totalBytes;
+          final elapsed = _lastNotificationUpdate == null
+              ? _notificationThrottle
+              : now.difference(_lastNotificationUpdate!);
+          if (finished || elapsed >= _notificationThrottle) {
+            _lastNotificationUpdate = now;
+            unawaited(_syncBackgroundDownload(starting: false));
+          }
           _emit(
             ResourceState(
               id: resource.id,
@@ -308,6 +349,7 @@ class ResourceRepository {
         ResourceState(
           id: resource.id,
           phase: ResourcePhase.installed,
+          receivedBytes: resource.sizeBytes,
           totalBytes: resource.sizeBytes,
         ),
       );
@@ -325,7 +367,44 @@ class ResourceRepository {
       rethrow;
     } finally {
       _cancelTokens.remove(resource.id);
+      _activeDownloads.remove(resource.id);
+      if (_activeDownloads.isEmpty && _backgroundRunning) {
+        _backgroundRunning = false;
+        unawaited(_stopBackgroundDownload());
+      }
     }
+  }
+
+  Future<void> _syncBackgroundDownload({required bool starting}) async {
+    var receivedBytes = 0;
+    var totalBytes = 0;
+    for (final entry in _activeDownloads.values) {
+      receivedBytes += entry.receivedBytes;
+      totalBytes += entry.totalBytes;
+    }
+    try {
+      if (starting) {
+        await _backgroundDownloadService.start(
+          title: 'Mneme',
+          text: backgroundNotificationText,
+          receivedBytes: receivedBytes,
+          totalBytes: totalBytes,
+        );
+      } else {
+        await _backgroundDownloadService.updateProgress(
+          title: 'Mneme',
+          text: backgroundNotificationText,
+          receivedBytes: receivedBytes,
+          totalBytes: totalBytes,
+        );
+      }
+    } on Object catch (_) {}
+  }
+
+  Future<void> _stopBackgroundDownload() async {
+    try {
+      await _backgroundDownloadService.stop();
+    } on Object catch (_) {}
   }
 
   void _emit(ResourceState state) {
@@ -339,6 +418,11 @@ class ResourceRepository {
   Future<void> dispose() async {
     for (final token in _cancelTokens.values) {
       token.cancel();
+    }
+    _activeDownloads.clear();
+    if (_backgroundRunning) {
+      _backgroundRunning = false;
+      await _stopBackgroundDownload();
     }
     await _statesController.close();
   }

@@ -61,7 +61,7 @@ Widget _wrapApp(
   Widget content = MaterialApp(
     theme: MnemeTheme.light(),
     locale: locale,
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    localizationsDelegates: appLocalizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: child,
   );
@@ -1720,4 +1720,245 @@ void main() {
       );
     },
   );
+
+  group('Search index prompt language and naming', () {
+    test(
+      'resolveSearchPromptLanguage covers filter, script, locale, first',
+      () {
+        expect(
+          resolveSearchPromptLanguage(
+            activeLanguages: const ['en', 'ru'],
+            queryText: 'Зима',
+            languageFilter: 'en',
+            localeLanguageCode: 'ru',
+          ),
+          'en',
+        );
+        expect(
+          resolveSearchPromptLanguage(
+            activeLanguages: const ['en', 'ru'],
+            queryText: 'Зима',
+            localeLanguageCode: 'en',
+          ),
+          'ru',
+        );
+        expect(
+          resolveSearchPromptLanguage(
+            activeLanguages: const ['en', 'ru'],
+            queryText: 'Raven',
+            localeLanguageCode: 'ru',
+          ),
+          'en',
+        );
+        expect(
+          resolveSearchPromptLanguage(
+            activeLanguages: const ['en', 'ru'],
+            queryText: '1837',
+            localeLanguageCode: 'ru',
+          ),
+          'ru',
+        );
+        expect(
+          resolveSearchPromptLanguage(
+            activeLanguages: const ['en', 'ru'],
+            queryText: '1837',
+            localeLanguageCode: 'de',
+          ),
+          'en',
+        );
+        expect(
+          resolveSearchPromptLanguage(
+            activeLanguages: const ['ru'],
+            queryText: 'Raven',
+            localeLanguageCode: 'en',
+          ),
+          'ru',
+        );
+      },
+    );
+
+    testWidgets(
+      'matches query language and uses consistent Russian label Смысловой',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final studyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(() async {
+          await db.close();
+          await studyDb.close();
+        });
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Зима',
+            'author_names': 'Пушкин',
+            'body': 'Мороз и солнце;\nдень чудесный!',
+            'year': '1829',
+            'poemKey': 'ru:winter',
+            'language': 'ru',
+            'contentHash': 'a'.padLeft(64, '0'),
+          },
+          {
+            'id': 2,
+            'title': 'Raven',
+            'author_names': 'Poe',
+            'body': 'Once upon a midnight dreary',
+            'year': '1845',
+            'poemKey': 'en:raven',
+            'language': 'en',
+            'contentHash': 'b'.padLeft(64, '0'),
+          },
+        ]);
+
+        final poetry = PoetryRepository(db);
+        final study = StudyRepository(studyDb);
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        final ru = await AppLocalizations.delegate.load(const Locale('ru'));
+
+        var ruFtsReady = false;
+        var ruVecReady = true;
+        const manifest = CorpusManifest(
+          embeddingModel: EmbeddingModelInfo(
+            id: defaultEmbeddingModelId,
+            file: defaultEmbeddingModelId,
+            sha256: 'e1',
+            sizeBytes: 30 * 1024 * 1024,
+            dims: 312,
+          ),
+          packs: {
+            'en': CorpusPackInfo(
+              language: 'en',
+              file: 'en.db.gz',
+              sha256: 'en',
+              sizeBytes: 10 * 1024 * 1024,
+              version: '1.0+1',
+              modules: CorpusModulesInfo(
+                fts: ResourceFileInfo(
+                  file: 'en.fts.db.gz',
+                  sha256: 'ef',
+                  sizeBytes: 8 * 1024 * 1024,
+                ),
+                vectors: CorpusVectorInfo(
+                  file: 'en.vec.bin.gz',
+                  sha256: 'ev',
+                  sizeBytes: 6 * 1024 * 1024,
+                  modelId: defaultEmbeddingModelId,
+                  dims: 312,
+                ),
+              ),
+            ),
+            'ru': CorpusPackInfo(
+              language: 'ru',
+              file: 'ru.db.gz',
+              sha256: 'ru',
+              sizeBytes: 10 * 1024 * 1024,
+              version: '1.0+1',
+              modules: CorpusModulesInfo(
+                fts: ResourceFileInfo(
+                  file: 'ru.fts.db.gz',
+                  sha256: 'rf',
+                  sizeBytes: 12 * 1024 * 1024,
+                ),
+                vectors: CorpusVectorInfo(
+                  file: 'ru.vec.bin.gz',
+                  sha256: 'rv',
+                  sizeBytes: 10 * 1024 * 1024,
+                  modelId: defaultEmbeddingModelId,
+                  dims: 312,
+                ),
+              ),
+            ),
+          },
+        );
+
+        when(() => manifestClient.fetchManifest(retry: false))
+            .thenAnswer((_) async => manifest);
+        when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(
+          () => resources.isModulePresent(
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenAnswer((inv) {
+          final id = inv.positionalArguments.first as String;
+          if (id == defaultEmbeddingModelId) return true;
+          if (id == 'ru.vec.bin.gz') return ruVecReady;
+          if (id == 'ru.fts.db.gz') return ruFtsReady;
+          return false;
+        });
+
+        await tester.pumpWidget(
+          _wrapApp(
+            const HomePage(language: 'en', languages: ['en', 'ru']),
+            locale: const Locale('ru'),
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<StudyRepository>.value(value: study),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider<CorpusManifestClient>.value(
+                value: manifestClient,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Cyrillic query resolves to ru (semantic installed, FTS missing).
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Зима',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-index-install-fts')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('search-index-install-semantic')),
+          findsNothing,
+        );
+        expect(find.text(ru.ftsSearchDesc), findsOneWidget);
+        expect(find.text(ru.searchIndexPromptBody), findsNothing);
+
+        // Latin query resolves to en (both missing), label is Смысловой.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Raven',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-index-install-fts')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('search-index-install-semantic')),
+          findsOneWidget,
+        );
+        expect(find.text(ru.searchIndexPromptBody), findsOneWidget);
+        expect(find.textContaining('Смысловой'), findsOneWidget);
+        expect(find.textContaining('Семантический'), findsNothing);
+
+        // Only semantic missing on ru shows semanticSearchDesc only.
+        ruFtsReady = true;
+        ruVecReady = false;
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Зима',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-index-install-fts')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('search-index-install-semantic')),
+          findsOneWidget,
+        );
+        expect(find.text(ru.semanticSearchDesc), findsOneWidget);
+      },
+    );
+  });
 }

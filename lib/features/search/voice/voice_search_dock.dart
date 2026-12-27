@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart' show SemanticsRole;
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -83,7 +84,10 @@ class _VoiceSearchDockBody extends StatelessWidget {
 
     final statusLabel = switch (phase) {
       VoiceSearchPhase.listening => l10n.voiceSearchListening,
-      VoiceSearchPhase.error => controller.errorMessage ?? '',
+      VoiceSearchPhase.error =>
+        controller.downloadError != null
+            ? formatDownloadError(l10n, controller.downloadError)
+            : (controller.errorMessage ?? ''),
       _ =>
         progress != null
             ? formatPrepareLabel(l10n, progress)

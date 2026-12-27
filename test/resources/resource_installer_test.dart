@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/resource_installer.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -782,4 +783,212 @@ void main() {
     );
     expect(file.existsSync(), isFalse);
   });
+
+  group('BackgroundDownloadService integration', () {
+    test('starts, updates progress, skips cache hit, and stops', () async {
+      final service = _RecordingBackgroundDownloadService();
+      final local = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/bg-models'),
+        corpusDir: Directory('${tempDir.path}/bg-corpora'),
+        backgroundDownloadService: service,
+        notificationThrottle: Duration.zero,
+        client: _ScriptedClient((_) async {
+          final half = payload.length ~/ 2;
+          return http.StreamedResponse(
+            Stream.fromIterable([
+              payload.sublist(0, half),
+              payload.sublist(half),
+            ]),
+            200,
+            contentLength: payload.length,
+          );
+        }),
+      )..backgroundNotificationText = 'Загрузка…';
+      addTearDown(local.dispose);
+
+      await local.installCorpusPack(
+        'bg.bin',
+        packUrl('bg.bin'),
+        shaOf(payload),
+        sizeBytes: payload.length,
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(service.starts, 1);
+      expect(service.updates, isNotEmpty);
+      expect(service.lastText, 'Загрузка…');
+      expect(service.lastReceived, payload.length);
+      expect(service.lastTotal, payload.length);
+      expect(service.stops, 1);
+
+      // Already-installed resource does not restart the foreground service.
+      await local.installCorpusPack(
+        'bg.bin',
+        packUrl('bg.bin'),
+        shaOf(payload),
+        sizeBytes: payload.length,
+      );
+      expect(service.starts, 1);
+      expect(service.stops, 1);
+    });
+
+    test('aggregates concurrent downloads and stops only after all', () async {
+      final service = _RecordingBackgroundDownloadService();
+      final firstGate = Completer<void>();
+      final secondGate = Completer<void>();
+      final local = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/bg2-models'),
+        corpusDir: Directory('${tempDir.path}/bg2-corpora'),
+        backgroundDownloadService: service,
+        notificationThrottle: Duration.zero,
+        client: _ScriptedClient((request) async {
+          final gate = request.url.path.contains('a.bin')
+              ? firstGate
+              : secondGate;
+          return http.StreamedResponse(
+            () async* {
+              await gate.future;
+              yield payload;
+            }(),
+            200,
+            contentLength: payload.length,
+          );
+        }),
+      );
+      addTearDown(local.dispose);
+
+      final first = local.installCorpusPack(
+        'a.bin',
+        packUrl('a.bin'),
+        shaOf(payload),
+        sizeBytes: payload.length,
+      );
+      final second = local.installCorpusPack(
+        'b.bin',
+        packUrl('b.bin'),
+        shaOf(payload),
+        sizeBytes: payload.length,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(service.starts, 1);
+      expect(service.lastTotal, payload.length * 2);
+      expect(service.stops, 0);
+
+      firstGate.complete();
+      await first;
+      expect(service.stops, 0);
+
+      secondGate.complete();
+      await second;
+      await Future<void>.delayed(Duration.zero);
+      expect(service.stops, 1);
+    });
+
+    test('throttles updates, swallows errors, and stops on dispose', () async {
+      final failing = _RecordingBackgroundDownloadService(throwOnCall: true);
+      final local = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/bg3-models'),
+        corpusDir: Directory('${tempDir.path}/bg3-corpora'),
+        backgroundDownloadService: failing,
+        client: _ScriptedClient((_) async {
+          final controller = StreamController<List<int>>();
+          final half = payload.length ~/ 2;
+          unawaited(() async {
+            controller.add(payload.sublist(0, half));
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            controller.add(payload.sublist(half));
+            await controller.close();
+          }());
+          return http.StreamedResponse(
+            controller.stream,
+            200,
+            contentLength: payload.length,
+          );
+        }),
+      );
+
+      await local.installCorpusPack(
+        'err.bin',
+        packUrl('err.bin'),
+        shaOf(payload),
+        sizeBytes: payload.length,
+      );
+      expect(failing.starts, 1);
+      expect(failing.stops, 1);
+
+      final pendingService = _RecordingBackgroundDownloadService();
+      final pendingRepo = ResourceRepository(
+        modelDir: Directory('${tempDir.path}/bg4-models'),
+        corpusDir: Directory('${tempDir.path}/bg4-corpora'),
+        backgroundDownloadService: pendingService,
+        client: _ScriptedClient((_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          return _bytesResponse(payload);
+        }),
+      );
+      final pending = pendingRepo.installCorpusPack(
+        'dispose.bin',
+        packUrl('dispose.bin'),
+        shaOf(payload),
+        sizeBytes: payload.length,
+      );
+      for (var i = 0; i < 100; i++) {
+        if (pendingRepo.stateOf('dispose.bin').phase ==
+            ResourcePhase.downloading) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await pendingRepo.dispose();
+      await expectLater(pending, throwsA(isA<InstallCanceledException>()));
+      expect(pendingService.starts, 1);
+      expect(pendingService.stops, greaterThanOrEqualTo(1));
+    });
+  });
+}
+
+class _RecordingBackgroundDownloadService implements BackgroundDownloadService {
+  _RecordingBackgroundDownloadService({this.throwOnCall = false});
+
+  final bool throwOnCall;
+  int starts = 0;
+  int stops = 0;
+  final List<int> updates = <int>[];
+  String? lastText;
+  int lastReceived = 0;
+  int lastTotal = 0;
+
+  @override
+  Future<void> start({
+    required String title,
+    required String text,
+    int receivedBytes = 0,
+    int totalBytes = 0,
+  }) async {
+    starts++;
+    lastText = text;
+    lastReceived = receivedBytes;
+    lastTotal = totalBytes;
+    if (throwOnCall) throw StateError('fgs start denied');
+  }
+
+  @override
+  Future<void> updateProgress({
+    required String title,
+    required String text,
+    required int receivedBytes,
+    required int totalBytes,
+  }) async {
+    updates.add(receivedBytes);
+    lastText = text;
+    lastReceived = receivedBytes;
+    lastTotal = totalBytes;
+    if (throwOnCall) throw StateError('fgs update denied');
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    if (throwOnCall) throw StateError('fgs stop denied');
+  }
 }

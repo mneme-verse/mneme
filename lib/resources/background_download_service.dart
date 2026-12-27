@@ -32,12 +32,16 @@ abstract class BackgroundDownloadService {
 /// over a [MethodChannel].
 // coverage:ignore-start
 class PlatformBackgroundDownloadService implements BackgroundDownloadService {
-  /// Creates the platform-channel-backed download service.
-  const PlatformBackgroundDownloadService();
+  /// Creates the platform-channel-backed download service for [owner].
+  const PlatformBackgroundDownloadService({this.owner = 'default'});
+
+  /// Logical owner sharing the single Android foreground download service.
+  final String owner;
 
   static const _channel = MethodChannel(
     'com.mnemeverse.mneme/download_service',
   );
+  static final Set<String> _activeOwners = <String>{};
 
   bool get _isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -50,7 +54,9 @@ class PlatformBackgroundDownloadService implements BackgroundDownloadService {
     int totalBytes = 0,
   }) async {
     if (!_isSupported) return;
-    await _invoke('start', {
+    _activeOwners.add(owner);
+    final method = _activeOwners.length == 1 ? 'start' : 'update';
+    await _invoke(method, {
       'title': title,
       'text': text,
       'receivedBytes': receivedBytes,
@@ -65,7 +71,7 @@ class PlatformBackgroundDownloadService implements BackgroundDownloadService {
     required int receivedBytes,
     required int totalBytes,
   }) async {
-    if (!_isSupported) return;
+    if (!_isSupported || !_activeOwners.contains(owner)) return;
     await _invoke('update', {
       'title': title,
       'text': text,
@@ -77,7 +83,10 @@ class PlatformBackgroundDownloadService implements BackgroundDownloadService {
   @override
   Future<void> stop() async {
     if (!_isSupported) return;
-    await _invoke('stop');
+    _activeOwners.remove(owner);
+    if (_activeOwners.isEmpty) {
+      await _invoke('stop');
+    }
   }
 
   Future<void> _invoke(String method, [Map<String, Object>? arguments]) async {

@@ -200,7 +200,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
        _wakeLock = wakeLock ?? const WakelockPlusDevice(),
        _backgroundDownloadService =
            backgroundDownloadService ??
-           const PlatformBackgroundDownloadService(),
+           const PlatformBackgroundDownloadService(owner: 'onboarding'),
        super(
          OnboardingState.languageSelection(
            selectedLanguages:
