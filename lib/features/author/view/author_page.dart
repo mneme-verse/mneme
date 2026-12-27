@@ -497,7 +497,7 @@ class _AuthorViewState extends State<AuthorView> {
         poemKey: poem.poemKey,
         language: poem.language,
         initialSearchQuery: carriedQuery,
-        speechModelId: widget.speechModelId,
+        speechModelId: _resolveSpeechModelId(poem.language),
         voiceDriverFactory: widget.voiceDriverFactory,
         onAuthorTap: (author) {
           if (normalizeForSearch(author) ==

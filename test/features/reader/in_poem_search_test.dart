@@ -15,11 +15,13 @@ import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -796,5 +798,166 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
     });
+  });
+
+  group('Multi-language speech model resolution in Reader', () {
+    testWidgets(
+      'uses Russian GigaAM instead of primary English Nemotron across '
+      'Home -> Reader, Author -> Reader, and desktop embedded preview',
+      (tester) async {
+        final ruDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(ruDb.close);
+        await ruDb
+            .into(ruDb.authors)
+            .insert(
+              AuthorsCompanion.insert(
+                name: 'Валерий Яковлевич Брюсов',
+                poemCount: 1,
+              ),
+            );
+        await ruDb
+            .into(ruDb.poems)
+            .insert(
+              PoemsCompanion.insert(
+                title: 'Памятник',
+                authorNames: 'Валерий Яковлевич Брюсов',
+                body: 'Я памятник воздвиг не из металла\nИ не из мрамора',
+                poemKey: 'test:ru:monument',
+                language: 'ru',
+                contentHash: 'b' * 64,
+              ),
+            );
+        await ruDb
+            .into(ruDb.poemAuthors)
+            .insert(PoemAuthorsCompanion.insert(poemId: 1, authorId: 1));
+
+        final multiPoetry = PoetryRepository.multi({'en': db, 'ru': ruDb});
+        final selectedModels = SelectedSpeechModel(defaultSpeechModelId, {
+          'en': defaultSpeechModelId,
+          'ru': russianSpeechModelId,
+        });
+        final requestedModels = <(String language, String? modelId)>[];
+
+        RecitationDriver recordingFactory({
+          required String language,
+          String? modelId,
+        }) {
+          requestedModels.add((language, modelId));
+          return _FakeRecitationDriver();
+        }
+
+        Widget wrapMulti(Widget child, {required String key}) {
+          return MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: multiPoetry),
+              RepositoryProvider<StudyRepository>.value(value: study),
+              RepositoryProvider<SelectedSpeechModel>.value(
+                value: selectedModels,
+              ),
+            ],
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefsCubit,
+              child: MaterialApp(
+                key: ValueKey(key),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: child,
+              ),
+            ),
+          );
+        }
+
+        // 1. Mobile Home -> Reader on a Russian poem.
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          wrapMulti(
+            HomePage(
+              language: 'en',
+              languages: const ['en', 'ru'],
+              speechModelId: defaultSpeechModelId,
+              voiceDriverFactory: recordingFactory,
+            ),
+            key: 'multi-home-mobile',
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Library'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'я памятник',
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Памятник').first);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(requestedModels.last, ('ru', russianSpeechModelId));
+
+        // 2. Mobile Author -> Reader on a Russian poem.
+        await tester.pumpWidget(
+          wrapMulti(
+            AuthorPage(
+              authorName: 'Валерий Яковлевич Брюсов',
+              activeLanguages: const ['en', 'ru'],
+              speechModelId: defaultSpeechModelId,
+              voiceDriverFactory: recordingFactory,
+            ),
+            key: 'multi-author-mobile',
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Памятник').first);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(requestedModels.last, ('ru', russianSpeechModelId));
+
+        // 3. Desktop Home -> embedded poem preview on a Russian poem.
+        tester.view.physicalSize = const Size(1280, 800);
+        await tester.pumpWidget(
+          wrapMulti(
+            HomePage(
+              language: 'en',
+              languages: const ['en', 'ru'],
+              speechModelId: defaultSpeechModelId,
+              voiceDriverFactory: recordingFactory,
+            ),
+            key: 'multi-home-desktop',
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Library'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'я памятник',
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('reader-search-toggle-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(requestedModels.last, ('ru', russianSpeechModelId));
+        expect(requestedModels, hasLength(3));
+      },
+    );
   });
 }

@@ -1282,7 +1282,9 @@ class _HomeViewState extends State<HomeView> {
               language: language,
               reviewMode: reviewMode,
               initialSearchQuery: carriedQuery,
-              speechModelId: widget.speechModelId,
+              speechModelId: language == null
+                  ? null
+                  : _resolveSpeechModelId(language),
               voiceDriverFactory: widget.voiceDriverFactory,
               onAuthorTap: (author) {
                 _openAuthor(
@@ -2576,7 +2578,7 @@ class _HomeViewState extends State<HomeView> {
               poem: poem,
               reviewMode: isReview,
               externalSearchQuery: activeSearch,
-              speechModelId: widget.speechModelId,
+              speechModelId: _resolveSpeechModelId(poem.language),
               voiceDriverFactory: widget.voiceDriverFactory,
               onAuthorTap: (author) => _openAuthor(
                 author,
