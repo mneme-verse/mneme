@@ -92,6 +92,17 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
   }) async {
     throw StateError('boom search error');
   }
+
+  @override
+  Future<({List<String> keys, bool hasMore})> getDefaultBrowseKeys(
+    List<String> activeLanguages, {
+    required int limit,
+    bool includeLibrary = true,
+    bool includeUser = true,
+    Set<String> excludeKeys = const <String>{},
+  }) async {
+    throw StateError('boom search error');
+  }
 }
 
 Widget _wrap(

@@ -13,9 +13,10 @@ const minMigratableCorpusSchemaVersion = 2;
 /// v4 adds nullable `first_line` to `poems` and indexes it in `poems_fts` so
 /// L0 catalogs can display and search opening lines without downloading poem
 /// bodies. v5 adds nullable `popularity` to `poems` and `authors` for offline
-/// Wikimedia pageview popularity ranking. Upgrading from v2/v3/v4 runs
+/// Wikimedia pageview popularity ranking. v6 adds nullable `poetree_id` to
+/// `poems` for direct PoeTree browser links. Upgrading from v2/v3/v4/v5 runs
 /// non-destructive `ALTER TABLE` statements (and rebuilds `poems_fts` for v4).
-const corpusSchemaVersion = 5;
+const corpusSchemaVersion = 6;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {
@@ -85,6 +86,11 @@ class AppDatabase extends _$AppDatabase {
             'ALTER TABLE authors ADD COLUMN popularity INTEGER',
           );
         }
+        if (from < 6) {
+          await customStatement(
+            'ALTER TABLE poems ADD COLUMN poetree_id INTEGER',
+          );
+        }
       },
     );
   }
@@ -150,7 +156,8 @@ class AppDatabase extends _$AppDatabase {
       r'''
       INSERT INTO poems (
         id, title, author_names, body, year, alt_titles, poem_key, language,
-        content_hash, shard_id, body_downloaded, first_line, popularity
+        content_hash, shard_id, body_downloaded, first_line, popularity,
+        poetree_id
       )
       SELECT
         json_extract(value, '$.id'),
@@ -165,7 +172,8 @@ class AppDatabase extends _$AppDatabase {
         json_extract(value, '$.shard_id'),
         COALESCE(json_extract(value, '$.body_downloaded'), 1),
         json_extract(value, '$.first_line'),
-        json_extract(value, '$.popularity')
+        json_extract(value, '$.popularity'),
+        json_extract(value, '$.poetree_id')
       FROM json_each(?)
       ''',
       [jsonString],

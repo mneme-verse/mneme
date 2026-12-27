@@ -1384,6 +1384,15 @@ class StudyRepository {
     };
   }
 
+  /// Returns the saved source URL for a user-imported poem, or `null`.
+  Future<String?> getUserPoemSourceUrl(String poemKey) async {
+    final row = await (_db.select(
+      _db.userPoems,
+    )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+    final url = row?.sourceUrl?.trim();
+    return (url == null || url.isEmpty) ? null : url;
+  }
+
   Future<void> _reconcileChunksPreservingProgress({
     required String poemKey,
     required String oldBody,

@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/app/widgets/theme_style_picker.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
@@ -54,12 +55,16 @@ class OnboardingPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final effectiveIsWeb =
         isWeb || speechModel?.id == webSpeechModelResource.id;
+    final initialLanguages = defaultOnboardingLanguagesForLocale(
+      Localizations.maybeLocaleOf(context)?.languageCode,
+    );
     return BlocProvider(
       create: (_) {
         final cubit = OnboardingCubit(
           resources: resources,
           manifestClient: manifestClient,
           speechModel: speechModel,
+          initialSelectedLanguages: initialLanguages,
           isWeb: effectiveIsWeb,
         );
         unawaited(cubit.loadCorpusSizes());
@@ -473,6 +478,33 @@ class _LanguageCheckCard extends StatelessWidget {
   }
 }
 
+/// Formats an onboarding installation [error] into a concise localized message
+/// instead of exposing raw exception strings or stack details.
+String formatOnboardingError(AppLocalizations l10n, Object? error) {
+  if (error is InstallCanceledException) return l10n.onboardingErrorCanceled;
+  final raw = (error?.toString() ?? '').toLowerCase();
+  if (raw.contains('cancel')) return l10n.onboardingErrorCanceled;
+  if (raw.contains('timeout') || raw.contains('timed out')) {
+    return l10n.onboardingErrorTimeout;
+  }
+  if (raw.contains('sha') ||
+      raw.contains('checksum') ||
+      raw.contains('integrity') ||
+      raw.contains('mismatch') ||
+      raw.contains('digest')) {
+    return l10n.onboardingErrorChecksum;
+  }
+  if (raw.contains('socketexception') ||
+      raw.contains('failed host lookup') ||
+      raw.contains('network') ||
+      raw.contains('connection') ||
+      raw.contains('offline') ||
+      raw.contains('clientexception')) {
+    return l10n.onboardingErrorOffline;
+  }
+  return l10n.onboardingErrorGeneric;
+}
+
 class _InstallProgress extends StatelessWidget {
   const _InstallProgress({required this.state});
 
@@ -485,8 +517,7 @@ class _InstallProgress extends StatelessWidget {
     final label = state.resource == OnboardingResource.speechModel
         ? l10n.installingModel
         : l10n.installingCorpus;
-    final totalBytes = state.totalBytes > 0 ? state.totalBytes : 1;
-    final progress = state.receivedBytes / totalBytes;
+    final showStep = state.totalSteps > 1 && state.currentStep > 0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -498,22 +529,23 @@ class _InstallProgress extends StatelessWidget {
           style: theme.textTheme.headlineSmall,
           textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 24),
-        Text(label, style: theme.textTheme.bodyLarge),
-        const SizedBox(height: 16),
-        LinearProgressIndicator(value: progress.clamp(0, 1)),
-        const SizedBox(height: 12),
-        Text(
-          l10n.downloadProgress(
-            (state.receivedBytes / (1024 * 1024)).round(),
-            (state.totalBytes / (1024 * 1024)).round(),
+        if (showStep) ...[
+          const SizedBox(height: 6),
+          Text(
+            l10n.onboardingStepProgress(state.currentStep, state.totalSteps),
+            key: const ValueKey('onboarding-step-progress'),
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-          style: theme.textTheme.bodySmall,
-        ),
-        const SizedBox(height: 20),
-        TextButton(
-          onPressed: context.read<OnboardingCubit>().cancel,
-          child: Text(l10n.cancel),
+        ],
+        const SizedBox(height: 24),
+        DownloadProgressBar(
+          label: label,
+          receivedBytes: state.receivedBytes,
+          totalBytes: state.totalBytes,
+          onCancel: context.read<OnboardingCubit>().cancel,
+          centered: true,
         ),
       ],
     );
@@ -543,7 +575,11 @@ class _InstallFailure extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 12),
-        Text('${state.error ?? ''}', textAlign: TextAlign.center),
+        Text(
+          formatOnboardingError(l10n, state.error),
+          key: const ValueKey('onboarding-error-message'),
+          textAlign: TextAlign.center,
+        ),
         const SizedBox(height: 24),
         FilledButton(
           onPressed: () {

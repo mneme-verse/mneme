@@ -283,7 +283,9 @@ void main() {
         addTearDown(cubit.close);
 
         expect(cubit.state.selectedLanguages, ['ru']);
-        cubit.toggleLanguage('en');
+        cubit
+          ..toggleLanguage('en')
+          ..toggleDeferSpeechModel(value: false);
         expect(cubit.state.selectedLanguages, ['ru', 'en']);
 
         await cubit.installLanguages(cubit.state.selectedLanguages);
@@ -405,6 +407,18 @@ void main() {
         );
         expect(find.byKey(const ValueKey('nav-study')), findsNothing);
         expect(find.byKey(const ValueKey('nav-library')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('home-section-switcher')),
+          findsOneWidget,
+        );
+        expect(find.text('Nothing due'), findsNothing);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('home-section-switcher')),
+            matching: find.text('Study'),
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.text('Nothing due'), findsOneWidget);
         expect(
           find.text('Type a title, author, or line to search.'),
@@ -457,7 +471,7 @@ void main() {
       await tester.scrollUntilVisible(
         modelTile,
         200,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
       final tileNode = tester.getSemantics(modelTile);

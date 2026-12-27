@@ -3,6 +3,7 @@ import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/poem_first_line.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
+import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 
@@ -18,6 +19,9 @@ class PoemListTile extends StatelessWidget {
     this.showLangBadge = false,
     this.selected = false,
     this.onAuthorTap,
+    this.onEdit,
+    this.onDelete,
+    this.onRevert,
     super.key,
   });
 
@@ -29,6 +33,9 @@ class PoemListTile extends StatelessWidget {
   final bool showLangBadge;
   final bool selected;
   final ValueChanged<String>? onAuthorTap;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+  final VoidCallback? onRevert;
 
   @override
   Widget build(BuildContext context) {
@@ -42,6 +49,8 @@ class PoemListTile extends StatelessWidget {
       body: poem.body,
       storedFirstLine: poem.firstLine,
     );
+    final lineCount = poem.bodyDownloaded ? countPoemLength(poem.body) : 0;
+    final hasActions = onEdit != null || onDelete != null || onRevert != null;
 
     final leadingIcon = inStudy
         ? Icon(Icons.school_outlined, size: 20, color: scheme.primary)
@@ -117,6 +126,15 @@ class PoemListTile extends StatelessWidget {
                                   color: scheme.onSurfaceVariant,
                                 ),
                               ),
+                            if (lineCount > 0)
+                              _CompactBadge(
+                                key: ValueKey(
+                                  'poem-length-badge-${poem.poemKey}',
+                                ),
+                                label: l10n.poemLinesShort(lineCount),
+                                background: scheme.surfaceContainerHighest,
+                                foreground: scheme.onSurfaceVariant,
+                              ),
                             if (inStudy)
                               _CompactBadge(
                                 label: l10n.inStudy,
@@ -156,14 +174,51 @@ class PoemListTile extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 4),
-                    child: Icon(
-                      Icons.chevron_right,
-                      size: 18,
-                      color: scheme.onSurfaceVariant,
+                  if (hasActions)
+                    PopupMenuButton<String>(
+                      key: ValueKey('poem-tile-menu-${poem.poemKey}'),
+                      tooltip: l10n.moreOptions,
+                      padding: EdgeInsets.zero,
+                      iconSize: 18,
+                      onSelected: (value) {
+                        if (value == 'edit') {
+                          onEdit?.call();
+                        } else if (value == 'revert') {
+                          onRevert?.call();
+                        } else if (value == 'delete') {
+                          onDelete?.call();
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (onEdit != null)
+                          PopupMenuItem<String>(
+                            key: ValueKey('poem-tile-edit-${poem.poemKey}'),
+                            value: 'edit',
+                            child: Text(l10n.editWork),
+                          ),
+                        if (onRevert != null)
+                          PopupMenuItem<String>(
+                            key: ValueKey('poem-tile-revert-${poem.poemKey}'),
+                            value: 'revert',
+                            child: Text(l10n.revertToOriginal),
+                          ),
+                        if (onDelete != null)
+                          PopupMenuItem<String>(
+                            key: ValueKey('poem-tile-delete-${poem.poemKey}'),
+                            value: 'delete',
+                            child: Text(l10n.deleteWork),
+                          ),
+                      ],
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, left: 4),
+                      child: Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

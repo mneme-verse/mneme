@@ -129,6 +129,20 @@ void main() {
           find.byKey(const ValueKey('home-settings-button')),
           findsOneWidget,
         );
+        expect(
+          find.byKey(const ValueKey('home-section-switcher')),
+          findsOneWidget,
+        );
+        // Empty study auto-lands on Library (shows poems instead of empty
+        // queue).
+        expect(find.text('Nothing due'), findsNothing);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('home-section-switcher')),
+            matching: find.text('Study'),
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.text('Nothing due'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('home-empty-show-all')),
@@ -733,31 +747,39 @@ void main() {
     );
 
     testWidgets(
-      'mobile search bar uses compact 36x48 trailing action buttons',
+      'mobile puts import/settings in AppBar and keeps compact clear in search '
+      'bar',
       (tester) async {
         await tester.pumpWidget(buildSubject(languages: const ['en']));
         await tester.pumpAndSettle();
 
         final searchBarFinder = find.byKey(const ValueKey('home-search-input'));
+        final appBarFinder = find.byType(AppBar);
         final importFinder = find.descendant(
-          of: searchBarFinder,
+          of: appBarFinder,
           matching: find.byKey(const ValueKey('home-import-button')),
         );
         final settingsFinder = find.descendant(
-          of: searchBarFinder,
+          of: appBarFinder,
           matching: find.byKey(const ValueKey('home-settings-button')),
         );
 
         expect(importFinder, findsOneWidget);
         expect(settingsFinder, findsOneWidget);
-
-        final importRect = tester.getRect(importFinder);
-        final settingsRect = tester.getRect(settingsFinder);
-        expect(importRect.width, 36.0);
-        expect(importRect.height, 48.0);
-        expect(settingsRect.width, 36.0);
-        expect(settingsRect.height, 48.0);
-        expect(settingsRect.center.dx - importRect.center.dx, 36.0);
+        expect(
+          find.descendant(
+            of: searchBarFinder,
+            matching: find.byKey(const ValueKey('home-import-button')),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: searchBarFinder,
+            matching: find.byKey(const ValueKey('home-settings-button')),
+          ),
+          findsNothing,
+        );
 
         await tester.enterText(searchBarFinder, 'frost');
         await tester.pump();

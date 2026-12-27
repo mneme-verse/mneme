@@ -245,13 +245,18 @@ void main() {
       expect(changed, 1);
     });
 
-    testWidgets('shows PoeTree attribution and Zenodo DOI URL', (tester) async {
+    testWidgets('shows PoeTree attribution, poem URL, and Zenodo DOI URL', (
+      tester,
+    ) async {
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await seedDatabase(db, language: 'en');
-      final poem = (await PoetryRepository(db).getPoemById(1))!
-          .copyWith(poemKey: 'poetree:en:1');
+      final poem = (await PoetryRepository(db).getPoemById(1))!.copyWith(
+        poemKey: 'poetree:ru:pu3-188',
+        language: 'ru',
+        poetreeId: const Value(39044),
+      );
       whenListen(
         cubit,
         const Stream<ReaderState>.empty(),
@@ -270,6 +275,21 @@ void main() {
       );
       expect(
         find.text('Source: PoeTree corpus · CC BY-SA 4.0'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('reader-source-poem-url-link')),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-source-poem-url-link')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('reader-source-poem-url-link')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('https://poetree.org/browser/poem?corpus=ru&id=39044'),
         findsOneWidget,
       );
       expect(
@@ -422,6 +442,9 @@ void main() {
       when(
         () => study.hasCorpusOverride(any()),
       ).thenAnswer((_) async => false);
+      when(
+        () => study.getUserPoemSourceUrl(any()),
+      ).thenAnswer((_) async => null);
       when(
         () => study.previewPoemIntervals(any()),
       ).thenAnswer((_) async => const {});

@@ -36,6 +36,7 @@ class ReaderLoaded extends ReaderState {
     this.poem, {
     this.isInStudy = false,
     this.isEditedCorpus = false,
+    this.userSourceUrl,
     this.reviewIntervals = const <fsrs.Rating, Duration>{},
   });
 
@@ -47,6 +48,9 @@ class ReaderLoaded extends ReaderState {
 
   /// Whether this built-in corpus poem has a local user edit override.
   final bool isEditedCorpus;
+
+  /// Optional source URL saved for a user-imported poem.
+  final String? userSourceUrl;
 
   /// Optional FSRS interval previews for whole-poem grading.
   final Map<fsrs.Rating, Duration> reviewIntervals;
@@ -98,6 +102,9 @@ class ReaderCubit extends Cubit<ReaderState> {
       final isEditedFuture = (study != null && !isUserPoemKey(poem.poemKey))
           ? study.hasCorpusOverride(poem.poemKey)
           : Future<bool>.value(false);
+      final userSourceUrlFuture = (study != null && isUserPoemKey(poem.poemKey))
+          ? study.getUserPoemSourceUrl(poem.poemKey)
+          : Future<String?>.value();
       if (!poem.bodyDownloaded && _poetry.shardLoader != null) {
         _safeEmit(ReaderDownloading(poem));
         final hydrated = await _poetry.ensurePoemBodyLoaded(
@@ -108,6 +115,7 @@ class ReaderCubit extends Cubit<ReaderState> {
       }
       final inStudy = await inStudyFuture;
       final isEditedCorpus = await isEditedFuture;
+      final userSourceUrl = await userSourceUrlFuture;
       final intervals = (study != null && inStudy)
           ? await study.previewPoemIntervals(poem.poemKey)
           : const <fsrs.Rating, Duration>{};
@@ -131,6 +139,7 @@ class ReaderCubit extends Cubit<ReaderState> {
           poem,
           isInStudy: inStudy,
           isEditedCorpus: isEditedCorpus,
+          userSourceUrl: userSourceUrl,
           reviewIntervals: intervals,
         ),
       );
@@ -156,6 +165,7 @@ class ReaderCubit extends Cubit<ReaderState> {
         current.poem,
         isInStudy: true,
         isEditedCorpus: current.isEditedCorpus,
+        userSourceUrl: current.userSourceUrl,
         reviewIntervals: intervals,
       ),
     );
@@ -172,6 +182,7 @@ class ReaderCubit extends Cubit<ReaderState> {
       ReaderLoaded(
         current.poem,
         isEditedCorpus: current.isEditedCorpus,
+        userSourceUrl: current.userSourceUrl,
       ),
     );
     return true;

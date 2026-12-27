@@ -1,3 +1,4 @@
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -16,19 +17,33 @@ Color recitationCorrectColor(Brightness brightness) {
       : MnemeSemanticColors.light.success;
 }
 
+typedef _TokenVisualState = ({
+  WordVerdict verdict,
+  bool isHidden,
+  bool hasHeard,
+});
+
+typedef _TokenTransition = ({
+  _TokenVisualState from,
+  Duration startElapsed,
+});
+
 /// Renders a located poem with its original line breaks, punctuation, and
 /// inline word-level recitation feedback.
 ///
-/// Correctly recited words tint green, unreached words stay muted, skipped
-/// words highlight with a dashed error underline, and substituted words
-/// highlight with a wavy error underline followed inline by what was heard.
-class RecitationPoemText extends StatelessWidget {
+/// Correctly recited words tint green, unreached words stay muted (or masked
+/// when [hidePending] is true), skipped words highlight with a dashed error
+/// underline, and substituted words highlight with a wavy error underline
+/// followed inline by what was heard. Changes to token states animate smoothly
+/// over [transitionDuration].
+class RecitationPoemText extends StatefulWidget {
   const RecitationPoemText({
     required this.normalizedText,
     required this.feedback,
     this.hidePending = false,
     this.revealUpToToken,
     this.frontierKey,
+    this.transitionDuration = const Duration(milliseconds: 280),
     super.key,
   });
 
@@ -38,8 +53,8 @@ class RecitationPoemText extends StatelessWidget {
   /// Per-word feedback keyed by token index in [normalizedText].
   final List<WordFeedback> feedback;
 
-  /// When true, unreached pending tokens at or after the spoken/peeked frontier
-  /// are masked so targeted recitation stays closed-book.
+  /// When true, unreached pending tokens outside the spoken/peeked span are
+  /// masked so recitation stays closed-book.
   final bool hidePending;
 
   /// Optional exclusive token index revealed by user peeks when [hidePending]
@@ -49,6 +64,166 @@ class RecitationPoemText extends StatelessWidget {
   /// Optional key attached to a zero-width marker at the latest recited token
   /// so scrollable parents can keep the active line in view.
   final GlobalKey? frontierKey;
+
+  /// Duration of smooth per-token reveal/verdict transitions.
+  final Duration transitionDuration;
+
+  @override
+  State<RecitationPoemText> createState() => _RecitationPoemTextState();
+}
+
+class _RecitationPoemTextState extends State<RecitationPoemText>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  late String _lastOriginal;
+  late Map<int, _TokenVisualState> _previousStates;
+  final Map<int, _TokenTransition> _transitions = <int, _TokenTransition>{};
+  Duration _elapsed = Duration.zero;
+
+  static ({
+    Map<int, WordFeedback> feedbackByToken,
+    int? firstRecited,
+    int? lastRecited,
+    int effectiveFrontier,
+  })
+  _analyzeFeedback(RecitationPoemText widget) {
+    final feedbackByToken = <int, WordFeedback>{
+      for (final item in widget.feedback) item.tokenIndex: item,
+    };
+    int? firstRecited;
+    int? lastRecited;
+    for (final item in widget.feedback) {
+      if (item.verdict == WordVerdict.pending) continue;
+      firstRecited ??= item.tokenIndex;
+      lastRecited = item.tokenIndex;
+    }
+    final spokenFrontier = lastRecited == null ? 0 : lastRecited + 1;
+    final effectiveFrontier =
+        widget.revealUpToToken != null &&
+            widget.revealUpToToken! > spokenFrontier
+        ? widget.revealUpToToken!
+        : spokenFrontier;
+    return (
+      feedbackByToken: feedbackByToken,
+      firstRecited: firstRecited,
+      lastRecited: lastRecited,
+      effectiveFrontier: effectiveFrontier,
+    );
+  }
+
+  static bool _isTokenHidden({
+    required bool hidePending,
+    required WordVerdict verdict,
+    required int index,
+    required int effectiveFrontier,
+    required int? firstRecited,
+  }) =>
+      hidePending &&
+      verdict == WordVerdict.pending &&
+      (index >= effectiveFrontier ||
+          (firstRecited != null && index < firstRecited));
+
+  static Map<int, _TokenVisualState> _computeTokenStates(
+    RecitationPoemText widget,
+  ) {
+    final info = _analyzeFeedback(widget);
+    final tokens = widget.normalizedText.tokens;
+    return <int, _TokenVisualState>{
+      for (var i = 0; i < tokens.length; i++)
+        i: () {
+          final word = info.feedbackByToken[i];
+          final verdict = word?.verdict ?? WordVerdict.pending;
+          return (
+            verdict: verdict,
+            isHidden: _isTokenHidden(
+              hidePending: widget.hidePending,
+              verdict: verdict,
+              index: i,
+              effectiveFrontier: info.effectiveFrontier,
+              firstRecited: info.firstRecited,
+            ),
+            hasHeard: word?.heard != null,
+          );
+        }(),
+    };
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_onTick);
+    _lastOriginal = widget.normalizedText.original;
+    _previousStates = _computeTokenStates(widget);
+  }
+
+  @override
+  void didUpdateWidget(RecitationPoemText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextStates = _computeTokenStates(widget);
+    final disableAnimations =
+        widget.transitionDuration <= Duration.zero ||
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    if (disableAnimations || widget.normalizedText.original != _lastOriginal) {
+      _transitions.clear();
+      if (_ticker.isActive) _ticker.stop();
+      _elapsed = Duration.zero;
+      _lastOriginal = widget.normalizedText.original;
+      _previousStates = nextStates;
+      return;
+    }
+
+    final startElapsed = _ticker.isActive ? _elapsed : Duration.zero;
+    for (final entry in nextStates.entries) {
+      final prev = _previousStates[entry.key];
+      if (prev != null && prev != entry.value) {
+        _transitions[entry.key] = (
+          from: prev,
+          startElapsed: startElapsed,
+        );
+      }
+    }
+    _previousStates = nextStates;
+    if (_transitions.isNotEmpty && !_ticker.isActive) {
+      _elapsed = Duration.zero;
+      _ticker.start();
+    }
+  }
+
+  void _onTick(Duration elapsed) {
+    _elapsed = elapsed;
+    final duration = widget.transitionDuration;
+    _transitions.removeWhere((_, tr) => elapsed - tr.startElapsed >= duration);
+    if (_transitions.isEmpty) {
+      _ticker.stop();
+      _elapsed = Duration.zero;
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  TextStyle _styleForState({
+    required WordVerdict verdict,
+    required bool isHidden,
+    required bool hasHeard,
+    required TextStyle correctStyle,
+    required TextStyle substitutedStyle,
+    required TextStyle skippedStyle,
+    required TextStyle pendingStyle,
+    required TextStyle hiddenStyle,
+  }) {
+    if (isHidden) return hiddenStyle;
+    return switch (verdict) {
+      WordVerdict.correct => correctStyle,
+      WordVerdict.wrong when hasHeard => substitutedStyle,
+      WordVerdict.wrong => skippedStyle,
+      WordVerdict.pending => pendingStyle,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,6 +235,9 @@ class RecitationPoemText extends StatelessWidget {
     final correctStyle = baseStyle.copyWith(color: semantics.success);
     final pendingStyle = baseStyle.copyWith(
       color: colorScheme.onSurfaceVariant,
+    );
+    final hiddenStyle = pendingStyle.copyWith(
+      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
     );
     final punctuationStyle = baseStyle.copyWith(color: colorScheme.onSurface);
     final substitutedStyle = baseStyle.copyWith(
@@ -85,24 +263,14 @@ class RecitationPoemText extends StatelessWidget {
       fontWeight: FontWeight.w600,
     );
 
-    final original = normalizedText.original;
-    final tokens = normalizedText.tokens;
-    final feedbackByToken = <int, WordFeedback>{
-      for (final item in feedback) item.tokenIndex: item,
-    };
-
-    int? firstRecited;
-    int? lastRecited;
-    for (final item in feedback) {
-      if (item.verdict == WordVerdict.pending) continue;
-      firstRecited ??= item.tokenIndex;
-      lastRecited = item.tokenIndex;
-    }
-    final spokenFrontier = lastRecited == null ? 0 : lastRecited + 1;
-    final effectiveFrontier =
-        revealUpToToken != null && revealUpToToken! > spokenFrontier
-        ? revealUpToToken!
-        : spokenFrontier;
+    final original = widget.normalizedText.original;
+    final tokens = widget.normalizedText.tokens;
+    final info = _analyzeFeedback(widget);
+    final feedbackByToken = info.feedbackByToken;
+    final firstRecited = info.firstRecited;
+    final lastRecited = info.lastRecited;
+    final effectiveFrontier = info.effectiveFrontier;
+    final durationMicros = widget.transitionDuration.inMicroseconds;
 
     final spans = <InlineSpan>[];
     var cursor = 0;
@@ -116,7 +284,11 @@ class RecitationPoemText extends StatelessWidget {
             i >= firstRecited &&
             i <= lastRecited;
         final rawGap = original.substring(cursor, token.start);
-        final hideGap = hidePending && i >= effectiveFrontier;
+        final hideGap =
+            widget.hidePending &&
+            (i >= effectiveFrontier ||
+                (firstRecited != null &&
+                    (i < firstRecited || (i == firstRecited && i > 0))));
         final gapText = hideGap
             ? rawGap.replaceAll(RegExp(r'[^\n ]'), '')
             : rawGap;
@@ -131,17 +303,63 @@ class RecitationPoemText extends StatelessWidget {
       final word = feedbackByToken[i];
       final verdict = word?.verdict ?? WordVerdict.pending;
       final heard = word?.heard;
-      final isHidden =
-          hidePending &&
-          verdict == WordVerdict.pending &&
-          i >= effectiveFrontier;
+      final isHidden = _isTokenHidden(
+        hidePending: widget.hidePending,
+        verdict: verdict,
+        index: i,
+        effectiveFrontier: effectiveFrontier,
+        firstRecited: firstRecited,
+      );
       final surface = original.substring(token.start, token.end);
-      final tokenStyle = switch (verdict) {
-        WordVerdict.correct => correctStyle,
-        WordVerdict.wrong when heard != null => substitutedStyle,
-        WordVerdict.wrong => skippedStyle,
-        WordVerdict.pending => pendingStyle,
-      };
+      final targetStyle = _styleForState(
+        verdict: verdict,
+        isHidden: isHidden,
+        hasHeard: heard != null,
+        correctStyle: correctStyle,
+        substitutedStyle: substitutedStyle,
+        skippedStyle: skippedStyle,
+        pendingStyle: pendingStyle,
+        hiddenStyle: hiddenStyle,
+      );
+      final transition = _transitions[i];
+      var tokenStyle = targetStyle;
+      var heardOpacity = 1.0;
+      if (transition != null && durationMicros > 0) {
+        final rawT =
+            ((_elapsed - transition.startElapsed).inMicroseconds /
+                    durationMicros)
+                .clamp(0.0, 1.0);
+        final t = Curves.easeOutCubic.transform(rawT);
+        final fromStyle = _styleForState(
+          verdict: transition.from.verdict,
+          isHidden: transition.from.isHidden,
+          hasHeard: transition.from.hasHeard,
+          correctStyle: correctStyle,
+          substitutedStyle: substitutedStyle,
+          skippedStyle: skippedStyle,
+          pendingStyle: pendingStyle,
+          hiddenStyle: hiddenStyle,
+        );
+        final color = transition.from.isHidden && !isHidden
+            ? Color.lerp(
+                targetStyle.color?.withValues(alpha: 0.15),
+                targetStyle.color,
+                t,
+              )
+            : Color.lerp(fromStyle.color, targetStyle.color, t);
+        final backgroundColor = !isHidden && verdict == WordVerdict.correct
+            ? semantics.successContainer.withValues(alpha: 0.65 * (1.0 - t))
+            : Color.lerp(
+                fromStyle.backgroundColor,
+                targetStyle.backgroundColor,
+                t,
+              );
+        tokenStyle = targetStyle.copyWith(
+          color: color,
+          backgroundColor: backgroundColor,
+        );
+        heardOpacity = t;
+      }
       final semanticsLabel = switch (verdict) {
         WordVerdict.wrong when heard != null => l10n.wordSubstituted(
           surface,
@@ -182,14 +400,15 @@ class RecitationPoemText extends StatelessWidget {
               heard: heard,
               colorScheme: colorScheme,
               style: heardStyle,
+              opacity: heardOpacity,
             ),
           );
         }
       }
-      if (frontierKey != null && i == lastRecited) {
+      if (widget.frontierKey != null && i == lastRecited) {
         spans.add(
           WidgetSpan(
-            child: SizedBox(key: frontierKey, width: 0, height: 1),
+            child: SizedBox(key: widget.frontierKey, width: 0, height: 1),
           ),
         );
       }
@@ -197,7 +416,7 @@ class RecitationPoemText extends StatelessWidget {
 
     if (cursor < original.length) {
       final rawTail = original.substring(cursor);
-      final hideTail = hidePending && tokens.length > effectiveFrontier;
+      final hideTail = widget.hidePending && tokens.length > effectiveFrontier;
       spans.add(
         TextSpan(
           text: hideTail ? rawTail.replaceAll(RegExp(r'[^\n ]'), '') : rawTail,
@@ -217,6 +436,7 @@ class RecitationPoemText extends StatelessWidget {
     required String heard,
     required ColorScheme colorScheme,
     required TextStyle style,
+    double opacity = 1.0,
   }) {
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
@@ -224,18 +444,21 @@ class RecitationPoemText extends StatelessWidget {
       child: ExcludeSemantics(
         child: Padding(
           padding: const EdgeInsets.only(left: 4),
-          child: DecoratedBox(
-            key: ValueKey('heard-$tokenIndex'),
-            decoration: BoxDecoration(
-              color: colorScheme.errorContainer.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: colorScheme.error.withValues(alpha: 0.35),
+          child: Opacity(
+            opacity: opacity,
+            child: DecoratedBox(
+              key: ValueKey('heard-$tokenIndex'),
+              decoration: BoxDecoration(
+                color: colorScheme.errorContainer.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: colorScheme.error.withValues(alpha: 0.35),
+                ),
               ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              child: Text(heard, style: style),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                child: Text(heard, style: style),
+              ),
             ),
           ),
         ),

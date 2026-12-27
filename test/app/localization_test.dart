@@ -788,7 +788,8 @@ void main() {
               backgroundDownloadService: bg,
             )
             ..corpusNotificationText = 'Загрузка корпуса стихов'
-            ..modelNotificationText = 'Загрузка модели речи';
+            ..modelNotificationText = 'Загрузка модели речи'
+            ..toggleDeferSpeechModel(value: false);
       addTearDown(cubit.close);
 
       await cubit.installLanguages(const ['ru']);

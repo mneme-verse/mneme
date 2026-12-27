@@ -663,6 +663,13 @@ void main() {
       final sliderFinder = find.byKey(
         const ValueKey('settings-daily-new-limit-slider'),
       );
+      await tester.scrollUntilVisible(
+        sliderFinder,
+        150,
+        scrollable: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      );
       await tester.ensureVisible(sliderFinder);
       await tester.pumpAndSettle();
       final slider = tester.widget<Slider>(sliderFinder);

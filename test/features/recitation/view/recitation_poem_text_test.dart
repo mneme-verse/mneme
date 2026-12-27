@@ -221,5 +221,217 @@ void main() {
         expect(rendered, isNot(contains('!')));
       },
     );
+
+    testWidgets(
+      'masks unrecited words and gaps before firstRecited when starting '
+      'mid-poem',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: normalizeRecitationText(
+                  'Once, upon\na midnight!',
+                ),
+                feedback: const [
+                  (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+                  (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+                ],
+                hidePending: true,
+              ),
+            ),
+          ),
+        );
+
+        final rendered = textSpansOf(tester).map((s) => s.text ?? '').join();
+        expect(rendered, isNot(contains('Once')));
+        expect(rendered, isNot(contains('upon')));
+        expect(rendered, isNot(contains(',')));
+        expect(rendered, contains('____ ____\na midnight!'));
+      },
+    );
+
+    testWidgets(
+      'smoothly transitions revealed words and heard badge opacity over time',
+      (tester) async {
+        final normalized = normalizeRecitationText(
+          'Once upon a midnight',
+        );
+        Widget buildWith(
+          List<WordFeedback> feedback, {
+          bool hidePending = true,
+          Duration transitionDuration = const Duration(milliseconds: 280),
+          bool disableAnimations = false,
+        }) {
+          return MaterialApp(
+            theme: ThemeData.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: MediaQuery(
+              data: MediaQueryData(disableAnimations: disableAnimations),
+              child: Scaffold(
+                body: RecitationPoemText(
+                  normalizedText: normalized,
+                  feedback: feedback,
+                  hidePending: hidePending,
+                  transitionDuration: transitionDuration,
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildWith(const []));
+        expect(textSpansOf(tester).first.text, '____');
+
+        // Reveal token 0 as correct and token 1 as substituted.
+        await tester.pumpWidget(
+          buildWith(const [
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 1, verdict: WordVerdict.wrong, heard: 'open'),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        final midSpans = textSpansOf(tester);
+        final midOnce = midSpans.firstWhere((s) => s.text == 'Once');
+        // While revealing a correct word, a fading green highlight is applied.
+        expect(midOnce.style?.backgroundColor, isNotNull);
+        final midOpacity = tester
+            .widget<Opacity>(
+              find.ancestor(
+                of: find.byKey(const ValueKey('heard-1')),
+                matching: find.byType(Opacity),
+              ),
+            )
+            .opacity;
+        expect(midOpacity, greaterThan(0.0));
+        expect(midOpacity, lessThan(1.0));
+
+        // After settling, highlight alpha fades to 0 and heard badge is opaque.
+        await tester.pumpAndSettle();
+        final endSpans = textSpansOf(tester);
+        final endOnce = endSpans.firstWhere((s) => s.text == 'Once');
+        expect(endOnce.style?.color, recitationCorrectColor(Brightness.light));
+        expect(endOnce.style?.backgroundColor, isNull);
+        final endOpacity = tester
+            .widget<Opacity>(
+              find.ancestor(
+                of: find.byKey(const ValueKey('heard-1')),
+                matching: find.byType(Opacity),
+              ),
+            )
+            .opacity;
+        expect(endOpacity, 1.0);
+
+        // Visible pending -> correct transition lerps from pendingStyle.color.
+        await tester.pumpWidget(buildWith(const [], hidePending: false));
+        await tester.pumpWidget(
+          buildWith(
+            const [(tokenIndex: 0, verdict: WordVerdict.correct, heard: null)],
+            hidePending: false,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        final visibleMidOnce = textSpansOf(tester).firstWhere(
+          (s) => s.text == 'Once',
+        );
+        expect(visibleMidOnce.style?.backgroundColor, isNotNull);
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'resets active transitions on poem switch and skips when disabled',
+      (tester) async {
+        final poemA = normalizeRecitationText('Alpha beta');
+        final poemB = normalizeRecitationText('Gamma delta');
+
+        Widget buildPoem(
+          NormalizedText normalized,
+          List<WordFeedback> feedback, {
+          Duration duration = const Duration(milliseconds: 280),
+          bool disableAnimations = false,
+        }) => MaterialApp(
+          theme: ThemeData.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: disableAnimations),
+            child: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: normalized,
+                feedback: feedback,
+                hidePending: true,
+                transitionDuration: duration,
+              ),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildPoem(poemA, const []));
+        await tester.pumpWidget(
+          buildPoem(poemA, const [
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Switching to a different poem cancels the active transition cleanly.
+        await tester.pumpWidget(
+          buildPoem(poemB, const [
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          ]),
+        );
+        await tester.pump();
+        final switched = textSpansOf(tester).firstWhere(
+          (s) => s.text == 'Gamma',
+        );
+        expect(switched.style?.backgroundColor, isNull);
+
+        // Zero transitionDuration settles immediately.
+        await tester.pumpWidget(
+          buildPoem(
+            poemB,
+            const [
+              (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+              (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+            ],
+            duration: Duration.zero,
+          ),
+        );
+        await tester.pump();
+        final instant = textSpansOf(tester).firstWhere(
+          (s) => s.text == 'delta',
+        );
+        expect(instant.style?.color, recitationCorrectColor(Brightness.light));
+        expect(instant.style?.backgroundColor, isNull);
+
+        // disableAnimations settles immediately too.
+        await tester.pumpWidget(
+          buildPoem(
+            poemB,
+            const [
+              (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+              (tokenIndex: 1, verdict: WordVerdict.wrong, heard: 'wrong'),
+            ],
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+        final disabledOpacity = tester
+            .widget<Opacity>(
+              find.ancestor(
+                of: find.byKey(const ValueKey('heard-1')),
+                matching: find.byType(Opacity),
+              ),
+            )
+            .opacity;
+        expect(disabledOpacity, 1.0);
+      },
+    );
   });
 }

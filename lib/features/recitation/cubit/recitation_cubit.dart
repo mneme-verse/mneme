@@ -967,6 +967,9 @@ class RecitationCubit extends Cubit<RecitationState> {
       passageId: passageId,
       firstMatchedHypIndex: alignment.firstMatchedHypothesisIndex,
       lastMatchedHypIndex: alignment.lastMatchedHypothesisIndex,
+      longestCorrectRun: alignment.longestCorrectRun,
+      matchedRunCount: alignment.matchedRunCount,
+      isolatedMatches: alignment.isolatedMatches,
     );
   }
 
@@ -1220,6 +1223,10 @@ class RecitationCubit extends Cubit<RecitationState> {
             !_beats(
               matchedWords: alignment.matchedWords,
               wrongWords: wrongWords,
+              longestCorrectRun: alignment.longestCorrectRun,
+              matchedRunCount: alignment.matchedRunCount,
+              isolatedMatches: alignment.isolatedMatches,
+              startToken: offset,
               score: score,
               poemId: candidate.poemId,
               passageId: candidate.passageId,
@@ -1253,6 +1260,9 @@ class RecitationCubit extends Cubit<RecitationState> {
           passageId: candidate.passageId,
           firstMatchedHypIndex: alignment.firstMatchedHypothesisIndex,
           lastMatchedHypIndex: alignment.lastMatchedHypothesisIndex,
+          longestCorrectRun: alignment.longestCorrectRun,
+          matchedRunCount: alignment.matchedRunCount,
+          isolatedMatches: alignment.isolatedMatches,
         );
       }
     }
@@ -1274,22 +1284,68 @@ class RecitationCubit extends Cubit<RecitationState> {
     return best;
   }
 
-  /// Whether a new alignment outranks [best]: more matched words, then
-  /// fewer wrong words (a later offset beats leading skips), then higher
-  /// precision, then deterministic id order.
+  /// Scores a located alignment so contiguous chunks and poem openings beat
+  /// fragmented cherry-picked single-word matches.
+  static int _passageQuality({
+    required int matchedWords,
+    required int wrongWords,
+    required int longestCorrectRun,
+    required int matchedRunCount,
+    required int isolatedMatches,
+    required int startToken,
+  }) {
+    var quality = matchedWords * 10 - wrongWords * 10;
+    if (longestCorrectRun > 1) {
+      quality += (longestCorrectRun - 1) * 2;
+    }
+    if (matchedRunCount > 1) {
+      quality -= (matchedRunCount - 1) * 6;
+    }
+    if (matchedWords > 1 && isolatedMatches > 0) {
+      quality -= isolatedMatches * 8;
+    }
+    if (startToken == 0) {
+      quality += 12;
+    }
+    return quality;
+  }
+
+  /// Whether a new alignment outranks [best]: higher contiguity/start-aware
+  /// quality, then higher precision, then earlier start token, then
+  /// deterministic id order.
   bool _beats({
     required int matchedWords,
     required int wrongWords,
+    required int longestCorrectRun,
+    required int matchedRunCount,
+    required int isolatedMatches,
+    required int startToken,
     required double score,
     required int poemId,
     required int passageId,
     required _Located best,
   }) {
-    if (matchedWords != best.matchedWords) {
-      return matchedWords > best.matchedWords;
-    }
-    if (wrongWords != best.wrongWords) return wrongWords < best.wrongWords;
+    final quality = _passageQuality(
+      matchedWords: matchedWords,
+      wrongWords: wrongWords,
+      longestCorrectRun: longestCorrectRun,
+      matchedRunCount: matchedRunCount,
+      isolatedMatches: isolatedMatches,
+      startToken: startToken,
+    );
+    final bestQuality = _passageQuality(
+      matchedWords: best.matchedWords,
+      wrongWords: best.wrongWords,
+      longestCorrectRun: best.longestCorrectRun,
+      matchedRunCount: best.matchedRunCount,
+      isolatedMatches: best.isolatedMatches,
+      startToken: best.passage.startToken,
+    );
+    if (quality != bestQuality) return quality > bestQuality;
     if (score != best.score) return score > best.score;
+    if (startToken != best.passage.startToken) {
+      return startToken < best.passage.startToken;
+    }
     if (poemId != best.poemId) return poemId < best.poemId;
     return passageId < best.passageId;
   }
@@ -1316,6 +1372,9 @@ class _Located {
     required this.passageId,
     required this.firstMatchedHypIndex,
     required this.lastMatchedHypIndex,
+    required this.longestCorrectRun,
+    required this.matchedRunCount,
+    required this.isolatedMatches,
   });
 
   final LocatedPassage passage;
@@ -1328,4 +1387,7 @@ class _Located {
   final int passageId;
   final int firstMatchedHypIndex;
   final int lastMatchedHypIndex;
+  final int longestCorrectRun;
+  final int matchedRunCount;
+  final int isolatedMatches;
 }

@@ -77,6 +77,11 @@ class PoetryRepository {
   final Map<String, List<_IndexedAuthor>> _indexedAuthorsCache =
       <String, List<_IndexedAuthor>>{};
   final Map<FtsDatabase, bool> _ftsHasFirstLineCache = <FtsDatabase, bool>{};
+  final Map<String, ({int count, int limit, List<PoemSortEntry> entries})>
+  _defaultBrowseCache =
+      <String, ({int count, int limit, List<PoemSortEntry> entries})>{};
+  final Map<String, ({int count, List<PoemSortEntry> entries})>
+  _sortEntriesCache = <String, ({int count, List<PoemSortEntry> entries})>{};
 
   // In-memory overlay of poem bodies already read from a shard while its
   // chunked background SQLite merge is still running.
@@ -1045,19 +1050,44 @@ class PoetryRepository {
       for (final poem in byAuthor)
         if (filterLangs.isEmpty || filterLangs.contains(poem.language)) poem,
     ];
-    if (scoped.isEmpty) {
+    return searchPoemsWithinCandidatesWithConfidence(
+      scoped,
+      query,
+      activeLanguages,
+      limit: limit,
+    );
+  }
+
+  /// Searches within an explicit list of [candidates] using hybrid FTS5 +
+  /// semantic ranking (when ready) plus token-matching fallback, and evaluates
+  /// whether the query matches a single poem with very high confidence.
+  Future<SearchPoemsResult> searchPoemsWithinCandidatesWithConfidence(
+    List<Poem> candidates,
+    String query,
+    List<String> activeLanguages, {
+    int limit = 30,
+  }) async {
+    if (candidates.isEmpty) {
       return const SearchPoemsResult(poems: <Poem>[]);
     }
 
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      return SearchPoemsResult(poems: scoped);
+      return SearchPoemsResult(poems: candidates);
     }
 
-    final authorByKey = <String, Poem>{
-      for (final poem in scoped) poem.poemKey: poem,
+    final entries = _entriesFor(
+      activeLanguages,
+      restrictToExisting: _databases.length > 1,
+    ).toList();
+    final filterLangs = entries.isNotEmpty
+        ? [for (final e in entries) e.key]
+        : activeLanguages;
+
+    final candidateByKey = <String, Poem>{
+      for (final poem in candidates) poem.poemKey: poem,
     };
-    final authorKeys = authorByKey.keys.toSet();
+    final candidateKeys = candidateByKey.keys.toSet();
     final candidateDepth = limit * 3 < 60 ? 60 : limit * 3;
     final targetLanguages = [for (final e in entries) e.key];
 
@@ -1087,7 +1117,7 @@ class PoetryRepository {
             trimmed,
             targetLanguages,
             limit: candidateDepth,
-            allowedPoemKeys: authorKeys,
+            allowedPoemKeys: candidateKeys,
           )
         : null;
     final perDb = await ftsFuture;
@@ -1095,19 +1125,20 @@ class PoetryRepository {
     final lexicalSeen = <String>{};
     final lexicalHits = <LexicalSearchHit>[];
     for (final poem in userFtsMatches) {
-      if (authorKeys.contains(poem.poemKey) && lexicalSeen.add(poem.poemKey)) {
+      if (candidateKeys.contains(poem.poemKey) &&
+          lexicalSeen.add(poem.poemKey)) {
         lexicalHits.add(LexicalSearchHit(poem: poem));
       }
     }
     for (final hit in mergedCorpusHits) {
-      if (authorKeys.contains(hit.poem.poemKey) &&
+      if (candidateKeys.contains(hit.poem.poemKey) &&
           lexicalSeen.add(hit.poem.poemKey)) {
         lexicalHits.add(hit);
       }
     }
 
     final normalizedQuery = normalizeForSearch(trimmed);
-    for (final poem in scoped) {
+    for (final poem in candidates) {
       if (!lexicalSeen.contains(poem.poemKey) &&
           _matchesPoemText(poem, normalizedQuery)) {
         lexicalSeen.add(poem.poemKey);
@@ -1129,13 +1160,14 @@ class PoetryRepository {
           query: trimmed,
           lexicalHits: lexicalHits,
           semanticHits: semanticHits,
-          poemsByKey: authorByKey,
+          poemsByKey: candidateByKey,
         ),
       );
       return SearchPoemsResult(
         poems: [
           for (final item in fused)
-            if (authorByKey[item.poemKey] != null) authorByKey[item.poemKey]!,
+            if (candidateByKey[item.poemKey] != null)
+              candidateByKey[item.poemKey]!,
         ],
         highConfidencePoem: highConfidencePoem,
       );
@@ -1145,14 +1177,14 @@ class PoetryRepository {
       SearchConfidenceSignal(
         query: trimmed,
         lexicalHits: lexicalHits,
-        poemsByKey: authorByKey,
+        poemsByKey: candidateByKey,
       ),
     );
     final cappedKeys = lexicalKeys.length > limit
         ? lexicalKeys.sublist(0, limit)
         : lexicalKeys;
     return SearchPoemsResult(
-      poems: [for (final key in cappedKeys) authorByKey[key]!],
+      poems: [for (final key in cappedKeys) candidateByKey[key]!],
       highConfidencePoem: highConfidencePoem,
     );
   }
@@ -2147,30 +2179,218 @@ class PoetryRepository {
         restrictToExisting: _databases.length > 1,
       );
       for (final entry in entries) {
+        final lang = entry.key;
         final db = entry.value;
-        final rows = await db
+        final countRow = await db
             .customSelect(
-              'SELECT poem_key, title, year, language, '
-              'COALESCE(popularity, 0) AS popularity FROM poems',
+              'SELECT COUNT(*) AS c FROM poems',
               readsFrom: {db.poems},
             )
-            .get();
-        for (final row in rows) {
-          final key = row.read<String>('poem_key');
-          if (seen.add(key)) {
-            result.add((
-              poemKey: key,
-              title: row.read<String>('title'),
-              year: row.readNullable<String>('year'),
-              language: row.read<String>('language'),
-              popularity: row.read<int>('popularity'),
-            ));
+            .getSingle();
+        final totalCount = countRow.read<int>('c');
+        final cached = _sortEntriesCache[lang];
+        final List<PoemSortEntry> langEntries;
+        if (cached != null && cached.count == totalCount) {
+          langEntries = cached.entries;
+        } else {
+          final rows = await db
+              .customSelect(
+                'SELECT poem_key, title, year, language, '
+                'COALESCE(popularity, 0) AS popularity FROM poems',
+                readsFrom: {db.poems},
+              )
+              .get();
+          langEntries = [
+            for (final row in rows)
+              (
+                poemKey: row.read<String>('poem_key'),
+                title: row.read<String>('title'),
+                year: row.readNullable<String>('year'),
+                language: row.read<String>('language'),
+                popularity: row.read<int>('popularity'),
+              ),
+          ];
+          _sortEntriesCache[lang] = (count: totalCount, entries: langEntries);
+        }
+        for (final item in langEntries) {
+          if (seen.add(item.poemKey)) {
+            result.add(item);
           }
         }
       }
     }
 
     return result;
+  }
+
+  static final _digitsRun = RegExp(r'\d+');
+
+  static int _compareBrowseTitle(String a, String b) {
+    final normA = normalizeForSearch(a);
+    final normB = normalizeForSearch(b);
+    final natCmp = _compareNaturalStrings(normA, normB);
+    if (natCmp != 0) return natCmp;
+    return a.compareTo(b);
+  }
+
+  static int _compareNaturalStrings(String a, String b) {
+    if (a == b) return 0;
+    final matchesA = _digitsRun.allMatches(a).iterator;
+    final matchesB = _digitsRun.allMatches(b).iterator;
+    var posA = 0;
+    var posB = 0;
+    while (matchesA.moveNext() && matchesB.moveNext()) {
+      final mA = matchesA.current;
+      final mB = matchesB.current;
+      final textCmp = a
+          .substring(posA, mA.start)
+          .compareTo(b.substring(posB, mB.start));
+      if (textCmp != 0) return textCmp;
+      final numA = BigInt.parse(mA.group(0)!);
+      final numB = BigInt.parse(mB.group(0)!);
+      final numCmp = numA.compareTo(numB);
+      if (numCmp != 0) return numCmp;
+      posA = mA.end;
+      posB = mB.end;
+    }
+    return a.substring(posA).compareTo(b.substring(posB));
+  }
+
+  /// Fast paged key lookup for unfiltered default Library browse
+  /// (`defaultOrder` with no query, author, or length filter).
+  ///
+  /// Uses SQLite `ORDER BY COALESCE(popularity, 0) DESC ... LIMIT ?` with a
+  /// `COUNT(*)`-keyed per-language cache so switching to Library never loads
+  /// the entire corpus into Dart memory or sorts it synchronously on the UI
+  /// thread.
+  Future<({List<String> keys, bool hasMore})> getDefaultBrowseKeys(
+    List<String> activeLanguages, {
+    required int limit,
+    bool includeLibrary = true,
+    bool includeUser = true,
+    Set<String> excludeKeys = const <String>{},
+  }) async {
+    final seen = <String>{};
+    final combined = <String>[];
+
+    final userDb = userPoemsDb;
+    if (userDb != null && includeUser) {
+      final hasLang = activeLanguages.isNotEmpty;
+      final placeholders = List.filled(activeLanguages.length, '?').join(', ');
+      final conditions = <String>[
+        "poem_key LIKE '$userPoemKeyPrefix%'",
+        if (hasLang) 'language IN ($placeholders)',
+      ];
+      final rows = await userDb
+          .customSelect(
+            'SELECT poem_key, title FROM user_poems '
+            'WHERE ${conditions.join(' AND ')}',
+            variables: [
+              if (hasLang)
+                for (final lang in activeLanguages) Variable.withString(lang),
+            ],
+            readsFrom: {userDb.userPoems},
+          )
+          .get();
+      final userItems = [
+        for (final row in rows)
+          if (!excludeKeys.contains(row.read<String>('poem_key')))
+            (
+              poemKey: row.read<String>('poem_key'),
+              title: row.read<String>('title'),
+            ),
+      ]..sort((a, b) => _compareBrowseTitle(a.title, b.title));
+      for (final item in userItems) {
+        if (seen.add(item.poemKey)) {
+          combined.add(item.poemKey);
+        }
+      }
+    }
+
+    if (!includeLibrary || combined.length > limit) {
+      return (
+        keys: combined.length > limit ? combined.sublist(0, limit) : combined,
+        hasMore: combined.length > limit,
+      );
+    }
+
+    final corpusNeeded = (limit - combined.length) + 1 + excludeKeys.length;
+    final fetchLimit = corpusNeeded < 120 ? 120 : corpusNeeded;
+    final corpusCandidates = <PoemSortEntry>[];
+    final entries = _entriesFor(
+      activeLanguages,
+      restrictToExisting: _databases.length > 1,
+    );
+    for (final entry in entries) {
+      final lang = entry.key;
+      final db = entry.value;
+      final countRow = await db
+          .customSelect(
+            'SELECT COUNT(*) AS c FROM poems',
+            readsFrom: {db.poems},
+          )
+          .getSingle();
+      final totalCount = countRow.read<int>('c');
+      final cached = _defaultBrowseCache[lang];
+      final List<PoemSortEntry> langEntries;
+      if (cached != null &&
+          cached.count == totalCount &&
+          (cached.limit >= corpusNeeded ||
+              cached.entries.length >= totalCount)) {
+        langEntries = cached.entries;
+      } else {
+        final rows = await db
+            .customSelect(
+              'SELECT poem_key, title, year, language, '
+              'COALESCE(popularity, 0) AS popularity '
+              'FROM poems '
+              'ORDER BY COALESCE(popularity, 0) DESC, '
+              "LOWER(REPLACE(title, 'ё', 'е')) ASC, "
+              'title ASC '
+              'LIMIT ?',
+              variables: [Variable.withInt(fetchLimit)],
+              readsFrom: {db.poems},
+            )
+            .get();
+        langEntries = [
+          for (final row in rows)
+            (
+              poemKey: row.read<String>('poem_key'),
+              title: row.read<String>('title'),
+              year: row.readNullable<String>('year'),
+              language: row.read<String>('language'),
+              popularity: row.read<int>('popularity'),
+            ),
+        ];
+        _defaultBrowseCache[lang] = (
+          count: totalCount,
+          limit: fetchLimit,
+          entries: langEntries,
+        );
+      }
+      corpusCandidates.addAll(langEntries);
+    }
+
+    if (corpusCandidates.length > 1) {
+      corpusCandidates.sort((a, b) {
+        final popCmp = b.popularity.compareTo(a.popularity);
+        if (popCmp != 0) return popCmp;
+        return _compareBrowseTitle(a.title, b.title);
+      });
+    }
+    for (final item in corpusCandidates) {
+      if (excludeKeys.contains(item.poemKey)) continue;
+      if (seen.add(item.poemKey)) {
+        combined.add(item.poemKey);
+        if (combined.length > limit) break;
+      }
+    }
+
+    final hasMore = combined.length > limit;
+    return (
+      keys: hasMore ? combined.sublist(0, limit) : combined,
+      hasMore: hasMore,
+    );
   }
 
   /// Hydrates full [Poem] rows for [poemKeys] across active databases and
@@ -2308,11 +2528,26 @@ bool _matchesPoemText(Poem poem, String normalizedQuery) {
       normalizeForSearch(firstLine).contains(normalizedQuery)) {
     return true;
   }
+  if (normalizeForSearch(poem.authorNames).contains(normalizedQuery)) {
+    return true;
+  }
   final alt = poem.altTitles;
   if (alt != null && normalizeForSearch(alt).contains(normalizedQuery)) {
     return true;
   }
-  return normalizeForSearch(poem.body).contains(normalizedQuery);
+  if (normalizeForSearch(poem.body).contains(normalizedQuery)) return true;
+  final queryTokens = <String>{
+    for (final match in PoetryRepository._ftsTokenPattern.allMatches(
+      normalizedQuery,
+    ))
+      match.group(0)!,
+  };
+  if (queryTokens.isEmpty) return false;
+  final haystack = normalizeForSearch(
+    '${poem.title} ${firstLine ?? ''} ${poem.authorNames} '
+    '${alt ?? ''} ${poem.body}',
+  );
+  return queryTokens.every(haystack.contains);
 }
 
 /// Sanitizes a raw user query into a safe FTS5 MATCH expression with prefix
@@ -2323,17 +2558,25 @@ String _prefixTerm(String query) {
 
   // Keep letters, numbers, and apostrophes/hyphens within tokens; quote every
   // token so punctuation and FTS5 keywords (AND/OR/NOT/NEAR) never cause
-  // syntax errors.
+  // syntax errors. Deduplicate normalized tokens (keeping the final token at
+  // the end for prefix matching) so stuttered speech does not produce
+  // duplicate MATCH clauses.
   final tokenMatches = PoetryRepository._ftsTokenPattern.allMatches(trimmed);
-  final tokens = [for (final m in tokenMatches) m.group(0)!];
-  if (tokens.isEmpty) return '';
+  final rawTokens = [for (final m in tokenMatches) m.group(0)!];
+  if (rawTokens.isEmpty) return '';
 
+  final lastToken = rawTokens.last;
+  final lastNorm = normalizeForSearch(lastToken);
+  final seen = <String>{};
   final parts = <String>[];
-  for (var i = 0; i < tokens.length; i++) {
-    final token = tokens[i];
-    final isLast = i == tokens.length - 1;
-    parts.add(isLast ? '"$token"*' : '"$token"');
+  for (final token in rawTokens) {
+    final norm = normalizeForSearch(token);
+    if (norm == lastNorm) continue;
+    if (seen.add(norm)) {
+      parts.add('"$token"');
+    }
   }
+  parts.add('"$lastToken"*');
   return parts.join(' ');
 }
 

@@ -117,12 +117,39 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
   bool _addToStudy = true;
   bool _saving = false;
   bool _loadingImport = false;
+  bool _allowPop = false;
+  bool _wasDirty = false;
   String? _sourceUrl;
   int _chunkCount = 0;
+
+  late final String _initialTitle;
+  late final String _initialAuthor;
+  late final String _initialYear;
+  late final String _initialBody;
+  late final String _initialLanguage;
 
   bool get _isEditing => widget.editingPoem != null;
   bool get _isEditingCorpus =>
       widget.editingPoem != null && !isUserPoemKey(widget.editingPoem!.poemKey);
+
+  bool get _hasUnsavedChanges {
+    if (_saving || _allowPop) return false;
+    final currentBody = _editorMode == _EditorMode.blocks
+        ? joinBlocksIntoBody(_blockTexts())
+        : _bodyController.text;
+    return _titleController.text != _initialTitle ||
+        _authorController.text != _initialAuthor ||
+        _yearController.text != _initialYear ||
+        currentBody != _initialBody ||
+        _language != _initialLanguage;
+  }
+
+  void _syncDirtyState() {
+    final dirty = _hasUnsavedChanges;
+    if (dirty != _wasDirty && mounted) {
+      setState(() => _wasDirty = dirty);
+    }
+  }
 
   SavedImportPoemRoute get _savedRoute => SavedImportPoemRoute(
     editingPoemKey: widget.editingPoem?.poemKey,
@@ -149,6 +176,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
   }
 
   void _scheduleSessionSync() {
+    _syncDirtyState();
     if (_routeToken == null) return;
     _syncTimer?.cancel();
     _syncTimer = Timer(const Duration(milliseconds: 200), _syncSessionNow);
@@ -221,6 +249,14 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       _languageManuallySet = false;
       _editorMode = _EditorMode.text;
     }
+
+    _initialTitle = _titleController.text;
+    _initialAuthor = _authorController.text;
+    _initialYear = _yearController.text;
+    _initialBody = _editorMode == _EditorMode.blocks
+        ? joinBlocksIntoBody(_blockTexts())
+        : _bodyController.text;
+    _initialLanguage = _language;
 
     _chunkCount = _computeChunkCount(_bodyController.text);
     _titleController.addListener(_scheduleSessionSync);
@@ -714,306 +750,346 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     }
   }
 
+  Future<void> _confirmDiscard() async {
+    final l10n = context.l10n;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey('import-discard-dialog'),
+        title: Text(l10n.discardUnsavedTitle),
+        content: Text(l10n.discardUnsavedBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('import-confirm-discard'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.discardChanges),
+          ),
+        ],
+      ),
+    );
+    if (discard != true || !mounted) return;
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_isEditing ? l10n.editWork : l10n.importWork),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton(
-              key: const ValueKey('import-save-button'),
-              onPressed: (_saving || _loadingImport)
-                  ? null
-                  : () => unawaited(_save()),
-              child: Text(_isEditing ? l10n.saveChanges : l10n.saveWork),
+    return PopScope(
+      canPop: !_hasUnsavedChanges,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _hasUnsavedChanges) {
+          unawaited(_confirmDiscard());
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_isEditing ? l10n.editWork : l10n.importWork),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: FilledButton(
+                key: const ValueKey('import-save-button'),
+                onPressed: (_saving || _loadingImport)
+                    ? null
+                    : () => unawaited(_save()),
+                child: Text(_isEditing ? l10n.saveChanges : l10n.saveWork),
+              ),
             ),
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          Form(
-            key: _formKey,
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-                  children: [
-                    if (!_isEditing) ...[
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.tonalIcon(
-                            key: const ValueKey('import-paste-button'),
-                            onPressed: _loadingImport
-                                ? null
-                                : () => unawaited(_pasteFromClipboard()),
-                            icon: const Icon(Icons.content_paste, size: 18),
-                            label: Text(l10n.pasteFromClipboard),
-                          ),
-                          OutlinedButton.icon(
-                            key: const ValueKey('import-file-button'),
-                            onPressed: _loadingImport
-                                ? null
-                                : () => unawaited(_pickFile()),
-                            icon: const Icon(
-                              Icons.upload_file_outlined,
-                              size: 18,
+          ],
+        ),
+        body: Stack(
+          children: [
+            Form(
+              key: _formKey,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                    children: [
+                      if (!_isEditing) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.tonalIcon(
+                              key: const ValueKey('import-paste-button'),
+                              onPressed: _loadingImport
+                                  ? null
+                                  : () => unawaited(_pasteFromClipboard()),
+                              icon: const Icon(Icons.content_paste, size: 18),
+                              label: Text(l10n.pasteFromClipboard),
                             ),
-                            label: Text(l10n.importFromFile),
-                          ),
-                          OutlinedButton.icon(
-                            key: const ValueKey('import-url-button'),
-                            onPressed: _loadingImport
-                                ? null
-                                : () => unawaited(_promptUrl()),
-                            icon: const Icon(Icons.link, size: 18),
-                            label: Text(l10n.importFromUrl),
-                          ),
-                        ],
+                            OutlinedButton.icon(
+                              key: const ValueKey('import-file-button'),
+                              onPressed: _loadingImport
+                                  ? null
+                                  : () => unawaited(_pickFile()),
+                              icon: const Icon(
+                                Icons.upload_file_outlined,
+                                size: 18,
+                              ),
+                              label: Text(l10n.importFromFile),
+                            ),
+                            OutlinedButton.icon(
+                              key: const ValueKey('import-url-button'),
+                              onPressed: _loadingImport
+                                  ? null
+                                  : () => unawaited(_promptUrl()),
+                              icon: const Icon(Icons.link, size: 18),
+                              label: Text(l10n.importFromUrl),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                      if (_loadingImport) ...[
+                        Row(
+                          children: [
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(l10n.loadingUrl),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      TextFormField(
+                        key: const ValueKey('import-title-field'),
+                        controller: _titleController,
+                        textInputAction: TextInputAction.next,
+                        decoration: InputDecoration(
+                          labelText: l10n.fieldTitle,
+                          border: const OutlineInputBorder(),
+                        ),
+                        validator: (value) =>
+                            (value == null || value.trim().isEmpty)
+                            ? l10n.fieldTitleRequired
+                            : null,
                       ),
-                      const SizedBox(height: 16),
-                    ],
-                    if (_loadingImport) ...[
+                      const SizedBox(height: 12),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                          Expanded(
+                            flex: 2,
+                            child: TextFormField(
+                              key: const ValueKey('import-author-field'),
+                              controller: _authorController,
+                              textInputAction: TextInputAction.next,
+                              decoration: InputDecoration(
+                                labelText: l10n.fieldAuthor,
+                                hintText: l10n.fieldAuthorOptionalHint,
+                                border: const OutlineInputBorder(),
+                              ),
+                            ),
                           ),
-                          const SizedBox(width: 10),
-                          Text(l10n.loadingUrl),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              key: const ValueKey('import-year-field'),
+                              controller: _yearController,
+                              textInputAction: TextInputAction.next,
+                              decoration: InputDecoration(
+                                labelText: l10n.fieldYear,
+                                hintText: l10n.fieldYearOptionalHint,
+                                border: const OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 12),
-                    ],
-                    TextFormField(
-                      key: const ValueKey('import-title-field'),
-                      controller: _titleController,
-                      textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
-                        labelText: l10n.fieldTitle,
-                        border: const OutlineInputBorder(),
-                      ),
-                      validator: (value) =>
-                          (value == null || value.trim().isEmpty)
-                          ? l10n.fieldTitleRequired
-                          : null,
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          flex: 2,
-                          child: TextFormField(
-                            key: const ValueKey('import-author-field'),
-                            controller: _authorController,
-                            textInputAction: TextInputAction.next,
-                            decoration: InputDecoration(
-                              labelText: l10n.fieldAuthor,
-                              hintText: l10n.fieldAuthorOptionalHint,
-                              border: const OutlineInputBorder(),
-                            ),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          Text(
+                            l10n.fieldLanguage,
+                            style: theme.textTheme.labelLarge,
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextFormField(
-                            key: const ValueKey('import-year-field'),
-                            controller: _yearController,
-                            textInputAction: TextInputAction.next,
-                            decoration: InputDecoration(
-                              labelText: l10n.fieldYear,
-                              hintText: l10n.fieldYearOptionalHint,
-                              border: const OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 8,
-                      children: [
-                        Text(
-                          l10n.fieldLanguage,
-                          style: theme.textTheme.labelLarge,
-                        ),
-                        SegmentedButton<String>(
-                          key: const ValueKey('import-language-selector'),
-                          segments: [
-                            ButtonSegment<String>(
-                              value: 'ru',
-                              label: Text(l10n.languageRussian),
-                            ),
-                            ButtonSegment<String>(
-                              value: 'en',
-                              label: Text(l10n.languageEnglish),
-                            ),
-                          ],
-                          selected: {_language},
-                          onSelectionChanged: _isEditingCorpus
-                              ? null
-                              : (selection) {
-                                  setState(() {
-                                    _language = selection.first;
-                                    _languageManuallySet = true;
-                                  });
-                                  _syncSessionNow();
-                                },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      alignment: WrapAlignment.spaceBetween,
-                      spacing: 12,
-                      runSpacing: 8,
-                      children: [
-                        Text(
-                          l10n.fieldBody,
-                          style: theme.textTheme.labelLarge,
-                        ),
-                        SegmentedButton<_EditorMode>(
-                          key: const ValueKey('import-mode-selector'),
-                          segments: [
-                            ButtonSegment<_EditorMode>(
-                              value: _EditorMode.blocks,
-                              label: Text(
-                                l10n.editorModeBlocks,
-                                key: const ValueKey('import-mode-blocks'),
+                          SegmentedButton<String>(
+                            key: const ValueKey('import-language-selector'),
+                            segments: [
+                              ButtonSegment<String>(
+                                value: 'ru',
+                                label: Text(l10n.languageRussian),
                               ),
-                              icon: const Icon(
-                                Icons.view_agenda_outlined,
-                                size: 16,
-                              ),
-                            ),
-                            ButtonSegment<_EditorMode>(
-                              value: _EditorMode.text,
-                              label: Text(
-                                l10n.editorModeText,
-                                key: const ValueKey('import-mode-text'),
-                              ),
-                              icon: const Icon(Icons.notes, size: 16),
-                            ),
-                          ],
-                          selected: {_editorMode},
-                          onSelectionChanged: (selection) {
-                            _switchMode(selection.first);
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (_editorMode == _EditorMode.blocks)
-                      FormField<String>(
-                        key: _blocksFieldKey,
-                        initialValue: _bodyController.text,
-                        validator: (value) => _validateBody(value, l10n),
-                        builder: (field) => Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            PoemBlockEditorView(
-                              blocks: _blocks,
-                              badges: _currentBlockBadges(),
-                              hiddenBlocks: _hiddenBlocks,
-                              hiddenExpanded: _hiddenExpanded,
-                              onToggleHidden: () {
-                                setState(
-                                  () => _hiddenExpanded = !_hiddenExpanded,
-                                );
-                              },
-                              onRestoreHidden: _handleRestoreHidden,
-                              onSplit: _handleSplitBlock,
-                              onDelete: _handleDeleteBlock,
-                              onMergePrevious: _handleMergePrevious,
-                              onMergeNext: _handleMergeNext,
-                              onTrimAbove: _handleTrimAbove,
-                              onTrimBelow: _handleTrimBelow,
-                              onInsertAt: _handleInsertAt,
-                              onBlockChanged: _syncBodyFromBlocks,
-                            ),
-                            if (field.hasError) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                field.errorText!,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.error,
-                                ),
+                              ButtonSegment<String>(
+                                value: 'en',
+                                label: Text(l10n.languageEnglish),
                               ),
                             ],
-                          ],
-                        ),
-                      )
-                    else
-                      TextFormField(
-                        key: const ValueKey('import-body-field'),
-                        controller: _bodyController,
-                        minLines: 8,
-                        maxLines: null,
-                        keyboardType: TextInputType.multiline,
-                        style: MnemeTypography.poemStyle(context),
-                        decoration: InputDecoration(
-                          labelText: l10n.fieldBody,
-                          hintText: l10n.fieldBodyHint,
-                          alignLabelWithHint: true,
-                          border: const OutlineInputBorder(),
-                        ),
-                        validator: (value) => _validateBody(value, l10n),
+                            selected: {_language},
+                            onSelectionChanged: _isEditingCorpus
+                                ? null
+                                : (selection) {
+                                    setState(() {
+                                      _language = selection.first;
+                                      _languageManuallySet = true;
+                                    });
+                                    _syncSessionNow();
+                                  },
+                          ),
+                        ],
                       ),
-                    const SizedBox(height: 8),
-                    Row(
-                      key: const ValueKey('import-chunk-preview'),
-                      children: [
-                        Icon(
-                          Icons.view_agenda_outlined,
-                          size: 16,
-                          color: scheme.onSurfaceVariant,
+                      const SizedBox(height: 14),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          Text(
+                            l10n.fieldBody,
+                            style: theme.textTheme.labelLarge,
+                          ),
+                          SegmentedButton<_EditorMode>(
+                            key: const ValueKey('import-mode-selector'),
+                            segments: [
+                              ButtonSegment<_EditorMode>(
+                                value: _EditorMode.blocks,
+                                label: Text(
+                                  l10n.editorModeBlocks,
+                                  key: const ValueKey('import-mode-blocks'),
+                                ),
+                                icon: const Icon(
+                                  Icons.view_agenda_outlined,
+                                  size: 16,
+                                ),
+                              ),
+                              ButtonSegment<_EditorMode>(
+                                value: _EditorMode.text,
+                                label: Text(
+                                  l10n.editorModeText,
+                                  key: const ValueKey('import-mode-text'),
+                                ),
+                                icon: const Icon(Icons.notes, size: 16),
+                              ),
+                            ],
+                            selected: {_editorMode},
+                            onSelectionChanged: (selection) {
+                              _switchMode(selection.first);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_editorMode == _EditorMode.blocks)
+                        FormField<String>(
+                          key: _blocksFieldKey,
+                          initialValue: _bodyController.text,
+                          validator: (value) => _validateBody(value, l10n),
+                          builder: (field) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              PoemBlockEditorView(
+                                blocks: _blocks,
+                                badges: _currentBlockBadges(),
+                                hiddenBlocks: _hiddenBlocks,
+                                hiddenExpanded: _hiddenExpanded,
+                                onToggleHidden: () {
+                                  setState(
+                                    () => _hiddenExpanded = !_hiddenExpanded,
+                                  );
+                                },
+                                onRestoreHidden: _handleRestoreHidden,
+                                onSplit: _handleSplitBlock,
+                                onDelete: _handleDeleteBlock,
+                                onMergePrevious: _handleMergePrevious,
+                                onMergeNext: _handleMergeNext,
+                                onTrimAbove: _handleTrimAbove,
+                                onTrimBelow: _handleTrimBelow,
+                                onInsertAt: _handleInsertAt,
+                                onBlockChanged: _syncBodyFromBlocks,
+                              ),
+                              if (field.hasError) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  field.errorText!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.error,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
+                        TextFormField(
+                          key: const ValueKey('import-body-field'),
+                          controller: _bodyController,
+                          minLines: 8,
+                          maxLines: null,
+                          keyboardType: TextInputType.multiline,
+                          style: MnemeTypography.poemStyle(context),
+                          decoration: InputDecoration(
+                            labelText: l10n.fieldBody,
+                            hintText: l10n.fieldBodyHint,
+                            alignLabelWithHint: true,
+                            border: const OutlineInputBorder(),
+                          ),
+                          validator: (value) => _validateBody(value, l10n),
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            l10n.chunkCountPreview(_chunkCount),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
+                      const SizedBox(height: 8),
+                      Row(
+                        key: const ValueKey('import-chunk-preview'),
+                        children: [
+                          Icon(
+                            Icons.view_agenda_outlined,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              l10n.chunkCountPreview(_chunkCount),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
                             ),
                           ),
+                        ],
+                      ),
+                      if (!_isEditing) ...[
+                        const SizedBox(height: 8),
+                        CheckboxListTile(
+                          key: const ValueKey('import-add-to-study'),
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: _addToStudy,
+                          onChanged: (value) {
+                            setState(() => _addToStudy = value ?? true);
+                            _syncSessionNow();
+                          },
+                          title: Text(l10n.addToStudyImmediately),
                         ),
                       ],
-                    ),
-                    if (!_isEditing) ...[
-                      const SizedBox(height: 8),
-                      CheckboxListTile(
-                        key: const ValueKey('import-add-to-study'),
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        value: _addToStudy,
-                        onChanged: (value) {
-                          setState(() => _addToStudy = value ?? true);
-                          _syncSessionNow();
-                        },
-                        title: Text(l10n.addToStudyImmediately),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

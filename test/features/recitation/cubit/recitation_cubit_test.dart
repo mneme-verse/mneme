@@ -14,13 +14,15 @@ const _body = 'Once upon a midnight dreary, while I pondered weak and weary';
 RecitationCandidate candidate({
   String body = _body,
   String authorNames = 'Edgar Allan Poe',
+  int poemId = 1,
+  String poemTitle = 'The Raven',
   int passageId = 1,
   int startToken = 0,
   int endToken = 12,
 }) => RecitationCandidate(
   passageId: passageId,
-  poemId: 1,
-  poemTitle: 'The Raven',
+  poemId: poemId,
+  poemTitle: poemTitle,
   poemAuthorNames: authorNames,
   poemBody: body,
   startToken: startToken,
@@ -1140,6 +1142,123 @@ void main() {
               'all spoken words correct',
               everyElement(WordVerdict.correct),
             ),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'prefers contiguous chunk over fragmented match with higher gaps',
+      build: () {
+        final fragmented = candidate(
+          poemTitle: 'Fragmented',
+          body: 'p a x b c',
+          endToken: 5,
+        );
+        final contiguous = candidate(
+          poemId: 2,
+          passageId: 2,
+          poemTitle: 'Contiguous',
+          body: 'p q a b c',
+          endToken: 5,
+        );
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((_) async => [fragmented, contiguous]);
+        return RecitationCubit(poetryRepository: poetryRepository);
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('a b c');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>()
+            .having((s) => s.located?.poemId, 'poemId', 2)
+            .having((s) => s.located?.startToken, 'startToken', 2),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'prefers startToken 0 on repeated refrain and 1-word missed opening',
+      build: () {
+        final refrain = candidate(
+          body: 'once upon a midnight foo bar baz once upon a midnight dreary',
+        );
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((_) async => [refrain]);
+        return RecitationCubit(poetryRepository: poetryRepository);
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('upon a midnight');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>().having(
+          (s) => s.located?.startToken,
+          'startToken',
+          0,
+        ),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'breaks quality ties by score, earlier non-zero startToken, and poemId',
+      build: () {
+        final lowerScore = candidate(
+          body: 'a b c d',
+          endToken: 4,
+        );
+        final higherScore = candidate(
+          poemId: 2,
+          passageId: 2,
+          body: 'a b c',
+          endToken: 3,
+        );
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((_) async => [lowerScore, higherScore]);
+        return RecitationCubit(poetryRepository: poetryRepository);
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('x a b c');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>()
+            .having((s) => s.located?.poemId, 'poemId', 2)
+            .having((s) => s.score, 'score', 1.0),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'breaks score ties by earlier non-zero startToken and then poemId',
+      build: () {
+        final repeated = candidate(
+          body: 'p0 p1 a b c p2 a b c',
+          endToken: 9,
+        );
+        final sameBodyOtherPoem = candidate(
+          poemId: 2,
+          passageId: 2,
+          body: 'p0 p1 a b c p2 a b c',
+          endToken: 9,
+        );
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((_) async => [sameBodyOtherPoem, repeated]);
+        return RecitationCubit(poetryRepository: poetryRepository);
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('a b c');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>()
+            .having((s) => s.located?.poemId, 'poemId', 1)
+            .having((s) => s.located?.startToken, 'startToken', 2),
       ],
     );
   });

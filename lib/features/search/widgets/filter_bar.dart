@@ -37,6 +37,7 @@ class GitHubFilterBar extends StatelessWidget {
     final authorModified = filters.author != defaultFilters.author;
     final sourceModified = filters.source != defaultFilters.source;
     final langModified = filters.language != defaultFilters.language;
+    final lengthModified = filters.length != defaultFilters.length;
     final sortModified = filters.sort != defaultFilters.sort;
     final isModified = filters.isModifiedFrom(defaultFilters);
 
@@ -92,6 +93,15 @@ class GitHubFilterBar extends StatelessWidget {
                 onPressed: () => _pickLanguage(context),
               ),
             ],
+            const SizedBox(width: 6),
+            _FilterDropdownChip(
+              key: const ValueKey('filter-chip-length'),
+              label: filters.length == PoemLengthFilter.all
+                  ? l10n.filterLength
+                  : _lengthLabel(context, filters.length),
+              active: lengthModified,
+              onPressed: () => _pickLength(context),
+            ),
             const SizedBox(width: 6),
             _FilterDropdownChip(
               key: const ValueKey('filter-chip-sort'),
@@ -280,6 +290,38 @@ class GitHubFilterBar extends StatelessWidget {
     );
   }
 
+  Future<void> _pickLength(BuildContext context) async {
+    final l10n = context.l10n;
+    await _pickOption<PoemLengthFilter>(
+      context: context,
+      title: l10n.filterLength,
+      options: [
+        (
+          value: PoemLengthFilter.all,
+          label: l10n.filterLengthAll,
+          keySuffix: 'length-all',
+        ),
+        (
+          value: PoemLengthFilter.short,
+          label: l10n.filterLengthShort,
+          keySuffix: 'length-short',
+        ),
+        (
+          value: PoemLengthFilter.medium,
+          label: l10n.filterLengthMedium,
+          keySuffix: 'length-medium',
+        ),
+        (
+          value: PoemLengthFilter.long,
+          label: l10n.filterLengthLong,
+          keySuffix: 'length-long',
+        ),
+      ],
+      current: filters.length,
+      onSelected: (value) => onChanged(filters.copyWith(length: value)),
+    );
+  }
+
   Future<void> _pickSort(BuildContext context) async {
     final l10n = context.l10n;
     await _pickOption<PoemSortOrder>(
@@ -358,6 +400,16 @@ class GitHubFilterBar extends StatelessWidget {
   static String _languageLabel(BuildContext context, String lang) {
     final l10n = context.l10n;
     return lang == 'ru' ? l10n.languageRussian : l10n.languageEnglish;
+  }
+
+  static String _lengthLabel(BuildContext context, PoemLengthFilter length) {
+    final l10n = context.l10n;
+    return switch (length) {
+      PoemLengthFilter.all => l10n.filterLengthAll,
+      PoemLengthFilter.short => l10n.filterLengthShort,
+      PoemLengthFilter.medium => l10n.filterLengthMedium,
+      PoemLengthFilter.long => l10n.filterLengthLong,
+    };
   }
 
   static String _sortLabel(BuildContext context, PoemSortOrder sort) {

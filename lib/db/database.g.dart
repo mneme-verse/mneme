@@ -166,6 +166,17 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _poetreeIdMeta = const VerificationMeta(
+    'poetreeId',
+  );
+  @override
+  late final GeneratedColumn<int> poetreeId = GeneratedColumn<int>(
+    'poetree_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -181,6 +192,7 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     bodyDownloaded,
     firstLine,
     popularity,
+    poetreeId,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -290,6 +302,12 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
         popularity.isAcceptableOrUnknown(data['popularity']!, _popularityMeta),
       );
     }
+    if (data.containsKey('poetree_id')) {
+      context.handle(
+        _poetreeIdMeta,
+        poetreeId.isAcceptableOrUnknown(data['poetree_id']!, _poetreeIdMeta),
+      );
+    }
     return context;
   }
 
@@ -355,6 +373,10 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
         DriftSqlType.int,
         data['${effectivePrefix}popularity'],
       ),
+      poetreeId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}poetree_id'],
+      ),
     );
   }
 
@@ -378,6 +400,7 @@ class Poem extends DataClass implements Insertable<Poem> {
   final bool bodyDownloaded;
   final String? firstLine;
   final int? popularity;
+  final int? poetreeId;
   const Poem({
     required this.id,
     required this.title,
@@ -392,6 +415,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     required this.bodyDownloaded,
     this.firstLine,
     this.popularity,
+    this.poetreeId,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -419,6 +443,9 @@ class Poem extends DataClass implements Insertable<Poem> {
     if (!nullToAbsent || popularity != null) {
       map['popularity'] = Variable<int>(popularity);
     }
+    if (!nullToAbsent || poetreeId != null) {
+      map['poetree_id'] = Variable<int>(poetreeId);
+    }
     return map;
   }
 
@@ -445,6 +472,9 @@ class Poem extends DataClass implements Insertable<Poem> {
       popularity: popularity == null && nullToAbsent
           ? const Value.absent()
           : Value(popularity),
+      poetreeId: poetreeId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(poetreeId),
     );
   }
 
@@ -467,6 +497,7 @@ class Poem extends DataClass implements Insertable<Poem> {
       bodyDownloaded: serializer.fromJson<bool>(json['bodyDownloaded']),
       firstLine: serializer.fromJson<String?>(json['firstLine']),
       popularity: serializer.fromJson<int?>(json['popularity']),
+      poetreeId: serializer.fromJson<int?>(json['poetreeId']),
     );
   }
   @override
@@ -486,6 +517,7 @@ class Poem extends DataClass implements Insertable<Poem> {
       'bodyDownloaded': serializer.toJson<bool>(bodyDownloaded),
       'firstLine': serializer.toJson<String?>(firstLine),
       'popularity': serializer.toJson<int?>(popularity),
+      'poetreeId': serializer.toJson<int?>(poetreeId),
     };
   }
 
@@ -503,6 +535,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     bool? bodyDownloaded,
     Value<String?> firstLine = const Value.absent(),
     Value<int?> popularity = const Value.absent(),
+    Value<int?> poetreeId = const Value.absent(),
   }) => Poem(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -517,6 +550,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     bodyDownloaded: bodyDownloaded ?? this.bodyDownloaded,
     firstLine: firstLine.present ? firstLine.value : this.firstLine,
     popularity: popularity.present ? popularity.value : this.popularity,
+    poetreeId: poetreeId.present ? poetreeId.value : this.poetreeId,
   );
   Poem copyWithCompanion(PoemsCompanion data) {
     return Poem(
@@ -541,6 +575,7 @@ class Poem extends DataClass implements Insertable<Poem> {
       popularity: data.popularity.present
           ? data.popularity.value
           : this.popularity,
+      poetreeId: data.poetreeId.present ? data.poetreeId.value : this.poetreeId,
     );
   }
 
@@ -559,7 +594,8 @@ class Poem extends DataClass implements Insertable<Poem> {
           ..write('shardId: $shardId, ')
           ..write('bodyDownloaded: $bodyDownloaded, ')
           ..write('firstLine: $firstLine, ')
-          ..write('popularity: $popularity')
+          ..write('popularity: $popularity, ')
+          ..write('poetreeId: $poetreeId')
           ..write(')'))
         .toString();
   }
@@ -579,6 +615,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     bodyDownloaded,
     firstLine,
     popularity,
+    poetreeId,
   );
   @override
   bool operator ==(Object other) =>
@@ -596,7 +633,8 @@ class Poem extends DataClass implements Insertable<Poem> {
           other.shardId == this.shardId &&
           other.bodyDownloaded == this.bodyDownloaded &&
           other.firstLine == this.firstLine &&
-          other.popularity == this.popularity);
+          other.popularity == this.popularity &&
+          other.poetreeId == this.poetreeId);
 }
 
 class PoemsCompanion extends UpdateCompanion<Poem> {
@@ -613,6 +651,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
   final Value<bool> bodyDownloaded;
   final Value<String?> firstLine;
   final Value<int?> popularity;
+  final Value<int?> poetreeId;
   const PoemsCompanion({
     this.id = const Value.absent(),
     this.title = const Value.absent(),
@@ -627,6 +666,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     this.bodyDownloaded = const Value.absent(),
     this.firstLine = const Value.absent(),
     this.popularity = const Value.absent(),
+    this.poetreeId = const Value.absent(),
   });
   PoemsCompanion.insert({
     this.id = const Value.absent(),
@@ -642,6 +682,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     this.bodyDownloaded = const Value.absent(),
     this.firstLine = const Value.absent(),
     this.popularity = const Value.absent(),
+    this.poetreeId = const Value.absent(),
   }) : title = Value(title),
        authorNames = Value(authorNames),
        body = Value(body),
@@ -662,6 +703,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     Expression<bool>? bodyDownloaded,
     Expression<String>? firstLine,
     Expression<int>? popularity,
+    Expression<int>? poetreeId,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -677,6 +719,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
       if (bodyDownloaded != null) 'body_downloaded': bodyDownloaded,
       if (firstLine != null) 'first_line': firstLine,
       if (popularity != null) 'popularity': popularity,
+      if (poetreeId != null) 'poetree_id': poetreeId,
     });
   }
 
@@ -694,6 +737,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     Value<bool>? bodyDownloaded,
     Value<String?>? firstLine,
     Value<int?>? popularity,
+    Value<int?>? poetreeId,
   }) {
     return PoemsCompanion(
       id: id ?? this.id,
@@ -709,6 +753,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
       bodyDownloaded: bodyDownloaded ?? this.bodyDownloaded,
       firstLine: firstLine ?? this.firstLine,
       popularity: popularity ?? this.popularity,
+      poetreeId: poetreeId ?? this.poetreeId,
     );
   }
 
@@ -754,6 +799,9 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     if (popularity.present) {
       map['popularity'] = Variable<int>(popularity.value);
     }
+    if (poetreeId.present) {
+      map['poetree_id'] = Variable<int>(poetreeId.value);
+    }
     return map;
   }
 
@@ -772,7 +820,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
           ..write('shardId: $shardId, ')
           ..write('bodyDownloaded: $bodyDownloaded, ')
           ..write('firstLine: $firstLine, ')
-          ..write('popularity: $popularity')
+          ..write('popularity: $popularity, ')
+          ..write('poetreeId: $poetreeId')
           ..write(')'))
         .toString();
   }
@@ -1899,6 +1948,7 @@ typedef $$PoemsTableCreateCompanionBuilder = PoemsCompanion Function({
   Value<bool> bodyDownloaded,
   Value<String?> firstLine,
   Value<int?> popularity,
+  Value<int?> poetreeId,
 });
 typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
   Value<int> id,
@@ -1914,6 +1964,7 @@ typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
   Value<bool> bodyDownloaded,
   Value<String?> firstLine,
   Value<int?> popularity,
+  Value<int?> poetreeId,
 });
 
 final class $$PoemsTableReferences
@@ -2027,6 +2078,11 @@ class $$PoemsTableFilterComposer extends Composer<_$AppDatabase, $PoemsTable> {
 
   ColumnFilters<int> get popularity => $composableBuilder(
     column: $table.popularity,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get poetreeId => $composableBuilder(
+    column: $table.poetreeId,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2154,6 +2210,11 @@ class $$PoemsTableOrderingComposer
     column: $table.popularity,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get poetreeId => $composableBuilder(
+    column: $table.poetreeId,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$PoemsTableAnnotationComposer
@@ -2211,6 +2272,9 @@ class $$PoemsTableAnnotationComposer
     column: $table.popularity,
     builder: (column) => column,
   );
+
+  GeneratedColumn<int> get poetreeId =>
+      $composableBuilder(column: $table.poetreeId, builder: (column) => column);
 
   Expression<T> poemAuthorsRefs<T extends Object>(
     Expression<T> Function($$PoemAuthorsTableAnnotationComposer a) f,
@@ -2304,6 +2368,7 @@ class $$PoemsTableTableManager
                 Value<bool> bodyDownloaded = const Value.absent(),
                 Value<String?> firstLine = const Value.absent(),
                 Value<int?> popularity = const Value.absent(),
+                Value<int?> poetreeId = const Value.absent(),
               }) => PoemsCompanion(
                 id: id,
                 title: title,
@@ -2318,6 +2383,7 @@ class $$PoemsTableTableManager
                 bodyDownloaded: bodyDownloaded,
                 firstLine: firstLine,
                 popularity: popularity,
+                poetreeId: poetreeId,
               ),
           createCompanionCallback:
               ({
@@ -2334,6 +2400,7 @@ class $$PoemsTableTableManager
                 Value<bool> bodyDownloaded = const Value.absent(),
                 Value<String?> firstLine = const Value.absent(),
                 Value<int?> popularity = const Value.absent(),
+                Value<int?> poetreeId = const Value.absent(),
               }) => PoemsCompanion.insert(
                 id: id,
                 title: title,
@@ -2348,6 +2415,7 @@ class $$PoemsTableTableManager
                 bodyDownloaded: bodyDownloaded,
                 firstLine: firstLine,
                 popularity: popularity,
+                poetreeId: poetreeId,
               ),
           withReferenceMapper: (p0) => p0
               .map(

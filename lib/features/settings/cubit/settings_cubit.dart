@@ -316,6 +316,8 @@ class SettingsCubit extends Cubit<SettingsState> {
   StreamSubscription<ResourceState>? _moduleSubscription;
   StreamSubscription<ResourceState>? _languageSubscription;
   var _canceled = false;
+  var _moduleCanceled = false;
+  List<String> _activeModuleItemIds = const <String>[];
 
   static List<SpeechModelOption> _optionsForLanguage(
     ResourceRepository resources,
@@ -620,6 +622,8 @@ class SettingsCubit extends Cubit<SettingsState> {
 
     final totalBytes = items.fold<int>(0, (sum, item) => sum + item.sizeBytes);
     var completedBytes = 0;
+    _moduleCanceled = false;
+    _activeModuleItemIds = [for (final item in items) item.id];
 
     _moduleSubscription = _resources.states.listen((update) {
       if (isClosed || state.activeModuleId != activeKey) return;
@@ -650,11 +654,26 @@ class SettingsCubit extends Cubit<SettingsState> {
           isModel: item.isModel,
           fallbackUrl: manifestClient.fallbackResourceUrl(item.id)?.toString(),
         );
+        if (_moduleCanceled) throw InstallCanceledException(item.id);
         completedBytes += item.sizeBytes;
       }
       if (afterInstalled != null) {
         await afterInstalled();
       }
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            embeddingModelInstalled: _isEmbeddingModelInstalled(),
+            ftsInstalledByLanguage: _buildFtsPresence(),
+            vectorsInstalledByLanguage: _buildVectorPresence(),
+            clearActiveModule: true,
+            moduleReceivedBytes: 0,
+            moduleTotalBytes: 0,
+            clearModuleError: true,
+          ),
+        );
+      }
+    } on InstallCanceledException {
       if (!isClosed) {
         emit(
           state.copyWith(
@@ -680,9 +699,18 @@ class SettingsCubit extends Cubit<SettingsState> {
         );
       }
     } finally {
+      _activeModuleItemIds = const <String>[];
       await _moduleSubscription?.cancel();
       _moduleSubscription = null;
     }
+  }
+
+  /// Cancels an in-flight offline module download (FTS or Semantic Search).
+  void cancelModuleDownload() {
+    final ids = _activeModuleItemIds;
+    if (ids.isEmpty) return;
+    _moduleCanceled = true;
+    ids.forEach(_resources.cancel);
   }
 
   /// Installs the shared embedding model (when missing) and the vector index
@@ -943,6 +971,7 @@ class SettingsCubit extends Cubit<SettingsState> {
   @override
   Future<void> close() async {
     cancelDownload();
+    cancelModuleDownload();
     cancelLanguageInstall();
     await _subscription?.cancel();
     await _moduleSubscription?.cancel();
