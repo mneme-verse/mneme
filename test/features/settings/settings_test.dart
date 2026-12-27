@@ -10,12 +10,15 @@ import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class MockResourceRepository extends Mock implements ResourceRepository {}
+
+class MockCorpusManifestClient extends Mock implements CorpusManifestClient {}
 
 class MockPoetryRepository extends Mock implements PoetryRepository {
   @override
@@ -381,7 +384,95 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Download failed'), findsOneWidget);
+      expect(find.text('Download failed'), findsOneWidget);
+      expect(
+        find.text(
+          'Download failed. Please check your connection and try again.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-speech-error')),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.error_outline), findsOneWidget);
+      expect(find.textContaining('boom'), findsNothing);
+    });
+
+    testWidgets(
+      'shows friendly offline message for SocketException host lookup failure',
+      (tester) async {
+        when(() => resources.isModelPresent(defaultSpeechModelId))
+            .thenReturn(true);
+        when(() => resources.installSpeechModel(russianModel)).thenThrow(
+          Exception(
+            'ClientException with SocketException: Failed host lookup: '
+            "'huggingface.co' (OS Error: No address associated with hostname)",
+          ),
+        );
+
+        final prefs = await SharedPreferences.getInstance();
+        await tester.pumpWidget(
+          RepositoryProvider<ResourceRepository>.value(
+            value: resources,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: SettingsPage(language: 'en', prefs: prefs),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('speech-model-$russianSpeechModelId')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byIcon(Icons.wifi_off_outlined), findsOneWidget);
+        expect(
+          find.text(
+            'No internet connection. Check your connection and try again.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('huggingface.co'), findsNothing);
+        expect(find.textContaining('SocketException'), findsNothing);
+      },
+    );
+
+    testWidgets('shows friendly snackbar when language toggle download fails', (
+      tester,
+    ) async {
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        RepositoryProvider<ResourceRepository>.value(
+          value: resources,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SettingsPage(
+              language: 'en',
+              prefs: prefs,
+              onToggleLanguage: (_, {required enabled}) async {
+                throw const SocketException('Failed host lookup');
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('settings-lang-install-ru')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'No internet connection. Check your connection and try again.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('SocketException'), findsNothing);
     });
 
     testWidgets('HomeView settings button opens SettingsPage', (tester) async {
@@ -669,6 +760,550 @@ void main() {
           findsNothing,
         );
         expect(find.text('Auto-download poems'), findsNothing);
+      },
+    );
+  });
+
+  group('Concurrent downloads & progress isolation', () {
+    CorpusManifest buildManifest() => const CorpusManifest(
+      embeddingModel: EmbeddingModelInfo(
+        id: defaultEmbeddingModelId,
+        file: defaultEmbeddingModelId,
+        sha256: 'e',
+        sizeBytes: 30,
+        dims: 32,
+      ),
+      packs: {
+        'ru': CorpusPackInfo(
+          language: 'ru',
+          file: 'ru.db.gz',
+          sha256: 'r',
+          sizeBytes: 100,
+          version: '1.0+1',
+          schemaVersion: 3,
+          modules: CorpusModulesInfo(
+            vectors: CorpusVectorInfo(
+              file: 'ru.vec.bin.gz',
+              sha256: 'rv',
+              sizeBytes: 20,
+              modelId: defaultEmbeddingModelId,
+              dims: 32,
+            ),
+            fts: ResourceFileInfo(
+              file: 'ru.fts.db.gz',
+              sha256: 'rf',
+              sizeBytes: 50,
+            ),
+          ),
+        ),
+        'en': CorpusPackInfo(
+          language: 'en',
+          file: 'en.db.gz',
+          sha256: 'n',
+          sizeBytes: 100,
+          version: '1.0+1',
+          schemaVersion: 3,
+          modules: CorpusModulesInfo(
+            vectors: CorpusVectorInfo(
+              file: 'en.vec.bin.gz',
+              sha256: 'ev',
+              sizeBytes: 25,
+              modelId: defaultEmbeddingModelId,
+              dims: 32,
+            ),
+            fts: ResourceFileInfo(
+              file: 'en.fts.db.gz',
+              sha256: 'ef',
+              sizeBytes: 60,
+            ),
+          ),
+        ),
+      },
+    );
+
+    MockCorpusManifestClient buildManifestClient(CorpusManifest manifest) {
+      final client = MockCorpusManifestClient();
+      when(
+        () => client.fetchManifest(retry: any(named: 'retry')),
+      ).thenAnswer((_) async => manifest);
+      when(() => client.resourceUrl(any())).thenAnswer(
+        (inv) =>
+            Uri.parse('https://example.com/${inv.positionalArguments.first}'),
+      );
+      when(() => client.fallbackResourceUrl(any())).thenReturn(null);
+      return client;
+    }
+
+    test(
+      'isolates speech model progress from concurrent search index progress',
+      () async {
+        final manifest = buildManifest();
+        final manifestClient = buildManifestClient(manifest);
+        final speechCompleter = Completer<File>();
+        final vadCompleter = Completer<File>();
+        final embCompleter = Completer<File>();
+        final vecCompleter = Completer<File>();
+
+        when(
+          () => resources.installSpeechModel(russianModel),
+        ).thenAnswer((_) => speechCompleter.future);
+        when(
+          () => resources.installSpeechModel(sileroVadModel),
+        ).thenAnswer((_) => vadCompleter.future);
+        when(
+          () => resources.installModule(
+            defaultEmbeddingModelId,
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => embCompleter.future);
+        when(
+          () => resources.installModule(
+            'ru.vec.bin.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => vecCompleter.future);
+        when(
+          () => resources.isModuleInstalled(
+            any(),
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenAnswer((_) async => true);
+
+        final cubit = SettingsCubit(
+          language: 'ru',
+          languages: const ['ru', 'en'],
+          resources: resources,
+          manifestClient: manifestClient,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+
+        final speechFuture = cubit.selectModel(russianSpeechModelId);
+        final semanticFuture = cubit.installSemanticSearch('ru');
+
+        // Speech model updates do not affect semantic index progress.
+        statesController.add(
+          const ResourceState(
+            id: russianSpeechModelId,
+            phase: ResourcePhase.downloading,
+            receivedBytes: 32,
+            totalBytes: 243,
+          ),
+        );
+        expect(cubit.state.receivedBytes, 32);
+        expect(cubit.state.totalBytes, 243);
+        expect(cubit.state.activeModules['semantic:ru']?.receivedBytes, 0);
+        expect(cubit.state.activeModules['semantic:ru']?.totalBytes, 50);
+
+        // Semantic index updates do not affect speech model progress.
+        statesController.add(
+          const ResourceState(
+            id: defaultEmbeddingModelId,
+            phase: ResourcePhase.downloading,
+            receivedBytes: 12,
+            totalBytes: 30,
+          ),
+        );
+        expect(cubit.state.receivedBytes, 32);
+        expect(cubit.state.totalBytes, 243);
+        expect(cubit.state.activeModules['semantic:ru']?.receivedBytes, 12);
+
+        // Non-downloading events are ignored by both listeners.
+        statesController
+          ..add(
+            const ResourceState(
+              id: russianSpeechModelId,
+              phase: ResourcePhase.failed,
+              totalBytes: 243,
+            ),
+          )
+          ..add(
+            const ResourceState(
+              id: defaultEmbeddingModelId,
+              phase: ResourcePhase.installed,
+              receivedBytes: 30,
+              totalBytes: 30,
+            ),
+          );
+        expect(cubit.state.receivedBytes, 32);
+        expect(cubit.state.activeModules['semantic:ru']?.receivedBytes, 12);
+
+        speechCompleter.complete(File('/tmp/ru'));
+        vadCompleter.complete(File('/tmp/vad'));
+        embCompleter.complete(File('/tmp/emb'));
+        vecCompleter.complete(File('/tmp/vec'));
+        await Future.wait([speechFuture, semanticFuture]);
+      },
+    );
+
+    test(
+      'supports concurrent index downloads, targeted cancel, and errors',
+      () async {
+        final manifest = buildManifest();
+        final manifestClient = buildManifestClient(manifest);
+        final embCompleter = Completer<File>();
+        final vecCompleter = Completer<File>();
+        final ftsCompleter = Completer<File>();
+        final installed = <String>{};
+
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenAnswer(
+          (inv) => installed.contains(inv.positionalArguments.first),
+        );
+        when(
+          () => resources.isModuleInstalled(
+            any(),
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenAnswer((_) async => true);
+        when(
+          () => resources.installModule(
+            defaultEmbeddingModelId,
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async {
+          final file = await embCompleter.future;
+          installed.add(defaultEmbeddingModelId);
+          return file;
+        });
+        when(
+          () => resources.installModule(
+            'ru.vec.bin.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async {
+          final file = await vecCompleter.future;
+          installed.add('ru.vec.bin.gz');
+          return file;
+        });
+        when(
+          () => resources.installModule(
+            'ru.fts.db.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => ftsCompleter.future);
+
+        final cubit = SettingsCubit(
+          language: 'ru',
+          languages: const ['ru', 'en'],
+          resources: resources,
+          manifestClient: manifestClient,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+
+        final semFuture = cubit.installSemanticSearch('ru');
+        final ftsFuture = cubit.installFtsModule('ru');
+
+        expect(
+          cubit.state.activeModules.keys,
+          containsAll(['semantic:ru', 'ru.fts.db.gz']),
+        );
+
+        statesController
+          ..add(
+            const ResourceState(
+              id: defaultEmbeddingModelId,
+              phase: ResourcePhase.downloading,
+              receivedBytes: 10,
+              totalBytes: 30,
+            ),
+          )
+          ..add(
+            const ResourceState(
+              id: 'ru.fts.db.gz',
+              phase: ResourcePhase.downloading,
+              receivedBytes: 25,
+              totalBytes: 50,
+            ),
+          );
+        expect(cubit.state.activeModules['semantic:ru']?.receivedBytes, 10);
+        expect(cubit.state.activeModules['ru.fts.db.gz']?.receivedBytes, 25);
+
+        // Failing FTS keeps semantic:ru running and preserves the FTS error.
+        ftsCompleter.completeError(const SocketException('Failed host lookup'));
+        await ftsFuture;
+        expect(cubit.state.activeModules.containsKey('ru.fts.db.gz'), isFalse);
+        expect(cubit.state.activeModules.containsKey('semantic:ru'), isTrue);
+        expect(
+          cubit.state.moduleErrors['ru.fts.db.gz'],
+          isA<SocketException>(),
+        );
+        expect(cubit.state.moduleError, isA<SocketException>());
+
+        // Completing semantic:ru clears its entry while retaining FTS error.
+        embCompleter.complete(File('/tmp/emb'));
+        vecCompleter.complete(File('/tmp/vec'));
+        await semFuture;
+        expect(cubit.state.vectorsInstalledByLanguage['ru'], isTrue);
+        expect(cubit.state.activeModules, isEmpty);
+        expect(
+          cubit.state.moduleErrors['ru.fts.db.gz'],
+          isA<SocketException>(),
+        );
+
+        // External InstallCanceledException clears active module without error.
+        when(
+          () => resources.installModule(
+            'en.fts.db.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenThrow(const InstallCanceledException('en.fts.db.gz'));
+        await cubit.installFtsModule('en');
+        expect(cubit.state.activeModules, isEmpty);
+        expect(cubit.state.moduleErrors.containsKey('en.fts.db.gz'), isFalse);
+
+        // Targeted cancel removes only the canceled module.
+        final ruFtsCompleter = Completer<File>();
+        final enFtsCompleter = Completer<File>();
+        when(
+          () => resources.installModule(
+            'ru.fts.db.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => ruFtsCompleter.future);
+        when(
+          () => resources.installModule(
+            'en.fts.db.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => enFtsCompleter.future);
+        final ruFtsFuture = cubit.installFtsModule('ru');
+        final enFtsFuture = cubit.installFtsModule('en');
+        cubit.cancelModuleDownload('ru.fts.db.gz');
+        verify(() => resources.cancel('ru.fts.db.gz')).called(1);
+        verifyNever(() => resources.cancel('en.fts.db.gz'));
+        expect(cubit.state.activeModules.containsKey('ru.fts.db.gz'), isFalse);
+        expect(cubit.state.activeModules.containsKey('en.fts.db.gz'), isTrue);
+        ruFtsCompleter.complete(File('/tmp/ru.fts'));
+        enFtsCompleter.complete(File('/tmp/en.fts'));
+        await Future.wait([ruFtsFuture, enFtsFuture]);
+      },
+    );
+
+    test(
+      'preserves shared embedding model when canceling or removing sibling',
+      () async {
+        final manifest = buildManifest();
+        final manifestClient = buildManifestClient(manifest);
+        final embCompleter = Completer<File>();
+        final ruVecCompleter = Completer<File>();
+        final enVecCompleter = Completer<File>();
+        final installed = <String>{};
+
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenAnswer(
+          (inv) => installed.contains(inv.positionalArguments.first),
+        );
+        when(
+          () => resources.isModuleInstalled(
+            any(),
+            any(),
+            isModel: any(named: 'isModel'),
+          ),
+        ).thenAnswer((_) async => true);
+        when(
+          () =>
+              resources.uninstallModule(any(), isModel: any(named: 'isModel')),
+        ).thenAnswer((inv) async {
+          installed.remove(inv.positionalArguments.first);
+        });
+        when(
+          () => resources.installModule(
+            defaultEmbeddingModelId,
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async {
+          final file = await embCompleter.future;
+          installed.add(defaultEmbeddingModelId);
+          return file;
+        });
+        when(
+          () => resources.installModule(
+            'ru.vec.bin.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async {
+          final file = await ruVecCompleter.future;
+          installed.add('ru.vec.bin.gz');
+          return file;
+        });
+        when(
+          () => resources.installModule(
+            'en.vec.bin.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async {
+          final file = await enVecCompleter.future;
+          installed.add('en.vec.bin.gz');
+          return file;
+        });
+
+        final cubit = SettingsCubit(
+          language: 'ru',
+          languages: const ['ru', 'en'],
+          resources: resources,
+          manifestClient: manifestClient,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+
+        final ruFuture = cubit.installSemanticSearch('ru');
+        final enFuture = cubit.installSemanticSearch('en');
+
+        // Canceling ru while embedding model is shared cancels only ru vectors.
+        cubit.cancelModuleDownload('semantic:ru');
+        verify(() => resources.cancel('ru.vec.bin.gz')).called(1);
+        verifyNever(() => resources.cancel(defaultEmbeddingModelId));
+        expect(cubit.state.activeModules.containsKey('semantic:ru'), isFalse);
+        expect(cubit.state.activeModules.containsKey('semantic:en'), isTrue);
+
+        // Removing en while en download is active keeps the embedding model.
+        embCompleter.complete(File('/tmp/emb'));
+        ruVecCompleter.complete(File('/tmp/ru.vec'));
+        await ruFuture;
+        await cubit.removeSemanticSearch('en');
+        expect(installed.contains(defaultEmbeddingModelId), isTrue);
+
+        enVecCompleter.complete(File('/tmp/en.vec'));
+        await enFuture;
+        expect(cubit.state.vectorsInstalledByLanguage['en'], isTrue);
+        expect(cubit.state.embeddingModelInstalled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'SettingsPage starts a second search index while another downloads',
+      (tester) async {
+        final manifest = buildManifest();
+        final manifestClient = buildManifestClient(manifest);
+        final ruFtsCompleter = Completer<File>();
+        final enFtsCompleter = Completer<File>();
+
+        when(
+          () => resources.installModule(
+            'ru.fts.db.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => ruFtsCompleter.future);
+        when(
+          () => resources.installModule(
+            'en.fts.db.gz',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => enFtsCompleter.future);
+
+        final prefs = await SharedPreferences.getInstance();
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider<CorpusManifestClient>.value(
+                value: manifestClient,
+              ),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: SettingsPage(
+                language: 'ru',
+                languages: const ['ru', 'en'],
+                prefs: prefs,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ruInstall = find.descendant(
+          of: find.byKey(const ValueKey('settings-module-fts-ru')),
+          matching: find.byType(FilledButton),
+        );
+        final enInstall = find.descendant(
+          of: find.byKey(const ValueKey('settings-module-fts-en')),
+          matching: find.byType(FilledButton),
+        );
+
+        await tester.ensureVisible(ruInstall);
+        await tester.tap(ruInstall);
+        await tester.pump();
+        expect(tester.widget<FilledButton>(enInstall).onPressed, isNotNull);
+
+        await tester.ensureVisible(enInstall);
+        await tester.tap(enInstall);
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('settings-module-cancel-fts-ru')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-module-cancel-fts-en')),
+          findsOneWidget,
+        );
+        expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+
+        ruFtsCompleter.complete(File('/tmp/ru.fts'));
+        enFtsCompleter.complete(File('/tmp/en.fts'));
+        await tester.pumpAndSettle();
       },
     );
   });

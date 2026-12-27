@@ -832,6 +832,7 @@ void main() {
         when(() => mockVoice.activeLanguage).thenReturn('en');
         when(() => mockVoice.transcript).thenReturn('');
         when(() => mockVoice.errorMessage).thenReturn(null);
+        when(() => mockVoice.downloadError).thenReturn(null);
         when(() => mockVoice.isPermissionDenied).thenReturn(false);
         when(
           () => mockVoice.silenceProgress,
@@ -854,6 +855,36 @@ void main() {
         );
         await tester.pump();
         expect(find.text('Loading speech model…'), findsOneWidget);
+
+        // 4. VoiceSearchDock formats raw downloadError instead of leaking it.
+        when(() => mockVoice.phase).thenReturn(VoiceSearchPhase.error);
+        when(
+          () => mockVoice.errorMessage,
+        ).thenReturn("SocketException: Failed host lookup: 'huggingface.co'");
+        when(() => mockVoice.downloadError).thenReturn(
+          const SocketException("Failed host lookup: 'huggingface.co'"),
+        );
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchDock(
+                controller: mockVoice,
+                onStop: () {},
+                onCancel: () {},
+                onRetry: () {},
+                onLanguageSelected: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.text(
+            'No internet connection. Check your connection and try again.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('huggingface.co'), findsNothing);
       },
     );
   });

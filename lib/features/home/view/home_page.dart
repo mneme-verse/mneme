@@ -550,6 +550,7 @@ class _HomeViewState extends State<HomeView> {
 
     final totalBytes = items.fold<int>(0, (sum, item) => sum + item.sizeBytes);
     var completedBytes = 0;
+    var activeItemId = items.first.id;
     _indexInstallCanceled = false;
     _indexActiveResourceIds = [for (final item in items) item.id];
 
@@ -557,8 +558,12 @@ class _HomeViewState extends State<HomeView> {
     _indexProgressSub = null;
     if (prevSub != null) unawaited(prevSub.cancel());
     _indexProgressSub = resources.states.listen((update) {
-      if (!mounted || !_indexInstalling) return;
-      if (!_indexActiveResourceIds.contains(update.id)) return;
+      if (!mounted ||
+          !_indexInstalling ||
+          update.id != activeItemId ||
+          update.phase != ResourcePhase.downloading) {
+        return;
+      }
       setState(() {
         _indexReceivedBytes = completedBytes + update.receivedBytes;
         _indexTotalBytes = totalBytes;
@@ -574,6 +579,7 @@ class _HomeViewState extends State<HomeView> {
 
     try {
       for (final item in items) {
+        activeItemId = item.id;
         await resources.installModule(
           item.id,
           client.resourceUrl(item.id).toString(),

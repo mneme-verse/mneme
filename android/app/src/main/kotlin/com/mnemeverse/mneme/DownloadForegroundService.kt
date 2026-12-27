@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 
 /**
@@ -65,6 +67,8 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        pendingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStopRunnable = null
         isRunning = false
         isStartRequested = false
         stopPending = false
@@ -125,6 +129,7 @@ class DownloadForegroundService : Service() {
         private const val CHANNEL_NAME = "Downloads"
         private const val NOTIFICATION_ID = 1001
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val STOP_GRACE_MS = 2000L
 
         const val ACTION_START = "com.mnemeverse.mneme.action.START_DOWNLOAD"
         const val ACTION_STOP = "com.mnemeverse.mneme.action.STOP_DOWNLOAD"
@@ -136,6 +141,11 @@ class DownloadForegroundService : Service() {
 
         private const val DEFAULT_TITLE = "Mneme"
         private const val DEFAULT_TEXT = "Downloading offline resources…"
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        @Volatile
+        private var pendingStopRunnable: Runnable? = null
 
         @Volatile
         var isRunning: Boolean = false
@@ -154,7 +164,13 @@ class DownloadForegroundService : Service() {
             receivedBytes: Long,
             totalBytes: Long,
         ) {
+            pendingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
             stopPending = false
+            if (isRunning) {
+                updateNotification(context, title, text, receivedBytes, totalBytes)
+                return
+            }
             isStartRequested = true
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = ACTION_START
@@ -187,13 +203,21 @@ class DownloadForegroundService : Service() {
 
         fun stop(context: Context) {
             if (!isRunning && !isStartRequested) return
-            stopPending = true
-            isStartRequested = false
-            if (isRunning) {
-                val intent = Intent(context, DownloadForegroundService::class.java)
-                context.stopService(intent)
-                isRunning = false
+            pendingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+            val appContext = context.applicationContext
+            val runnable = Runnable {
+                pendingStopRunnable = null
+                if (!isRunning && !isStartRequested) return@Runnable
+                stopPending = true
+                isStartRequested = false
+                if (isRunning) {
+                    val intent = Intent(appContext, DownloadForegroundService::class.java)
+                    appContext.stopService(intent)
+                    isRunning = false
+                }
             }
+            pendingStopRunnable = runnable
+            mainHandler.postDelayed(runnable, STOP_GRACE_MS)
         }
 
         private fun ensureChannel(context: Context) {

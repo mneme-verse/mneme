@@ -61,6 +61,17 @@ class SpeechModelOption {
   final bool isInstalled;
 }
 
+/// Byte progress snapshot for one active offline module download.
+class ModuleDownloadProgress {
+  const ModuleDownloadProgress({
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+  });
+
+  final int receivedBytes;
+  final int totalBytes;
+}
+
 /// State of the Settings screen.
 class SettingsState {
   const SettingsState({
@@ -81,10 +92,8 @@ class SettingsState {
     this.ftsInstalledByLanguage = const <String, bool>{},
     this.vectorsInstalledByLanguage = const <String, bool>{},
     this.poemDownloadStats = const <String, ({int downloaded, int total})>{},
-    this.activeModuleId,
-    this.moduleReceivedBytes = 0,
-    this.moduleTotalBytes = 0,
-    this.moduleError,
+    this.activeModules = const <String, ModuleDownloadProgress>{},
+    this.moduleErrors = const <String, Object>{},
     this.installedLanguages = const <String, bool>{},
     this.installingLanguage,
     this.languageReceivedBytes = 0,
@@ -112,16 +121,26 @@ class SettingsState {
   final Map<String, bool> ftsInstalledByLanguage;
   final Map<String, bool> vectorsInstalledByLanguage;
   final Map<String, ({int downloaded, int total})> poemDownloadStats;
-  final String? activeModuleId;
-  final int moduleReceivedBytes;
-  final int moduleTotalBytes;
-  final Object? moduleError;
+  final Map<String, ModuleDownloadProgress> activeModules;
+  final Map<String, Object> moduleErrors;
   final Map<String, bool> installedLanguages;
   final String? installingLanguage;
   final int languageReceivedBytes;
   final int languageTotalBytes;
 
   bool get isDownloading => downloadingModelId != null;
+
+  String? get activeModuleId =>
+      activeModules.isEmpty ? null : activeModules.keys.first;
+
+  int get moduleReceivedBytes =>
+      activeModules.isEmpty ? 0 : activeModules.values.first.receivedBytes;
+
+  int get moduleTotalBytes =>
+      activeModules.isEmpty ? 0 : activeModules.values.first.totalBytes;
+
+  Object? get moduleError =>
+      moduleErrors.isEmpty ? null : moduleErrors.values.last;
 
   /// Returns options for [lang], falling back to [models] for single-language
   /// callers.
@@ -150,12 +169,8 @@ class SettingsState {
     Map<String, bool>? ftsInstalledByLanguage,
     Map<String, bool>? vectorsInstalledByLanguage,
     Map<String, ({int downloaded, int total})>? poemDownloadStats,
-    String? activeModuleId,
-    bool clearActiveModule = false,
-    int? moduleReceivedBytes,
-    int? moduleTotalBytes,
-    Object? moduleError,
-    bool clearModuleError = false,
+    Map<String, ModuleDownloadProgress>? activeModules,
+    Map<String, Object>? moduleErrors,
     Map<String, bool>? installedLanguages,
     String? installingLanguage,
     bool clearInstallingLanguage = false,
@@ -188,12 +203,8 @@ class SettingsState {
       vectorsInstalledByLanguage:
           vectorsInstalledByLanguage ?? this.vectorsInstalledByLanguage,
       poemDownloadStats: poemDownloadStats ?? this.poemDownloadStats,
-      activeModuleId: clearActiveModule
-          ? null
-          : (activeModuleId ?? this.activeModuleId),
-      moduleReceivedBytes: moduleReceivedBytes ?? this.moduleReceivedBytes,
-      moduleTotalBytes: moduleTotalBytes ?? this.moduleTotalBytes,
-      moduleError: clearModuleError ? null : (moduleError ?? this.moduleError),
+      activeModules: activeModules ?? this.activeModules,
+      moduleErrors: moduleErrors ?? this.moduleErrors,
       installedLanguages: installedLanguages ?? this.installedLanguages,
       installingLanguage: clearInstallingLanguage
           ? null
@@ -313,11 +324,9 @@ class SettingsCubit extends Cubit<SettingsState> {
   final Future<void> Function(String language)? _onFtsModuleChanged;
   final bool _isWeb;
   StreamSubscription<ResourceState>? _subscription;
-  StreamSubscription<ResourceState>? _moduleSubscription;
   StreamSubscription<ResourceState>? _languageSubscription;
   var _canceled = false;
-  var _moduleCanceled = false;
-  List<String> _activeModuleItemIds = const <String>[];
+  final _activeModuleRuns = <String, _ModuleDownloadRun>{};
 
   static List<SpeechModelOption> _optionsForLanguage(
     ResourceRepository resources,
@@ -405,7 +414,11 @@ class SettingsCubit extends Cubit<SettingsState> {
         : 0;
 
     _languageSubscription = _resources.states.listen((update) {
-      if (isClosed || state.installingLanguage != language) return;
+      if (isClosed ||
+          state.installingLanguage != language ||
+          update.phase != ResourcePhase.downloading) {
+        return;
+      }
       if (update.id != '$language.catalog.db.gz' &&
           update.id != '$language.db.gz') {
         return;
@@ -615,37 +628,59 @@ class SettingsCubit extends Cubit<SettingsState> {
   }) async {
     final manifestClient = _manifestClient;
     if (manifestClient == null ||
-        state.activeModuleId != null ||
+        _activeModuleRuns.containsKey(activeKey) ||
         items.isEmpty) {
       return;
     }
 
     final totalBytes = items.fold<int>(0, (sum, item) => sum + item.sizeBytes);
-    var completedBytes = 0;
-    _moduleCanceled = false;
-    _activeModuleItemIds = [for (final item in items) item.id];
+    final run = _ModuleDownloadRun(
+      itemIds: [for (final item in items) item.id],
+      currentItemId: items.first.id,
+      totalBytes: totalBytes,
+    );
+    _activeModuleRuns[activeKey] = run;
 
-    _moduleSubscription = _resources.states.listen((update) {
-      if (isClosed || state.activeModuleId != activeKey) return;
+    run.subscription = _resources.states.listen((update) {
+      if (isClosed ||
+          run.canceled ||
+          !identical(_activeModuleRuns[activeKey], run) ||
+          update.id != run.currentItemId ||
+          update.phase != ResourcePhase.downloading) {
+        return;
+      }
+      final rawReceived = run.completedBytes + update.receivedBytes;
+      final received = totalBytes > 0
+          ? rawReceived.clamp(0, totalBytes)
+          : rawReceived;
       emit(
         state.copyWith(
-          moduleReceivedBytes: completedBytes + update.receivedBytes,
-          moduleTotalBytes: totalBytes,
+          activeModules: {
+            ...state.activeModules,
+            activeKey: ModuleDownloadProgress(
+              receivedBytes: received,
+              totalBytes: totalBytes,
+            ),
+          },
         ),
       );
     });
 
+    final initialErrors = Map<String, Object>.from(state.moduleErrors)
+      ..remove(activeKey);
     emit(
       state.copyWith(
-        activeModuleId: activeKey,
-        moduleReceivedBytes: 0,
-        moduleTotalBytes: totalBytes,
-        clearModuleError: true,
+        activeModules: {
+          ...state.activeModules,
+          activeKey: ModuleDownloadProgress(totalBytes: totalBytes),
+        },
+        moduleErrors: initialErrors,
       ),
     );
 
     try {
       for (final item in items) {
+        run.currentItemId = item.id;
         await _resources.installModule(
           item.id,
           manifestClient.resourceUrl(item.id).toString(),
@@ -654,63 +689,112 @@ class SettingsCubit extends Cubit<SettingsState> {
           isModel: item.isModel,
           fallbackUrl: manifestClient.fallbackResourceUrl(item.id)?.toString(),
         );
-        if (_moduleCanceled) throw InstallCanceledException(item.id);
-        completedBytes += item.sizeBytes;
+        if (run.canceled) throw InstallCanceledException(item.id);
+        run.completedBytes += item.sizeBytes;
+        if (!isClosed && identical(_activeModuleRuns[activeKey], run)) {
+          emit(
+            state.copyWith(
+              embeddingModelInstalled: _isEmbeddingModelInstalled(),
+              activeModules: {
+                ...state.activeModules,
+                activeKey: ModuleDownloadProgress(
+                  receivedBytes: run.completedBytes,
+                  totalBytes: totalBytes,
+                ),
+              },
+            ),
+          );
+        }
       }
       if (afterInstalled != null) {
         await afterInstalled();
       }
-      if (!isClosed) {
-        emit(
-          state.copyWith(
-            embeddingModelInstalled: _isEmbeddingModelInstalled(),
-            ftsInstalledByLanguage: _buildFtsPresence(),
-            vectorsInstalledByLanguage: _buildVectorPresence(),
-            clearActiveModule: true,
-            moduleReceivedBytes: 0,
-            moduleTotalBytes: 0,
-            clearModuleError: true,
-          ),
-        );
+      if (!isClosed && identical(_activeModuleRuns[activeKey], run)) {
+        _emitModuleFinished(activeKey, clearError: true);
       }
     } on InstallCanceledException {
-      if (!isClosed) {
-        emit(
-          state.copyWith(
-            embeddingModelInstalled: _isEmbeddingModelInstalled(),
-            ftsInstalledByLanguage: _buildFtsPresence(),
-            vectorsInstalledByLanguage: _buildVectorPresence(),
-            clearActiveModule: true,
-            moduleReceivedBytes: 0,
-            moduleTotalBytes: 0,
-            clearModuleError: true,
-          ),
-        );
+      if (!isClosed && identical(_activeModuleRuns[activeKey], run)) {
+        _emitModuleFinished(activeKey);
       }
     } on Object catch (error) {
-      if (!isClosed) {
-        emit(
-          state.copyWith(
-            clearActiveModule: true,
-            moduleReceivedBytes: 0,
-            moduleTotalBytes: 0,
-            moduleError: error,
-          ),
-        );
+      if (!isClosed && identical(_activeModuleRuns[activeKey], run)) {
+        _emitModuleFinished(activeKey, error: error);
       }
     } finally {
-      _activeModuleItemIds = const <String>[];
-      await _moduleSubscription?.cancel();
-      _moduleSubscription = null;
+      await run.subscription?.cancel();
+      run.subscription = null;
+      if (identical(_activeModuleRuns[activeKey], run)) {
+        _activeModuleRuns.remove(activeKey);
+      }
     }
   }
 
-  /// Cancels an in-flight offline module download (FTS or Semantic Search).
-  void cancelModuleDownload() {
-    final ids = _activeModuleItemIds;
-    if (ids.isEmpty) return;
-    _moduleCanceled = true;
-    ids.forEach(_resources.cancel);
+  void _emitModuleFinished(
+    String activeKey, {
+    Object? error,
+    bool clearError = false,
+  }) {
+    final nextActive = Map<String, ModuleDownloadProgress>.from(
+      state.activeModules,
+    )..remove(activeKey);
+    final nextErrors = Map<String, Object>.from(state.moduleErrors);
+    if (error != null) {
+      nextErrors[activeKey] = error;
+    } else if (clearError) {
+      nextErrors.remove(activeKey);
+    }
+    emit(
+      state.copyWith(
+        embeddingModelInstalled: _isEmbeddingModelInstalled(),
+        ftsInstalledByLanguage: _buildFtsPresence(),
+        vectorsInstalledByLanguage: _buildVectorPresence(),
+        activeModules: nextActive,
+        moduleErrors: nextErrors,
+      ),
+    );
+  }
+
+  /// Cancels an in-flight offline module download for [activeKey], or all
+  /// active module downloads when [activeKey] is omitted.
+  void cancelModuleDownload([String? activeKey]) {
+    final keys = activeKey != null
+        ? <String>[if (_activeModuleRuns.containsKey(activeKey)) activeKey]
+        : _activeModuleRuns.keys.toList();
+    if (keys.isEmpty) return;
+
+    final canceledRuns = <_ModuleDownloadRun>[];
+    final nextActive = Map<String, ModuleDownloadProgress>.from(
+      state.activeModules,
+    );
+    for (final key in keys) {
+      final run = _activeModuleRuns.remove(key)!..canceled = true;
+      unawaited(run.subscription?.cancel());
+      run.subscription = null;
+      canceledRuns.add(run);
+      nextActive.remove(key);
+    }
+
+    final stillNeededIds = <String>{
+      for (final run in _activeModuleRuns.values) ...run.itemIds,
+    };
+    for (final run in canceledRuns) {
+      for (final resourceId in run.itemIds) {
+        if (!stillNeededIds.contains(resourceId)) {
+          _resources.cancel(resourceId);
+        }
+      }
+    }
+
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          embeddingModelInstalled: _isEmbeddingModelInstalled(),
+          ftsInstalledByLanguage: _buildFtsPresence(),
+          vectorsInstalledByLanguage: _buildVectorPresence(),
+          activeModules: nextActive,
+        ),
+      );
+    }
   }
 
   /// Installs the shared embedding model (when missing) and the vector index
@@ -724,7 +808,10 @@ class SettingsCubit extends Cubit<SettingsState> {
     if ((needModel && embInfo == null) || (needVectors && vecInfo == null)) {
       return;
     }
-    if (needModel) {
+    final otherSemanticActive = _activeModuleRuns.keys.any(
+      (k) => k.startsWith('semantic:'),
+    );
+    if (needModel && !otherSemanticActive) {
       final knownLanguages = <String>{...onboardingLanguages, ..._languages};
       for (final lang in knownLanguages) {
         final staleId = vectorIndexFileFor(lang);
@@ -767,16 +854,23 @@ class SettingsCubit extends Cubit<SettingsState> {
     final anyVectorsRemain = knownLanguages.any(
       (lang) => _resources.isModulePresent(vectorIndexFileFor(lang)),
     );
-    if (!anyVectorsRemain && _isEmbeddingModelInstalled()) {
+    final anySemanticDownloading = _activeModuleRuns.keys.any(
+      (k) => k.startsWith('semantic:'),
+    );
+    if (!anyVectorsRemain &&
+        !anySemanticDownloading &&
+        _isEmbeddingModelInstalled()) {
       await _resources.uninstallModule(_embeddingModelId(), isModel: true);
     }
     _semanticSearch?.invalidate();
     if (!isClosed) {
+      final nextErrors = Map<String, Object>.from(state.moduleErrors)
+        ..remove('semantic:$language');
       emit(
         state.copyWith(
           embeddingModelInstalled: _isEmbeddingModelInstalled(),
           vectorsInstalledByLanguage: _buildVectorPresence(),
-          clearModuleError: true,
+          moduleErrors: nextErrors,
         ),
       );
     }
@@ -803,10 +897,12 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _resources.uninstallModule('$language.fts.db.gz');
     await _onFtsModuleChanged?.call(language);
     if (!isClosed) {
+      final nextErrors = Map<String, Object>.from(state.moduleErrors)
+        ..remove('$language.fts.db.gz');
       emit(
         state.copyWith(
           ftsInstalledByLanguage: _buildFtsPresence(),
-          clearModuleError: true,
+          moduleErrors: nextErrors,
         ),
       );
     }
@@ -850,9 +946,14 @@ class SettingsCubit extends Cubit<SettingsState> {
       return;
     }
 
+    var activeDownloadId = model.id;
     _subscription = _resources.states.listen((update) {
-      if (isClosed || !state.isDownloading) return;
-      if (update.id != model.id && update.id != vadModel?.id) return;
+      if (isClosed ||
+          !state.isDownloading ||
+          update.id != activeDownloadId ||
+          update.phase != ResourcePhase.downloading) {
+        return;
+      }
       emit(
         state.copyWith(
           receivedBytes: update.receivedBytes,
@@ -875,6 +976,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       await _resources.installSpeechModel(model);
       if (_canceled) throw InstallCanceledException(model.id);
       if (vadModel != null) {
+        activeDownloadId = vadModel.id;
         await _resources.installSpeechModel(vadModel);
         if (_canceled) throw InstallCanceledException(vadModel.id);
       }
@@ -1010,8 +1112,23 @@ class SettingsCubit extends Cubit<SettingsState> {
     cancelModuleDownload();
     cancelLanguageInstall();
     await _subscription?.cancel();
-    await _moduleSubscription?.cancel();
     await _languageSubscription?.cancel();
     return super.close();
   }
+}
+
+class _ModuleDownloadRun {
+  _ModuleDownloadRun({
+    required this.itemIds,
+    required this.currentItemId,
+    required this.totalBytes,
+  });
+
+  final List<String> itemIds;
+  final int totalBytes;
+  String currentItemId;
+  int completedBytes = 0;
+  bool canceled = false;
+  // ignore: cancel_subscriptions -- canceled on settle, cancel, and close.
+  StreamSubscription<ResourceState>? subscription;
 }

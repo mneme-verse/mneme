@@ -249,7 +249,7 @@ void main() {
             embeddingModelInstalled: true,
             ftsInstalledByLanguage: {'en': true},
             vectorsInstalledByLanguage: {'en': true},
-            moduleError: 'DNS failure',
+            moduleErrors: {'en.fts.db.gz': 'DNS failure'},
           ),
         );
 
@@ -260,7 +260,14 @@ void main() {
           find.byKey(const ValueKey('settings-module-error')),
           findsOne,
         );
-        expect(find.textContaining('DNS failure'), findsOne);
+        expect(find.byIcon(Icons.wifi_off_outlined), findsOne);
+        expect(
+          find.text(
+            'No internet connection. Check your connection and try again.',
+          ),
+          findsOne,
+        );
+        expect(find.textContaining('DNS failure'), findsNothing);
 
         final semanticRemove = find.descendant(
           of: find.byKey(const ValueKey('settings-module-semantic-en')),
@@ -284,9 +291,12 @@ void main() {
           selectedModelId: 'm',
           ftsInstalledByLanguage: {'en': true},
           vectorsInstalledByLanguage: {'en': true},
-          activeModuleId: 'en.fts.db.gz',
-          moduleReceivedBytes: 50,
-          moduleTotalBytes: 100,
+          activeModules: {
+            'en.fts.db.gz': ModuleDownloadProgress(
+              receivedBytes: 50,
+              totalBytes: 100,
+            ),
+          },
         );
         when(() => cubit.state).thenReturn(downloadingState);
         controller.add(downloadingState);
@@ -299,7 +309,7 @@ void main() {
           models: [],
           selectedModelId: 'm',
           ftsInstalledByLanguage: {'en': true},
-          activeModuleId: 'semantic:en',
+          activeModules: {'semantic:en': ModuleDownloadProgress()},
         );
         when(() => cubit.state).thenReturn(indeterminate);
         controller.add(indeterminate);
@@ -312,12 +322,79 @@ void main() {
           models: [],
           selectedModelId: 'm',
           vectorsInstalledByLanguage: {'en': true},
-          activeModuleId: 'semantic:en',
+          activeModules: {'semantic:en': ModuleDownloadProgress()},
         );
         when(() => cubit.state).thenReturn(semanticDownloading);
         controller.add(semanticDownloading);
         await tester.pump();
         expect(find.byType(LinearProgressIndicator), findsOne);
+
+        // Both semantic and FTS rows show independent progress bars at once.
+        const concurrent = SettingsState(
+          language: 'en',
+          languages: ['en'],
+          models: [],
+          selectedModelId: 'm',
+          embeddingModelInstalled: true,
+          activeModules: {
+            'semantic:en': ModuleDownloadProgress(
+              receivedBytes: 10 * 1024 * 1024,
+              totalBytes: 40 * 1024 * 1024,
+            ),
+            'en.fts.db.gz': ModuleDownloadProgress(
+              receivedBytes: 25 * 1024 * 1024,
+              totalBytes: 100 * 1024 * 1024,
+            ),
+          },
+          manifest: CorpusManifest(
+            embeddingModel: EmbeddingModelInfo(
+              id: 'm',
+              file: 'm.bin',
+              sha256: 'a',
+              sizeBytes: 10,
+              dims: 32,
+            ),
+            packs: {
+              'en': CorpusPackInfo(
+                language: 'en',
+                file: 'en.db.gz',
+                sha256: 'a',
+                sizeBytes: 100,
+                version: '1.0+1',
+                schemaVersion: 3,
+                modules: CorpusModulesInfo(
+                  vectors: CorpusVectorInfo(
+                    file: 'en.vec.bin.gz',
+                    sha256: 'a',
+                    sizeBytes: 40 * 1024 * 1024,
+                    modelId: 'm',
+                    dims: 32,
+                  ),
+                  fts: ResourceFileInfo(
+                    file: 'en.fts.db.gz',
+                    sha256: 'a',
+                    sizeBytes: 100 * 1024 * 1024,
+                  ),
+                ),
+              ),
+            },
+          ),
+        );
+        when(() => cubit.state).thenReturn(concurrent);
+        controller.add(concurrent);
+        await tester.pump();
+        expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+        expect(find.text('10 of 40 MB'), findsOne);
+        expect(find.text('25 of 100 MB'), findsOne);
+
+        await tester.tap(
+          find.byKey(const ValueKey('settings-module-cancel-semantic-en')),
+        );
+        verify(() => cubit.cancelModuleDownload('semantic:en')).called(1);
+        await tester.tap(
+          find.byKey(const ValueKey('settings-module-cancel-fts-en')),
+        );
+        verify(() => cubit.cancelModuleDownload('en.fts.db.gz')).called(1);
       },
     );
 

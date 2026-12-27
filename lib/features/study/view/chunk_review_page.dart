@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
@@ -490,6 +491,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 
     final totalAll = missing.fold<int>(0, (sum, r) => sum + r.sizeBytes);
     var completedBytes = 0;
+    var activeResourceId = missing.first.id;
     setState(() {
       _prepareProgress = TranscribePrepareProgress(
         stage: TranscribePrepareStage.downloading,
@@ -498,7 +500,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     });
     _syncSessionBusy();
     final downloadSub = resources.states.listen((update) {
-      if (!mounted) return;
+      if (!mounted ||
+          update.id != activeResourceId ||
+          update.phase != ResourcePhase.downloading) {
+        return;
+      }
       setState(() {
         _prepareProgress = TranscribePrepareProgress(
           stage: TranscribePrepareStage.downloading,
@@ -510,13 +516,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     try {
       for (final resource in missing) {
         if (!mounted) return false;
+        activeResourceId = resource.id;
         await resources.installSpeechModel(resource);
         completedBytes += resource.sizeBytes;
       }
     } on Object catch (e) {
       if (mounted) {
         setState(() {
-          _voiceError = '$e';
+          _voiceError = formatDownloadError(context.l10n, e);
           _prepareProgress = null;
         });
         _syncSessionBusy();

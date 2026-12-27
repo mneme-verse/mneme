@@ -1327,7 +1327,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(statesController.hasListener, isFalse);
-        expect(find.textContaining('download failed'), findsOneWidget);
+        expect(find.textContaining('Download failed'), findsOneWidget);
       },
     );
 

@@ -96,6 +96,7 @@ class VoiceSearchController extends ChangeNotifier {
   VoiceSearchPhase _phase = VoiceSearchPhase.idle;
   String _transcript = '';
   String? _errorMessage;
+  Object? _downloadError;
   bool _permissionDenied = false;
   TranscribePrepareProgress? _prepareProgress;
   String? _activeLanguage;
@@ -131,6 +132,9 @@ class VoiceSearchController extends ChangeNotifier {
 
   /// Human-readable error message when [phase] is [VoiceSearchPhase.error].
   String? get errorMessage => _errorMessage;
+
+  /// Raw error from a failed model download, formatted by the UI layer.
+  Object? get downloadError => _downloadError;
 
   /// True when the latest error was caused by denied microphone permission.
   bool get isPermissionDenied => _permissionDenied;
@@ -203,6 +207,7 @@ class VoiceSearchController extends ChangeNotifier {
     _suppressEscalation = false;
     _transcript = '';
     _errorMessage = null;
+    _downloadError = null;
     _permissionDenied = false;
     _locatedMatch = null;
     audioLevel.value = 0;
@@ -213,6 +218,7 @@ class VoiceSearchController extends ChangeNotifier {
         (sum, item) => sum + item.sizeBytes,
       );
       var completedBytes = 0;
+      _activeDownloadId = missing.first.id;
       _phase = VoiceSearchPhase.downloading;
       _prepareProgress = TranscribePrepareProgress(
         stage: TranscribePrepareStage.downloading,
@@ -221,7 +227,12 @@ class VoiceSearchController extends ChangeNotifier {
       _notify();
 
       _downloadSub = repo.states.listen((update) {
-        if (_disposed || epoch != _sessionEpoch) return;
+        if (_disposed ||
+            epoch != _sessionEpoch ||
+            update.id != _activeDownloadId ||
+            update.phase != ResourcePhase.downloading) {
+          return;
+        }
         _prepareProgress = TranscribePrepareProgress(
           stage: TranscribePrepareStage.downloading,
           receivedBytes: completedBytes + update.receivedBytes,
@@ -249,7 +260,7 @@ class VoiceSearchController extends ChangeNotifier {
         _activeDownloadId = null;
         await _downloadSub?.cancel();
         _downloadSub = null;
-        _setError('$error');
+        _setError('$error', downloadError: error);
         return;
       }
       _activeDownloadId = null;
@@ -660,6 +671,7 @@ class VoiceSearchController extends ChangeNotifier {
   void _resetToIdle() {
     _phase = VoiceSearchPhase.idle;
     _errorMessage = null;
+    _downloadError = null;
     _permissionDenied = false;
     _prepareProgress = null;
     _locatedMatch = null;
@@ -668,9 +680,14 @@ class VoiceSearchController extends ChangeNotifier {
     _notify();
   }
 
-  void _setError(String message, {bool preservePermissionDenied = false}) {
+  void _setError(
+    String message, {
+    bool preservePermissionDenied = false,
+    Object? downloadError,
+  }) {
     _phase = VoiceSearchPhase.error;
     _errorMessage = message;
+    _downloadError = downloadError;
     if (!preservePermissionDenied) _permissionDenied = false;
     _prepareProgress = null;
     _locatedMatch = null;

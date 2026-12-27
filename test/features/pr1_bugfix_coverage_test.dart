@@ -292,7 +292,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('download failed'), findsOneWidget);
+        expect(find.textContaining('Download failed'), findsOneWidget);
 
         // 3) Missing model -> confirm, install succeeds -> starts listening.
         shouldFailInstall = false;

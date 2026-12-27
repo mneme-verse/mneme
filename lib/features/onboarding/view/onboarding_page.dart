@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
@@ -480,30 +481,8 @@ class _LanguageCheckCard extends StatelessWidget {
 
 /// Formats an onboarding installation [error] into a concise localized message
 /// instead of exposing raw exception strings or stack details.
-String formatOnboardingError(AppLocalizations l10n, Object? error) {
-  if (error is InstallCanceledException) return l10n.onboardingErrorCanceled;
-  final raw = (error?.toString() ?? '').toLowerCase();
-  if (raw.contains('cancel')) return l10n.onboardingErrorCanceled;
-  if (raw.contains('timeout') || raw.contains('timed out')) {
-    return l10n.onboardingErrorTimeout;
-  }
-  if (raw.contains('sha') ||
-      raw.contains('checksum') ||
-      raw.contains('integrity') ||
-      raw.contains('mismatch') ||
-      raw.contains('digest')) {
-    return l10n.onboardingErrorChecksum;
-  }
-  if (raw.contains('socketexception') ||
-      raw.contains('failed host lookup') ||
-      raw.contains('network') ||
-      raw.contains('connection') ||
-      raw.contains('offline') ||
-      raw.contains('clientexception')) {
-    return l10n.onboardingErrorOffline;
-  }
-  return l10n.onboardingErrorGeneric;
-}
+String formatOnboardingError(AppLocalizations l10n, Object? error) =>
+    formatDownloadError(l10n, error);
 
 class _InstallProgress extends StatelessWidget {
   const _InstallProgress({required this.state});

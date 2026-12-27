@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
@@ -538,8 +539,13 @@ class _RecitationPageState extends State<RecitationPage> {
             (sum, item) => sum + item.sizeBytes,
           );
           var completedBytes = 0;
+          var activeResourceId = missing.first.id;
           downloadSub = resources.states.listen((update) {
-            if (!mounted) return;
+            if (!mounted ||
+                update.id != activeResourceId ||
+                update.phase != ResourcePhase.downloading) {
+              return;
+            }
             setState(() {
               _prepareProgress = TranscribePrepareProgress(
                 stage: TranscribePrepareStage.downloading,
@@ -548,20 +554,29 @@ class _RecitationPageState extends State<RecitationPage> {
               );
             });
           });
-          for (final resource in missing) {
-            if (!mounted || !identical(driver, _driver)) return;
-            await resources.installSpeechModel(resource);
-            completedBytes += resource.sizeBytes;
+          try {
+            for (final resource in missing) {
+              if (!mounted || !identical(driver, _driver)) return;
+              activeResourceId = resource.id;
+              await resources.installSpeechModel(resource);
+              completedBytes += resource.sizeBytes;
+            }
+          } on Object catch (e) {
+            startError = formatDownloadError(l10n, e);
           }
-          if (!mounted || !identical(driver, _driver)) return;
-          setState(() {
-            _prepareProgress = const TranscribePrepareProgress(
-              stage: TranscribePrepareStage.loading,
-            );
-          });
+          if (startError == null) {
+            if (!mounted || !identical(driver, _driver)) return;
+            setState(() {
+              _prepareProgress = const TranscribePrepareProgress(
+                stage: TranscribePrepareStage.loading,
+              );
+            });
+          }
         }
       }
-      await driver.start();
+      if (startError == null) {
+        await driver.start();
+      }
     } on RecitationPermissionDenied {
       permissionDenied = true;
       startError = l10n.microphonePermissionDeniedHint;

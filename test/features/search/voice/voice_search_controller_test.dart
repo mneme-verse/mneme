@@ -553,6 +553,79 @@ void main() {
     );
 
     test(
+      'download progress ignores unrelated IDs and non-downloading phases',
+      () async {
+        final resources = _MockResourceRepository();
+        final stateController = StreamController<ResourceState>.broadcast(
+          sync: true,
+        );
+        final installCompleter = Completer<File>();
+        addTearDown(stateController.close);
+
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.states).thenAnswer((_) => stateController.stream);
+        when(() => resources.installSpeechModel(any())).thenAnswer(
+          (_) => installCompleter.future,
+        );
+        when(() => resources.cancel(any())).thenAnswer((_) {
+          if (!installCompleter.isCompleted) {
+            installCompleter.completeError(
+              const InstallCanceledException(defaultSpeechModelId),
+            );
+          }
+        });
+
+        final controller = VoiceSearchController(
+          poetryRepository: poetry,
+          resources: resources,
+          onTranscriptChanged: (_) {},
+          onClearQuery: () {},
+          onEscalate: (_) {},
+        );
+        addTearDown(controller.dispose);
+
+        final startFuture = controller.start(
+          language: 'en',
+          availableLanguages: const ['en'],
+          confirmDownload: (_, _) async => true,
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        stateController
+          ..add(
+            const ResourceState(
+              id: defaultSpeechModelId,
+              phase: ResourcePhase.downloading,
+              receivedBytes: 1200,
+              totalBytes: 5000,
+            ),
+          )
+          ..add(
+            const ResourceState(
+              id: 'ru.vec.bin.gz',
+              phase: ResourcePhase.downloading,
+              receivedBytes: 9999,
+              totalBytes: 10000,
+            ),
+          )
+          ..add(
+            const ResourceState(
+              id: defaultSpeechModelId,
+              phase: ResourcePhase.failed,
+              totalBytes: 5000,
+            ),
+          );
+
+        expect(controller.prepareProgress?.receivedBytes, 1200);
+
+        await controller.cancel();
+        await startFuture;
+      },
+    );
+
+    test(
       'missingSpeechModelsForLanguage includes companion Silero VAD for ru '
       'and resolveVoiceLanguage respects priority order',
       () {

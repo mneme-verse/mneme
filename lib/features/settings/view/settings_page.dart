@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
@@ -93,12 +94,15 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final notificationText = context.l10n.installingResources;
     return BlocProvider(
       create: (context) {
+        final resources = context.read<ResourceRepository>()
+          ..backgroundNotificationText = notificationText;
         final cubit = SettingsCubit(
           language: language,
           languages: languages,
-          resources: context.read<ResourceRepository>(),
+          resources: resources,
           initialModelId: initialModelId,
           initialModelsByLanguage: initialModelsByLanguage,
           prefs: prefs,
@@ -236,7 +240,9 @@ class _SettingsViewState extends State<SettingsView> {
       );
     } on Object catch (error) {
       if (mounted) {
-        messenger.showSnackBar(SnackBar(content: Text('$error')));
+        messenger.showSnackBar(
+          SnackBar(content: Text(formatDownloadError(l10n, error))),
+        );
       }
     }
   }
@@ -705,16 +711,10 @@ class _SettingsViewState extends State<SettingsView> {
       offlineItems.add(
         Padding(
           padding: const EdgeInsets.all(12),
-          child: Card(
+          child: _DownloadErrorCard(
             key: const ValueKey('settings-module-error'),
-            color: scheme.errorContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                '${l10n.moduleDownloadFailed}: ${state.moduleError}',
-                style: TextStyle(color: scheme.onErrorContainer),
-              ),
-            ),
+            title: l10n.moduleDownloadFailed,
+            error: state.moduleError!,
           ),
         ),
       );
@@ -821,15 +821,10 @@ class _SettingsViewState extends State<SettingsView> {
         if (showSpeechError)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
-            child: Card(
-              color: scheme.errorContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  '${l10n.speechModelDownloadFailed}: ${state.error}',
-                  style: TextStyle(color: scheme.onErrorContainer),
-                ),
-              ),
+            child: _DownloadErrorCard(
+              key: const ValueKey('settings-speech-error'),
+              title: l10n.speechModelDownloadFailed,
+              error: state.error!,
             ),
           ),
       ];
@@ -975,7 +970,7 @@ class _SettingsViewState extends State<SettingsView> {
         listener: (context, state) {
           final isBusy =
               state.isDownloading ||
-              state.activeModuleId != null ||
+              state.activeModules.isNotEmpty ||
               state.installingLanguage != null;
           _webSession?.setBusy(_busyReason, busy: isBusy);
         },
@@ -1105,6 +1100,8 @@ List<Widget> _buildOfflineModuleRows({
                 embInfo != null)
             ? vecInfo.sizeBytes + embInfo.sizeBytes
             : vecInfo?.sizeBytes;
+        final moduleKey = 'semantic:$lang';
+        final progress = state.activeModules[moduleKey];
         rows.add(
           _ModuleRow(
             key: ValueKey('settings-module-semantic-$lang'),
@@ -1112,15 +1109,15 @@ List<Widget> _buildOfflineModuleRows({
             description: l10n.semanticSearchDesc,
             sizeBytes: sizeBytes,
             isInstalled: semanticInstalled,
-            isDownloading: state.activeModuleId == 'semantic:$lang',
-            isBusy: state.activeModuleId != null,
-            receivedBytes: state.moduleReceivedBytes,
-            totalBytes: state.moduleTotalBytes,
+            isDownloading: progress != null,
+            isBusy: progress != null,
+            receivedBytes: progress?.receivedBytes ?? 0,
+            totalBytes: progress?.totalBytes ?? 0,
             onInstall: canInstallSemantic
                 ? () => unawaited(cubit.installSemanticSearch(lang))
                 : null,
             onRemove: () => unawaited(cubit.removeSemanticSearch(lang)),
-            onCancel: cubit.cancelModuleDownload,
+            onCancel: () => cubit.cancelModuleDownload(moduleKey),
             cancelKey: ValueKey('settings-module-cancel-semantic-$lang'),
           ),
         );
@@ -1139,6 +1136,7 @@ List<Widget> _buildOfflineModuleRows({
         label,
       ])) {
         final id = ftsInfo?.file ?? '$lang.fts.db.gz';
+        final progress = state.activeModules[id];
         rows.add(
           _ModuleRow(
             key: ValueKey('settings-module-fts-$lang'),
@@ -1146,15 +1144,15 @@ List<Widget> _buildOfflineModuleRows({
             description: l10n.ftsSearchDesc,
             sizeBytes: ftsInfo?.sizeBytes,
             isInstalled: ftsInstalled,
-            isDownloading: state.activeModuleId == id,
-            isBusy: state.activeModuleId != null,
-            receivedBytes: state.moduleReceivedBytes,
-            totalBytes: state.moduleTotalBytes,
+            isDownloading: progress != null,
+            isBusy: progress != null,
+            receivedBytes: progress?.receivedBytes ?? 0,
+            totalBytes: progress?.totalBytes ?? 0,
             onInstall: ftsInfo == null
                 ? null
                 : () => unawaited(cubit.installFtsModule(lang)),
             onRemove: () => unawaited(cubit.removeFtsModule(lang)),
-            onCancel: cubit.cancelModuleDownload,
+            onCancel: () => cubit.cancelModuleDownload(id),
             cancelKey: ValueKey('settings-module-cancel-fts-$lang'),
           ),
         );
@@ -1444,6 +1442,63 @@ class _LanguageInstallRow extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _DownloadErrorCard extends StatelessWidget {
+  const _DownloadErrorCard({
+    required this.title,
+    required this.error,
+    super.key,
+  });
+
+  final String title;
+  final Object error;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final icon = isNetworkDownloadError(error)
+        ? Icons.wifi_off_outlined
+        : Icons.error_outline;
+
+    return Card(
+      color: scheme.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: scheme.onErrorContainer, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    formatDownloadError(l10n, error),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
