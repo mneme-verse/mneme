@@ -303,7 +303,10 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Microphone permission denied'), findsOneWidget);
+        expect(
+          find.textContaining('Microphone access is denied'),
+          findsOneWidget,
+        );
 
         // 4) Switch chunk language (en -> ru) with injected driver omitted
         //    covers _resolvedModelIdFor + driver replacement branch.
@@ -332,6 +335,10 @@ void main() {
 
         // Switching embedded chunk while listening stops active driver via
         // didUpdateWidget.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-check-voice')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         expect(created.listening, isTrue);
@@ -492,7 +499,10 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
-        expect(find.text('Microphone permission denied'), findsOneWidget);
+        expect(
+          find.textContaining('Microphone access is denied'),
+          findsOneWidget,
+        );
 
         // Advance to Russian chunk -> forces driver dispose & rebuild.
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
@@ -501,7 +511,10 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
-        expect(find.text('Microphone permission denied'), findsOneWidget);
+        expect(
+          find.textContaining('Microphone access is denied'),
+          findsOneWidget,
+        );
       },
     );
 
@@ -563,16 +576,17 @@ void main() {
 
         // First chunk loads automatically in desktop detail pane.
         expect(find.text('Chunk 1 of 2'), findsOneWidget);
-        // Reveal chunk 1, then grade Good -> advances & resets mode.
-        await tester.tap(find.text('Reveal'));
+        // Hide chunk 1, then grade Good -> advances & resets to revealed for
+        // the unlearned second chunk.
+        await tester.tap(find.text('Hide'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('chunk-revealed-text')),
           findsOneWidget,
         );
-        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
 
         // Add a whole-poem due card without chunks for poem 2.
         final poem2 = (await poetry.getPoemById(2))!;

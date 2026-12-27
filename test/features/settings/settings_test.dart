@@ -574,6 +574,8 @@ void main() {
           AutoDownloadPolicy.wifiOnly,
         );
 
+        await tester.ensureVisible(find.text('Always'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Always'));
         await tester.pumpAndSettle();
         expect(prefsCubit.state.autoDownloadPolicy, AutoDownloadPolicy.always);

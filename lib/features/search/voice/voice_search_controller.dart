@@ -87,9 +87,14 @@ class VoiceSearchController extends ChangeNotifier {
   /// Normalized RMS microphone level in `0.0..1.0` for the waveform indicator.
   final ValueNotifier<double> audioLevel = ValueNotifier<double>(0);
 
+  /// Remaining silence auto-stop fraction (`1.0` down to `0.0`), or `null`
+  /// when the silence countdown is not active.
+  final ValueNotifier<double?> silenceProgress = ValueNotifier<double?>(null);
+
   VoiceSearchPhase _phase = VoiceSearchPhase.idle;
   String _transcript = '';
   String? _errorMessage;
+  bool _permissionDenied = false;
   TranscribePrepareProgress? _prepareProgress;
   String? _activeLanguage;
   List<String> _availableLanguages = const <String>[];
@@ -106,6 +111,7 @@ class VoiceSearchController extends ChangeNotifier {
   StreamSubscription<ResourceState>? _downloadSub;
   String? _activeDownloadId;
   Timer? _silenceTimer;
+  Timer? _silenceTickTimer;
   Timer? _noSpeechTimer;
   bool _heardSpeech = false;
   bool _suppressEscalation = false;
@@ -123,6 +129,9 @@ class VoiceSearchController extends ChangeNotifier {
 
   /// Human-readable error message when [phase] is [VoiceSearchPhase.error].
   String? get errorMessage => _errorMessage;
+
+  /// True when the latest error was caused by denied microphone permission.
+  bool get isPermissionDenied => _permissionDenied;
 
   /// Current model download or engine loading progress, if any.
   TranscribePrepareProgress? get prepareProgress => _prepareProgress;
@@ -192,9 +201,9 @@ class VoiceSearchController extends ChangeNotifier {
     _suppressEscalation = false;
     _transcript = '';
     _errorMessage = null;
+    _permissionDenied = false;
     _locatedMatch = null;
     audioLevel.value = 0;
-    onClearQuery();
 
     if (missing.isNotEmpty && repo != null) {
       final totalAll = missing.fold<int>(
@@ -302,12 +311,13 @@ class VoiceSearchController extends ChangeNotifier {
     } on Object catch (error) {
       await _teardownOrDispose(epoch, driver, cubit);
       if (_disposed || epoch != _sessionEpoch) return;
+      _permissionDenied = error is RecitationPermissionDenied;
       final message = switch (error) {
         RecitationPermissionDenied() => permissionDeniedMessage,
         TranscribeEngineException(:final message) => message,
         _ => '$error',
       };
-      _setError(message);
+      _setError(message, preservePermissionDenied: _permissionDenied);
       return;
     }
 
@@ -316,6 +326,7 @@ class VoiceSearchController extends ChangeNotifier {
       return;
     }
 
+    onClearQuery();
     _prepareProgress = null;
     _phase = VoiceSearchPhase.listening;
     _armNoSpeechTimer();
@@ -560,6 +571,18 @@ class VoiceSearchController extends ChangeNotifier {
     _noSpeechTimer?.cancel();
     _noSpeechTimer = null;
     _silenceTimer?.cancel();
+    _silenceTickTimer?.cancel();
+    final totalMs = silenceTimeout.inMilliseconds;
+    if (totalMs > 0) {
+      final startedAt = DateTime.now();
+      silenceProgress.value = 1;
+      _silenceTickTimer = Timer.periodic(const Duration(milliseconds: 100), (
+        _,
+      ) {
+        final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+        silenceProgress.value = (1 - elapsed / totalMs).clamp(0.0, 1.0);
+      });
+    }
     _silenceTimer = Timer(silenceTimeout, () {
       if (_disposed || _phase != VoiceSearchPhase.listening || !_heardSpeech) {
         return;
@@ -581,8 +604,11 @@ class VoiceSearchController extends ChangeNotifier {
   void _cancelTimers() {
     _silenceTimer?.cancel();
     _silenceTimer = null;
+    _silenceTickTimer?.cancel();
+    _silenceTickTimer = null;
     _noSpeechTimer?.cancel();
     _noSpeechTimer = null;
+    silenceProgress.value = null;
   }
 
   Future<void> _teardownOrDispose(
@@ -631,18 +657,22 @@ class VoiceSearchController extends ChangeNotifier {
   void _resetToIdle() {
     _phase = VoiceSearchPhase.idle;
     _errorMessage = null;
+    _permissionDenied = false;
     _prepareProgress = null;
     _locatedMatch = null;
     audioLevel.value = 0;
+    silenceProgress.value = null;
     _notify();
   }
 
-  void _setError(String message) {
+  void _setError(String message, {bool preservePermissionDenied = false}) {
     _phase = VoiceSearchPhase.error;
     _errorMessage = message;
+    if (!preservePermissionDenied) _permissionDenied = false;
     _prepareProgress = null;
     _locatedMatch = null;
     audioLevel.value = 0;
+    silenceProgress.value = null;
     _notify();
   }
 
@@ -681,6 +711,7 @@ class VoiceSearchController extends ChangeNotifier {
       unawaited(cubit.close());
     }
     audioLevel.dispose();
+    silenceProgress.dispose();
     super.dispose();
   }
 }

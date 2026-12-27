@@ -136,6 +136,7 @@ class StudyPoemGroup {
     required this.language,
     required this.chunks,
     this.wholePoemDue,
+    this.isEdited = false,
   });
 
   final String poemKey;
@@ -145,6 +146,9 @@ class StudyPoemGroup {
   final String language;
   final List<StudyChunkItem> chunks;
   final DueReview? wholePoemDue;
+
+  /// True when a built-in corpus poem has local user edits.
+  final bool isEdited;
 
   /// True when the underlying work is user-imported (`user:` key).
   bool get isCustom => isUserPoemKey(poemKey);
@@ -165,6 +169,7 @@ class StudyPoemGroup {
 List<StudyPoemGroup> groupStudyItemsByPoem({
   required List<StudyChunkItem> chunks,
   List<DueReview> wholePoemDue = const <DueReview>[],
+  Set<String> editedCorpusPoemKeys = const <String>{},
 }) {
   final order = <String>[];
   final chunksByKey = <String, List<StudyChunkItem>>{};
@@ -200,6 +205,7 @@ List<StudyPoemGroup> groupStudyItemsByPoem({
           language: first.language,
           chunks: List<StudyChunkItem>.unmodifiable(chunksByKey[key]!),
           wholePoemDue: wholeByKey[key],
+          isEdited: editedCorpusPoemKeys.contains(key),
         )
       else
         StudyPoemGroup(
@@ -210,6 +216,7 @@ List<StudyPoemGroup> groupStudyItemsByPoem({
           language: wholeByKey[key]!.language,
           chunks: const <StudyChunkItem>[],
           wholePoemDue: wholeByKey[key],
+          isEdited: editedCorpusPoemKeys.contains(key),
         ),
   ];
 }

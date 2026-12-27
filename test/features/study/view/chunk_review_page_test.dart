@@ -233,7 +233,13 @@ void main() {
         await tester.tap(find.text('Hide'));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
-        expect(find.text('Alpha ____ ____'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('chunk-hidden-text')))
+              .textSpan!
+              .toPlainText(),
+          '_____ ____ _____',
+        );
 
         // Switch to Reveal mode -> full chunk text.
         await tester.tap(find.text('Reveal'));
@@ -314,6 +320,12 @@ void main() {
           find.byKey(const ValueKey('chunk-unlearned-badge')),
           findsOneWidget,
         );
+        expect(
+          find.byKey(const ValueKey('chunk-revealed-text')),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Hide'));
+        await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
 
         // One-tap inline voice check: starts listening immediately without
@@ -327,6 +339,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Alpha beta gamma'), findsOneWidget);
 
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-stop-voice')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -343,7 +359,10 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('chunk-discard-voice')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('chunk-voice-result')), findsNothing);
-        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-revealed-text')),
+          findsOneWidget,
+        );
 
         // Start listening again in revealed mode to exercise live feedback and
         // grading while listening (auto-stops driver and advances to chunk 2).
@@ -415,6 +434,10 @@ void main() {
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-stop-voice')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -451,7 +474,10 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
-        expect(find.text('Microphone permission denied'), findsOneWidget);
+        expect(
+          find.textContaining('Microphone access is denied'),
+          findsOneWidget,
+        );
         audio.permission = true;
 
         // 4) Engine failure -> shows TranscribeEngineException message.
@@ -648,7 +674,10 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Microphone permission denied'), findsOneWidget);
+        expect(
+          find.textContaining('Microphone access is denied'),
+          findsOneWidget,
+        );
       },
     );
 
@@ -988,6 +1017,10 @@ void main() {
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(32000));
         await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-stop-voice')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -1315,7 +1348,13 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Target ____ ____'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('chunk-hidden-text')))
+              .textSpan!
+              .toPlainText(),
+          '______ _____ _____',
+        );
         expect(find.text('Before alpha beta'), findsOneWidget);
         expect(find.text('After epsilon zeta'), findsOneWidget);
 

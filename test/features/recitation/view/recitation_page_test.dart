@@ -198,7 +198,10 @@ void main() {
       addTearDown(driver.dispose);
       await pumpPage(tester, driver);
       await tester.pumpAndSettle();
-      expect(find.text('Microphone permission denied'), findsOneWidget);
+      expect(
+        find.textContaining('Microphone access is denied'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('engine failure renders instead of crashing', (

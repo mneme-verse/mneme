@@ -183,6 +183,26 @@ class StudyPoemGroupTile extends StatelessWidget {
                                     ),
                                   ),
                                 ),
+                              )
+                            else if (group.isEdited)
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: scheme.tertiaryContainer,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  child: Text(
+                                    l10n.editedWorkBadge,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.onTertiaryContainer,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
                               ),
                             if (showLangBadge)
                               Text(

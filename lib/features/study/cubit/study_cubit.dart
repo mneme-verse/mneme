@@ -1,4 +1,5 @@
 import 'package:bloc/bloc.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
@@ -118,6 +119,9 @@ class StudyLoaded extends StudyState {
     this.unlearnedChunks = const [],
     this.activeTab = StudyTab.due,
     this.pausedCount = 0,
+    this.stats,
+    this.hiddenNewChunksCount = 0,
+    this.editedCorpusPoemKeys = const <String>{},
   });
 
   /// Due poem-level reviews, earliest first.
@@ -138,6 +142,15 @@ class StudyLoaded extends StudyState {
   /// Number of stored study items whose language is currently disabled.
   final int pausedCount;
 
+  /// Compact daily review, streak, and overall mastery stats.
+  final StudyStats? stats;
+
+  /// Number of new chunks deferred from today's due queue by daily pacing.
+  final int hiddenNewChunksCount;
+
+  /// Built-in corpus poem keys that have local user edit overrides.
+  final Set<String> editedCorpusPoemKeys;
+
   /// Total items currently due across chunks and whole poems.
   int get totalDueCount => dueChunks.length + due.length;
 
@@ -149,6 +162,9 @@ class StudyLoaded extends StudyState {
       unlearnedChunks: unlearnedChunks,
       activeTab: activeTab,
       pausedCount: pausedCount,
+      stats: stats,
+      hiddenNewChunksCount: hiddenNewChunksCount,
+      editedCorpusPoemKeys: editedCorpusPoemKeys,
     );
   }
 }
@@ -169,12 +185,21 @@ class StudyCubit extends Cubit<StudyState> {
     this._poetry, {
     this.activeLanguages,
     this.initialTab = StudyTab.due,
+    this.dailyNewChunkLimit = AppPreferencesCubit.defaultDailyNewChunkLimit,
   }) : super(const StudyInitial());
 
   final StudyRepository _study;
   final PoetryRepository _poetry;
   final List<String>? activeLanguages;
   final StudyTab initialTab;
+  final int dailyNewChunkLimit;
+  int _extraNewChunksToday = 0;
+
+  /// Unlocks one additional batch of new chunks for the current session.
+  Future<void> unlockMoreNewChunks() {
+    _extraNewChunksToday += dailyNewChunkLimit;
+    return load();
+  }
 
   /// Switches the active filter tab without reloading from disk.
   void selectTab(StudyTab tab) {
@@ -245,6 +270,8 @@ class StudyCubit extends Cubit<StudyState> {
           status: StudyChunkStatus.unlearned,
         );
       }
+      final stats = await _study.getStudyStats();
+      final editedCorpusKeys = await _study.overriddenCorpusPoemKeys();
       final keys = await _study.duePoemKeys();
 
       var pausedCount = 0;
@@ -264,6 +291,13 @@ class StudyCubit extends Cubit<StudyState> {
         }
         return true;
       }
+
+      final pacedDue = applyDailyNewChunkPacing(
+        dueChunkRows,
+        dailyLimit: dailyNewChunkLimit,
+        newLearnedToday: stats.newLearnedToday,
+        extraAllowance: _extraNewChunksToday,
+      );
 
       Future<List<StudyChunkItem>> mapChunks(List<StudyChunk> rows) async {
         final items = <StudyChunkItem>[];
@@ -296,7 +330,7 @@ class StudyCubit extends Cubit<StudyState> {
         return items;
       }
 
-      final dueChunks = await mapChunks(dueChunkRows);
+      final dueChunks = await mapChunks(pacedDue.allowed);
       final mistakeChunks = await mapChunks(mistakeRows);
       final unlearnedChunks = await mapChunks(unlearnedRows);
 
@@ -324,6 +358,9 @@ class StudyCubit extends Cubit<StudyState> {
           unlearnedChunks: unlearnedChunks,
           activeTab: previousTab,
           pausedCount: pausedCount,
+          stats: stats,
+          hiddenNewChunksCount: pacedDue.hiddenNewCount,
+          editedCorpusPoemKeys: editedCorpusKeys,
         ),
       );
     } on Object catch (e) {

@@ -33,6 +33,7 @@ class SearchLoaded extends SearchState {
     this.poems, {
     this.studyPoems = const <Poem>[],
     this.studiedPoemKeys = const <String>{},
+    this.editedCorpusPoemKeys = const <String>{},
     this.studyProgressByKey = const <String, double>{},
     this.chunks = const <StudyChunkItem>[],
     this.studyGroups = const <StudyPoemGroup>[],
@@ -45,6 +46,7 @@ class SearchLoaded extends SearchState {
     this.pausedCount = 0,
     this.wholeLibraryCounts,
     this.isLoadingMore = false,
+    this.studyStats,
   });
 
   /// Matching poems for the active filters and sort order.
@@ -55,6 +57,9 @@ class SearchLoaded extends SearchState {
 
   /// All poem keys currently enrolled in study (for badges).
   final Set<String> studiedPoemKeys;
+
+  /// Built-in corpus poem keys that have local user edit overrides.
+  final Set<String> editedCorpusPoemKeys;
 
   /// Ratio (`0.0..1.0`) of mastered chunks per studied poem key.
   final Map<String, double> studyProgressByKey;
@@ -94,6 +99,9 @@ class SearchLoaded extends SearchState {
   /// True while fetching an additional page of poems via `loadMore()`.
   final bool isLoadingMore;
 
+  /// Optional daily study progress and streak stats.
+  final StudyStats? studyStats;
+
   bool get isEmpty =>
       poems.isEmpty && studyGroups.isEmpty && chunks.isEmpty && authors.isEmpty;
 
@@ -111,6 +119,7 @@ class SearchLoaded extends SearchState {
       poems ?? this.poems,
       studyPoems: studyPoems,
       studiedPoemKeys: studiedPoemKeys,
+      editedCorpusPoemKeys: editedCorpusPoemKeys,
       studyProgressByKey: studyProgressByKey,
       chunks: chunks,
       studyGroups: studyGroups,
@@ -123,6 +132,7 @@ class SearchLoaded extends SearchState {
       pausedCount: pausedCount,
       wholeLibraryCounts: wholeLibraryCounts,
       isLoadingMore: isLoadingMore,
+      studyStats: studyStats,
     );
   }
 }
@@ -414,6 +424,8 @@ class SearchCubit extends Cubit<SearchState> {
       }
 
       var studiedKeys = const <String>{};
+      var editedCorpusKeys = const <String>{};
+      StudyStats? studyStats;
       final studyProgressByKey = <String, double>{};
       final studiedCountByAuthor = <String, int>{};
       final matchedStudyPoems = <Poem>[];
@@ -424,6 +436,8 @@ class SearchCubit extends Cubit<SearchState> {
       final studyRepo = study;
       if (studyRepo != null) {
         studiedKeys = await studyRepo.studiedPoemKeys();
+        editedCorpusKeys = await studyRepo.overriddenCorpusPoemKeys();
+        studyStats = await studyRepo.getStudyStats();
         final allChunks = await studyRepo.studyChunks(limit: 1000);
 
         final totalByKey = <String, int>{};
@@ -458,7 +472,9 @@ class SearchCubit extends Cubit<SearchState> {
             studiedCountByAuthor[authorName] =
                 (studiedCountByAuthor[authorName] ?? 0) + 1;
           }
-          if (!_matchesSource(poem.poemKey, filters.source)) continue;
+          if (!_matchesSource(poem.poemKey, filters.source, editedCorpusKeys)) {
+            continue;
+          }
           if (effectiveLanguages.isNotEmpty &&
               !effectiveLanguages.contains(poem.language)) {
             continue;
@@ -517,7 +533,13 @@ class SearchCubit extends Cubit<SearchState> {
           }
 
           for (final row in chunkRows) {
-            if (!_matchesSource(row.poemKey, filters.source)) continue;
+            if (!_matchesSource(
+              row.poemKey,
+              filters.source,
+              editedCorpusKeys,
+            )) {
+              continue;
+            }
             final poem = await resolvePoem(row.poemKey);
             if (poem == null) continue;
             if (effectiveLanguages.isNotEmpty &&
@@ -563,7 +585,9 @@ class SearchCubit extends Cubit<SearchState> {
             final dueKeys = await studyRepo.duePoemKeys(limit: 200);
             for (final key in dueKeys) {
               if (chunkPoemKeys.contains(key)) continue;
-              if (!_matchesSource(key, filters.source)) continue;
+              if (!_matchesSource(key, filters.source, editedCorpusKeys)) {
+                continue;
+              }
               final poem = await resolvePoem(key);
               if (poem == null) continue;
               if (effectiveLanguages.isNotEmpty &&
@@ -595,6 +619,7 @@ class SearchCubit extends Cubit<SearchState> {
       var studyGroups = groupStudyItemsByPoem(
         chunks: matchedChunks,
         wholePoemDue: matchedWholeDue,
+        editedCorpusPoemKeys: editedCorpusKeys,
       );
 
       var poems = const <Poem>[];
@@ -673,7 +698,11 @@ class SearchCubit extends Cubit<SearchState> {
             for (final poem in byAuthor)
               if ((effectiveLanguages.isEmpty ||
                       effectiveLanguages.contains(poem.language)) &&
-                  _matchesSource(poem.poemKey, filters.source) &&
+                  _matchesSource(
+                    poem.poemKey,
+                    filters.source,
+                    editedCorpusKeys,
+                  ) &&
                   matchesStatus(poem))
                 poem,
           ];
@@ -713,7 +742,11 @@ class SearchCubit extends Cubit<SearchState> {
             highConfidenceCandidate = result.highConfidencePoem;
             fetched = [
               for (final poem in result.poems)
-                if (_matchesSource(poem.poemKey, filters.source) &&
+                if (_matchesSource(
+                      poem.poemKey,
+                      filters.source,
+                      editedCorpusKeys,
+                    ) &&
                     matchesStatus(poem))
                   poem,
             ];
@@ -752,7 +785,11 @@ class SearchCubit extends Cubit<SearchState> {
             highConfidenceCandidate = result.highConfidencePoem;
             fetched = [
               for (final poem in result.poems)
-                if (_matchesSource(poem.poemKey, filters.source) &&
+                if (_matchesSource(
+                      poem.poemKey,
+                      filters.source,
+                      editedCorpusKeys,
+                    ) &&
                     matchesStatus(poem))
                   poem,
             ];
@@ -835,6 +872,7 @@ class SearchCubit extends Cubit<SearchState> {
             poems,
             studyPoems: matchedStudyPoems,
             studiedPoemKeys: studiedKeys,
+            editedCorpusPoemKeys: editedCorpusKeys,
             studyProgressByKey: studyProgressByKey,
             chunks: matchedChunks,
             studyGroups: studyGroups,
@@ -846,6 +884,7 @@ class SearchCubit extends Cubit<SearchState> {
             hasMorePoems: hasMorePoems,
             pausedCount: pausedCount,
             wholeLibraryCounts: wholeLibraryCounts,
+            studyStats: studyStats,
           ),
         );
         final candidate = highConfidenceCandidate;
@@ -919,10 +958,15 @@ class SearchCubit extends Cubit<SearchState> {
     if (!isClosed) emit(next);
   }
 
-  static bool _matchesSource(String poemKey, PoemSourceFilter source) {
+  static bool _matchesSource(
+    String poemKey,
+    PoemSourceFilter source,
+    Set<String> editedCorpusKeys,
+  ) {
     return switch (source) {
       PoemSourceFilter.all => true,
-      PoemSourceFilter.my => isUserPoemKey(poemKey),
+      PoemSourceFilter.my =>
+        isUserPoemKey(poemKey) || editedCorpusKeys.contains(poemKey),
       PoemSourceFilter.library => !isUserPoemKey(poemKey),
     };
   }

@@ -521,7 +521,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Open chunk in right pane, tap author link in ChunkReviewPage (1126).
-    await tester.tap(find.text('First stanza line'));
+    await tester.tap(find.text('First stanza line').first);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('chunk-author-link')));
     await tester.pumpAndSettle();

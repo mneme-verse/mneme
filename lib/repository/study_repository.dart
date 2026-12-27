@@ -690,6 +690,44 @@ class StudyRepository {
     )..where((row) => row.id.equals(id))).getSingleOrNull();
   }
 
+  /// Computes the next FSRS scheduling intervals for every rating of [card].
+  Map<fsrs.Rating, Duration> previewIntervalsForCard(
+    fsrs.Card card, {
+    DateTime? asOf,
+  }) {
+    final at = (asOf ?? DateTime.now().toUtc()).toUtc();
+    return <fsrs.Rating, Duration>{
+      for (final rating in fsrs.Rating.values)
+        rating: _scheduler
+            .reviewCard(card, rating, reviewDateTime: at)
+            .card
+            .due
+            .difference(at),
+    };
+  }
+
+  /// Computes next FSRS intervals for the chunk with [chunkId].
+  Future<Map<fsrs.Rating, Duration>> previewChunkIntervals(
+    int chunkId, {
+    DateTime? asOf,
+  }) async {
+    final existing = await getChunkById(chunkId);
+    if (existing == null) return const <fsrs.Rating, Duration>{};
+    return previewIntervalsForCard(_chunkToCard(existing), asOf: asOf);
+  }
+
+  /// Computes next FSRS intervals for the whole-poem card of [poemKey].
+  Future<Map<fsrs.Rating, Duration>> previewPoemIntervals(
+    String poemKey, {
+    DateTime? asOf,
+  }) async {
+    final existing = await (_db.select(
+      _db.studyCards,
+    )..where((row) => row.poemKey.equals(poemKey))).getSingleOrNull();
+    if (existing == null) return const <fsrs.Rating, Duration>{};
+    return previewIntervalsForCard(_toCard(existing), asOf: asOf);
+  }
+
   /// Applies an FSRS [rating] to the chunk with [chunkId] and updates its
   /// status and next due date.
   ///
@@ -711,6 +749,7 @@ class StudyRepository {
       )..where((row) => row.id.equals(chunkId))).getSingle();
       await _getOrCreateCard(existing.poemKey);
 
+      final wasNewChunk = existing.lastReviewMillis == null;
       final reviewed = _scheduler.reviewCard(
         _chunkToCard(existing),
         rating,
@@ -742,7 +781,7 @@ class StudyRepository {
             nextMistakesJson = existing.lastMistakesJson;
             nextScore = existing.lastScore;
           }
-          nextDueMillis = atMillis;
+          nextDueMillis = reviewed.card.due.millisecondsSinceEpoch;
         case fsrs.Rating.hard:
           nextDueMillis = reviewed.card.due.millisecondsSinceEpoch;
           if (currentStatus == StudyChunkStatus.mastered) {
@@ -788,10 +827,118 @@ class StudyRepository {
         ),
       );
 
+      await _db
+          .into(_db.studyChunkReviewLogs)
+          .insert(
+            StudyChunkReviewLogsCompanion.insert(
+              chunkId: chunkId,
+              poemKey: existing.poemKey,
+              rating: rating.value,
+              reviewMillis: atMillis,
+              wasNewChunk: Value(wasNewChunk),
+            ),
+          );
+
       return (_db.select(
         _db.studyChunks,
       )..where((row) => row.id.equals(chunkId))).getSingle();
     });
+  }
+
+  /// Restores a chunk row to [snapshot] and removes its latest chunk review
+  /// log entry. Powers single-step undo after grading.
+  Future<void> restoreChunkSnapshot(StudyChunk snapshot) {
+    return _db.transaction(() async {
+      await (_db.update(
+        _db.studyChunks,
+      )..where((row) => row.id.equals(snapshot.id))).write(
+        StudyChunksCompanion(
+          status: Value(snapshot.status),
+          wrongWordsCount: Value(snapshot.wrongWordsCount),
+          lastMistakesJson: Value(snapshot.lastMistakesJson),
+          lastScore: Value(snapshot.lastScore),
+          state: Value(snapshot.state),
+          step: Value(snapshot.step),
+          stability: Value(snapshot.stability),
+          difficulty: Value(snapshot.difficulty),
+          dueMillis: Value(snapshot.dueMillis),
+          lastReviewMillis: Value(snapshot.lastReviewMillis),
+          updatedAtMillis: Value(snapshot.updatedAtMillis),
+        ),
+      );
+      final latestLog =
+          await (_db.select(_db.studyChunkReviewLogs)
+                ..where((log) => log.chunkId.equals(snapshot.id))
+                ..orderBy([(log) => OrderingTerm.desc(log.id)])
+                ..limit(1))
+              .getSingleOrNull();
+      if (latestLog != null) {
+        await (_db.delete(
+          _db.studyChunkReviewLogs,
+        )..where((log) => log.id.equals(latestLog.id))).go();
+      }
+    });
+  }
+
+  /// Computes compact daily progress, streak, and mastery counts.
+  Future<StudyStats> getStudyStats({DateTime? now}) async {
+    final localNow = (now ?? DateTime.now()).toLocal();
+    final today = DateTime(localNow.year, localNow.month, localNow.day);
+    final chunkLogs = await _db.select(_db.studyChunkReviewLogs).get();
+    final poemLogs = await _db.select(_db.studyReviewLogs).get();
+    final chunks = await _db.select(_db.studyChunks).get();
+
+    final reviewDays = <DateTime>{};
+    var reviewedToday = 0;
+    final newChunkIdsToday = <int>{};
+
+    for (final log in chunkLogs) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(
+        log.reviewMillis,
+        isUtc: true,
+      ).toLocal();
+      final day = DateTime(dt.year, dt.month, dt.day);
+      reviewDays.add(day);
+      if (!day.isBefore(today)) {
+        reviewedToday++;
+        if (log.wasNewChunk) newChunkIdsToday.add(log.chunkId);
+      }
+    }
+    for (final log in poemLogs) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(
+        log.reviewMillis,
+        isUtc: true,
+      ).toLocal();
+      final day = DateTime(dt.year, dt.month, dt.day);
+      reviewDays.add(day);
+      if (!day.isBefore(today)) {
+        reviewedToday++;
+      }
+    }
+
+    var streak = 0;
+    var cursor = reviewDays.contains(today)
+        ? today
+        : today.subtract(const Duration(days: 1));
+    while (reviewDays.contains(cursor)) {
+      streak++;
+      cursor = cursor.subtract(const Duration(days: 1));
+    }
+
+    final mastered = chunks
+        .where(
+          (c) =>
+              StudyChunkStatus.fromValue(c.status) == StudyChunkStatus.mastered,
+        )
+        .length;
+
+    return StudyStats(
+      reviewedToday: reviewedToday,
+      newLearnedToday: newChunkIdsToday.length,
+      streakDays: streak,
+      masteredChunks: mastered,
+      totalChunks: chunks.length,
+    );
   }
 
   /// Inserts or updates a recently opened poem in local history.
@@ -1058,73 +1205,12 @@ class StudyRepository {
 
       if (bodyChanged) {
         await _replaceUserPoemPassages(existing.id, cleanBody);
-        final hasCard = await isStudyingPoem(poemKey);
-        final existingChunks = await chunksForPoem(poemKey);
-        if (hasCard || existingChunks.isNotEmpty) {
-          final plan = _planChunkPreservation(
-            existingRows: existingChunks,
-            oldNormalized: normalizeRecitationText(existing.body),
-            newNormalized: normalizeRecitationText(cleanBody),
-          );
-          await (_db.delete(
-            _db.studyChunks,
-          )..where((row) => row.poemKey.equals(poemKey))).go();
-          for (var i = 0; i < plan.newChunks.length; i++) {
-            final chunk = plan.newChunks[i];
-            final prev = plan.matchedByNewIndex[i];
-            if (prev != null) {
-              final delta = chunk.startToken - prev.startToken;
-              final remappedMistakes = _remapMistakesJson(
-                prev.lastMistakesJson,
-                delta,
-              );
-              await _db
-                  .into(_db.studyChunks)
-                  .insert(
-                    StudyChunksCompanion.insert(
-                      poemKey: poemKey,
-                      chunkIndex: chunk.index,
-                      startToken: chunk.startToken,
-                      endToken: chunk.endToken,
-                      startLine: chunk.startLine,
-                      endLine: chunk.endLine,
-                      excerpt: chunk.excerpt,
-                      status: prev.status,
-                      wrongWordsCount: Value(prev.wrongWordsCount),
-                      totalWordsCount: chunk.tokenCount,
-                      lastScore: Value(prev.lastScore),
-                      lastMistakesJson: Value(remappedMistakes),
-                      state: prev.state,
-                      step: Value(prev.step),
-                      stability: Value(prev.stability),
-                      difficulty: Value(prev.difficulty),
-                      dueMillis: prev.dueMillis,
-                      lastReviewMillis: Value(prev.lastReviewMillis),
-                      updatedAtMillis: prev.updatedAtMillis,
-                    ),
-                  );
-            } else {
-              await _db
-                  .into(_db.studyChunks)
-                  .insert(
-                    StudyChunksCompanion.insert(
-                      poemKey: poemKey,
-                      chunkIndex: chunk.index,
-                      startToken: chunk.startToken,
-                      endToken: chunk.endToken,
-                      startLine: chunk.startLine,
-                      endLine: chunk.endLine,
-                      excerpt: chunk.excerpt,
-                      status: StudyChunkStatus.unlearned.value,
-                      totalWordsCount: chunk.tokenCount,
-                      state: fsrs.State.learning.value,
-                      dueMillis: atMillis,
-                      updatedAtMillis: atMillis,
-                    ),
-                  );
-            }
-          }
-        }
+        await _reconcileChunksPreservingProgress(
+          poemKey: poemKey,
+          oldBody: existing.body,
+          newBody: cleanBody,
+          atMillis: atMillis,
+        );
       }
 
       await (_db.update(
@@ -1142,6 +1228,234 @@ class StudyRepository {
       )..where((t) => t.id.equals(existing.id))).getSingle();
       return userPoemToPoem(updated);
     });
+  }
+
+  /// Creates or updates an in-place overlay row in `user_poems` for a built-in
+  /// corpus poem under the same [poemKey], preserving FSRS progress for
+  /// unchanged chunks.
+  Future<Poem> saveCorpusPoemOverride({
+    required String poemKey,
+    required String originalBody,
+    required String title,
+    required String body,
+    required String language,
+    String authorNames = '',
+    String? year,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    final cleanTitle = title.trim();
+    final cleanAuthor = authorNames.trim();
+    final cleanYear = year?.trim().isEmpty ?? true ? null : year!.trim();
+    final cleanBody = normalizeImportedBody(body);
+    final contentHash = computePoemContentHash(cleanBody);
+
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      final String previousBody;
+      final int rowId;
+      if (existing != null) {
+        previousBody = existing.body;
+        rowId = existing.id;
+        await (_db.update(
+          _db.userPoems,
+        )..where((t) => t.id.equals(rowId))).write(
+          UserPoemsCompanion(
+            title: Value(cleanTitle),
+            authorNames: Value(cleanAuthor),
+            body: Value(cleanBody),
+            year: Value(cleanYear),
+            language: Value(language),
+            contentHash: Value(contentHash),
+            updatedAtMillis: Value(atMillis),
+          ),
+        );
+      } else {
+        previousBody = normalizeImportedBody(originalBody);
+        rowId = await _db
+            .into(_db.userPoems)
+            .insert(
+              UserPoemsCompanion.insert(
+                poemKey: poemKey,
+                title: cleanTitle,
+                authorNames: Value(cleanAuthor),
+                body: cleanBody,
+                year: Value(cleanYear),
+                language: language,
+                contentHash: contentHash,
+                createdAtMillis: atMillis,
+                updatedAtMillis: atMillis,
+              ),
+            );
+      }
+
+      if (existing == null || previousBody != cleanBody) {
+        await _replaceUserPoemPassages(rowId, cleanBody);
+      }
+      if (previousBody != cleanBody) {
+        await _reconcileChunksPreservingProgress(
+          poemKey: poemKey,
+          oldBody: previousBody,
+          newBody: cleanBody,
+          atMillis: atMillis,
+        );
+      }
+
+      await (_db.update(
+        _db.recentPoems,
+      )..where((row) => row.poemKey.equals(poemKey))).write(
+        RecentPoemsCompanion(
+          title: Value(cleanTitle),
+          authorNames: Value(cleanAuthor),
+          language: Value(language),
+        ),
+      );
+
+      final saved = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.id.equals(rowId))).getSingle();
+      return userPoemToPoem(saved);
+    });
+  }
+
+  /// Removes a corpus poem override and reconciles study chunks back against
+  /// [originalBody], preserving FSRS progress for matching chunks.
+  Future<bool> revertCorpusPoemOverride({
+    required String poemKey,
+    required String originalBody,
+    required String originalTitle,
+    required String originalAuthorNames,
+    required String originalLanguage,
+    DateTime? now,
+  }) {
+    final at = (now ?? DateTime.now().toUtc()).toUtc();
+    final atMillis = at.millisecondsSinceEpoch;
+    final cleanOriginalBody = normalizeImportedBody(originalBody);
+
+    return _db.transaction(() async {
+      final existing = await (_db.select(
+        _db.userPoems,
+      )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+      if (existing == null) return false;
+      await _deleteUserPoemPassages(existing.id);
+      await (_db.delete(
+        _db.userPoems,
+      )..where((t) => t.id.equals(existing.id))).go();
+
+      if (existing.body != cleanOriginalBody) {
+        await _reconcileChunksPreservingProgress(
+          poemKey: poemKey,
+          oldBody: existing.body,
+          newBody: cleanOriginalBody,
+          atMillis: atMillis,
+        );
+      }
+      await (_db.update(
+        _db.recentPoems,
+      )..where((row) => row.poemKey.equals(poemKey))).write(
+        RecentPoemsCompanion(
+          title: Value(originalTitle),
+          authorNames: Value(originalAuthorNames),
+          language: Value(originalLanguage),
+        ),
+      );
+      return true;
+    });
+  }
+
+  /// Whether a corpus poem identified by [poemKey] has a saved local override.
+  Future<bool> hasCorpusOverride(String poemKey) async {
+    if (isUserPoemKey(poemKey)) return false;
+    final row = await (_db.select(
+      _db.userPoems,
+    )..where((t) => t.poemKey.equals(poemKey))).getSingleOrNull();
+    return row != null;
+  }
+
+  /// Returns all corpus poem keys that currently have local edit overrides.
+  Future<Set<String>> overriddenCorpusPoemKeys() async {
+    final rows = await _db.select(_db.userPoems).get();
+    return {
+      for (final row in rows)
+        if (!isUserPoemKey(row.poemKey)) row.poemKey,
+    };
+  }
+
+  Future<void> _reconcileChunksPreservingProgress({
+    required String poemKey,
+    required String oldBody,
+    required String newBody,
+    required int atMillis,
+  }) async {
+    final hasCard = await isStudyingPoem(poemKey);
+    final existingChunks = await chunksForPoem(poemKey);
+    if (!hasCard && existingChunks.isEmpty) return;
+    final plan = _planChunkPreservation(
+      existingRows: existingChunks,
+      oldNormalized: normalizeRecitationText(oldBody),
+      newNormalized: normalizeRecitationText(newBody),
+    );
+    await (_db.delete(
+      _db.studyChunks,
+    )..where((row) => row.poemKey.equals(poemKey))).go();
+    for (var i = 0; i < plan.newChunks.length; i++) {
+      final chunk = plan.newChunks[i];
+      final prev = plan.matchedByNewIndex[i];
+      if (prev != null) {
+        final delta = chunk.startToken - prev.startToken;
+        final remappedMistakes = _remapMistakesJson(
+          prev.lastMistakesJson,
+          delta,
+        );
+        await _db
+            .into(_db.studyChunks)
+            .insert(
+              StudyChunksCompanion.insert(
+                poemKey: poemKey,
+                chunkIndex: chunk.index,
+                startToken: chunk.startToken,
+                endToken: chunk.endToken,
+                startLine: chunk.startLine,
+                endLine: chunk.endLine,
+                excerpt: chunk.excerpt,
+                status: prev.status,
+                wrongWordsCount: Value(prev.wrongWordsCount),
+                totalWordsCount: chunk.tokenCount,
+                lastScore: Value(prev.lastScore),
+                lastMistakesJson: Value(remappedMistakes),
+                state: prev.state,
+                step: Value(prev.step),
+                stability: Value(prev.stability),
+                difficulty: Value(prev.difficulty),
+                dueMillis: prev.dueMillis,
+                lastReviewMillis: Value(prev.lastReviewMillis),
+                updatedAtMillis: prev.updatedAtMillis,
+              ),
+            );
+      } else {
+        await _db
+            .into(_db.studyChunks)
+            .insert(
+              StudyChunksCompanion.insert(
+                poemKey: poemKey,
+                chunkIndex: chunk.index,
+                startToken: chunk.startToken,
+                endToken: chunk.endToken,
+                startLine: chunk.startLine,
+                endLine: chunk.endLine,
+                excerpt: chunk.excerpt,
+                status: StudyChunkStatus.unlearned.value,
+                totalWordsCount: chunk.tokenCount,
+                state: fsrs.State.learning.value,
+                dueMillis: atMillis,
+                updatedAtMillis: atMillis,
+              ),
+            );
+      }
+    }
   }
 
   /// Deletes a user-imported poem along with its FTS entries, passage index,
@@ -1377,4 +1691,70 @@ class RecitationStudySummary {
 
   /// Number of chunks recited cleanly and scheduled via FSRS.
   final int masteredChunks;
+}
+
+/// Compact daily progress, streak, and overall chunk mastery counts.
+class StudyStats {
+  const StudyStats({
+    required this.reviewedToday,
+    required this.newLearnedToday,
+    required this.streakDays,
+    required this.masteredChunks,
+    required this.totalChunks,
+  });
+
+  /// Total chunk and whole-poem reviews logged today (local calendar day).
+  final int reviewedToday;
+
+  /// Distinct chunks reviewed for the very first time today.
+  final int newLearnedToday;
+
+  /// Consecutive local calendar days with at least one review.
+  final int streakDays;
+
+  /// Total chunks currently in `mastered` status.
+  final int masteredChunks;
+
+  /// Total chunks across all enrolled poems.
+  final int totalChunks;
+}
+
+/// Enforces sequential stanza unlocking and a daily new-chunk budget without
+/// ever blocking already-reviewed or due review chunks.
+({List<StudyChunk> allowed, int hiddenNewCount}) applyDailyNewChunkPacing(
+  List<StudyChunk> dueRows, {
+  required int dailyLimit,
+  required int newLearnedToday,
+  int extraAllowance = 0,
+}) {
+  final reviewed = <StudyChunk>[];
+  final newChunks = <StudyChunk>[];
+  final poemOrder = <String, int>{};
+
+  for (final row in dueRows) {
+    final isNew =
+        row.lastReviewMillis == null &&
+        StudyChunkStatus.fromValue(row.status) == StudyChunkStatus.unlearned;
+    if (isNew) {
+      poemOrder.putIfAbsent(row.poemKey, () => poemOrder.length);
+      newChunks.add(row);
+    } else {
+      reviewed.add(row);
+    }
+  }
+
+  newChunks.sort((a, b) {
+    final byPoem = poemOrder[a.poemKey]!.compareTo(poemOrder[b.poemKey]!);
+    if (byPoem != 0) return byPoem;
+    return a.chunkIndex.compareTo(b.chunkIndex);
+  });
+
+  final budget = (dailyLimit + extraAllowance - newLearnedToday).clamp(
+    0,
+    newChunks.length,
+  );
+  return (
+    allowed: [...reviewed, ...newChunks.take(budget)],
+    hiddenNewCount: newChunks.length - budget,
+  );
 }

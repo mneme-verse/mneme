@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
@@ -45,11 +46,18 @@ class StudyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    var dailyLimit = AppPreferencesCubit.defaultDailyNewChunkLimit;
+    try {
+      dailyLimit = context.read<AppPreferencesCubit>().state.dailyNewChunkLimit;
+    } on ProviderNotFoundException {
+      // Optional in standalone widget tests.
+    }
     return BlocProvider(
       create: (context) => StudyCubit(
         context.read<StudyRepository>(),
         context.read<PoetryRepository>(),
         activeLanguages: activeLanguages,
+        dailyNewChunkLimit: dailyLimit,
         // ignore: discarded_futures -- fire and forget
       )..load(),
       child: StudyView(
@@ -322,6 +330,7 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
     final groups = groupStudyItemsByPoem(
       chunks: activeChunks,
       wholePoemDue: activePoems,
+      editedCorpusPoemKeys: state.editedCorpusPoemKeys,
     );
     final statusFilter = switch (state.activeTab) {
       StudyTab.due => PoemStatusFilter.due,
@@ -345,9 +354,48 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
         final isMasterDetail =
             widget.desktopMasterOnly || constraints.maxWidth >= 840;
 
+        final stats = state.stats;
         final queueList = ListView(
           padding: const EdgeInsets.only(top: 10, bottom: 24),
           children: [
+            if (stats != null &&
+                (stats.totalChunks > 0 || stats.reviewedToday > 0))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: Wrap(
+                  key: const ValueKey('study-stats-bar'),
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.today, size: 16),
+                      label: Text(
+                        l10n.studyStatsReviewedToday(stats.reviewedToday),
+                      ),
+                    ),
+                    if (stats.streakDays > 0)
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(
+                          Icons.local_fire_department_outlined,
+                          size: 16,
+                        ),
+                        label: Text(l10n.studyStatsStreak(stats.streakDays)),
+                      ),
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.check_circle_outline, size: 16),
+                      label: Text(
+                        l10n.studyStatsProgress(
+                          stats.masteredChunks,
+                          stats.totalChunks,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -418,6 +466,48 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
                             onPressed: widget.onOpenSettings,
                             child: Text(l10n.openSettings),
                           ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (state.activeTab == StudyTab.due &&
+                state.hiddenNewChunksCount > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Card(
+                  key: const ValueKey('study-daily-limit-card'),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.hourglass_bottom_outlined,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            l10n.dailyNewLimitReached(
+                              state.hiddenNewChunksCount,
+                            ),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          key: const ValueKey('study-learn-more-button'),
+                          onPressed: () => unawaited(
+                            context.read<StudyCubit>().unlockMoreNewChunks(),
+                          ),
+                          child: Text(l10n.learnMoreToday),
+                        ),
                       ],
                     ),
                   ),

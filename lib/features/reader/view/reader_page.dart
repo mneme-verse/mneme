@@ -161,6 +161,8 @@ class ReaderView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final hasStudy = _maybeReadStudy(context) != null;
     return BlocBuilder<ReaderCubit, ReaderState>(
       builder: (context, state) {
         final loaded = state is ReaderLoaded ? state : null;
@@ -174,11 +176,22 @@ class ReaderView extends StatelessWidget {
           onAuthorTap: onAuthorTap,
         );
 
+        final intervalLabels =
+            (loaded != null && loaded.reviewIntervals.isNotEmpty)
+            ? <fsrs.Rating, String>{
+                for (final entry in loaded.reviewIntervals.entries)
+                  entry.key: formatFsrsInterval(l10n, entry.value),
+              }
+            : null;
         final bottomBar = (loaded != null && reviewMode)
-            ? FsrsGradeBar(onGrade: _grade(context))
+            ? FsrsGradeBar(
+                intervalLabels: intervalLabels,
+                onGrade: _grade(context),
+              )
             : null;
 
-        final showOverflow = loaded != null && (loaded.isInStudy || isCustom);
+        final showOverflow =
+            loaded != null && (loaded.isInStudy || isCustom || hasStudy);
         if (embedded) {
           return Column(
             children: [
@@ -187,7 +200,11 @@ class ReaderView extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: _buildOverflowMenu(context, loaded),
+                    child: _buildOverflowMenu(
+                      context,
+                      loaded,
+                      hasStudy: hasStudy,
+                    ),
                   ),
                 ),
               Expanded(child: body),
@@ -198,7 +215,10 @@ class ReaderView extends StatelessWidget {
 
         return Scaffold(
           appBar: AppBar(
-            actions: [if (showOverflow) _buildOverflowMenu(context, loaded)],
+            actions: [
+              if (showOverflow)
+                _buildOverflowMenu(context, loaded, hasStudy: hasStudy),
+            ],
           ),
           body: body,
           bottomNavigationBar: bottomBar,
@@ -207,7 +227,19 @@ class ReaderView extends StatelessWidget {
     );
   }
 
-  Widget _buildOverflowMenu(BuildContext context, ReaderLoaded loaded) {
+  StudyRepository? _maybeReadStudy(BuildContext context) {
+    try {
+      return context.read<StudyRepository>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  Widget _buildOverflowMenu(
+    BuildContext context,
+    ReaderLoaded loaded, {
+    required bool hasStudy,
+  }) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     final isCustom = isUserPoemKey(loaded.poem.poemKey);
@@ -217,6 +249,8 @@ class ReaderView extends StatelessWidget {
       onSelected: (value) {
         if (value == 'edit') {
           _editCustomPoem(context, loaded).ignore();
+        } else if (value == 'revert') {
+          _confirmRevertCorpusPoem(context, loaded).ignore();
         } else if (value == 'delete') {
           _confirmDeleteCustomPoem(context, loaded).ignore();
         } else if (value == 'remove') {
@@ -224,7 +258,7 @@ class ReaderView extends StatelessWidget {
         }
       },
       itemBuilder: (context) => [
-        if (isCustom)
+        if (isCustom || hasStudy)
           PopupMenuItem<String>(
             key: const ValueKey('reader-menu-edit'),
             value: 'edit',
@@ -233,6 +267,18 @@ class ReaderView extends StatelessWidget {
                 const Icon(Icons.edit_outlined),
                 const SizedBox(width: 12),
                 Flexible(child: Text(l10n.editWork)),
+              ],
+            ),
+          ),
+        if (loaded.isEditedCorpus && hasStudy)
+          PopupMenuItem<String>(
+            key: const ValueKey('reader-menu-revert'),
+            value: 'revert',
+            child: Row(
+              children: [
+                const Icon(Icons.restore),
+                const SizedBox(width: 12),
+                Flexible(child: Text(l10n.revertToOriginal)),
               ],
             ),
           ),
@@ -282,16 +328,77 @@ class ReaderView extends StatelessWidget {
     onStudyChanged?.call();
   }
 
+  Future<void> _confirmRevertCorpusPoem(
+    BuildContext context,
+    ReaderLoaded loaded,
+  ) async {
+    final study = _maybeReadStudy(context);
+    if (study == null) return;
+    final poetry = context.read<PoetryRepository>();
+    final original = await poetry.getOriginalCorpusPoemByKey(
+      loaded.poem.poemKey,
+      language: loaded.poem.language,
+    );
+    if (!context.mounted || original == null) return;
+    final impact = loaded.isInStudy
+        ? await study.previewUserPoemEditImpact(
+            poemKey: loaded.poem.poemKey,
+            oldBody: loaded.poem.body,
+            newBody: original.body,
+          )
+        : null;
+    if (!context.mounted) return;
+    final l10n = context.l10n;
+    final bodyText = (impact != null && impact.resetStudiedChunks > 0)
+        ? l10n.revertProgressWarningBody(
+            impact.resetStudiedChunks,
+            impact.preservedChunks,
+          )
+        : l10n.revertWorkBody;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.revertWorkTitle),
+        content: Text(bodyText),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('reader-confirm-revert'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.revertToOriginal),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    await study.revertCorpusPoemOverride(
+      poemKey: loaded.poem.poemKey,
+      originalBody: original.body,
+      originalTitle: original.title,
+      originalAuthorNames: original.authorNames,
+      originalLanguage: original.language,
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(l10n.workReverted)));
+    await context.read<ReaderCubit>().load(
+      original.id,
+      poemKey: original.poemKey,
+      language: original.language,
+    );
+    if (!context.mounted) return;
+    onPoemChanged?.call();
+    onStudyChanged?.call();
+  }
+
   Future<void> _confirmDeleteCustomPoem(
     BuildContext context,
     ReaderLoaded loaded,
   ) async {
-    StudyRepository? study;
-    try {
-      study = context.read<StudyRepository>();
-    } on ProviderNotFoundException {
-      study = null;
-    }
+    final study = _maybeReadStudy(context);
     if (study == null) return;
 
     final l10n = context.l10n;
@@ -555,93 +662,105 @@ class _ReaderBody extends StatelessWidget {
       ),
       ReaderMissing() => Center(child: Text(l10n.poemNotFound)),
       ReaderError(:final message) => Center(child: Text(message)),
-      ReaderLoaded(:final poem, :final isInStudy) => SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  poem.title,
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
+      ReaderLoaded(:final poem, :final isInStudy, :final isEditedCorpus) =>
+        SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    poem.title,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                _buildAuthorAndYearWrap(
-                  context,
-                  poem: poem,
-                  trailing: [
-                    if (isUserPoemKey(poem.poemKey))
-                      Chip(
-                        key: const ValueKey('reader-my-work-chip'),
-                        visualDensity: VisualDensity.compact,
-                        avatar: Icon(
-                          Icons.edit_note,
-                          size: 16,
-                          color: scheme.secondary,
-                        ),
-                        label: Text(l10n.myWorkBadge),
-                      ),
-                    if (isInStudy && !reviewMode)
-                      Chip(
-                        key: const ValueKey('reader-in-study-chip'),
-                        visualDensity: VisualDensity.compact,
-                        avatar: Icon(
-                          Icons.school_outlined,
-                          size: 16,
-                          color: scheme.primary,
-                        ),
-                        label: Text(l10n.inStudy),
-                      ),
-                  ],
-                ),
-                if (!reviewMode) ...[
-                  const SizedBox(height: 20),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 10,
-                    children: [
-                      FilledButton.icon(
-                        key: const ValueKey('reader-recite-button'),
-                        onPressed: onRecite,
-                        icon: const Icon(Icons.mic),
-                        label: Text(l10n.recite),
-                      ),
-                      if (isInStudy)
-                        FilledButton.tonalIcon(
-                          key: const ValueKey('reader-practice-button'),
-                          onPressed: onPractice,
-                          icon: const Icon(Icons.school_outlined),
-                          label: Text(l10n.practice),
+                  const SizedBox(height: 6),
+                  _buildAuthorAndYearWrap(
+                    context,
+                    poem: poem,
+                    trailing: [
+                      if (isUserPoemKey(poem.poemKey))
+                        Chip(
+                          key: const ValueKey('reader-my-work-chip'),
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            Icons.edit_note,
+                            size: 16,
+                            color: scheme.secondary,
+                          ),
+                          label: Text(l10n.myWorkBadge),
                         )
-                      else
-                        OutlinedButton.icon(
-                          key: const ValueKey('reader-study-button'),
-                          onPressed: onAddToStudy,
-                          icon: const Icon(Icons.bookmark_add_outlined),
-                          label: Text(l10n.addToStudy),
+                      else if (isEditedCorpus)
+                        Chip(
+                          key: const ValueKey('reader-edited-chip'),
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            Icons.edit_outlined,
+                            size: 16,
+                            color: scheme.tertiary,
+                          ),
+                          label: Text(l10n.editedWorkBadge),
+                        ),
+                      if (isInStudy && !reviewMode)
+                        Chip(
+                          key: const ValueKey('reader-in-study-chip'),
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            Icons.school_outlined,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                          label: Text(l10n.inStudy),
                         ),
                     ],
                   ),
-                ],
-                const SizedBox(height: 28),
-                SelectionArea(
-                  child: Text(
-                    poem.body,
-                    style: MnemeTypography.poemStyle(context),
+                  if (!reviewMode) ...[
+                    const SizedBox(height: 20),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      children: [
+                        FilledButton.icon(
+                          key: const ValueKey('reader-recite-button'),
+                          onPressed: onRecite,
+                          icon: const Icon(Icons.mic),
+                          label: Text(l10n.recite),
+                        ),
+                        if (isInStudy)
+                          FilledButton.tonalIcon(
+                            key: const ValueKey('reader-practice-button'),
+                            onPressed: onPractice,
+                            icon: const Icon(Icons.school_outlined),
+                            label: Text(l10n.practice),
+                          )
+                        else
+                          OutlinedButton.icon(
+                            key: const ValueKey('reader-study-button'),
+                            onPressed: onAddToStudy,
+                            icon: const Icon(Icons.bookmark_add_outlined),
+                            label: Text(l10n.addToStudy),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 28),
+                  SelectionArea(
+                    child: Text(
+                      poem.body,
+                      style: MnemeTypography.poemStyle(context),
+                    ),
                   ),
-                ),
-                if (poemAttributionFromKey(poem.poemKey) case final source?)
-                  _buildSourceAttribution(context, source),
-                const SizedBox(height: 40),
-              ],
+                  if (poemAttributionFromKey(poem.poemKey) case final source?)
+                    _buildSourceAttribution(context, source),
+                  const SizedBox(height: 40),
+                ],
+              ),
             ),
           ),
         ),
-      ),
     };
   }
 

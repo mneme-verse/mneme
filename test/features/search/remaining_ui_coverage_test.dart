@@ -486,7 +486,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('First stanza line'));
+    await tester.tap(find.text('First stanza line').first);
     await tester.pumpAndSettle();
     expect(find.byType(StudyDetailPane), findsOneWidget);
 
@@ -776,7 +776,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Tap child chunk -> selects chunk in right pane.
-    await tester.tap(find.text('First stanza line'));
+    await tester.tap(find.text('First stanza line').first);
     await tester.pumpAndSettle();
     expect(find.byType(ChunkReviewPage), findsOneWidget);
 

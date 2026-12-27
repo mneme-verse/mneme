@@ -3,6 +3,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/l10n/l10n.dart';
 
+/// Formats an FSRS scheduling [duration] into a concise button subtitle.
+String formatFsrsInterval(AppLocalizations l10n, Duration duration) {
+  final totalSeconds = duration.inSeconds;
+  if (totalSeconds < 60) return l10n.intervalLessThanMinute;
+  final totalMinutes = (totalSeconds / 60).round();
+  if (totalMinutes < 60) return l10n.intervalMinutes(totalMinutes);
+  final totalHours = (totalMinutes / 60).round();
+  if (totalHours < 24) return l10n.intervalHours(totalHours);
+  final totalDays = (totalHours / 24).round();
+  if (totalDays < 30) return l10n.intervalDays(totalDays);
+  if (totalDays < 365) return l10n.intervalMonths((totalDays / 30).round());
+  return l10n.intervalYears((totalDays / 365).round());
+}
+
 /// Accessible, responsive spaced-repetition rating bar (`Again / Hard / Good / Easy`).
 ///
 /// Renders as a 4-column row on standard screens and automatically wraps into
@@ -13,6 +27,7 @@ class FsrsGradeBar extends StatelessWidget {
     required this.onGrade,
     this.enabled = true,
     this.recommendedRating,
+    this.intervalLabels,
     this.padding = const EdgeInsets.fromLTRB(16, 12, 16, 12),
     super.key,
   });
@@ -25,6 +40,9 @@ class FsrsGradeBar extends StatelessWidget {
 
   /// Optional rating suggested after a voice check, highlighted visually.
   final fsrs.Rating? recommendedRating;
+
+  /// Optional formatted next-interval subtitle for each FSRS rating.
+  final Map<fsrs.Rating, String>? intervalLabels;
 
   /// Outer padding surrounding the grade buttons.
   final EdgeInsetsGeometry padding;
@@ -40,6 +58,7 @@ class FsrsGradeBar extends StatelessWidget {
       _GradeButton(
         key: const ValueKey('fsrs-grade-again'),
         label: l10n.gradeAgain,
+        subtitle: intervalLabels?[fsrs.Rating.again],
         backgroundColor: scheme.errorContainer,
         foregroundColor: scheme.onErrorContainer,
         recommended: recommendedRating == fsrs.Rating.again,
@@ -48,6 +67,7 @@ class FsrsGradeBar extends StatelessWidget {
       _GradeButton(
         key: const ValueKey('fsrs-grade-hard'),
         label: l10n.gradeHard,
+        subtitle: intervalLabels?[fsrs.Rating.hard],
         backgroundColor: semantics.warningContainer,
         foregroundColor: semantics.onWarningContainer,
         recommended: recommendedRating == fsrs.Rating.hard,
@@ -56,6 +76,7 @@ class FsrsGradeBar extends StatelessWidget {
       _GradeButton(
         key: const ValueKey('fsrs-grade-good'),
         label: l10n.gradeGood,
+        subtitle: intervalLabels?[fsrs.Rating.good],
         backgroundColor: semantics.successContainer,
         foregroundColor: semantics.onSuccessContainer,
         recommended: recommendedRating == fsrs.Rating.good,
@@ -64,6 +85,7 @@ class FsrsGradeBar extends StatelessWidget {
       _GradeButton(
         key: const ValueKey('fsrs-grade-easy'),
         label: l10n.gradeEasy,
+        subtitle: intervalLabels?[fsrs.Rating.easy],
         backgroundColor: scheme.primaryContainer,
         foregroundColor: scheme.onPrimaryContainer,
         recommended: recommendedRating == fsrs.Rating.easy,
@@ -127,11 +149,13 @@ class _GradeButton extends StatelessWidget {
     required this.backgroundColor,
     required this.foregroundColor,
     required this.onPressed,
+    this.subtitle,
     this.recommended = false,
     super.key,
   });
 
   final String label;
+  final String? subtitle;
   final Color backgroundColor;
   final Color foregroundColor;
   final VoidCallback? onPressed;
@@ -139,19 +163,38 @@ class _GradeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
     return FilledButton.tonal(
       onPressed: onPressed,
       style: FilledButton.styleFrom(
         backgroundColor: backgroundColor,
         foregroundColor: foregroundColor,
         minimumSize: const Size(48, 48),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        padding: EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: subtitle == null ? 10 : 8,
+        ),
         side: recommended
             ? BorderSide(color: foregroundColor, width: 2)
             : BorderSide.none,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
-      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      child: subtitle == null
+          ? Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                Text(
+                  subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: foregroundColor.withValues(alpha: 0.8),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }

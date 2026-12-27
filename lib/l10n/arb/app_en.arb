@@ -1592,5 +1592,171 @@
     "voiceCheckNoWords": "No words matched yet",
     "@voiceCheckNoWords": {
         "description": "Summary banner when a voice check finishes with no recognized target words"
+    },
+    "editedWorkBadge": "Edited",
+    "@editedWorkBadge": {
+        "description": "Compact badge shown on corpus poems that have local user edits"
+    },
+    "revertToOriginal": "Revert to original",
+    "@revertToOriginal": {
+        "description": "Menu action restoring a locally edited corpus poem to its original text"
+    },
+    "revertWorkTitle": "Revert to original?",
+    "@revertWorkTitle": {
+        "description": "Confirmation dialog title when reverting a corpus poem edit"
+    },
+    "revertWorkBody": "Your edits will be discarded and the original text will be restored.",
+    "@revertWorkBody": {
+        "description": "Confirmation dialog body when reverting an edited corpus poem without losing studied progress"
+    },
+    "revertProgressWarningBody": "{resetCount} studied chunks will reset because their text changed; {preservedCount} unchanged chunks will keep their progress.",
+    "@revertProgressWarningBody": {
+        "description": "Confirmation dialog body warning about FSRS chunk resets when reverting an edited corpus poem",
+        "placeholders": {
+            "resetCount": {
+                "type": "int"
+            },
+            "preservedCount": {
+                "type": "int"
+            }
+        }
+    },
+    "workReverted": "Reverted to original",
+    "@workReverted": {
+        "description": "Snackbar confirming that a corpus poem was reverted to its original text"
+    },
+    "concealmentLabel": "Hide letters: {percent}%",
+    "@concealmentLabel": {
+        "description": "Label above the progressive letter concealment slider",
+        "placeholders": {
+            "percent": {
+                "type": "int"
+            }
+        }
+    },
+    "tapWordToPeekHint": "Tap any hidden word to peek",
+    "@tapWordToPeekHint": {
+        "description": "Subtle hint explaining that masked words can be tapped to reveal them temporarily"
+    },
+    "intervalLessThanMinute": "<1m",
+    "@intervalLessThanMinute": {
+        "description": "FSRS preview interval shorter than one minute"
+    },
+    "intervalMinutes": "{count}m",
+    "@intervalMinutes": {
+        "description": "FSRS preview interval in minutes",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "intervalHours": "{count}h",
+    "@intervalHours": {
+        "description": "FSRS preview interval in hours",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "intervalDays": "{count}d",
+    "@intervalDays": {
+        "description": "FSRS preview interval in days",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "intervalMonths": "{count}mo",
+    "@intervalMonths": {
+        "description": "FSRS preview interval in months",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "intervalYears": "{count}y",
+    "@intervalYears": {
+        "description": "FSRS preview interval in years",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "transcribing": "Transcribing…",
+    "@transcribing": {
+        "description": "Status label shown while finalizing offline speech recognition after stopping recording"
+    },
+    "openAppSettings": "Open settings",
+    "@openAppSettings": {
+        "description": "Button opening Android application settings so the user can grant microphone permission"
+    },
+    "microphonePermissionDeniedHint": "Microphone access is denied. Allow microphone access in settings or your browser to check poems by voice.",
+    "@microphonePermissionDeniedHint": {
+        "description": "Friendly explanation shown when microphone permission is denied"
+    },
+    "dailyNewChunksSetting": "New chunks per day",
+    "@dailyNewChunksSetting": {
+        "description": "Settings label for the daily new-chunk pacing limit"
+    },
+    "dailyNewChunksHint": "Limits how many new stanzas unlock in your daily queue. Due reviews are never blocked.",
+    "@dailyNewChunksHint": {
+        "description": "Helper text describing the daily new-chunk pacing limit"
+    },
+    "dailyNewLimitReached": "{count} more new chunks scheduled for later",
+    "@dailyNewLimitReached": {
+        "description": "Notice shown in the study queue when additional new chunks are deferred by the daily limit",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "learnMoreToday": "Learn more",
+    "@learnMoreToday": {
+        "description": "Button unlocking an extra batch of new chunks for today"
+    },
+    "studyStatsReviewedToday": "Today: {count}",
+    "@studyStatsReviewedToday": {
+        "description": "Compact stat chip showing reviews completed today",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "studyStatsStreak": "Streak: {days}d",
+    "@studyStatsStreak": {
+        "description": "Compact stat chip showing consecutive days with reviews",
+        "placeholders": {
+            "days": {
+                "type": "int"
+            }
+        }
+    },
+    "studyStatsProgress": "Learned: {mastered}/{total}",
+    "@studyStatsProgress": {
+        "description": "Compact stat chip showing mastered chunks out of total chunks",
+        "placeholders": {
+            "mastered": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
+    },
+    "chunkGradedRequeued": "Scheduled again for this session",
+    "@chunkGradedRequeued": {
+        "description": "Snackbar shown after grading a chunk Again and moving it to the end of the session"
+    },
+    "chunkGradedUndo": "Review saved",
+    "@chunkGradedUndo": {
+        "description": "Snackbar shown after grading a chunk with an undo action"
     }
 }
+
