@@ -857,6 +857,250 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'opens home when installed version matches dynamically discovered latest',
+      (tester) async {
+        final client = MockClient((req) async {
+          if (req.url.path == '/latest.json') {
+            return http.Response(
+              json.encode({
+                'version': '1.0+99',
+                'tag': 'data-v1.0+99',
+                'schema_version': 6,
+              }),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        });
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'installed_corpus_version': '1.0+99',
+          installedCorpusVersionPrefKeyForLanguage('en'): '1.0+99',
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+
+        await tester.pumpWidget(
+          harness.build(
+            client: client,
+            manifestUrl: 'https://example.test/$corpusReleaseTag/manifest.json',
+            latestUrl: 'https://example.test/latest.json',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HomePage), findsOneWidget);
+        expect(harness.openedLanguages, ['en']);
+      },
+    );
+
+    testWidgets(
+      'returns to onboarding when latest.json advances and manifest reachable',
+      (tester) async {
+        final enBytes = utf8.encode('en-v99');
+        final client = MockClient((req) async {
+          if (req.url.path == '/latest.json') {
+            return http.Response(
+              json.encode({
+                'version': '1.0+99',
+                'tag': 'data-v1.0+99',
+                'schema_version': 6,
+              }),
+              200,
+            );
+          }
+          if (req.url.path == '/data-v1.0+99/manifest.json') {
+            return http.Response(
+              json.encode({
+                'en': {
+                  'file': 'en.db.gz',
+                  'size': enBytes.length,
+                  'sha256': sha256.convert(enBytes).toString(),
+                  'version': '1.0+99',
+                  'schema_version': 6,
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        });
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'installed_corpus_version': corpusDataVersion,
+          installedCorpusVersionPrefKeyForLanguage('en'): corpusDataVersion,
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+
+        await tester.pumpWidget(
+          harness.build(
+            client: client,
+            manifestUrl: 'https://example.test/$corpusReleaseTag/manifest.json',
+            latestUrl: 'https://example.test/latest.json',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select Language'), findsOneWidget);
+        expect(harness.openedLanguages, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'toggleLanguage stamps dynamically discovered corpus version',
+      (tester) async {
+        final enBytes = utf8.encode('en-dynamic-99');
+        final ruBytes = utf8.encode('ru-dynamic-99');
+        final manifestJson = json.encode({
+          'ru': {
+            'file': 'ru.db.gz',
+            'size': ruBytes.length,
+            'sha256': sha256.convert(ruBytes).toString(),
+            'version': '1.0+99',
+            'schema_version': 6,
+          },
+          'en': {
+            'file': 'en.db.gz',
+            'size': enBytes.length,
+            'sha256': sha256.convert(enBytes).toString(),
+            'version': '1.0+99',
+            'schema_version': 6,
+          },
+        });
+        final client = MockClient((req) async {
+          if (req.url.path == '/latest.json') {
+            return http.Response(
+              json.encode({
+                'version': '1.0+99',
+                'tag': 'data-v1.0+99',
+                'schema_version': 6,
+              }),
+              200,
+            );
+          }
+          if (req.url.path == '/data-v1.0+99/manifest.json') {
+            return http.Response(manifestJson, 200);
+          }
+          if (req.url.path == '/data-v1.0+99/en.db.gz') {
+            return http.Response.bytes(enBytes, 200);
+          }
+          return http.Response('not found', 404);
+        });
+        final ruModel = speechModelForLanguage('ru');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          selectedLanguagesPrefKey: ['ru'],
+          'installed_corpus_version': '1.0+99',
+          installedCorpusVersionPrefKeyForLanguage('ru'): '1.0+99',
+          'installed_model_id': ruModel.id,
+          'installed_model_sha256': ruModel.sha256,
+        });
+        final harness = _AppHarness()
+          ..installGateFiles(language: 'ru', modelId: ruModel.id);
+
+        await tester.pumpWidget(
+          harness.build(
+            client: client,
+            manifestUrl: 'https://example.test/$corpusReleaseTag/manifest.json',
+            latestUrl: 'https://example.test/latest.json',
+          ),
+        );
+        await tester.pumpAndSettle();
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        await tester.runAsync(
+          () => home.onToggleLanguage!('en', enabled: true),
+        );
+        await tester.pumpAndSettle();
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('installed_corpus_version'), '1.0+99');
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          '1.0+99',
+        );
+      },
+    );
+
+    testWidgets(
+      'falls back to manifestClient.activeVersion when pack version is empty',
+      (tester) async {
+        final enBytes = utf8.encode('en-no-ver');
+        final ruBytes = utf8.encode('ru-no-ver');
+        final manifestJson = json.encode({
+          'ru': {
+            'file': 'ru.db.gz',
+            'size': ruBytes.length,
+            'sha256': sha256.convert(ruBytes).toString(),
+            'schema_version': 6,
+          },
+          'en': {
+            'file': 'en.db.gz',
+            'size': enBytes.length,
+            'sha256': sha256.convert(enBytes).toString(),
+            'schema_version': 6,
+          },
+        });
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('manifest.json')) {
+            return http.Response(manifestJson, 200);
+          }
+          if (req.url.path.endsWith('en.db.gz')) {
+            return http.Response.bytes(enBytes, 200);
+          }
+          return http.Response('not found', 404);
+        });
+        final ruModel = speechModelForLanguage('ru');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          selectedLanguagesPrefKey: ['ru'],
+          'installed_corpus_version': corpusDataVersion,
+          'installed_model_id': ruModel.id,
+          'installed_model_sha256': ruModel.sha256,
+        });
+        final harness = _AppHarness()
+          ..installGateFiles(language: 'ru', modelId: ruModel.id);
+        File('${harness.corpusDir.path}/ru.db.gz').writeAsBytesSync(ruBytes);
+
+        await tester.pumpWidget(harness.build(client: client));
+        for (
+          var i = 0;
+          i < 40 && find.byType(HomePage).evaluate().isEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('ru')),
+          corpusDataVersion,
+        );
+
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        await tester.runAsync(
+          () => home.onToggleLanguage!('en', enabled: true),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          corpusDataVersion,
+        );
+      },
+    );
   });
 }
 
@@ -874,6 +1118,7 @@ class _AppHarness {
     LockedResource? speechModel,
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
+    String? latestUrl,
     bool useDefaultStudyOpener = false,
     PhonemizerOpener? phonemizerOpener,
   }) {
@@ -886,6 +1131,7 @@ class _AppHarness {
       speechModel: speechModel,
       client: client,
       manifestUrl: manifestUrl,
+      latestUrl: latestUrl,
       useDefaultStudyOpener: useDefaultStudyOpener,
       phonemizerOpener: phonemizerOpener,
     );
@@ -896,6 +1142,7 @@ class _AppHarness {
     LockedResource? speechModel,
     http.Client? client,
     String manifestUrl = 'https://example.test/manifest.json',
+    String? latestUrl,
     bool useDefaultStudyOpener = false,
     PhonemizerOpener? phonemizerOpener,
   }) {
@@ -912,6 +1159,7 @@ class _AppHarness {
       manifestClient: CorpusManifestClient(
         client: client,
         manifestUrl: Uri.parse(manifestUrl),
+        latestUrl: latestUrl != null ? Uri.parse(latestUrl) : null,
         retryDelay: (_) => Duration.zero,
       ),
       speechModel: speechModel,

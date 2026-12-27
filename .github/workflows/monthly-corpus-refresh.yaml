@@ -99,7 +99,7 @@ jobs:
             exit 1
           fi
           python3 - <<'EOF'
-          import json, os, re, subprocess
+          import json, os, re, subprocess, urllib.request
           from pathlib import Path
 
           text = Path("lib/resources/corpus_manifest.dart").read_text(encoding="utf-8")
@@ -107,6 +107,24 @@ jobs:
           if not m:
               raise SystemExit("Could not find corpusDataVersion")
           prev_version = m.group(1)
+
+          def _ver_key(ver: str) -> tuple[int, int, int]:
+              vm = re.fullmatch(r"(\d+)\.(\d+)\+(\d+)", ver)
+              if not vm:
+                  return (0, 0, 0)
+              return (int(vm.group(1)), int(vm.group(2)), int(vm.group(3)))
+
+          r2_base = (os.environ.get("R2_BASE_URL") or "").strip().rstrip("/")
+          if r2_base:
+              try:
+                  with urllib.request.urlopen(f"{r2_base}/latest.json", timeout=5) as resp:
+                      latest_data = json.loads(resp.read().decode("utf-8"))
+                  live_ver = latest_data.get("version") if isinstance(latest_data, dict) else None
+                  if isinstance(live_ver, str) and re.fullmatch(r"[0-9]+\.[0-9]+\+[0-9]+", live_ver):
+                      if _ver_key(live_ver) > _ver_key(prev_version):
+                          prev_version = live_ver
+              except Exception:
+                  pass
 
           input_target = (os.environ.get("INPUT_TARGET") or "").strip()
           if input_target:
@@ -1003,7 +1021,7 @@ jobs:
 
             Automated monthly refresh of the corpus release to `data-v${{ needs.plan.outputs.target_version }}` (Russian & English Wikisource snapshots `${{ steps.assemble.outputs.ws_dates || 'cached' }}` + PoeTree + typography normalization + Wikimedia `pageview_complete` popularity for `${{ needs.plan.outputs.months }}`; rebuilt vectors: `${{ steps.assemble.outputs.rebuilt_vectors || 'none' }}`).
 
-            Updated files:
+            `latest.json` on Cloudflare R2 is updated automatically during upload so existing clients pick up the new corpus dynamically. This PR refreshes the bundled offline fallback metadata and popularity snapshots:
             - `lib/resources/corpus_manifest.dart` (`corpusDataVersion`, `fallbackCorpusPackBytes`, `fallbackCatalogPackBytes`)
             - `tool/popularity/*.json`
 

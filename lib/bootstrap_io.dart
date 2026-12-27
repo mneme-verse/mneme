@@ -54,10 +54,13 @@ Future<void> bootstrap() async {
   final ghManifest = corpusReleaseBase(
     corpusReleaseTag,
   ).resolve('manifest.json');
+  final useGhFallback = primaryManifest?.host != ghManifest.host;
   final manifestClient = CorpusManifestClient(
     manifestUrl: primaryManifest,
-    fallbackManifestUrl: primaryManifest?.host != ghManifest.host
-        ? ghManifest
+    latestUrl: resolveCorpusLatestUrl(),
+    fallbackManifestUrl: useGhFallback ? ghManifest : null,
+    fallbackManifestUrlForTag: useGhFallback
+        ? (tag) => corpusReleaseBase(tag).resolve('manifest.json')
         : null,
     manifestCache: const SharedPreferencesManifestCache(),
   );

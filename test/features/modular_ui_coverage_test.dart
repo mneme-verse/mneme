@@ -779,6 +779,10 @@ void main() {
         when(manifestClient.fetchManifest).thenAnswer(
           (_) async => const CorpusManifest(packs: {}),
         );
+        when(manifestClient.resolveTargetVersion).thenAnswer(
+          (_) async => corpusDataVersion,
+        );
+        when(() => manifestClient.activeVersion).thenReturn(corpusDataVersion);
 
         final openedDbs = <AppDatabase>[];
         await tester.pumpWidget(
@@ -853,6 +857,10 @@ void main() {
         when(manifestClient.fetchManifest).thenAnswer(
           (_) async => const CorpusManifest(packs: {}),
         );
+        when(manifestClient.resolveTargetVersion).thenAnswer(
+          (_) async => corpusDataVersion,
+        );
+        when(() => manifestClient.activeVersion).thenReturn(corpusDataVersion);
 
         final openedDbs = <AppDatabase>[];
         await tester.pumpWidget(
@@ -897,6 +905,10 @@ void main() {
         when(manifestClient.fetchManifest).thenAnswer(
           (_) async => const CorpusManifest(packs: {}),
         );
+        when(manifestClient.resolveTargetVersion).thenAnswer(
+          (_) async => corpusDataVersion,
+        );
+        when(() => manifestClient.activeVersion).thenReturn(corpusDataVersion);
 
         final first = _FakeFtsDatabase();
         final second = _FakeFtsDatabase();

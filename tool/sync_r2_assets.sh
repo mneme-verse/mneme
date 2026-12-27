@@ -18,6 +18,7 @@ set -euo pipefail
 SYNC_CORPORA=""
 FROM_DIR=""
 SYNC_MODELS=0
+UPDATE_LATEST=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,6 +34,10 @@ while [ $# -gt 0 ]; do
       SYNC_MODELS=1
       shift
       ;;
+    --no-latest)
+      UPDATE_LATEST=0
+      shift
+      ;;
     *)
       echo "Unknown option: $1" >&2
       exit 1
@@ -42,6 +47,7 @@ done
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 r2_put() {
   local key="$1"
@@ -126,11 +132,30 @@ if [ -n "$SYNC_CORPORA" ]; then
       "$CORPORA_DIR/manifest.json" \
       "application/json" \
       "public, max-age=300"
+
+    if [ "$UPDATE_LATEST" -eq 1 ]; then
+      existing_latest="$WORK_DIR/existing_latest.json"
+      if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+        curl -fsS \
+          -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+          "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CLOUDFLARE_R2_BUCKET}/objects/latest.json" \
+          -o "$existing_latest" || rm -f "$existing_latest"
+      fi
+      python3 "${ROOT_DIR}/tool/update_latest_manifest.py" \
+        --tag "$SYNC_CORPORA" \
+        --manifest "$CORPORA_DIR/manifest.json" \
+        --existing "$existing_latest" \
+        --output "$WORK_DIR/latest.json"
+      echo "Uploading latest.json (${SYNC_CORPORA}) to R2..."
+      r2_put "latest.json" \
+        "$WORK_DIR/latest.json" \
+        "application/json" \
+        "public, max-age=300"
+    fi
   fi
 fi
 
 if [ "$SYNC_MODELS" -eq 1 ]; then
-  ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   declare -A MODELS=(
     ["sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"]="encoder.int8.onnx decoder.onnx joiner.onnx tokens.txt"
   )
