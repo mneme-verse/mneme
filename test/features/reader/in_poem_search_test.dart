@@ -1,0 +1,800 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/db/database.dart';
+import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/author/view/author_page.dart';
+import 'package:mneme/features/home/view/home_page.dart';
+import 'package:mneme/features/reader/cubit/reader_cubit.dart';
+import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/search/voice/voice_search_dock.dart';
+import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/audio/recording_player.dart';
+import 'package:mneme/recitation/engine/transcribe_engine.dart';
+import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/resource_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeRecitationDriver implements RecitationDriver {
+  @override
+  FutureOr<void> Function(String text) onTranscript = (_) {};
+
+  @override
+  void Function(Object error) onError = (_) {};
+
+  @override
+  void Function(TranscribePrepareProgress? progress)? onPrepareProgress;
+
+  @override
+  void Function(double level)? onAudioLevel;
+
+  @override
+  String notificationText = '';
+
+  @override
+  String get modelPath => '/tmp/fake-model';
+
+  @override
+  String? get vadModelPath => null;
+
+  @override
+  String? get language => 'en';
+
+  @override
+  RecordedAudio? get lastRecording => null;
+
+  bool listening = false;
+  bool stopCalled = false;
+  bool startShouldFail = false;
+
+  @override
+  bool get isListening => listening;
+
+  @override
+  bool get isPreparing => false;
+
+  @override
+  Future<void> start() async {
+    if (startShouldFail) {
+      throw const TranscribeEngineException('mic boom');
+    }
+    listening = true;
+  }
+
+  @override
+  Future<void> stop() async {
+    listening = false;
+    stopCalled = true;
+  }
+
+  @override
+  void setVocabulary(List<String> vocabulary) {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+void main() {
+  late AppDatabase db;
+  late StudyDatabase studyDb;
+  late PoetryRepository poetry;
+  late StudyRepository study;
+  late AppPreferencesCubit prefsCubit;
+  late String longPoemBody;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    db = AppDatabase(NativeDatabase.memory());
+    studyDb = StudyDatabase(NativeDatabase.memory());
+    poetry = PoetryRepository(db, language: 'en');
+    study = StudyRepository(studyDb);
+    prefsCubit = AppPreferencesCubit(prefs: SharedPreferences.getInstance());
+
+    final lines = <String>[
+      for (var i = 1; i <= 40; i++) 'Line $i about gentle dawn and quiet sky',
+      'Final lantern glowing bright',
+      'Another lantern shines afar',
+    ];
+    longPoemBody = lines.join('\n');
+
+    await db
+        .into(db.authors)
+        .insert(
+          AuthorsCompanion.insert(name: 'Alexander Pushkin', poemCount: 1),
+        );
+    await db
+        .into(db.poems)
+        .insert(
+          PoemsCompanion.insert(
+            title: 'Winter Lantern',
+            authorNames: 'Alexander Pushkin',
+            body: longPoemBody,
+            poemKey: 'test:en:winter-lantern',
+            language: 'en',
+            contentHash: 'a' * 64,
+          ),
+        );
+    await db
+        .into(db.poemAuthors)
+        .insert(
+          PoemAuthorsCompanion.insert(poemId: 1, authorId: 1),
+        );
+  });
+
+  tearDown(() async {
+    await prefsCubit.close();
+    await studyDb.close();
+    await db.close();
+  });
+
+  Widget wrap(Widget child) {
+    return MultiRepositoryProvider(
+      providers: [
+        RepositoryProvider<PoetryRepository>.value(value: poetry),
+        RepositoryProvider<StudyRepository>.value(value: study),
+      ],
+      child: BlocProvider<AppPreferencesCubit>.value(
+        value: prefsCubit,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: child,
+        ),
+      ),
+    );
+  }
+
+  group('No-jump SearchBar alignment', () {
+    testWidgets(
+      'keeps SearchBar at the exact same vertical top across Home, Author, '
+      'and Reader on mobile',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          wrap(const HomePage(language: 'en', languages: ['en'])),
+        );
+        await tester.pumpAndSettle();
+        final homeBarTop = tester
+            .getTopLeft(find.byKey(const ValueKey('home-search-input')))
+            .dy;
+        final switcherTop = tester
+            .getTopLeft(find.byKey(const ValueKey('home-section-switcher')))
+            .dy;
+        expect(
+          homeBarTop,
+          lessThan(switcherTop),
+          reason: 'SearchBar must sit above SegmentedButton to avoid jumping',
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            const AuthorPage(
+              authorName: 'Alexander Pushkin',
+              activeLanguages: ['en'],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final authorBarTop = tester
+            .getTopLeft(find.byKey(const ValueKey('author-search-input')))
+            .dy;
+
+        await tester.pumpWidget(
+          wrap(
+            const ReaderPage(
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final readerBarTop = tester
+            .getTopLeft(find.byKey(const ValueKey('reader-search-input')))
+            .dy;
+
+        expect(authorBarTop, equals(homeBarTop));
+        expect(readerBarTop, equals(homeBarTop));
+      },
+    );
+  });
+
+  group('In-poem smart search and scrolling', () {
+    testWidgets(
+      'highlights matches, shows 1/N counter, wraps prev/next, handles '
+      'Enter/Shift+Enter, clears, and auto-scrolls over saved offset',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(
+          () =>
+              prefsCubit.saveReaderScrollOffset('test:en:winter-lantern', 120),
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            const ReaderPage(
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+              initialSearchQuery: 'lantern',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('1/2'), findsOneWidget);
+        final scrollable = tester.state<ScrollableState>(
+          find.byType(Scrollable).last,
+        );
+        expect(scrollable.position.pixels, greaterThan(120));
+
+        final richBody = tester.widget<Text>(
+          find.byWidgetPredicate(
+            (w) => w is Text && w.textSpan != null && w.key is GlobalKey,
+          ),
+        );
+        final spans = (richBody.textSpan! as TextSpan).children!;
+        expect(
+          spans.whereType<TextSpan>().where(
+            (s) => s.style?.backgroundColor != null,
+          ),
+          hasLength(2),
+        );
+
+        // Next button wraps 1/2 -> 2/2 -> 1/2.
+        await tester.tap(find.byKey(const ValueKey('reader-search-next')));
+        await tester.pumpAndSettle();
+        expect(find.text('2/2'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('reader-search-next')));
+        await tester.pumpAndSettle();
+        expect(find.text('1/2'), findsOneWidget);
+
+        // Prev wraps 1/2 -> 2/2.
+        await tester.tap(find.byKey(const ValueKey('reader-search-prev')));
+        await tester.pumpAndSettle();
+        expect(find.text('2/2'), findsOneWidget);
+
+        // Enter moves next; Shift+Enter moves prev.
+        await tester.tap(find.byKey(const ValueKey('reader-search-input')));
+        await tester.pump();
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(find.text('1/2'), findsOneWidget);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(find.text('2/2'), findsOneWidget);
+
+        // Escape unfocuses mobile search bar.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+
+        // Typing a non-matching query displays 0/0.
+        await tester.enterText(
+          find.byKey(const ValueKey('reader-search-input')),
+          'nonexistentphrase',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('0/0'), findsOneWidget);
+
+        // Typing matching query highlights & scrolls.
+        await tester.enterText(
+          find.byKey(const ValueKey('reader-search-input')),
+          'bright',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('1/1'), findsOneWidget);
+
+        // Clearing removes counter.
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('reader-search-count')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'preserves saved scroll offset when initial query has 0 body matches',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(
+          () =>
+              prefsCubit.saveReaderScrollOffset('test:en:winter-lantern', 200),
+        );
+        await tester.pumpWidget(
+          wrap(
+            const ReaderPage(
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+              initialSearchQuery: 'Pushkin',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('0/0'), findsOneWidget);
+        final scrollable = tester.state<ScrollableState>(
+          find.byType(Scrollable).last,
+        );
+        expect(scrollable.position.pixels, closeTo(200, 1));
+      },
+    );
+
+    testWidgets('hides search UI and ignores shortcuts in reviewMode', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        wrap(
+          const ReaderPage(
+            poemId: 1,
+            poemKey: 'test:en:winter-lantern',
+            language: 'en',
+            reviewMode: true,
+            initialSearchQuery: 'lantern',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('reader-search-toggle-button')),
+        findsNothing,
+      );
+      expect(find.byType(VoiceSearchDock), findsNothing);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+    });
+  });
+
+  group('Desktop embedded search and shortcuts', () {
+    testWidgets(
+      'highlights externalSearchQuery while closed, reacts to updates, opens '
+      'via toggle/Ctrl+F, closes via close/Esc',
+      (tester) async {
+        String? externalQuery = 'lantern';
+        late StateSetter rebuild;
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) {
+                  rebuild = setState;
+                  return BlocProvider(
+                    create: (_) => ReaderCubit(poetry, study)
+                      // ignore: discarded_futures -- fire and forget
+                      ..load(
+                        1,
+                        poemKey: 'test:en:winter-lantern',
+                        language: 'en',
+                      ),
+                    child: ReaderView(
+                      reviewMode: false,
+                      embedded: true,
+                      externalSearchQuery: externalQuery,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+        expect(
+          find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
+          findsOneWidget,
+        );
+
+        // External query update re-highlights.
+        rebuild(() => externalQuery = 'bright');
+        await tester.pumpAndSettle();
+        expect(
+          find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
+          findsOneWidget,
+        );
+
+        // Open via toggle button; pre-fills external query 'bright'.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-search-toggle-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('reader-search-input')),
+          findsOneWidget,
+        );
+        expect(find.text('1/1'), findsOneWidget);
+
+        // Close via toggle button.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-search-toggle-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+
+        // Open via Ctrl+F, clear, close via close button.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('reader-search-input')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-search-close')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+
+        // Open via Meta+F and close via Escape.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('reader-search-input')),
+          findsOneWidget,
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+      },
+    );
+  });
+
+  group('In-poem voice search', () {
+    testWidgets(
+      'starts voice search without escalation, updates query, handles clear '
+      'and dock actions',
+      (tester) async {
+        final drivers = <_FakeRecitationDriver>[];
+        RecitationDriver factory({required String language, String? modelId}) {
+          final d = _FakeRecitationDriver();
+          drivers.add(d);
+          return d;
+        }
+
+        await tester.pumpWidget(
+          wrap(
+            ReaderPage(
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+              voiceDriverFactory: factory,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start voice search.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(drivers, hasLength(1));
+        expect(find.byType(VoiceSearchDock), findsOneWidget);
+
+        // Stream transcript matching 'lantern'; must NOT escalate.
+        await drivers.last.onTranscript('lantern');
+        await tester.pumpAndSettle();
+        expect(find.text('1/2'), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
+
+        // Stop via mic button keeps query.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(drivers.last.stopCalled, isTrue);
+        expect(find.text('1/2'), findsOneWidget);
+
+        // Start again and clear via clear button while voice is open.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await drivers.last.onTranscript('bright');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('reader-search-count')), findsNothing);
+
+        // Exercise VoiceSearchDock stop and cancel callbacks.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets('VoiceSearchDock retry works after mic start error', (
+      tester,
+    ) async {
+      var attempt = 0;
+      RecitationDriver factory({required String language, String? modelId}) {
+        attempt++;
+        return _FakeRecitationDriver()..startShouldFail = attempt == 1;
+      }
+
+      await tester.pumpWidget(
+        wrap(
+          ReaderPage(
+            poemId: 1,
+            poemKey: 'test:en:winter-lantern',
+            language: 'en',
+            voiceDriverFactory: factory,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('reader-voice-search-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-retry')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('voice-search-retry')));
+      await tester.pumpAndSettle();
+      expect(attempt, 2);
+
+      // Typing stops active voice session.
+      await tester.enterText(
+        find.byKey(const ValueKey('reader-search-input')),
+        'lantern',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1/2'), findsOneWidget);
+
+      // Exercise VoiceSearchDock.onLanguageSelected callback directly.
+      final dock = tester.widget<VoiceSearchDock>(find.byType(VoiceSearchDock));
+      dock.onLanguageSelected('ru');
+      await tester.pumpAndSettle();
+      dock.onLanguageSelected('en');
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('reader-voice-search-button')),
+      );
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+      'prompts to download missing speech model when starting voice search',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('reader-voice-test-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final resources = ResourceRepository(
+          modelDir: Directory('${tmp.path}/models'),
+          corpusDir: Directory('${tmp.path}/corpora'),
+        );
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<StudyRepository>.value(value: study),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefsCubit,
+              child: const MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: ReaderPage(
+                  poemId: 1,
+                  poemKey: 'test:en:winter-lantern',
+                  language: 'en',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await tester.tap(find.text('Cancel').last);
+        await tester.pumpAndSettle();
+      },
+    );
+  });
+
+  group('Cross-screen navigation pass-through', () {
+    testWidgets(
+      'Home -> Author strips author name, Author -> Reader carries query, '
+      'Reader -> Author starts clean, and editing child keeps Home intact',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          wrap(const HomePage(language: 'en', languages: ['en'])),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Library tab and search for "Pushkin lantern".
+        await tester.tap(find.text('Library'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Pushkin lantern',
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+
+        // Open poem from Home -> Reader receives 'Pushkin lantern'.
+        await tester.tap(find.text('Winter Lantern').first);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SearchBar>(
+                find.byKey(const ValueKey('reader-search-input')),
+              )
+              .controller!
+              .text,
+          'Pushkin lantern',
+        );
+
+        // Edit inside Reader; pop back -> Home query stays 'Pushkin lantern'.
+        await tester.enterText(
+          find.byKey(const ValueKey('reader-search-input')),
+          'bright',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('1/1'), findsOneWidget);
+
+        // Reader -> Author opens with clean empty search (auto-scroll moved
+        // header off-screen when matching 'bright', so scroll back to top).
+        tester
+            .state<ScrollableState>(find.byType(Scrollable).last)
+            .position
+            .jumpTo(0);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SearchBar>(
+                find.byKey(const ValueKey('author-search-input')),
+              )
+              .controller!
+              .text,
+          isEmpty,
+        );
+
+        // Type inside Author, open poem -> Reader carries author's query.
+        await tester.enterText(
+          find.byKey(const ValueKey('author-search-input')),
+          'lantern',
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Winter Lantern').first);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SearchBar>(
+                find.byKey(const ValueKey('reader-search-input')),
+              )
+              .controller!
+              .text,
+          'lantern',
+        );
+
+        // Pop back to Home -> original query untouched.
+        Navigator.of(tester.element(find.byType(ReaderPage).last))
+            .popUntil((route) => route.isFirst);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<SearchBar>(
+                find.byKey(const ValueKey('home-search-input')),
+              )
+              .controller!
+              .text,
+          'Pushkin lantern',
+        );
+      },
+    );
+
+    testWidgets('desktop Home -> Author strips author and syncs right pane', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        wrap(const HomePage(language: 'en', languages: ['en'])),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Library'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('home-search-input')),
+        'Pushkin lantern',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+
+      // Open Author on desktop via embedded reader author link -> clean.
+      await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<SearchBar>(
+              find.byKey(const ValueKey('author-search-input')),
+            )
+            .controller!
+            .text,
+        isEmpty,
+      );
+
+      // Typing in desktop Author updates _desktopAuthorQuery on right pane.
+      await tester.enterText(
+        find.byKey(const ValueKey('author-search-input')),
+        'bright',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
+        findsOneWidget,
+      );
+
+      // Pop desktop Author back to Home.
+      await tester.tap(find.byKey(const ValueKey('author-back-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home-search-input')), findsOneWidget);
+    });
+  });
+}

@@ -16,6 +16,7 @@ import 'package:mneme/features/import/url_importer.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
+import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
@@ -194,7 +195,9 @@ class HomeView extends StatefulWidget {
 class _HomeViewState extends State<HomeView> {
   final _searchController = TextEditingController();
   final Map<String, bool> _expandedGroups = <String, bool>{};
-  final List<String> _desktopAuthorStack = <String>[];
+  final List<({String author, String initialQuery})> _desktopAuthorStack =
+      <({String author, String initialQuery})>[];
+  String _desktopAuthorQuery = '';
   VoiceSearchController? _voice;
   bool _isDesktop = false;
   bool _localSearchHintDismissed = false;
@@ -1095,13 +1098,21 @@ class _HomeViewState extends State<HomeView> {
     _load(immediate: true);
   }
 
-  void _openAuthor(String authorName, {required bool isDesktop}) {
+  void _openAuthor(
+    String authorName, {
+    required bool isDesktop,
+    bool carrySearchQuery = true,
+  }) {
     _stopVoiceIfOpen();
+    final carried = carrySearchQuery
+        ? stripAuthorFromQuery(_query, authorName)
+        : '';
     if (isDesktop) {
       setState(() {
         if (_desktopAuthorStack.isEmpty ||
-            _desktopAuthorStack.last != authorName) {
-          _desktopAuthorStack.add(authorName);
+            _desktopAuthorStack.last.author != authorName) {
+          _desktopAuthorStack.add((author: authorName, initialQuery: carried));
+          _desktopAuthorQuery = carried;
         }
       });
       return;
@@ -1112,6 +1123,7 @@ class _HomeViewState extends State<HomeView> {
             AuthorPage.route(
               authorName: authorName,
               activeLanguages: _activeLanguages,
+              initialQuery: carried.isEmpty ? null : carried,
               speechModelId: widget.speechModelId,
               onStudyChanged: _refreshAfterChange,
               voiceDriverFactory: widget.voiceDriverFactory,
@@ -1260,6 +1272,7 @@ class _HomeViewState extends State<HomeView> {
     bool reviewMode = false,
   }) {
     _stopVoiceIfOpen();
+    final carriedQuery = _query.trim().isEmpty ? null : _query.trim();
     unawaited(
       Navigator.of(context)
           .push(
@@ -1268,8 +1281,15 @@ class _HomeViewState extends State<HomeView> {
               poemKey: poemKey,
               language: language,
               reviewMode: reviewMode,
+              initialSearchQuery: carriedQuery,
+              speechModelId: widget.speechModelId,
+              voiceDriverFactory: widget.voiceDriverFactory,
               onAuthorTap: (author) {
-                _openAuthor(author, isDesktop: false);
+                _openAuthor(
+                  author,
+                  isDesktop: false,
+                  carrySearchQuery: false,
+                );
               },
               onPoemChanged: _refreshAfterChange,
               onPoemDeleted: () {
@@ -1451,7 +1471,8 @@ class _HomeViewState extends State<HomeView> {
         _isDesktop = isDesktop;
 
         if (isDesktop) {
-          final currentAuthor = _desktopAuthorStack.lastOrNull;
+          final currentEntry = _desktopAuthorStack.lastOrNull;
+          final currentAuthor = currentEntry?.author;
           return Scaffold(
             body: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1471,14 +1492,20 @@ class _HomeViewState extends State<HomeView> {
                         ),
                         const Divider(height: 1),
                         Expanded(
-                          child: currentAuthor != null
+                          child: currentEntry != null
                               ? AuthorView(
                                   key: ValueKey(
-                                    'desktop-author-$currentAuthor',
+                                    'desktop-author-${currentEntry.author}',
                                   ),
-                                  authorName: currentAuthor,
+                                  authorName: currentEntry.author,
                                   activeLanguages: _activeLanguages,
                                   embedded: true,
+                                  initialQuery: currentEntry.initialQuery,
+                                  onQueryChanged: (q) {
+                                    if (_desktopAuthorQuery != q) {
+                                      setState(() => _desktopAuthorQuery = q);
+                                    }
+                                  },
                                   speechModelId: widget.speechModelId,
                                   voiceDriverFactory: widget.voiceDriverFactory,
                                   selectedPoemKey: _selectedPoem?.poemKey,
@@ -1616,7 +1643,12 @@ class _HomeViewState extends State<HomeView> {
                 tooltip: MaterialLocalizations.of(context).backButtonTooltip,
                 icon: const Icon(Icons.arrow_back),
                 onPressed: () {
-                  setState(_desktopAuthorStack.removeLast);
+                  setState(() {
+                    _desktopAuthorStack.removeLast();
+                    _desktopAuthorQuery = _desktopAuthorStack.isEmpty
+                        ? ''
+                        : _desktopAuthorStack.last.initialQuery;
+                  });
                   _refreshAfterChange();
                 },
               ),
@@ -1674,11 +1706,20 @@ class _HomeViewState extends State<HomeView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              isDesktop ? 12 : 16,
+              8,
+              isDesktop ? 12 : 16,
+              8,
+            ),
+            child: _buildSearchBar(),
+          ),
           if (_hasStudy)
             Padding(
               padding: EdgeInsets.fromLTRB(
                 isDesktop ? 12 : 16,
-                8,
+                0,
                 isDesktop ? 12 : 16,
                 4,
               ),
@@ -1702,15 +1743,6 @@ class _HomeViewState extends State<HomeView> {
                     _selectSection(selection.first),
               ),
             ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              isDesktop ? 12 : 16,
-              isDesktop ? 4 : 6,
-              isDesktop ? 12 : 16,
-              8,
-            ),
-            child: _buildSearchBar(),
-          ),
           BlocBuilder<SearchCubit, SearchState>(
             builder: (context, state) {
               final studiedByAuthor = state is SearchLoaded
@@ -2536,11 +2568,21 @@ class _HomeViewState extends State<HomeView> {
             final isReview =
                 _selectedPoemReviewMode &&
                 _selectedPoem?.poemKey == poem.poemKey;
+            final activeSearch = _desktopAuthorStack.isNotEmpty
+                ? _desktopAuthorQuery
+                : _query;
             return _EmbeddedPoemPreview(
               key: ValueKey('desktop-poem-${poem.poemKey}-$isReview'),
               poem: poem,
               reviewMode: isReview,
-              onAuthorTap: (author) => _openAuthor(author, isDesktop: true),
+              externalSearchQuery: activeSearch,
+              speechModelId: widget.speechModelId,
+              voiceDriverFactory: widget.voiceDriverFactory,
+              onAuthorTap: (author) => _openAuthor(
+                author,
+                isDesktop: true,
+                carrySearchQuery: false,
+              ),
               onStudyChanged: _refreshAfterChange,
               onPoemChanged: _refreshAfterChange,
               onReviewCompleted: () {
@@ -2837,6 +2879,9 @@ class _EmbeddedPoemPreview extends StatelessWidget {
     required this.onStudyChanged,
     required this.onPoemChanged,
     required this.onPoemDeleted,
+    this.externalSearchQuery,
+    this.speechModelId,
+    this.voiceDriverFactory,
     this.reviewMode = false,
     this.onReviewCompleted,
     super.key,
@@ -2847,6 +2892,9 @@ class _EmbeddedPoemPreview extends StatelessWidget {
   final VoidCallback onStudyChanged;
   final VoidCallback onPoemChanged;
   final VoidCallback onPoemDeleted;
+  final String? externalSearchQuery;
+  final String? speechModelId;
+  final VoiceDriverFactory? voiceDriverFactory;
   final bool reviewMode;
   final VoidCallback? onReviewCompleted;
 
@@ -2874,6 +2922,9 @@ class _EmbeddedPoemPreview extends StatelessWidget {
       child: ReaderView(
         reviewMode: reviewMode,
         embedded: true,
+        externalSearchQuery: externalSearchQuery,
+        speechModelId: speechModelId,
+        voiceDriverFactory: voiceDriverFactory,
         onAuthorTap: onAuthorTap,
         onStudyChanged: onStudyChanged,
         onPoemChanged: onPoemChanged,
