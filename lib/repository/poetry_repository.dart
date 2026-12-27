@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -200,22 +201,81 @@ class PoetryRepository {
   }) async {
     final trimmed = query.trim();
     final fetchDepth = limit + offset;
-    final userMatches = await _searchUserPoems(
-      trimmed,
-      activeLanguages,
-      limit: fetchDepth,
-      offset: 0,
-    );
-    if (customOnly) {
-      if (offset >= userMatches.length) {
-        return const SearchPoemsResult(poems: <Poem>[]);
-      }
-      final end = offset + limit;
-      final page = userMatches.sublist(
-        offset,
-        end > userMatches.length ? userMatches.length : end,
+    if (trimmed.isEmpty) {
+      final userMatches = await _searchUserPoems(
+        trimmed,
+        activeLanguages,
+        limit: fetchDepth,
+        offset: 0,
       );
-      return SearchPoemsResult(poems: page);
+      if (customOnly) {
+        return SearchPoemsResult(poems: _slicePage(userMatches, offset, limit));
+      }
+      final entries = _entriesFor(
+        activeLanguages,
+        restrictToExisting: _databases.length > 1,
+      ).toList();
+      if (entries.isEmpty) {
+        return SearchPoemsResult(poems: _slicePage(userMatches, offset, limit));
+      }
+      List<Poem> corpusMatches;
+      if (entries.length == 1) {
+        final hits = await _searchInDbWithScores(
+          entries.first.key,
+          entries.first.value,
+          trimmed,
+          limit: fetchDepth,
+          offset: 0,
+        );
+        corpusMatches = [for (final h in hits) h.poem];
+      } else {
+        final perDb = await Future.wait([
+          for (final entry in entries)
+            _searchInDbWithScores(
+              entry.key,
+              entry.value,
+              trimmed,
+              limit: fetchDepth,
+              offset: 0,
+            ),
+        ]);
+        corpusMatches = [for (final h in mergeLexicalHits(perDb)) h.poem];
+      }
+      corpusMatches = await _applyOverridesToPoems(corpusMatches);
+      if (userMatches.isEmpty) {
+        return SearchPoemsResult(
+          poems: _slicePage(corpusMatches, offset, limit),
+        );
+      }
+      final seen = <String>{};
+      final combined = <Poem>[];
+      for (final poem in [...userMatches, ...corpusMatches]) {
+        if (seen.add(poem.poemKey)) {
+          combined.add(poem);
+        }
+      }
+      return SearchPoemsResult(poems: _slicePage(combined, offset, limit));
+    }
+
+    final candidateDepth = fetchDepth < 60 ? 60 : fetchDepth;
+    if (customOnly) {
+      final userHits = await _searchUserPoemsWithScores(
+        trimmed,
+        activeLanguages,
+        limit: candidateDepth,
+        offset: 0,
+      );
+      final userByKey = {for (final h in userHits) h.poem.poemKey: h.poem};
+      final ranked = rankHybridResults(
+        query: trimmed,
+        lexicalHits: userHits,
+        limit: fetchDepth,
+      );
+      final ordered = [
+        for (final item in ranked)
+          if (userByKey[item.poemKey] != null) userByKey[item.poemKey]!,
+      ];
+      return SearchPoemsResult(poems: _slicePage(ordered, offset, limit));
     }
 
     final entries = _entriesFor(
@@ -223,159 +283,139 @@ class PoetryRepository {
       restrictToExisting: _databases.length > 1,
     ).toList();
     if (entries.isEmpty) {
-      if (offset >= userMatches.length) {
-        return const SearchPoemsResult(poems: <Poem>[]);
-      }
-      final end = offset + limit;
-      final page = userMatches.sublist(
-        offset,
-        end > userMatches.length ? userMatches.length : end,
+      final userHits = await _searchUserPoemsWithScores(
+        trimmed,
+        activeLanguages,
+        limit: candidateDepth,
+        offset: 0,
       );
-      return SearchPoemsResult(poems: page);
+      final userByKey = {for (final h in userHits) h.poem.poemKey: h.poem};
+      final ranked = rankHybridResults(
+        query: trimmed,
+        lexicalHits: userHits,
+        limit: fetchDepth,
+      );
+      final ordered = [
+        for (final item in ranked)
+          if (userByKey[item.poemKey] != null) userByKey[item.poemKey]!,
+      ];
+      return SearchPoemsResult(poems: _slicePage(ordered, offset, limit));
     }
 
     final targetLanguages = [for (final e in entries) e.key];
     final useHybrid =
-        trimmed.isNotEmpty &&
+        isSemanticQueryEligible(trimmed) &&
         (semanticSearch?.isReadyForAny(targetLanguages) ?? false);
 
-    List<Poem> corpusMatches;
-    List<LexicalSearchHit> lexicalHits;
-    var semanticHits = const <VectorSearchHit>[];
-    final poemsByKey = <String, Poem>{};
-
-    if (useHybrid) {
-      final candidateDepth = fetchDepth < 60 ? 60 : fetchDepth;
-      final ftsFuture = Future.wait([
-        for (final entry in entries)
-          _searchInDbWithScores(
-            entry.key,
-            entry.value,
-            trimmed,
-            limit: candidateDepth,
-            offset: 0,
-          ),
-      ]);
-      final semanticFuture = semanticSearch!.search(
-        trimmed,
-        targetLanguages,
-        limit: candidateDepth,
-      );
-      final perDb = await ftsFuture;
-      semanticHits = await semanticFuture;
-      lexicalHits = mergeLexicalHits(perDb);
-      final ftsKeys = [for (final h in lexicalHits) h.poem.poemKey];
-      final semanticKeys = [for (final h in semanticHits) h.poemKey];
-
-      final fused = fuseRrf(
-        lexicalKeys: ftsKeys,
-        semanticKeys: semanticKeys,
-        limit: fetchDepth,
-      );
-
-      for (final hit in lexicalHits) {
-        poemsByKey[hit.poem.poemKey] = hit.poem;
-      }
-      final missingKeys = <String>[
-        for (final item in fused)
-          if (!poemsByKey.containsKey(item.poemKey)) item.poemKey,
-        if (semanticHits.isNotEmpty &&
-            !poemsByKey.containsKey(semanticHits.first.poemKey))
-          semanticHits.first.poemKey,
-      ];
-      if (missingKeys.isNotEmpty) {
-        final hydrated = await _loadPoemsByKeys(entries, missingKeys);
-        poemsByKey.addAll(hydrated);
-      }
-
-      corpusMatches = <Poem>[
-        for (final item in fused)
-          if (poemsByKey[item.poemKey] != null) poemsByKey[item.poemKey]!,
-      ];
-    } else if (entries.length == 1) {
-      lexicalHits = await _searchInDbWithScores(
-        entries.first.key,
-        entries.first.value,
-        trimmed,
-        limit: fetchDepth,
-        offset: 0,
-      );
-      for (final hit in lexicalHits) {
-        poemsByKey[hit.poem.poemKey] = hit.poem;
-      }
-      corpusMatches = [for (final h in lexicalHits) h.poem];
-    } else {
-      final perDb = await Future.wait([
-        for (final entry in entries)
-          _searchInDbWithScores(
-            entry.key,
-            entry.value,
-            trimmed,
-            limit: fetchDepth,
-            offset: 0,
-          ),
-      ]);
-      lexicalHits = mergeLexicalHits(perDb);
-      for (final hit in lexicalHits) {
-        poemsByKey[hit.poem.poemKey] = hit.poem;
-      }
-      corpusMatches = [for (final h in lexicalHits) h.poem];
-    }
-
-    final highConfidencePoem = trimmed.isEmpty
-        ? null
-        : selectHighConfidencePoem(
-            SearchConfidenceSignal(
-              query: trimmed,
-              lexicalHits: lexicalHits,
-              semanticHits: semanticHits,
-              poemsByKey: poemsByKey,
-            ),
-          );
-
-    corpusMatches = await _applyOverridesToPoems(corpusMatches);
-    final resolvedHighConfidence = highConfidencePoem == null
-        ? null
-        : (await _applyOverridesToPoems([highConfidencePoem])).first;
-
-    if (userMatches.isEmpty) {
-      if (offset >= corpusMatches.length) {
-        return SearchPoemsResult(
-          poems: const <Poem>[],
-          highConfidencePoem: resolvedHighConfidence,
-        );
-      }
-      final end = offset + limit;
-      return SearchPoemsResult(
-        poems: corpusMatches.sublist(
-          offset,
-          end > corpusMatches.length ? corpusMatches.length : end,
+    final userFuture = _searchUserPoemsWithScores(
+      trimmed,
+      activeLanguages,
+      limit: candidateDepth,
+      offset: 0,
+    );
+    final ftsFuture = Future.wait([
+      for (final entry in entries)
+        _searchInDbWithScores(
+          entry.key,
+          entry.value,
+          trimmed,
+          limit: candidateDepth,
+          offset: 0,
         ),
-        highConfidencePoem: resolvedHighConfidence,
-      );
+    ]);
+    final semanticFuture = useHybrid
+        ? semanticSearch!.search(
+            trimmed,
+            targetLanguages,
+            limit: candidateDepth,
+          )
+        : null;
+
+    final userHits = await userFuture;
+    final perDb = await ftsFuture;
+    final semanticHits = semanticFuture == null
+        ? const <VectorSearchHit>[]
+        : await semanticFuture;
+
+    final poemsByKey = <String, Poem>{};
+    for (final hit in userHits) {
+      poemsByKey[hit.poem.poemKey] = hit.poem;
+    }
+    final corpusRawPoems = <Poem>[
+      for (final list in perDb)
+        for (final hit in list) hit.poem,
+    ];
+    final resolvedCorpusPoems = await _applyOverridesToPoems(corpusRawPoems);
+    for (final poem in resolvedCorpusPoems) {
+      poemsByKey[poem.poemKey] = poem;
     }
 
-    final seen = <String>{};
-    final combined = <Poem>[];
-    for (final poem in [...userMatches, ...corpusMatches]) {
-      if (seen.add(poem.poemKey)) {
-        combined.add(poem);
+    final mergedLexicalHits = mergeLexicalHits([userHits, ...perDb]);
+    final resolvedLexicalHits = <LexicalSearchHit>[
+      for (final hit in mergedLexicalHits)
+        LexicalSearchHit(
+          poem: poemsByKey[hit.poem.poemKey] ?? hit.poem,
+          bm25: hit.bm25,
+        ),
+    ];
+
+    final undownloadedKeys = <String>{
+      for (final hit in resolvedLexicalHits)
+        if (hit.poem.body.trim().isEmpty) hit.poem.poemKey,
+    };
+    final bodyPhraseMatchKeys = undownloadedKeys.isEmpty
+        ? const <String>{}
+        : await _findBodyPhraseMatchKeys(entries, trimmed, undownloadedKeys);
+
+    final ranked = rankHybridResults(
+      query: trimmed,
+      lexicalHits: resolvedLexicalHits,
+      semanticHits: semanticHits,
+      bodyPhraseMatchKeys: bodyPhraseMatchKeys,
+      limit: fetchDepth,
+    );
+
+    final missingKeys = <String>[
+      for (final item in ranked)
+        if (!poemsByKey.containsKey(item.poemKey)) item.poemKey,
+      if (semanticHits.isNotEmpty &&
+          !poemsByKey.containsKey(semanticHits.first.poemKey))
+        semanticHits.first.poemKey,
+    ];
+    if (missingKeys.isNotEmpty) {
+      final hydrated = await _loadPoemsByKeys(entries, missingKeys);
+      final resolvedHydrated = await _applyOverridesToPoems(
+        hydrated.values.toList(),
+      );
+      for (final poem in resolvedHydrated) {
+        poemsByKey[poem.poemKey] = poem;
       }
     }
-    if (offset >= combined.length) {
-      return SearchPoemsResult(
-        poems: const <Poem>[],
-        highConfidencePoem: resolvedHighConfidence,
-      );
-    }
-    final end = offset + limit;
-    return SearchPoemsResult(
-      poems: combined.sublist(
-        offset,
-        end > combined.length ? combined.length : end,
+
+    final orderedPoems = <Poem>[
+      for (final item in ranked)
+        if (poemsByKey[item.poemKey] != null) poemsByKey[item.poemKey]!,
+    ];
+
+    final resolvedHighConfidence = selectHighConfidencePoem(
+      SearchConfidenceSignal(
+        query: trimmed,
+        lexicalHits: resolvedLexicalHits,
+        semanticHits: semanticHits,
+        poemsByKey: poemsByKey,
       ),
+    );
+
+    return SearchPoemsResult(
+      poems: _slicePage(orderedPoems, offset, limit),
       highConfidencePoem: resolvedHighConfidence,
     );
+  }
+
+  static List<Poem> _slicePage(List<Poem> items, int offset, int limit) {
+    if (offset >= items.length || limit <= 0) return const <Poem>[];
+    final end = offset + limit;
+    return items.sublist(offset, end > items.length ? items.length : end);
   }
 
   /// Counts all poems matching [query] via FTS5 across [activeLanguages] and
@@ -459,8 +499,23 @@ class PoetryRepository {
     required int limit,
     required int offset,
   }) async {
+    final hits = await _searchUserPoemsWithScores(
+      trimmedQuery,
+      activeLanguages,
+      limit: limit,
+      offset: offset,
+    );
+    return [for (final hit in hits) hit.poem];
+  }
+
+  Future<List<LexicalSearchHit>> _searchUserPoemsWithScores(
+    String trimmedQuery,
+    List<String> activeLanguages, {
+    required int limit,
+    required int offset,
+  }) async {
     final db = userPoemsDb;
-    if (db == null || limit <= 0) return const <Poem>[];
+    if (db == null || limit <= 0) return const <LexicalSearchHit>[];
 
     if (trimmedQuery.isEmpty) {
       final query = db.select(db.userPoems);
@@ -471,18 +526,21 @@ class PoetryRepository {
         ..orderBy([(t) => OrderingTerm.desc(t.updatedAtMillis)])
         ..limit(limit, offset: offset);
       final rows = await query.get();
-      return [for (final row in rows) userPoemToPoem(row)];
+      return [
+        for (final row in rows) LexicalSearchHit(poem: userPoemToPoem(row)),
+      ];
     }
 
     final searchTerm = _prefixTerm(trimmedQuery);
-    if (searchTerm.isEmpty) return const <Poem>[];
+    if (searchTerm.isEmpty) return const <LexicalSearchHit>[];
 
     final hasLangFilter = activeLanguages.isNotEmpty;
     final langPlaceholders = hasLangFilter
         ? List.filled(activeLanguages.length, '?').join(', ')
         : '';
     final sql =
-        'SELECT user_poems.* '
+        'SELECT user_poems.*, '
+        'bm25(user_poems_fts, 10.0, 5.0, 1.0) AS bm25_score '
         'FROM user_poems '
         'JOIN user_poems_fts ON user_poems.id = user_poems_fts.rowid '
         'WHERE user_poems_fts MATCH ? '
@@ -500,7 +558,55 @@ class PoetryRepository {
     final rows = await db
         .customSelect(sql, variables: variables, readsFrom: {db.userPoems})
         .get();
-    return [for (final row in rows) userPoemToPoem(db.userPoems.map(row.data))];
+    return [
+      for (final row in rows)
+        LexicalSearchHit(
+          poem: userPoemToPoem(db.userPoems.map(row.data)),
+          bm25: (row.data['bm25_score'] as num?)?.toDouble(),
+        ),
+    ];
+  }
+
+  Future<Set<String>> _findBodyPhraseMatchKeys(
+    List<MapEntry<String, AppDatabase>> entries,
+    String query,
+    Set<String> candidateKeys,
+  ) async {
+    if (entries.isEmpty || candidateKeys.isEmpty) return const <String>{};
+    final words = normalizedSearchWords(query);
+    if (words.isEmpty) return const <String>{};
+
+    final phraseExpr = 'body : "${words.join(' ')}"';
+    final candidates = candidateKeys.toList();
+    final matched = <String>{};
+    const chunkSize = 200;
+
+    for (final entry in entries) {
+      final ftsDb = _ftsDatabases[entry.key];
+      if (ftsDb == null) continue;
+      for (var i = 0; i < candidates.length; i += chunkSize) {
+        final end = math.min(i + chunkSize, candidates.length);
+        final chunk = candidates.sublist(i, end);
+        final placeholders = List.filled(chunk.length, '?').join(', ');
+        try {
+          final rows = await ftsDb.select(
+            'SELECT pi.poem_key FROM poems_fts '
+            'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
+            'WHERE poems_fts MATCH ? AND pi.poem_key IN ($placeholders)',
+            [phraseExpr, ...chunk],
+          );
+          for (final row in rows) {
+            final key = row['poem_key'];
+            if (key is String) matched.add(key);
+          }
+        } on Object {
+          // Ignore legacy/malformed FTS tables and fall back to in-memory
+          // classification.
+        }
+      }
+    }
+
+    return matched;
   }
 
   /// Merges per-database lexical hits by BM25 score when available, falling
@@ -1091,7 +1197,8 @@ class PoetryRepository {
     final candidateDepth = limit * 3 < 60 ? 60 : limit * 3;
     final targetLanguages = [for (final e in entries) e.key];
 
-    final semanticReady =
+    final useSemantic =
+        isSemanticQueryEligible(trimmed) &&
         targetLanguages.isNotEmpty &&
         (semanticSearch?.isReadyForAny(targetLanguages) ?? false);
     final ftsFuture = entries.isEmpty
@@ -1106,13 +1213,13 @@ class PoetryRepository {
                 offset: 0,
               ),
           ]);
-    final userFtsMatches = await _searchUserPoems(
+    final userHitsFuture = _searchUserPoemsWithScores(
       trimmed,
       filterLangs,
       limit: candidateDepth,
       offset: 0,
     );
-    final semanticFuture = semanticReady
+    final semanticFuture = useSemantic
         ? semanticSearch!.search(
             trimmed,
             targetLanguages,
@@ -1121,19 +1228,22 @@ class PoetryRepository {
           )
         : null;
     final perDb = await ftsFuture;
-    final mergedCorpusHits = mergeLexicalHits(perDb);
+    final userHits = await userHitsFuture;
+    final semanticHits = semanticFuture == null
+        ? const <VectorSearchHit>[]
+        : await semanticFuture;
+    final mergedHits = mergeLexicalHits([userHits, ...perDb]);
     final lexicalSeen = <String>{};
     final lexicalHits = <LexicalSearchHit>[];
-    for (final poem in userFtsMatches) {
-      if (candidateKeys.contains(poem.poemKey) &&
-          lexicalSeen.add(poem.poemKey)) {
-        lexicalHits.add(LexicalSearchHit(poem: poem));
-      }
-    }
-    for (final hit in mergedCorpusHits) {
-      if (candidateKeys.contains(hit.poem.poemKey) &&
-          lexicalSeen.add(hit.poem.poemKey)) {
-        lexicalHits.add(hit);
+    for (final hit in mergedHits) {
+      final key = hit.poem.poemKey;
+      if (candidateKeys.contains(key) && lexicalSeen.add(key)) {
+        lexicalHits.add(
+          LexicalSearchHit(
+            poem: candidateByKey[key] ?? hit.poem,
+            bm25: hit.bm25,
+          ),
+        );
       }
     }
 
@@ -1145,46 +1255,36 @@ class PoetryRepository {
         lexicalHits.add(LexicalSearchHit(poem: poem));
       }
     }
-    final lexicalKeys = [for (final h in lexicalHits) h.poem.poemKey];
 
-    if (semanticFuture != null) {
-      final semanticHits = await semanticFuture;
-      final semanticKeys = [for (final h in semanticHits) h.poemKey];
-      final fused = fuseRrf(
-        lexicalKeys: lexicalKeys,
-        semanticKeys: semanticKeys,
-        limit: limit,
-      );
-      final highConfidencePoem = selectHighConfidencePoem(
-        SearchConfidenceSignal(
-          query: trimmed,
-          lexicalHits: lexicalHits,
-          semanticHits: semanticHits,
-          poemsByKey: candidateByKey,
-        ),
-      );
-      return SearchPoemsResult(
-        poems: [
-          for (final item in fused)
-            if (candidateByKey[item.poemKey] != null)
-              candidateByKey[item.poemKey]!,
-        ],
-        highConfidencePoem: highConfidencePoem,
-      );
-    }
+    final undownloadedKeys = <String>{
+      for (final hit in lexicalHits)
+        if (hit.poem.body.trim().isEmpty) hit.poem.poemKey,
+    };
+    final bodyPhraseMatchKeys = undownloadedKeys.isEmpty || entries.isEmpty
+        ? const <String>{}
+        : await _findBodyPhraseMatchKeys(entries, trimmed, undownloadedKeys);
 
+    final ranked = rankHybridResults(
+      query: trimmed,
+      lexicalHits: lexicalHits,
+      semanticHits: semanticHits,
+      bodyPhraseMatchKeys: bodyPhraseMatchKeys,
+      limit: limit,
+    );
     final highConfidencePoem = selectHighConfidencePoem(
       SearchConfidenceSignal(
         query: trimmed,
         lexicalHits: lexicalHits,
+        semanticHits: semanticHits,
         poemsByKey: candidateByKey,
       ),
     );
-    final cappedKeys = lexicalKeys.length > limit
-        ? lexicalKeys.sublist(0, limit)
-        : lexicalKeys;
     return SearchPoemsResult(
-      poems: [for (final key in cappedKeys) candidateByKey[key]!],
+      poems: [
+        for (final item in ranked)
+          if (candidateByKey[item.poemKey] != null)
+            candidateByKey[item.poemKey]!,
+      ],
       highConfidencePoem: highConfidencePoem,
     );
   }

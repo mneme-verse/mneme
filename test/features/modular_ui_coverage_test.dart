@@ -645,7 +645,7 @@ void main() {
       });
 
       testWidgets(
-        'HomeView renders hybrid search chip and undownloaded cloud icon',
+        'HomeView hides hybrid search chip and shows undownloaded cloud icon',
         (tester) async {
           registerFallbackValue(const PoemFilterState());
           final cubit = _MockSearchCubit();
@@ -679,7 +679,10 @@ void main() {
             'moon',
           );
           await tester.pump();
-          expect(find.byKey(const ValueKey('search-hybrid-chip')), findsOne);
+          expect(
+            find.byKey(const ValueKey('search-hybrid-chip')),
+            findsNothing,
+          );
           expect(find.byIcon(Icons.cloud_download_outlined), findsOne);
         },
       );

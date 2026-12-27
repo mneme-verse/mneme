@@ -2273,19 +2273,6 @@ class _HomeViewState extends State<HomeView> {
       final headerItems = <Widget>[
         ?indexPrompt,
         ?banner,
-        if (state.semanticActive)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Chip(
-                key: const ValueKey('search-hybrid-chip'),
-                avatar: const Icon(Icons.auto_awesome_outlined, size: 16),
-                label: Text(context.l10n.hybridSearchBadge),
-                visualDensity: VisualDensity.compact,
-              ),
-            ),
-          ),
       ];
       final footerCount = state.hasMorePoems ? 1 : 0;
       return ListView.builder(
