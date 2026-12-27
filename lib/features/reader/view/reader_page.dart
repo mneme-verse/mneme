@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
@@ -1429,7 +1430,12 @@ class _ReaderBody extends StatelessWidget {
         ),
       ),
       ReaderMissing() => Center(child: Text(l10n.poemNotFound)),
-      ReaderError(:final message) => Center(child: Text(message)),
+      ReaderError(:final message) => Center(
+        child: Text(
+          formatKnownDownloadError(l10n, message) ?? message,
+          textAlign: TextAlign.center,
+        ),
+      ),
       ReaderLoaded(
         :final poem,
         :final isInStudy,

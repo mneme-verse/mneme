@@ -546,7 +546,11 @@ class _InstallFailure extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Icon(Icons.error_outline, size: 40, color: theme.colorScheme.error),
+        Icon(
+          downloadErrorIcon(state.error),
+          size: 40,
+          color: theme.colorScheme.error,
+        ),
         const SizedBox(height: 12),
         Text(
           l10n.installationFailed,
