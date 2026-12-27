@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_types.dart';
 
 void main() {
@@ -39,6 +40,91 @@ void main() {
     expect(isNetworkDownloadError(StateError('boom')), isFalse);
     expect(isNetworkDownloadError(null), isFalse);
   });
+
+  test(
+    'classifyDownloadError handles typed IO, server, and storage errors',
+    () {
+      expect(
+        classifyDownloadError(http.ClientException('Request timed out')),
+        DownloadErrorKind.timeout,
+      );
+      expect(
+        classifyDownloadError(const HttpException('Unexpected status 503')),
+        DownloadErrorKind.server,
+      );
+      expect(
+        classifyDownloadError(const HashMismatchException('id', 'deadbeef')),
+        DownloadErrorKind.integrity,
+      );
+      expect(
+        classifyDownloadError(const CorpusManifestException('invalid json')),
+        DownloadErrorKind.server,
+      );
+      expect(
+        classifyDownloadError(
+          const CorpusManifestException('Connection timed out'),
+        ),
+        DownloadErrorKind.timeout,
+      );
+      expect(
+        classifyDownloadError(
+          const FileSystemException(
+            'write failed',
+            '/tmp/model',
+            OSError('No space left on device', 28),
+          ),
+        ),
+        DownloadErrorKind.storage,
+      );
+      expect(
+        classifyDownloadError(
+          const FileSystemException(
+            'write failed',
+            '/tmp/model',
+            OSError('not enough space', 112),
+          ),
+        ),
+        DownloadErrorKind.storage,
+      );
+      expect(
+        classifyDownloadError(const FileSystemException('ENOSPC on disk')),
+        DownloadErrorKind.storage,
+      );
+      expect(
+        classifyDownloadError(
+          const FileSystemException(
+            'Permission denied',
+            '/tmp/model',
+            OSError('Permission denied', 13),
+          ),
+        ),
+        DownloadErrorKind.unknown,
+      );
+      // HTTP status must take precedence over "Failed to fetch".
+      expect(
+        classifyDownloadError(
+          'Failed to fetch https://example.com/model.bin (HTTP 502)',
+        ),
+        DownloadErrorKind.server,
+      );
+      expect(
+        classifyDownloadError('Unexpected status 404 for https://example.com'),
+        DownloadErrorKind.server,
+      );
+      expect(
+        classifyDownloadError('Server refused range resume'),
+        DownloadErrorKind.server,
+      );
+      expect(
+        classifyDownloadError('QuotaExceededError: storage full'),
+        DownloadErrorKind.storage,
+      );
+      expect(
+        classifyDownloadError('MNEME_HASH_MISMATCH:abcd'),
+        DownloadErrorKind.integrity,
+      );
+    },
+  );
 
   test('formatDownloadError returns friendly localized strings', () async {
     final en = await AppLocalizations.delegate.load(const Locale('en'));
@@ -83,6 +169,22 @@ void main() {
       en.onboardingErrorChecksum,
     );
     expect(
+      formatDownloadError(en, const HttpException('502')),
+      en.downloadErrorServer,
+    );
+    expect(
+      formatDownloadError(ru, const HttpException('502')),
+      ru.downloadErrorServer,
+    );
+    expect(
+      formatDownloadError(en, const FileSystemException('disk full')),
+      en.downloadErrorStorage,
+    );
+    expect(
+      formatDownloadError(ru, const FileSystemException('disk full')),
+      ru.downloadErrorStorage,
+    );
+    expect(
       formatDownloadError(en, Exception('Failed to fetch')),
       en.onboardingErrorOffline,
     );
@@ -90,5 +192,39 @@ void main() {
       formatDownloadError(en, StateError('boom')),
       en.onboardingErrorGeneric,
     );
+
+    expect(formatKnownDownloadError(en, StateError('boom')), isNull);
+    expect(
+      formatKnownDownloadError(en, const SocketException('down')),
+      en.onboardingErrorOffline,
+    );
+  });
+
+  test('downloadErrorIcon returns contextual icons for every kind', () {
+    expect(
+      downloadErrorIcon(const SocketException('down')),
+      Icons.wifi_off_outlined,
+    );
+    expect(
+      downloadErrorIcon(TimeoutException('slow')),
+      Icons.timer_off_outlined,
+    );
+    expect(
+      downloadErrorIcon(const HttpException('500')),
+      Icons.cloud_off_outlined,
+    );
+    expect(
+      downloadErrorIcon(const FileSystemException('disk full')),
+      Icons.sd_storage_outlined,
+    );
+    expect(
+      downloadErrorIcon(const InstallCanceledException('x')),
+      Icons.error_outline,
+    );
+    expect(
+      downloadErrorIcon(const HashMismatchException('m', '00')),
+      Icons.error_outline,
+    );
+    expect(downloadErrorIcon(StateError('boom')), Icons.error_outline);
   });
 }

@@ -714,7 +714,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.text(
-          'Download failed. Please check your connection and try again.',
+          'Not enough free space on your device. '
+          'Free up some storage and try again.',
         ),
         findsOneWidget,
       );

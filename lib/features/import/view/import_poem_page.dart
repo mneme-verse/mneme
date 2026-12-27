@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
@@ -583,8 +584,9 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
       );
     } on Object catch (error) {
       if (!mounted) return;
+      final friendly = formatKnownDownloadError(l10n, error);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.importUrlFailed('$error'))),
+        SnackBar(content: Text(friendly ?? l10n.importUrlFailed('$error'))),
       );
     } finally {
       if (mounted) {

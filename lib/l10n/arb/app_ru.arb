@@ -352,6 +352,8 @@
     "onboardingErrorChecksum": "Проверка скачанного файла не прошла. Повторите загрузку.",
     "onboardingErrorCanceled": "Загрузка отменена.",
     "onboardingErrorGeneric": "Не удалось скачать ресурсы. Проверьте сеть и повторите попытку.",
+    "downloadErrorServer": "Сервер загрузки временно недоступен. Попробуйте ещё раз чуть позже.",
+    "downloadErrorStorage": "Недостаточно свободного места на устройстве. Освободите немного места и попробуйте ещё раз.",
     "readingAppearance": "Оформление",
     "linkCopied": "Ссылка скопирована",
     "sourceAttributionImported": "Источник",

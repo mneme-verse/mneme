@@ -1462,9 +1462,7 @@ class _DownloadErrorCard extends StatelessWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final icon = isNetworkDownloadError(error)
-        ? Icons.wifi_off_outlined
-        : Icons.error_outline;
+    final icon = downloadErrorIcon(error);
 
     return Card(
       color: scheme.errorContainer,

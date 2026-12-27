@@ -1824,6 +1824,14 @@
     "@onboardingErrorGeneric": {
         "description": "Fallback friendly onboarding failure message"
     },
+    "downloadErrorServer": "The download server is temporarily unavailable. Please try again a little later.",
+    "@downloadErrorServer": {
+        "description": "Friendly error message when the download server returns an HTTP error or is unavailable"
+    },
+    "downloadErrorStorage": "Not enough free space on your device. Free up some storage and try again.",
+    "@downloadErrorStorage": {
+        "description": "Friendly error message when a download fails due to insufficient storage space"
+    },
     "readingAppearance": "Appearance",
     "@readingAppearance": {
         "description": "Title and tooltip for the reader typography and theme bottom sheet"
