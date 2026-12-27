@@ -398,16 +398,13 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-def start_server(
-    build_dir: Path,
-    models_dir: Path,
-    corpus_gz: bytes,
-    manifest: dict,
-    throttle_ms: int,
-) -> tuple[_ThreadingTCPServer, int]:
-    manifest_bytes = json.dumps(manifest).encode("utf-8")
+def _build_latest_bytes(manifest: dict) -> bytes:
     en_entry = manifest.get("en") if isinstance(manifest, dict) else {}
-    en_version = en_entry.get("version") if isinstance(en_entry, dict) else read_corpus_data_version()
+    en_version = (
+        en_entry.get("version")
+        if isinstance(en_entry, dict)
+        else read_corpus_data_version()
+    )
     en_schema = en_entry.get("schema_version", 2) if isinstance(en_entry, dict) else 2
     latest_payload = {
         "version": en_version,
@@ -423,7 +420,18 @@ def start_server(
             }
         ],
     }
-    latest_bytes = json.dumps(latest_payload).encode("utf-8")
+    return json.dumps(latest_payload).encode("utf-8")
+
+
+def start_server(
+    build_dir: Path,
+    models_dir: Path,
+    corpus_gz: bytes,
+    manifest: dict,
+    throttle_ms: int,
+) -> tuple[_ThreadingTCPServer, int]:
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    latest_bytes = _build_latest_bytes(manifest)
     served_models: set[str] = set()
     lock = threading.Lock()
 
@@ -697,6 +705,7 @@ def run_e2e(
     page_errors: list[str] = []
     console_errors: list[str] = []
     manifest_bytes = json.dumps(manifest).encode("utf-8")
+    latest_bytes = _build_latest_bytes(manifest)
 
     def _fulfill_bytes(route, data: bytes, content_type: str) -> None:
         route.fulfill(
