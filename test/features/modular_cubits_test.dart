@@ -810,7 +810,7 @@ void main() {
       addTearDown(enDb.close);
       final weights = Int8List(2 * 32)
         ..[0] = 100
-        ..[32] = 100;
+        ..[33] = 100;
       final modelBytes = StaticEmbedder.encodeBytes(
         vocab: ['море', 'одиночество'],
         dims: 32,
@@ -871,7 +871,8 @@ void main() {
       );
       expect(capped, hasLength(1));
 
-      // Hybrid mode scopes vectors to author (excludes Akhmatova).
+      // Hybrid mode scopes vectors to author (excludes Akhmatova) and drops
+      // orthogonal low-similarity semantic hits.
       final hybridRepo = PoetryRepository.multi({
         'ru': db,
         'en': enDb,
@@ -881,10 +882,13 @@ void main() {
         'море',
         ['ru'],
       );
-      expect(hybridHits.map((p) => p.poemKey).toList(), [
-        'ru:lerm:sail',
-        'ru:lerm:poet',
-      ]);
+      expect(hybridHits.map((p) => p.poemKey).toList(), ['ru:lerm:sail']);
+      final lonelinessHits = await hybridRepo.searchPoemsByAuthor(
+        'Михаил Юрьевич Лермонтов',
+        'одиночество',
+        ['ru'],
+      );
+      expect(lonelinessHits.map((p) => p.poemKey).toList(), ['ru:lerm:poet']);
     });
 
     test('SearchCubit uses author-scoped hybrid and implicit chip', () async {
@@ -913,6 +917,25 @@ void main() {
       final repo = PoetryRepository(db, semanticSearch: semantic);
       final cubit = SearchCubit(repo, debounce: Duration.zero);
       addTearDown(cubit.close);
+
+      // Short queries (< 3 normalized chars) disable semantic search.
+      cubit.load(
+        query: 'мо',
+        activeLanguages: const ['ru'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        immediate: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect((cubit.state as SearchLoaded).semanticActive, isFalse);
+
+      cubit.load(
+        query: 'п!',
+        activeLanguages: const ['ru'],
+        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        immediate: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect((cubit.state as SearchLoaded).semanticActive, isFalse);
 
       // Explicit author filter with non-empty query runs hybrid search.
       cubit.load(

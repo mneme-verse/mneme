@@ -11,6 +11,7 @@ import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/search/hybrid_ranker.dart';
 
 /// Search and filter states: exactly one is visible at a time.
 sealed class SearchState {
@@ -698,7 +699,7 @@ class SearchCubit extends Cubit<SearchState> {
 
       if (filters.status.isChunkQueue) {
         semanticActive =
-            trimmed.isNotEmpty &&
+            isSemanticQueryEligible(trimmed) &&
             _poetry.isSemanticSearchReady(effectiveLanguages);
         highConfidenceCandidate = studySearchHighConfidence;
         final derived = <Poem>[];
@@ -717,7 +718,7 @@ class SearchCubit extends Cubit<SearchState> {
         }
       } else if (filters.status == PoemStatusFilter.inStudy) {
         semanticActive =
-            trimmed.isNotEmpty &&
+            isSemanticQueryEligible(trimmed) &&
             _poetry.isSemanticSearchReady(effectiveLanguages);
         highConfidenceCandidate = studySearchHighConfidence;
         poems = sortPoems(
@@ -870,7 +871,9 @@ class SearchCubit extends Cubit<SearchState> {
               effectiveLanguages,
               limit: fetchLimit,
             );
-            semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            semanticActive =
+                isSemanticQueryEligible(trimmed) &&
+                _poetry.isSemanticSearchReady(effectiveLanguages);
             highConfidenceCandidate = result.highConfidencePoem;
             fetched = [
               for (final poem in result.poems)
@@ -892,6 +895,7 @@ class SearchCubit extends Cubit<SearchState> {
                 ? fetchLimit * 2
                 : fetchLimit;
             SearchPoemsResult result;
+            var effectiveSemanticQuery = trimmed;
             if (recognized != null) {
               result = await _poetry.searchPoemsByAuthorWithConfidence(
                 recognized.author.author.name,
@@ -905,6 +909,8 @@ class SearchCubit extends Cubit<SearchState> {
                   effectiveLanguages,
                   limit: rawLimit,
                 );
+              } else {
+                effectiveSemanticQuery = recognized.remainingQuery;
               }
             } else {
               result = await _poetry.searchPoemsWithConfidence(
@@ -913,7 +919,9 @@ class SearchCubit extends Cubit<SearchState> {
                 limit: rawLimit,
               );
             }
-            semanticActive = _poetry.isSemanticSearchReady(effectiveLanguages);
+            semanticActive =
+                isSemanticQueryEligible(effectiveSemanticQuery) &&
+                _poetry.isSemanticSearchReady(effectiveLanguages);
             highConfidenceCandidate = result.highConfidencePoem;
             fetched = [
               for (final poem in result.poems)

@@ -657,10 +657,6 @@
     "@clearSearch": {
         "description": "Tooltip and button label to clear the search query"
     },
-    "hybridSearchBadge": "Hybrid search",
-    "@hybridSearchBadge": {
-        "description": "Badge shown above search results when offline semantic vector search is active"
-    },
     "downloadingPoemText": "Downloading poem text…",
     "@downloadingPoemText": {
         "description": "Progress label shown while downloading a poem body shard in the reader"
