@@ -19,18 +19,22 @@ abstract class CorpusManifestCache {
 Uri corpusReleaseBase(String tag) =>
     Uri.parse('https://github.com/mneme-verse/mneme/releases/download/$tag/');
 
-/// Corpus data version written by `tool/builder.dart` (`generateManifest`)
-/// and published by `tool/publish_data.dart` as release `data-v<version>`.
-/// Both tools read this constant, so the client default below can never
-/// drift from the publisher tag.
+/// Bundled fallback corpus data version written by `tool/builder.dart`
+/// (`generateManifest`) and published by `tool/publish_data.dart` as release
+/// `data-v<version>`. At runtime [CorpusManifestClient] prefers `latest.json`
+/// when configured and falls back to this version when offline or unavailable.
 const corpusDataVersion = '1.0+13';
+
+/// Highest corpus database schema version accepted by this app binary.
+/// Kept in sync with `corpusSchemaVersion` in `lib/db/database.dart`.
+const maxSupportedCorpusSchemaVersion = 6;
 
 /// Release tag for a corpus data version, e.g. `data-v1.0+13`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
 /// versioning.
 String corpusReleaseTagFor(String version) => 'data-v$version';
 
-/// Current corpus release tag, derived from [corpusDataVersion].
+/// Bundled fallback corpus release tag, derived from [corpusDataVersion].
 const corpusReleaseTag = 'data-v$corpusDataVersion';
 
 /// Fallback compressed pack sizes in bytes for [corpusDataVersion], used for
@@ -53,6 +57,41 @@ const int defaultFallbackCorpusPackBytes = 120 * 1024 * 1024;
 
 final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 final _safeFilePattern = RegExp(r'^[A-Za-z0-9._-]+$');
+final _corpusVersionPattern = RegExp(r'^(\d+)\.(\d+)\+(\d+)$');
+final _safeVersionPattern = RegExp(r'^[0-9A-Za-z.+-]+$');
+final _safeTagPattern = RegExp(r'^data-v[0-9A-Za-z.+-]+$');
+
+/// Compares two corpus data version strings (e.g. `1.0+9` vs `1.0+13`).
+///
+/// Parses `major.minor+build` numerically so multi-digit build numbers sort
+/// properly; falls back to lexicographical comparison for other formats.
+int compareCorpusVersions(String a, String b) {
+  final matchA = _corpusVersionPattern.firstMatch(a);
+  final matchB = _corpusVersionPattern.firstMatch(b);
+  if (matchA != null && matchB != null) {
+    final majorCmp = int.parse(matchA.group(1)!)
+        .compareTo(int.parse(matchB.group(1)!));
+    if (majorCmp != 0) return majorCmp;
+    final minorCmp = int.parse(matchA.group(2)!)
+        .compareTo(int.parse(matchB.group(2)!));
+    if (minorCmp != 0) return minorCmp;
+    return int.parse(matchA.group(3)!).compareTo(int.parse(matchB.group(3)!));
+  }
+  return a.compareTo(b);
+}
+
+/// Compatible corpus release pointer resolved from `latest.json`.
+class CorpusLatestRelease {
+  const CorpusLatestRelease({
+    required this.version,
+    required this.tag,
+    this.schemaVersion,
+  });
+
+  final String version;
+  final String tag;
+  final int? schemaVersion;
+}
 
 /// Common descriptor for a downloadable manifest resource.
 class ResourceFileInfo {
@@ -169,10 +208,18 @@ class CorpusManifest {
 
   final Map<String, CorpusPackInfo> packs;
   final EmbeddingModelInfo? embeddingModel;
+
+  /// First non-empty corpus version reported by the packs in this manifest.
+  String? get version {
+    for (final pack in packs.values) {
+      if (pack.version.isNotEmpty) return pack.version;
+    }
+    return null;
+  }
 }
 
-/// Thrown when the published manifest does not satisfy the schema-two,
-/// schema-three, or schema-four contract.
+/// Thrown when the published manifest does not satisfy the schema-two through
+/// schema-six contract.
 class CorpusManifestException implements Exception {
   const CorpusManifestException(this.message);
 
@@ -187,43 +234,75 @@ class CorpusManifestClient {
   CorpusManifestClient({
     http.Client? client,
     Uri? manifestUrl,
+    this.latestUrl,
     this.fallbackManifestUrl,
+    this.fallbackManifestUrlForTag,
     this.manifestCache,
     this.maxRetries = 3,
     this.retryDelay = defaultRetryDelay,
     this.requestTimeout = const Duration(seconds: 15),
+    this.latestTimeout = const Duration(seconds: 5),
+    this.maxSupportedSchemaVersion = maxSupportedCorpusSchemaVersion,
   }) : _client = client ?? http.Client(),
        manifestUrl =
            manifestUrl ??
            corpusReleaseBase(corpusReleaseTag).resolve('manifest.json') {
     _activeManifestUrl = this.manifestUrl;
+    _activeFallbackManifestUrl = fallbackManifestUrl;
   }
 
   static const _cacheStorageKey = 'corpus_manifest_cache_v1';
+  static const _latestCacheStorageKey = 'corpus_latest_release_v1';
 
   final http.Client _client;
   final Uri manifestUrl;
+
+  /// Optional pointer URL (e.g. `https://<r2-host>/latest.json`) advertising
+  /// the latest published corpus release without rebuilding the app binary.
+  final Uri? latestUrl;
 
   /// Optional secondary manifest URL (e.g. GitHub Releases) used when
   /// [manifestUrl] (e.g. Cloudflare R2) is unreachable or fails.
   final Uri? fallbackManifestUrl;
 
+  /// Optional builder returning a secondary manifest URL for a dynamically
+  /// resolved release tag (e.g. `data-v1.0+14`).
+  final Uri Function(String tag)? fallbackManifestUrlForTag;
+
   /// Optional persistent cache populated after live HTTP 200 manifest fetches.
   final CorpusManifestCache? manifestCache;
 
+  /// Highest corpus schema version this client can install from `latest.json`.
+  final int maxSupportedSchemaVersion;
+
+  /// Timeout applied when probing [latestUrl].
+  final Duration latestTimeout;
+
+  Uri? _resolvedManifestUrl;
   late Uri _activeManifestUrl;
+  Uri? _activeFallbackManifestUrl;
+  String _activeVersion = corpusDataVersion;
+  bool _latestResolutionAttempted = false;
   CorpusManifest? _cachedManifest;
   bool _lastManifestFromCache = false;
+
+  /// Active corpus version (dynamically resolved from [latestUrl] when
+  /// available, otherwise [corpusDataVersion]).
+  String get activeVersion => _activeVersion;
+
+  /// Whether this client is configured to discover releases via [latestUrl].
+  bool get hasDynamicVersionSource => latestUrl != null;
 
   /// Whether the most recently returned manifest was loaded from
   /// [manifestCache] instead of a live network fetch.
   bool get lastManifestFromCache => _lastManifestFromCache;
 
-  /// Clears any in-memory cached manifest so the next fetch reads from cache
-  /// or network again.
+  /// Clears any in-memory cached manifest and resets `latest.json` resolution
+  /// so the next fetch reads fresh metadata.
   void invalidateCache() {
     _cachedManifest = null;
     _lastManifestFromCache = false;
+    _latestResolutionAttempted = false;
   }
 
   /// Maximum retries for transient network or 5xx/408/429 responses.
@@ -239,22 +318,89 @@ class CorpusManifestClient {
   static Duration defaultRetryDelay(int attempt) =>
       Duration(seconds: 1 << attempt.clamp(0, 3));
 
+  /// Resolves the target compatible corpus release from [latestUrl], falling
+  /// back cleanly to the cached pointer (when newer than [corpusDataVersion])
+  /// or [corpusDataVersion] when offline, 404, or incompatible.
+  Future<String> resolveTargetVersion({
+    bool retry = false,
+    bool forceRefresh = false,
+  }) async {
+    final pointerUrl = latestUrl;
+    if (pointerUrl == null) return _activeVersion;
+    if (_latestResolutionAttempted && !forceRefresh) return _activeVersion;
+    _latestResolutionAttempted = true;
+
+    final timeout = latestTimeout < requestTimeout
+        ? latestTimeout
+        : requestTimeout;
+    CorpusLatestRelease? resolved;
+    try {
+      final response = await _fetchFromUrl(
+        pointerUrl,
+        retry: retry,
+        timeout: timeout,
+      );
+      if (response.statusCode == 200) {
+        resolved = _parseLatestBody(utf8.decode(response.bodyBytes));
+      }
+    } on Object {
+      resolved = null;
+    }
+
+    if (resolved != null) {
+      _applyResolvedRelease(pointerUrl, resolved);
+      final cache = manifestCache;
+      if (cache != null) {
+        await cache.write(
+          _latestCacheStorageKey,
+          json.encode({
+            'latestUrl': pointerUrl.toString(),
+            'version': resolved.version,
+            'tag': resolved.tag,
+          }),
+        );
+      }
+      return _activeVersion;
+    }
+
+    final cache = manifestCache;
+    if (cache != null) {
+      final cached = await _readCachedLatestRelease(cache, pointerUrl);
+      if (cached != null &&
+          compareCorpusVersions(cached.version, corpusDataVersion) > 0) {
+        _applyResolvedRelease(pointerUrl, cached);
+        return _activeVersion;
+      }
+    }
+
+    _activeVersion = corpusDataVersion;
+    _resolvedManifestUrl = null;
+    _activeManifestUrl = manifestUrl;
+    _activeFallbackManifestUrl = fallbackManifestUrl;
+    return _activeVersion;
+  }
+
   /// Returns the pack entry for [language].
   ///
   /// Throws [CorpusManifestException] for missing entries or entries that
-  /// violate the schema-two/three contract.
+  /// violate the schema-two through schema-six contract.
   Future<CorpusPackInfo> packFor(String language) async {
     final response = await _fetchManifest();
     final body = utf8.decode(response.bodyBytes);
     final raw = _decodeManifest(response, decodedBody: body);
     final pack = _parsePack(language, raw[language]);
-    _cachedManifest = _parseManifestMap(raw);
+    final parsed = _parseManifestMap(raw);
+    _cachedManifest = parsed;
     _lastManifestFromCache = false;
+    final manifestVersion = parsed.version;
+    if (manifestVersion != null) {
+      _activeVersion = manifestVersion;
+    }
     await _persistRawManifest(body);
     return pack;
   }
 
-  /// Fetches and validates all schema-two/three packs in `manifest.json`.
+  /// Fetches and validates all compatible packs in `manifest.json`.
   ///
   /// Non-pack or invalid entries (e.g. metadata keys) are skipped so upfront
   /// size previews do not fail on unrelated manifest entries.
@@ -272,13 +418,17 @@ class CorpusManifestClient {
     final parsed = _parseManifestMap(raw);
     _cachedManifest = parsed;
     _lastManifestFromCache = false;
+    final manifestVersion = parsed.version;
+    if (manifestVersion != null) {
+      _activeVersion = manifestVersion;
+    }
     await _persistRawManifest(body);
     return parsed;
   }
 
   /// Returns a cached manifest when available (memory first, then
-  /// [manifestCache] matching [corpusDataVersion] and [manifestUrl]), falling
-  /// back to a live [fetchManifest] call on miss or corrupt cache entry.
+  /// [manifestCache] matching [activeVersion] and URL), falling back to a live
+  /// [fetchManifest] call on miss or corrupt cache entry.
   Future<CorpusManifest> fetchManifestPreferCache({bool retry = true}) async {
     final inMemory = _cachedManifest;
     if (inMemory != null) return inMemory;
@@ -301,20 +451,102 @@ class CorpusManifestClient {
   /// Download URL for any module [file] inside the active release directory.
   Uri resourceUrl(String file) => _activeManifestUrl.resolve(file);
 
-  /// Secondary download URL for [file] when [fallbackManifestUrl] is distinct
-  /// from the currently active manifest host.
+  /// Secondary download URL for [file] when a fallback manifest URL is
+  /// configured and distinct from the currently active manifest host.
   Uri? fallbackResourceUrl(String file) {
-    final fallback = fallbackManifestUrl;
+    final fallback = _activeFallbackManifestUrl;
     if (fallback == null || _activeManifestUrl == fallback) return null;
     return fallback.resolve(file);
+  }
+
+  void _applyResolvedRelease(Uri pointerUrl, CorpusLatestRelease release) {
+    _activeVersion = release.version;
+    final resolvedUrl = pointerUrl.resolve('${release.tag}/manifest.json');
+    _resolvedManifestUrl = resolvedUrl;
+    _activeManifestUrl = resolvedUrl;
+    _activeFallbackManifestUrl =
+        fallbackManifestUrlForTag?.call(release.tag) ?? fallbackManifestUrl;
+  }
+
+  CorpusLatestRelease? _parseLatestBody(String body) {
+    try {
+      final decoded = json.decode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+      return _parseLatestRelease(decoded);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  CorpusLatestRelease? _parseLatestRelease(Map<String, dynamic> decoded) {
+    final releases = decoded['releases'];
+    if (releases is List && releases.isNotEmpty) {
+      for (final entry in releases) {
+        if (entry is! Map<String, dynamic>) continue;
+        final parsed = _parseSingleLatestEntry(entry);
+        if (parsed != null) return parsed;
+      }
+      return null;
+    }
+    return _parseSingleLatestEntry(decoded);
+  }
+
+  CorpusLatestRelease? _parseSingleLatestEntry(Map<String, dynamic> entry) {
+    final version = entry['version'];
+    if (version is! String ||
+        version == '.' ||
+        version == '..' ||
+        !_safeVersionPattern.hasMatch(version)) {
+      return null;
+    }
+    final rawTag = entry['tag'];
+    final tag = rawTag == null
+        ? corpusReleaseTagFor(version)
+        : (rawTag is String && _safeTagPattern.hasMatch(rawTag)
+              ? rawTag
+              : null);
+    if (tag == null) return null;
+
+    final rawSchema = entry['schema_version'];
+    int? schemaVersion;
+    if (rawSchema != null) {
+      if (rawSchema is! int ||
+          rawSchema < 2 ||
+          rawSchema > maxSupportedSchemaVersion) {
+        return null;
+      }
+      schemaVersion = rawSchema;
+    }
+    return CorpusLatestRelease(
+      version: version,
+      tag: tag,
+      schemaVersion: schemaVersion,
+    );
+  }
+
+  Future<CorpusLatestRelease?> _readCachedLatestRelease(
+    CorpusManifestCache cache,
+    Uri pointerUrl,
+  ) async {
+    try {
+      final raw = await cache.read(_latestCacheStorageKey);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = json.decode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      if (decoded['latestUrl'] != pointerUrl.toString()) return null;
+      return _parseSingleLatestEntry(decoded);
+    } on Object {
+      return null;
+    }
   }
 
   Future<void> _persistRawManifest(String body) async {
     final cache = manifestCache;
     if (cache == null) return;
     final envelope = json.encode({
-      'version': corpusDataVersion,
+      'version': _activeVersion,
       'manifestUrl': manifestUrl.toString(),
+      if (latestUrl != null) 'latestUrl': latestUrl.toString(),
       'activeManifestUrl': _activeManifestUrl.toString(),
       'body': body,
     });
@@ -327,8 +559,25 @@ class CorpusManifestClient {
       if (envelopeRaw == null || envelopeRaw.isEmpty) return null;
       final envelope = json.decode(envelopeRaw);
       if (envelope is! Map<String, dynamic>) return null;
-      if (envelope['version'] != corpusDataVersion) return null;
-      if (envelope['manifestUrl'] != manifestUrl.toString()) return null;
+      final pointerUrl = latestUrl;
+      if (pointerUrl != null) {
+        if (envelope['latestUrl'] != pointerUrl.toString()) return null;
+        final cachedVersion = envelope['version'];
+        if (cachedVersion is! String ||
+            cachedVersion.isEmpty ||
+            compareCorpusVersions(cachedVersion, corpusDataVersion) < 0) {
+          return null;
+        }
+        _activeVersion = cachedVersion;
+        _activeFallbackManifestUrl =
+            fallbackManifestUrlForTag?.call(
+              corpusReleaseTagFor(cachedVersion),
+            ) ??
+            fallbackManifestUrl;
+      } else {
+        if (envelope['version'] != corpusDataVersion) return null;
+        if (envelope['manifestUrl'] != manifestUrl.toString()) return null;
+      }
       final body = envelope['body'];
       if (body is! String || body.isEmpty) return null;
       final activeRaw = envelope['activeManifestUrl'];
@@ -392,10 +641,9 @@ class CorpusManifestClient {
     }
 
     final schemaVersion = entry['schema_version'];
-    if (schemaVersion != 2 &&
-        schemaVersion != 3 &&
-        schemaVersion != 4 &&
-        schemaVersion != 5) {
+    if (schemaVersion is! int ||
+        schemaVersion < 2 ||
+        schemaVersion > maxSupportedSchemaVersion) {
       throw CorpusManifestException(
         'unsupported schema_version $schemaVersion for "$language"',
       );
@@ -433,7 +681,7 @@ class CorpusManifestClient {
       sha256: sha256,
       sizeBytes: size,
       version: (entry['version'] ?? '').toString(),
-      schemaVersion: schemaVersion as int,
+      schemaVersion: schemaVersion,
       modules: modules,
     );
   }
@@ -604,11 +852,15 @@ class CorpusManifestClient {
   }
 
   Future<http.Response> _fetchManifest({bool retry = true}) async {
-    final fallback = fallbackManifestUrl;
+    if (latestUrl != null && !_latestResolutionAttempted) {
+      await resolveTargetVersion();
+    }
+    final primary = _resolvedManifestUrl ?? manifestUrl;
+    final fallback = _activeFallbackManifestUrl;
     try {
-      final response = await _fetchFromUrl(manifestUrl, retry: retry);
+      final response = await _fetchFromUrl(primary, retry: retry);
       if (response.statusCode == 200 || fallback == null) {
-        _activeManifestUrl = manifestUrl;
+        _activeManifestUrl = primary;
         return response;
       }
     } on Object {
@@ -621,11 +873,16 @@ class CorpusManifestClient {
     return fallbackResponse;
   }
 
-  Future<http.Response> _fetchFromUrl(Uri url, {required bool retry}) async {
+  Future<http.Response> _fetchFromUrl(
+    Uri url, {
+    required bool retry,
+    Duration? timeout,
+  }) async {
     final retryLimit = retry ? maxRetries : 0;
+    final effectiveTimeout = timeout ?? requestTimeout;
     for (var attempt = 0; ; attempt++) {
       try {
-        final response = await _client.get(url).timeout(requestTimeout);
+        final response = await _client.get(url).timeout(effectiveTimeout);
         if (!_isTransientStatus(response.statusCode) || attempt >= retryLimit) {
           return response;
         }

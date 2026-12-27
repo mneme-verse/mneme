@@ -250,9 +250,12 @@ class _AppState extends State<App> {
           await widget.resources.uninstallModule(vecId);
         }
         if (widget.resources.isLanguageInstalled(lang)) {
+          final verifiedVersion = pack.version.isNotEmpty
+              ? pack.version
+              : widget.manifestClient.activeVersion;
           await prefs.setString(
             installedCorpusVersionPrefKeyForLanguage(lang),
-            corpusDataVersion,
+            verifiedVersion,
           );
         }
       }
@@ -277,8 +280,10 @@ class _AppState extends State<App> {
     final corpusSkipped = prefs.getBool('corpus_skipped') ?? false;
     final installedVersion = prefs.getString('installed_corpus_version');
     final storedLanguages = resolveSelectedLanguages(prefs);
+    final targetVersion = await widget.manifestClient.resolveTargetVersion();
+    if (!mounted) return;
     var offlineStaleCorpusOk = false;
-    if (installedVersion != null && installedVersion != corpusDataVersion) {
+    if (installedVersion != null && installedVersion != targetVersion) {
       final hasInstalled = storedLanguages.any(
         widget.resources.isLanguageInstalled,
       );
@@ -318,7 +323,7 @@ class _AppState extends State<App> {
             (model != null && widget.resources.isModelPresent(model.id));
         final versionOk =
             offlineStaleCorpusOk ||
-            prefs.getString('installed_corpus_version') == corpusDataVersion;
+            prefs.getString('installed_corpus_version') == targetVersion;
         final langIntact =
             modelReady &&
             widget.resources.isLanguageInstalled(lang) &&
@@ -351,7 +356,7 @@ class _AppState extends State<App> {
         validLanguages.any(
           (lang) =>
               prefs.getString(installedCorpusVersionPrefKeyForLanguage(lang)) !=
-              corpusDataVersion,
+              targetVersion,
         )) {
       intact = await _verifyLanguagesAgainstManifest(prefs, validLanguages);
       if (!mounted) return;
@@ -489,12 +494,17 @@ class _AppState extends State<App> {
     final next = List<String>.from(_languages);
     if (enabled) {
       if (next.contains(language)) return;
+      final targetVersion = await widget.manifestClient.resolveTargetVersion();
+      var installedVer = targetVersion;
       final needsInstall =
           !widget.resources.isLanguageInstalled(language) ||
           prefs.getString(installedCorpusVersionPrefKeyForLanguage(language)) !=
-              corpusDataVersion;
+              targetVersion;
       if (needsInstall) {
         final pack = await widget.manifestClient.packFor(language);
+        installedVer = pack.version.isNotEmpty
+            ? pack.version
+            : widget.manifestClient.activeVersion;
         final catalog = pack.modules?.catalog;
         final targetFile = catalog?.file ?? pack.file;
         final targetUrl = catalog != null
@@ -516,11 +526,11 @@ class _AppState extends State<App> {
         }
         await prefs.setString(
           installedCorpusVersionPrefKeyForLanguage(language),
-          corpusDataVersion,
+          installedVer,
         );
       }
       next.add(language);
-      await prefs.setString('installed_corpus_version', corpusDataVersion);
+      await prefs.setString('installed_corpus_version', installedVer);
       await prefs.setBool('onboarding_completed', true);
       await prefs.setBool('corpus_skipped', false);
     } else {

@@ -406,6 +406,24 @@ def start_server(
     throttle_ms: int,
 ) -> tuple[_ThreadingTCPServer, int]:
     manifest_bytes = json.dumps(manifest).encode("utf-8")
+    en_entry = manifest.get("en") if isinstance(manifest, dict) else {}
+    en_version = en_entry.get("version") if isinstance(en_entry, dict) else read_corpus_data_version()
+    en_schema = en_entry.get("schema_version", 2) if isinstance(en_entry, dict) else 2
+    latest_payload = {
+        "version": en_version,
+        "tag": f"data-v{en_version}",
+        "manifest": f"data-v{en_version}/manifest.json",
+        "schema_version": en_schema,
+        "releases": [
+            {
+                "version": en_version,
+                "tag": f"data-v{en_version}",
+                "manifest": f"data-v{en_version}/manifest.json",
+                "schema_version": en_schema,
+            }
+        ],
+    }
+    latest_bytes = json.dumps(latest_payload).encode("utf-8")
     served_models: set[str] = set()
     lock = threading.Lock()
 
@@ -425,6 +443,13 @@ def start_server(
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
+            if path == "/e2e-corpus/latest.json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(latest_bytes)))
+                self.end_headers()
+                self.wfile.write(latest_bytes)
+                return
             if path == "/e2e-corpus/manifest.json":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -705,6 +730,10 @@ def run_e2e(
         # Redirect remote corpus and model fetches to local data so E2E is
         # deterministic and offline-friendly inside CI (and avoids
         # https->http protocol mismatch in route.continue_).
+        ctx.route(
+            "**/latest.json",
+            lambda r: _fulfill_bytes(r, latest_bytes, "application/json"),
+        )
         ctx.route(
             "**/manifest.json",
             lambda r: _fulfill_bytes(r, manifest_bytes, "application/json"),

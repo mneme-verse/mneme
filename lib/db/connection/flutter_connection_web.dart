@@ -20,8 +20,12 @@ QueryExecutor openCorpusConnection({
   Object? supportDir,
   Object? documentsDir,
   bool demoMode = false,
+  String? corpusVersion,
 }) {
-  final versionSlug = corpusDataVersion.replaceAll(RegExp('[^A-Za-z0-9]'), '_');
+  final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
+    RegExp('[^A-Za-z0-9]'),
+    '_',
+  );
   final activeSha = demoMode
       ? null
       : readCachedCorpusShaSync('$name.db.gz') ??
@@ -72,12 +76,16 @@ Future<FtsDatabase?> openFtsConnection({
   Object? supportDir,
   Object? documentsDir,
   bool demoMode = false,
+  String? corpusVersion,
 }) async {
   if (demoMode) return null;
   final bytes = await readCachedCorpusBytes('$name.fts.db.gz');
   if (bytes == null) return null;
 
-  final versionSlug = corpusDataVersion.replaceAll(RegExp('[^A-Za-z0-9]'), '_');
+  final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
+    RegExp('[^A-Za-z0-9]'),
+    '_',
+  );
   final ftsSha = readCachedCorpusShaSync('$name.fts.db.gz');
   final shaTag = ftsSha != null && ftsSha.length >= 8
       ? '_${ftsSha.substring(0, 8)}'

@@ -143,6 +143,27 @@ Uri? resolveCorpusManifestUrl({
   return corpusReleaseBase(corpusReleaseTag).resolve('manifest.json');
 }
 
+/// Resolves the dynamic `latest.json` pointer URL for the configured corpus
+/// base URL, or `null` when unavailable (demo mode, default GitHub Releases,
+/// or explicit non-versioned fixture paths like `/e2e-corpus`).
+Uri? resolveCorpusLatestUrl({
+  String configuredBaseUrl = webCorpusBaseUrl,
+}) {
+  final configured = normalizeBaseUrl(configuredBaseUrl);
+  if (configured == null) return null;
+  final segments = [
+    for (final segment in configured.pathSegments)
+      if (segment.isNotEmpty) segment,
+  ];
+  if (segments.isEmpty) {
+    return configured.resolve('latest.json');
+  }
+  if (_corpusReleaseSegmentPattern.hasMatch(segments.last)) {
+    return configured.resolve('../latest.json');
+  }
+  return null;
+}
+
 /// Resolves the base URL for `sherpa-onnx` model files on web.
 ///
 /// Falls back to `<corpusBase>/sherpa-models/` when [modelsBaseUrl] is empty

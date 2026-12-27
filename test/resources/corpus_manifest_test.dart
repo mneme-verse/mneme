@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mneme/db/database.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/shared_preferences_manifest_cache.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -332,10 +333,11 @@ void main() {
     });
 
     test(
-      'accepts schema_version 4 and 5 and rejects schema_version 6',
+      'accepts schema_version 4, 5, and 6 and rejects schema_version 7',
       () async {
+        expect(maxSupportedCorpusSchemaVersion, corpusSchemaVersion);
         final hash = 'd' * 64;
-        for (final version in [4, 5]) {
+        for (final version in [4, 5, 6]) {
           final client = clientFor({
             'ru': {
               'file': 'ru.catalog.db.gz',
@@ -357,17 +359,17 @@ void main() {
           expect(pack.isModular, isTrue);
         }
 
-        final v6Client = clientFor({
+        final v7Client = clientFor({
           'ru': {
             'file': 'ru.db.gz',
             'sha256': hash,
             'size': 2048,
             'version': corpusDataVersion,
-            'schema_version': 6,
+            'schema_version': 7,
           },
         });
         await expectLater(
-          v6Client.packFor('ru'),
+          v7Client.packFor('ru'),
           throwsA(isA<CorpusManifestException>()),
         );
       },
@@ -467,7 +469,367 @@ void main() {
       await cache.write('k', '{"ok":true}');
       expect(await cache.read('k'), '{"ok":true}');
     });
+
+    test('compareCorpusVersions orders numeric segments properly', () {
+      expect(compareCorpusVersions('1.0+9', '1.0+13'), lessThan(0));
+      expect(compareCorpusVersions('1.0+13', '1.0+13'), 0);
+      expect(compareCorpusVersions('1.1+0', '1.0+99'), greaterThan(0));
+      expect(compareCorpusVersions('2.0+0', '1.9+99'), greaterThan(0));
+      expect(compareCorpusVersions('alpha', 'beta'), lessThan(0));
+    });
+
+    test('CorpusManifest.version returns first non-empty pack version', () {
+      const empty = CorpusManifest(packs: {});
+      expect(empty.version, isNull);
+      const withEmpty = CorpusManifest(
+        packs: {
+          'ru': CorpusPackInfo(
+            language: 'ru',
+            file: 'ru.db.gz',
+            sha256: sha,
+            sizeBytes: 1,
+            version: '',
+          ),
+          'en': CorpusPackInfo(
+            language: 'en',
+            file: 'en.db.gz',
+            sha256: sha,
+            sizeBytes: 1,
+            version: '1.0+42',
+          ),
+        },
+      );
+      expect(withEmpty.version, '1.0+42');
+    });
+
+    test(
+      'resolves latest.json dynamically, updates URLs and fallback, and caches',
+      () async {
+        final store = <String, String>{};
+        final cache = _MemoryManifestCache(store);
+        final latestUrl = Uri.parse('https://r2.example.com/latest.json');
+        final requestedUrls = <String>[];
+        final manifestJson = jsonEncode({
+          'ru': {
+            'file': 'ru.db.gz',
+            'sha256': sha,
+            'size': 42,
+            'version': '1.0+99',
+            'schema_version': 6,
+          },
+        });
+        final client = CorpusManifestClient(
+          manifestUrl: Uri.parse(
+            'https://r2.example.com/$corpusReleaseTag/manifest.json',
+          ),
+          latestUrl: latestUrl,
+          fallbackManifestUrl: corpusReleaseBase(
+            corpusReleaseTag,
+          ).resolve('manifest.json'),
+          fallbackManifestUrlForTag: (tag) =>
+              corpusReleaseBase(tag).resolve('manifest.json'),
+          manifestCache: cache,
+          retryDelay: (_) => Duration.zero,
+          client: MockClient((request) async {
+            requestedUrls.add(request.url.toString());
+            if (request.url == latestUrl) {
+              return http.Response(
+                jsonEncode({
+                  'version': '1.0+99',
+                  'tag': 'data-v1.0+99',
+                  'schema_version': 6,
+                }),
+                200,
+              );
+            }
+            if (request.url.path == '/data-v1.0+99/manifest.json') {
+              return http.Response(manifestJson, 200);
+            }
+            return http.Response('not found', 404);
+          }),
+        );
+
+        expect(client.hasDynamicVersionSource, isTrue);
+        final manifest = await client.fetchManifest();
+        expect(client.activeVersion, '1.0+99');
+        expect(manifest.version, '1.0+99');
+        expect(
+          requestedUrls,
+          [
+            'https://r2.example.com/latest.json',
+            'https://r2.example.com/data-v1.0+99/manifest.json',
+          ],
+        );
+        expect(
+          client.packUrl(manifest.packs['ru']!).toString(),
+          'https://r2.example.com/data-v1.0+99/ru.db.gz',
+        );
+        expect(
+          client.fallbackResourceUrl('ru.db.gz').toString(),
+          'https://github.com/mneme-verse/mneme/releases/download/data-v1.0+99/ru.db.gz',
+        );
+
+        // Fresh client can read cached manifest directly using latestUrl key.
+        final offlineClient = CorpusManifestClient(
+          manifestUrl: Uri.parse(
+            'https://r2.example.com/$corpusReleaseTag/manifest.json',
+          ),
+          latestUrl: latestUrl,
+          fallbackManifestUrlForTag: (tag) =>
+              corpusReleaseBase(tag).resolve('manifest.json'),
+          manifestCache: cache,
+          client: MockClient((_) async => http.Response('offline', 503)),
+        );
+        final cached = await offlineClient.fetchManifestPreferCache();
+        expect(offlineClient.lastManifestFromCache, isTrue);
+        expect(offlineClient.activeVersion, '1.0+99');
+        expect(cached.packs['ru']?.version, '1.0+99');
+
+        // When offline, resolveTargetVersion uses cached latest (> bundled).
+        final offlinePointer = CorpusManifestClient(
+          manifestUrl: Uri.parse(
+            'https://r2.example.com/$corpusReleaseTag/manifest.json',
+          ),
+          latestUrl: latestUrl,
+          manifestCache: cache,
+          client: MockClient((_) async => throw http.ClientException('down')),
+        );
+        expect(await offlinePointer.resolveTargetVersion(), '1.0+99');
+        expect(
+          offlinePointer.resourceUrl('ru.db.gz').toString(),
+          'https://r2.example.com/data-v1.0+99/ru.db.gz',
+        );
+
+        // Repeated call without forceRefresh skips extra HTTP request.
+        expect(await offlinePointer.resolveTargetVersion(), '1.0+99');
+        offlinePointer.invalidateCache();
+        expect(await offlinePointer.resolveTargetVersion(), '1.0+99');
+      },
+    );
+
+    test(
+      'latest.json selects newest compatible schema and rejects invalid data',
+      () async {
+        final latestUrl = Uri.parse('https://r2.example.com/latest.json');
+        CorpusManifestClient clientReturning(
+          Future<http.Response> Function(http.Request) handler, {
+          CorpusManifestCache? cache,
+        }) {
+          return CorpusManifestClient(
+            manifestUrl: Uri.parse(
+              'https://r2.example.com/$corpusReleaseTag/manifest.json',
+            ),
+            latestUrl: latestUrl,
+            manifestCache: cache,
+            latestTimeout: const Duration(milliseconds: 50),
+            client: MockClient(handler),
+          );
+        }
+
+        // Picks older compatible schema 6 when top entry is future schema 7.
+        final compat = clientReturning(
+          (_) async => http.Response(
+            jsonEncode({
+              'version': '2.0+0',
+              'schema_version': 7,
+              'releases': [
+                'not-a-map',
+                {'version': '2.0+0', 'schema_version': 7},
+                {
+                  'version': '1.0+42',
+                  'tag': 'data-v1.0+42',
+                  'schema_version': 6,
+                },
+              ],
+            }),
+            200,
+          ),
+        );
+        expect(await compat.resolveTargetVersion(), '1.0+42');
+
+        // Falls back to bundled version if all entries are incompatible.
+        final noneCompat = clientReturning(
+          (_) async => http.Response(
+            jsonEncode({
+              'version': '2.0+0',
+              'schema_version': 7,
+              'releases': [
+                {'version': '2.0+0', 'schema_version': 7},
+              ],
+            }),
+            200,
+          ),
+        );
+        expect(await noneCompat.resolveTargetVersion(), corpusDataVersion);
+
+        // Falls back on invalid JSON, array root, unsafe version, bad tag, 404.
+        for (final body in [
+          '{broken',
+          '[]',
+          jsonEncode({'version': '..'}),
+          jsonEncode({'version': '1.0+2', 'tag': 'bad-tag'}),
+        ]) {
+          final invalid = clientReturning(
+            (_) async => http.Response(body, 200),
+          );
+          expect(await invalid.resolveTargetVersion(), corpusDataVersion);
+        }
+
+        // Cached latest with wrong URL, corrupt JSON, or older version ignored.
+        final store = <String, String>{
+          'corpus_latest_release_v1': '{bad',
+          'corpus_manifest_cache_v1': jsonEncode({
+            'latestUrl': 'https://other.example.com/latest.json',
+            'version': '1.0+50',
+            'body': '{}',
+          }),
+        };
+        final badCache = _MemoryManifestCache(store);
+        final notFound = clientReturning(
+          (_) async => http.Response('missing', 404),
+          cache: badCache,
+        );
+        expect(await notFound.resolveTargetVersion(), corpusDataVersion);
+
+        store['corpus_latest_release_v1'] = '[]';
+        expect(
+          await clientReturning(
+            (_) async => http.Response('missing', 404),
+            cache: badCache,
+          ).resolveTargetVersion(),
+          corpusDataVersion,
+        );
+
+        store['corpus_latest_release_v1'] = jsonEncode({
+          'latestUrl': 'https://other.example.com/latest.json',
+          'version': '1.0+99',
+        });
+        expect(
+          await clientReturning(
+            (_) async => http.Response('missing', 404),
+            cache: badCache,
+          ).resolveTargetVersion(),
+          corpusDataVersion,
+        );
+
+        store['corpus_manifest_cache_v1'] = jsonEncode({
+          'latestUrl': latestUrl.toString(),
+          'version': '0.0+1',
+          'body': '{}',
+        });
+        final staleManifestCache = clientReturning(
+          (req) async => req.url == latestUrl
+              ? http.Response('missing', 404)
+              : http.Response('{}', 200),
+          cache: badCache,
+        );
+        expect(
+          await staleManifestCache.fetchManifestPreferCache(),
+          isA<CorpusManifest>(),
+        );
+        expect(staleManifestCache.lastManifestFromCache, isFalse);
+      },
+    );
+
+    test(
+      'latest.json skips manifest fetch retry and respects shorter timeout',
+      () async {
+        final latestUrl = Uri.parse('https://r2.example.com/latest.json');
+        final client = CorpusManifestClient(
+          manifestUrl: Uri.parse(
+            'https://r2.example.com/$corpusReleaseTag/manifest.json',
+          ),
+          latestUrl: latestUrl,
+          latestTimeout: const Duration(milliseconds: 20),
+          requestTimeout: const Duration(seconds: 5),
+          client: MockClient((_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+            return http.Response('{}', 200);
+          }),
+        );
+        expect(await client.resolveTargetVersion(), corpusDataVersion);
+      },
+    );
+
+    test('packFor updates activeVersion from manifest payload', () async {
+      final client = clientFor({
+        'ru': {
+          'file': 'ru.db.gz',
+          'sha256': sha,
+          'size': 42,
+          'version': '1.0+77',
+          'schema_version': 6,
+        },
+      });
+      await client.packFor('ru');
+      expect(client.activeVersion, '1.0+77');
+    });
+
+    test(
+      'resolveTargetVersion without latestUrl returns activeVersion',
+      () async {
+        final client = clientFor({'ru': entry(file: 'ru.db.gz')});
+        expect(client.hasDynamicVersionSource, isFalse);
+        expect(await client.resolveTargetVersion(), corpusDataVersion);
+      },
+    );
+
+    test('readCachedLatestRelease swallows cache read errors', () async {
+      final client = CorpusManifestClient(
+        manifestUrl: Uri.parse('https://r2.example.com/manifest.json'),
+        latestUrl: Uri.parse('https://r2.example.com/latest.json'),
+        latestTimeout: const Duration(seconds: 10),
+        requestTimeout: const Duration(seconds: 2),
+        manifestCache: _ThrowingManifestCache(),
+        client: MockClient((_) async => http.Response('not found', 404)),
+      );
+      expect(await client.resolveTargetVersion(), corpusDataVersion);
+    });
+
+    test(
+      'fetchManifestPreferCache with latestUrl uses fallbackManifestUrl when '
+      'fallbackManifestUrlForTag is omitted',
+      () async {
+        final latestUrl = Uri.parse('https://r2.example.com/latest.json');
+        final fallbackUrl = Uri.parse(
+          'https://gh.example.com/data-v1.0+13/manifest.json',
+        );
+        final cache = _MemoryManifestCache({
+          'corpus_manifest_cache_v1': jsonEncode({
+            'latestUrl': latestUrl.toString(),
+            'version': corpusDataVersion,
+            'activeManifestUrl':
+                'https://r2.example.com/data-v1.0+13/manifest.json',
+            'body': jsonEncode({
+              'ru': entry(file: 'ru.db.gz'),
+            }),
+          }),
+        });
+        final client = CorpusManifestClient(
+          manifestUrl: Uri.parse(
+            'https://r2.example.com/data-v1.0+13/manifest.json',
+          ),
+          latestUrl: latestUrl,
+          fallbackManifestUrl: fallbackUrl,
+          manifestCache: cache,
+          client: MockClient((_) async => http.Response('offline', 503)),
+        );
+        await client.fetchManifestPreferCache();
+        expect(
+          client.fallbackResourceUrl('ru.db.gz').toString(),
+          'https://gh.example.com/data-v1.0+13/ru.db.gz',
+        );
+      },
+    );
   });
+}
+
+class _ThrowingManifestCache implements CorpusManifestCache {
+  @override
+  Future<String?> read(String key) => Future.error(StateError('boom'));
+
+  @override
+  Future<void> write(String key, String value) async {}
 }
 
 class _MemoryManifestCache implements CorpusManifestCache {

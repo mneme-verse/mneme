@@ -55,16 +55,24 @@ Future<void> bootstrap() async {
         )
       : CorpusManifestClient(
           manifestUrl: manifestUrl,
+          latestUrl: resolveCorpusLatestUrl(),
           manifestCache: const SharedPreferencesManifestCache(),
         );
 
   runApp(
     App(
       databaseOpener: (language) => AppDatabase(
-        openCorpusConnection(name: language, demoMode: demoMode),
+        openCorpusConnection(
+          name: language,
+          demoMode: demoMode,
+          corpusVersion: manifestClient.activeVersion,
+        ),
       ),
-      ftsDatabaseOpener: (language) =>
-          openFtsConnection(name: language, demoMode: demoMode),
+      ftsDatabaseOpener: (language) => openFtsConnection(
+        name: language,
+        demoMode: demoMode,
+        corpusVersion: manifestClient.activeVersion,
+      ),
       resources: resources,
       manifestClient: manifestClient,
       speechModel: webSpeechModelResource,

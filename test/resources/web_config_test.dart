@@ -61,6 +61,35 @@ void main() {
       },
     );
 
+    test(
+      'resolveCorpusLatestUrl resolves bucket root and versioned paths only',
+      () {
+        expect(
+          resolveCorpusLatestUrl(configuredBaseUrl: 'https://r2.example.com'),
+          Uri.parse('https://r2.example.com/latest.json'),
+        );
+        expect(
+          resolveCorpusLatestUrl(
+            configuredBaseUrl: 'https://r2.example.com/data-v1.0+2',
+          ),
+          Uri.parse('https://r2.example.com/latest.json'),
+        );
+        expect(
+          resolveCorpusLatestUrl(
+            configuredBaseUrl: 'https://r2.example.com/bucket/data-v1.0+2/',
+          ),
+          Uri.parse('https://r2.example.com/bucket/latest.json'),
+        );
+        expect(
+          resolveCorpusLatestUrl(
+            configuredBaseUrl: 'https://r2.example.com/e2e-corpus',
+          ),
+          isNull,
+        );
+        expect(resolveCorpusLatestUrl(), isNull);
+      },
+    );
+
     test('resolveSherpaModelsBaseUrl prefers explicit then corpus base', () {
       expect(
         resolveSherpaModelsBaseUrl(
