@@ -57,6 +57,7 @@ class VoiceSearchController extends ChangeNotifier {
     this.noSpeechTimeout = defaultNoSpeechTimeout,
     this.speechLevelThreshold = defaultSpeechLevelThreshold,
     this.modelNameResolver,
+    this.allowEscalation = true,
   });
 
   /// Default silence window after speech that auto-stops voice search.
@@ -83,6 +84,7 @@ class VoiceSearchController extends ChangeNotifier {
   final Duration noSpeechTimeout;
   final double speechLevelThreshold;
   final String Function(String modelId)? modelNameResolver;
+  final bool allowEscalation;
 
   /// Normalized RMS microphone level in `0.0..1.0` for the waveform indicator.
   final ValueNotifier<double> audioLevel = ValueNotifier<double>(0);
@@ -492,6 +494,7 @@ class VoiceSearchController extends ChangeNotifier {
     RecitationState recState,
   ) {
     if (_disposed ||
+        !allowEscalation ||
         epoch != _sessionEpoch ||
         _suppressEscalation ||
         _phase != VoiceSearchPhase.listening ||

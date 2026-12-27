@@ -371,5 +371,10 @@
     "settingsSectionOfflineData": "Библиотека и офлайн-данные",
     "settingsSectionSpeech": "Распознавание речи",
     "settingsSectionAbout": "О приложении и источниках",
-    "speechModelDeleteTooltip": "Удалить скачанную модель"
+    "speechModelDeleteTooltip": "Удалить скачанную модель",
+    "searchInPoemHint": "Поиск по тексту…",
+    "searchInPoemTooltip": "Поиск по тексту",
+    "previousMatch": "Предыдущее совпадение",
+    "nextMatch": "Следующее совпадение",
+    "closeSearch": "Закрыть поиск"
 }

@@ -34,6 +34,7 @@ class AuthorPage extends StatelessWidget {
   const AuthorPage({
     required this.authorName,
     required this.activeLanguages,
+    this.initialQuery,
     this.speechModelId,
     this.onStudyChanged,
     this.voiceDriverFactory,
@@ -42,6 +43,7 @@ class AuthorPage extends StatelessWidget {
 
   final String authorName;
   final List<String> activeLanguages;
+  final String? initialQuery;
   final String? speechModelId;
   final VoidCallback? onStudyChanged;
   final VoiceDriverFactory? voiceDriverFactory;
@@ -49,6 +51,7 @@ class AuthorPage extends StatelessWidget {
   static Route<void> route({
     required String authorName,
     required List<String> activeLanguages,
+    String? initialQuery,
     String? speechModelId,
     VoidCallback? onStudyChanged,
     VoiceDriverFactory? voiceDriverFactory,
@@ -57,6 +60,7 @@ class AuthorPage extends StatelessWidget {
       builder: (_) => AuthorPage(
         authorName: authorName,
         activeLanguages: activeLanguages,
+        initialQuery: initialQuery,
         speechModelId: speechModelId,
         onStudyChanged: onStudyChanged,
         voiceDriverFactory: voiceDriverFactory,
@@ -74,6 +78,7 @@ class AuthorPage extends StatelessWidget {
         child: AuthorView(
           authorName: authorName,
           activeLanguages: activeLanguages,
+          initialQuery: initialQuery,
           speechModelId: speechModelId,
           onStudyChanged: onStudyChanged,
           voiceDriverFactory: voiceDriverFactory,
@@ -91,6 +96,8 @@ class AuthorView extends StatefulWidget {
     required this.authorName,
     required this.activeLanguages,
     this.embedded = false,
+    this.initialQuery,
+    this.onQueryChanged,
     this.speechModelId,
     this.onBack,
     this.onSelectPoem,
@@ -105,6 +112,8 @@ class AuthorView extends StatefulWidget {
   final String authorName;
   final List<String> activeLanguages;
   final bool embedded;
+  final String? initialQuery;
+  final ValueChanged<String>? onQueryChanged;
   final String? speechModelId;
   final VoidCallback? onBack;
   final ValueChanged<Poem>? onSelectPoem;
@@ -246,6 +255,7 @@ class _AuthorViewState extends State<AuthorView> {
     if (!mounted || result == null) return;
     _searchController.clear();
     setState(() => _query = '');
+    widget.onQueryChanged?.call('');
     widget.onStudyChanged?.call();
     _load(immediate: true);
     unawaited(_loadStats());
@@ -256,6 +266,7 @@ class _AuthorViewState extends State<AuthorView> {
     if (!mounted) return;
     _searchController.clear();
     setState(() => _query = '');
+    widget.onQueryChanged?.call('');
     _load(immediate: true);
   }
 
@@ -266,6 +277,7 @@ class _AuthorViewState extends State<AuthorView> {
       selection: TextSelection.collapsed(offset: value.length),
     );
     setState(() => _query = value);
+    widget.onQueryChanged?.call(value);
     _load();
   }
 
@@ -306,6 +318,11 @@ class _AuthorViewState extends State<AuthorView> {
   @override
   void initState() {
     super.initState();
+    final seed = (widget.initialQuery ?? '').trim();
+    if (seed.isNotEmpty) {
+      _query = seed;
+      _searchController.text = seed;
+    }
     _defaultFilters = PoemFilterState(
       status: PoemStatusFilter.all,
       author: widget.authorName,
@@ -473,11 +490,15 @@ class _AuthorViewState extends State<AuthorView> {
       external(poem);
       return;
     }
+    final carriedQuery = _query.trim().isEmpty ? null : _query.trim();
     await Navigator.of(context).push(
       ReaderPage.route(
         poemId: poem.id,
         poemKey: poem.poemKey,
         language: poem.language,
+        initialSearchQuery: carriedQuery,
+        speechModelId: _resolveSpeechModelId(poem.language),
+        voiceDriverFactory: widget.voiceDriverFactory,
         onAuthorTap: (author) {
           if (normalizeForSearch(author) ==
               normalizeForSearch(widget.authorName)) {
@@ -667,6 +688,7 @@ class _AuthorViewState extends State<AuthorView> {
             onChanged: (value) {
               _stopVoiceIfOpen();
               setState(() => _query = value);
+              widget.onQueryChanged?.call(value);
               _load();
             },
           ),

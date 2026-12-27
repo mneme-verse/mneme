@@ -1908,5 +1908,25 @@
     "speechModelDeleteTooltip": "Delete downloaded model",
     "@speechModelDeleteTooltip": {
         "description": "Tooltip for deleting an unused downloaded speech recognition model"
+    },
+    "searchInPoemHint": "Search in poem…",
+    "@searchInPoemHint": {
+        "description": "Placeholder text for the in-poem search bar on the reader screen"
+    },
+    "searchInPoemTooltip": "Search in poem",
+    "@searchInPoemTooltip": {
+        "description": "Tooltip for opening the in-poem search bar"
+    },
+    "previousMatch": "Previous match",
+    "@previousMatch": {
+        "description": "Tooltip for jumping to the previous search match inside a poem"
+    },
+    "nextMatch": "Next match",
+    "@nextMatch": {
+        "description": "Tooltip for jumping to the next search match inside a poem"
+    },
+    "closeSearch": "Close search",
+    "@closeSearch": {
+        "description": "Tooltip for closing the inline in-poem search bar"
     }
 }

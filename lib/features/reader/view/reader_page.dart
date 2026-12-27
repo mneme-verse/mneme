@@ -16,27 +16,37 @@ import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
+import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
+import 'package:mneme/features/search/voice/voice_search_controller.dart';
+import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/external_url_launcher.dart';
 import 'package:mneme/resources/poem_attribution.dart';
+import 'package:mneme/resources/resource_repository.dart';
 
-/// Distraction-free poem reader. Centered serif reading column with clean
-/// action row (`Recite` + `Add to study` or `Practice` + `In study` badge),
-/// overflow menu (`Edit` / `Delete` for custom works and `Remove from study`),
-/// and pinned `FsrsGradeBar` when embedded or opened in review mode.
+/// Distraction-free poem reader. Centered serif reading column with pinned
+/// in-poem search (mobile) or toggleable search (desktop split-pane), action
+/// row (`Recite` + `Add to study` or `Practice` + `In study` badge), overflow
+/// menu (`Edit` / `Delete` for custom works and `Remove from study`), and
+/// pinned `FsrsGradeBar` when embedded or opened in review mode.
 class ReaderPage extends StatefulWidget {
   const ReaderPage({
     required this.poemId,
     this.poemKey,
     this.language,
     this.reviewMode = false,
+    this.initialSearchQuery,
+    this.speechModelId,
+    this.voiceDriverFactory,
     this.onAuthorTap,
     this.onStudyChanged,
     this.onPoemChanged,
@@ -48,6 +58,9 @@ class ReaderPage extends StatefulWidget {
   final String? poemKey;
   final String? language;
   final bool reviewMode;
+  final String? initialSearchQuery;
+  final String? speechModelId;
+  final VoiceDriverFactory? voiceDriverFactory;
   final ValueChanged<String>? onAuthorTap;
   final VoidCallback? onStudyChanged;
   final VoidCallback? onPoemChanged;
@@ -58,6 +71,9 @@ class ReaderPage extends StatefulWidget {
     String? poemKey,
     String? language,
     bool reviewMode = false,
+    String? initialSearchQuery,
+    String? speechModelId,
+    VoiceDriverFactory? voiceDriverFactory,
     ValueChanged<String>? onAuthorTap,
     VoidCallback? onStudyChanged,
     VoidCallback? onPoemChanged,
@@ -69,6 +85,9 @@ class ReaderPage extends StatefulWidget {
         poemKey: poemKey,
         language: language,
         reviewMode: reviewMode,
+        initialSearchQuery: initialSearchQuery,
+        speechModelId: speechModelId,
+        voiceDriverFactory: voiceDriverFactory,
         onAuthorTap: onAuthorTap,
         onStudyChanged: onStudyChanged,
         onPoemChanged: onPoemChanged,
@@ -133,6 +152,9 @@ class _ReaderPageState extends State<ReaderPage> {
           ),
       child: ReaderView(
         reviewMode: widget.reviewMode,
+        initialSearchQuery: widget.initialSearchQuery,
+        speechModelId: widget.speechModelId,
+        voiceDriverFactory: widget.voiceDriverFactory,
         onAuthorTap: widget.onAuthorTap,
         onStudyChanged: widget.onStudyChanged,
         onPoemChanged: widget.onPoemChanged,
@@ -147,6 +169,10 @@ class ReaderView extends StatefulWidget {
   const ReaderView({
     required this.reviewMode,
     this.embedded = false,
+    this.initialSearchQuery,
+    this.externalSearchQuery,
+    this.speechModelId,
+    this.voiceDriverFactory,
     this.onReviewCompleted,
     this.onAuthorTap,
     this.onStudyChanged,
@@ -157,6 +183,10 @@ class ReaderView extends StatefulWidget {
 
   final bool reviewMode;
   final bool embedded;
+  final String? initialSearchQuery;
+  final String? externalSearchQuery;
+  final String? speechModelId;
+  final VoiceDriverFactory? voiceDriverFactory;
   final VoidCallback? onReviewCompleted;
   final ValueChanged<String>? onAuthorTap;
   final VoidCallback? onStudyChanged;
@@ -168,23 +198,122 @@ class ReaderView extends StatefulWidget {
 }
 
 class _ReaderViewState extends State<ReaderView> {
+  static final ButtonStyle _searchBarActionStyle = IconButton.styleFrom(
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    minimumSize: const Size(32, 40),
+    padding: EdgeInsets.zero,
+    shape: const CircleBorder(),
+  );
+
   final ScrollController _scrollController = ScrollController();
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  final GlobalKey _bodyKey = GlobalKey();
   AppPreferencesCubit? _prefsCubit;
+  VoiceSearchController? _voice;
   String? _activePoemKey;
+  String? _activePoemLanguage;
+  String? _activePoemBody;
   String? _restoredPoemKey;
   double _currentScrollOffset = 0;
   double _lastSavedOffset = 0;
+
+  String _query = '';
+  bool _embeddedSearchOpen = false;
+  String? _cachedMatchBody;
+  String? _cachedMatchQuery;
+  List<PoemTextMatch> _matches = const [];
+  int _activeMatchIndex = 0;
+  bool _didAutoScrollInitialQuery = false;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_handleScrollOffset);
+    _searchFocusNode.onKeyEvent = _handleSearchKeyEvent;
+    final seed = (widget.initialSearchQuery ?? '').trim();
+    if (seed.isNotEmpty) {
+      _query = seed;
+      _searchController.text = seed;
+    }
+    _initVoiceController();
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
+  }
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    if (!mounted || reviewMode || event is! KeyDownEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    final key = event.logicalKey;
+    final kb = HardwareKeyboard.instance;
+    if (key == LogicalKeyboardKey.keyF &&
+        (kb.isControlPressed || kb.isMetaPressed)) {
+      _activateSearch();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.escape &&
+        ((embedded && _embeddedSearchOpen) || _searchFocusNode.hasFocus)) {
+      _handleEscape();
+      return true;
+    }
+    return false;
+  }
+
+  void _initVoiceController() {
+    if (widget.reviewMode) return;
+    PoetryRepository? poetry;
+    try {
+      poetry = context.read<PoetryRepository>();
+    } on ProviderNotFoundException {
+      return;
+    }
+    _voice = VoiceSearchController(
+      poetryRepository: poetry,
+      resources: _maybeRead<ResourceRepository>(context),
+      phonemizer: maybeReadPhonemizer(context),
+      autoDownloadGuard: _maybeRead<AutoDownloadGuard>(context),
+      driverFactory: widget.voiceDriverFactory,
+      allowEscalation: false,
+      onTranscriptChanged: _setQueryFromVoice,
+      onClearQuery: _clearSearchQuery,
+      onEscalate: (_) {}, // coverage:ignore-line
+      onLanguagePersisted: (lang) =>
+          unawaited(_prefsCubit?.setLastVoiceLanguage(lang)),
+      modelNameResolver: (modelId) =>
+          localizedSpeechModelName(context.l10n, modelId),
+    );
+  }
+
+  T? _maybeRead<T>(BuildContext context) {
+    try {
+      return context.read<T>();
+    } on ProviderNotFoundException {
+      return null;
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _prefsCubit = _maybeReadPrefs(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.embedded &&
+        !_embeddedSearchOpen &&
+        widget.externalSearchQuery != oldWidget.externalSearchQuery) {
+      final body = _activePoemBody;
+      final nextQuery = (widget.externalSearchQuery ?? '').trim();
+      if (body != null) {
+        _syncMatches(body, nextQuery);
+        if (_matches.isNotEmpty) {
+          _activeMatchIndex = 0;
+          _scheduleScrollToMatch(0);
+        }
+      }
+    }
   }
 
   void _handleScrollOffset() {
@@ -201,6 +330,224 @@ class _ReaderViewState extends State<ReaderView> {
   VoidCallback? get onPoemChanged => widget.onPoemChanged;
   VoidCallback? get onPoemDeleted => widget.onPoemDeleted;
 
+  String get _effectiveQuery {
+    if (reviewMode) return '';
+    if (embedded && !_embeddedSearchOpen) {
+      return (widget.externalSearchQuery ?? '').trim();
+    }
+    return _query.trim();
+  }
+
+  void _syncMatches(String body, String query) {
+    if (_cachedMatchBody == body && _cachedMatchQuery == query) return;
+    _cachedMatchBody = body;
+    _cachedMatchQuery = query;
+    _matches = findPoemTextMatches(body, query);
+    if (_matches.isEmpty || _activeMatchIndex >= _matches.length) {
+      _activeMatchIndex = 0;
+    }
+  }
+
+  KeyEventResult _handleSearchKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.enter &&
+        HardwareKeyboard.instance.isShiftPressed) {
+      _previousMatch();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _activateSearch() {
+    if (reviewMode) return;
+    if (embedded && !_embeddedSearchOpen) {
+      final external = (widget.externalSearchQuery ?? '').trim();
+      setState(() {
+        _embeddedSearchOpen = true;
+        if (_query.isEmpty && external.isNotEmpty) {
+          _query = external;
+          _searchController.value = TextEditingValue(
+            text: external,
+            selection: TextSelection.collapsed(offset: external.length),
+          );
+        }
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  void _handleEscape() {
+    if (reviewMode) return;
+    if (embedded && _embeddedSearchOpen) {
+      _closeEmbeddedSearch();
+    } else if (_searchFocusNode.hasFocus) {
+      _searchFocusNode.unfocus();
+    }
+  }
+
+  void _toggleEmbeddedSearch() {
+    if (_embeddedSearchOpen) {
+      _closeEmbeddedSearch();
+    } else {
+      _activateSearch();
+    }
+  }
+
+  void _closeEmbeddedSearch() {
+    _stopVoiceIfOpen();
+    _searchFocusNode.unfocus();
+    setState(() => _embeddedSearchOpen = false);
+  }
+
+  void _clearSearchQuery() {
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _activeMatchIndex = 0;
+    });
+  }
+
+  void _setQueryFromVoice(String value) {
+    if (!mounted) return;
+    _searchController.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    setState(() {
+      _query = value;
+      _activeMatchIndex = 0;
+    });
+    final body = _activePoemBody;
+    if (body != null) {
+      _syncMatches(body, _effectiveQuery);
+      if (_matches.isNotEmpty) {
+        _scheduleScrollToMatch(0);
+      }
+    }
+  }
+
+  void _onSearchChanged(String value) {
+    _stopVoiceIfOpen();
+    setState(() {
+      _query = value;
+      _activeMatchIndex = 0;
+    });
+    final body = _activePoemBody;
+    if (body != null) {
+      _syncMatches(body, _effectiveQuery);
+      if (_matches.isNotEmpty) {
+        _scheduleScrollToMatch(0);
+      }
+    }
+  }
+
+  void _nextMatch() {
+    if (_matches.isEmpty) return;
+    final next = (_activeMatchIndex + 1) % _matches.length;
+    setState(() => _activeMatchIndex = next);
+    _scheduleScrollToMatch(next);
+  }
+
+  void _previousMatch() {
+    if (_matches.isEmpty) return;
+    final prev = (_activeMatchIndex - 1 + _matches.length) % _matches.length;
+    setState(() => _activeMatchIndex = prev);
+    _scheduleScrollToMatch(prev);
+  }
+
+  void _scheduleScrollToMatch(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scrollToMatch(index);
+    });
+  }
+
+  void _scrollToMatch(int index) {
+    final body = _activePoemBody;
+    if (body == null ||
+        index < 0 ||
+        index >= _matches.length ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    final bodyContext = _bodyKey.currentContext;
+    if (bodyContext == null) return;
+    final bodyBox = bodyContext.findRenderObject() as RenderBox?;
+    if (bodyBox == null || !bodyBox.hasSize) return;
+
+    final match = _matches[index];
+    final style = MnemeTypography.poemStyle(bodyContext);
+    final painter = TextPainter(
+      text: TextSpan(text: body, style: style),
+      textDirection: Directionality.of(bodyContext),
+      textScaler: MediaQuery.textScalerOf(bodyContext),
+    )..layout(maxWidth: bodyBox.size.width);
+    final caretOffset = painter.getOffsetForCaret(
+      TextPosition(offset: match.start),
+      Rect.zero,
+    );
+    painter.dispose();
+
+    final position = _scrollController.position;
+    final viewportHeight = position.viewportDimension;
+    final viewportObject = position.context.storageContext.findRenderObject();
+    double bodyTopInScroll = 0;
+    if (viewportObject is RenderBox) {
+      bodyTopInScroll =
+          bodyBox.localToGlobal(Offset.zero, ancestor: viewportObject).dy +
+          _scrollController.offset;
+    }
+    final target = (bodyTopInScroll + caretOffset.dy - viewportHeight / 3)
+        .clamp(0.0, position.maxScrollExtent);
+    _scrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _stopVoiceIfOpen() {
+    final voice = _voice;
+    if (voice != null && voice.isOpen) {
+      unawaited(voice.stopAndKeepQuery());
+    }
+  }
+
+  Future<bool> _confirmVoiceModelDownload(String modelName, int sizeMb) {
+    return confirmSpeechModelDownload(
+      context,
+      modelName: modelName,
+      sizeMb: sizeMb,
+    );
+  }
+
+  Future<void> _toggleVoiceSearch() async {
+    final voice = _voice;
+    if (voice == null) return;
+    if (voice.isOpen) {
+      await voice.stopAndKeepQuery();
+      return;
+    }
+    final l10n = context.l10n;
+    final lang =
+        _activePoemLanguage ?? _prefsCubit?.state.lastVoiceLanguage ?? 'en';
+    final modelId = resolveSpeechModelForVoice(
+      context,
+      language: lang,
+      overrideModelId: widget.speechModelId,
+    );
+    await voice.start(
+      language: lang,
+      availableLanguages: [lang],
+      modelId: modelId,
+      confirmDownload: _confirmVoiceModelDownload,
+      notificationText: l10n.recitationNotificationText,
+      permissionDeniedMessage: l10n.microphonePermissionDenied,
+    );
+  }
+
   AppPreferencesCubit? _maybeReadPrefs(BuildContext context) {
     try {
       return context.read<AppPreferencesCubit>();
@@ -216,10 +563,20 @@ class _ReaderViewState extends State<ReaderView> {
     unawaited(_prefsCubit?.saveReaderScrollOffset(poemKey, offset));
   }
 
-  void _maybeRestoreScrollOffset(String poemKey) {
+  void _maybeRestoreScrollOffset(
+    String poemKey, {
+    required bool hasInitialMatches,
+  }) {
     if (_restoredPoemKey == poemKey) return;
     _activePoemKey = poemKey;
     _restoredPoemKey = poemKey;
+    if (hasInitialMatches && !_didAutoScrollInitialQuery) {
+      _didAutoScrollInitialQuery = true;
+      _currentScrollOffset = 0;
+      _lastSavedOffset = 0;
+      _scheduleScrollToMatch(0);
+      return;
+    }
     final saved = _prefsCubit?.getReaderScrollOffset(poemKey) ?? 0;
     _currentScrollOffset = saved;
     _lastSavedOffset = saved;
@@ -244,6 +601,10 @@ class _ReaderViewState extends State<ReaderView> {
         _prefsCubit?.saveReaderScrollOffset(key, _currentScrollOffset),
       );
     }
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
+    _voice?.dispose();
+    _searchFocusNode.dispose();
+    _searchController.dispose();
     _scrollController
       ..removeListener(_handleScrollOffset)
       ..dispose();
@@ -356,6 +717,130 @@ class _ReaderViewState extends State<ReaderView> {
     );
   }
 
+  Widget _buildSearchBar(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final voice = _voice;
+    final hasQuery = _query.trim().isNotEmpty;
+    final countText = _matches.isEmpty
+        ? '0/0'
+        : '${_activeMatchIndex + 1}/${_matches.length}';
+
+    return SearchBar(
+      key: const ValueKey('reader-search-input'),
+      controller: _searchController,
+      focusNode: _searchFocusNode,
+      elevation: const WidgetStatePropertyAll<double>(0),
+      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+        EdgeInsetsDirectional.only(start: 12, end: 8),
+      ),
+      leading: const Icon(Icons.search),
+      hintText: l10n.searchInPoemHint,
+      textInputAction: TextInputAction.search,
+      onChanged: _onSearchChanged,
+      onSubmitted: (_) {
+        _nextMatch();
+        _searchFocusNode.requestFocus();
+      },
+      trailing: [
+        if (hasQuery) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              countText,
+              key: const ValueKey('reader-search-count'),
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: _matches.isEmpty
+                    ? scheme.error
+                    : scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('reader-search-prev'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.previousMatch,
+            icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+            onPressed: _matches.length > 1 ? _previousMatch : null,
+          ),
+          IconButton(
+            key: const ValueKey('reader-search-next'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.nextMatch,
+            icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+            onPressed: _matches.length > 1 ? _nextMatch : null,
+          ),
+          IconButton(
+            key: const ValueKey('reader-search-clear'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.clearSearch,
+            icon: const Icon(Icons.close, size: 20),
+            onPressed: () {
+              if (voice != null && voice.isOpen) {
+                unawaited(voice.cancel(clearTranscript: true));
+                return;
+              }
+              _clearSearchQuery();
+            },
+          ),
+        ] else if (embedded && _embeddedSearchOpen)
+          IconButton(
+            key: const ValueKey('reader-search-close'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.closeSearch,
+            icon: const Icon(Icons.close, size: 20),
+            onPressed: _closeEmbeddedSearch,
+          ),
+        if (voice != null)
+          ListenableBuilder(
+            listenable: voice,
+            builder: (context, _) {
+              final active = voice.isOpen;
+              return IconButton(
+                key: const ValueKey('reader-voice-search-button'),
+                style: _searchBarActionStyle,
+                tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
+                color: active ? scheme.primary : null,
+                icon: Icon(
+                  active ? Icons.stop_circle_outlined : Icons.mic,
+                  size: 20,
+                ),
+                onPressed: () => unawaited(_toggleVoiceSearch()),
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget? _buildVoiceDock(BuildContext context) {
+    final voice = _voice;
+    if (voice == null || reviewMode) return null;
+    final lang =
+        _activePoemLanguage ?? _prefsCubit?.state.lastVoiceLanguage ?? 'en';
+    return VoiceSearchDock(
+      controller: voice,
+      onStop: () => unawaited(voice.stopAndKeepQuery()),
+      onCancel: () => unawaited(voice.cancel()),
+      onRetry: () => unawaited(
+        voice.retry(confirmDownload: _confirmVoiceModelDownload),
+      ),
+      onLanguageSelected: (selectedLang) => unawaited(
+        voice.switchLanguage(
+          selectedLang,
+          modelId: resolveSpeechModelForVoice(
+            context,
+            language: selectedLang,
+            overrideModelId: selectedLang == lang ? widget.speechModelId : null,
+          ),
+          confirmDownload: _confirmVoiceModelDownload,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -365,7 +850,18 @@ class _ReaderViewState extends State<ReaderView> {
       builder: (context, state) {
         final loaded = state is ReaderLoaded ? state : null;
         if (loaded != null) {
-          _maybeRestoreScrollOffset(loaded.poem.poemKey);
+          _activePoemLanguage = loaded.poem.language;
+          _activePoemBody = loaded.poem.body;
+          _syncMatches(loaded.poem.body, _effectiveQuery);
+          _maybeRestoreScrollOffset(
+            loaded.poem.poemKey,
+            hasInitialMatches: _matches.isNotEmpty,
+          );
+        } else {
+          _activePoemBody = null;
+          _matches = const [];
+          _cachedMatchBody = null;
+          _cachedMatchQuery = null;
         }
         final isCustom = loaded != null && isUserPoemKey(loaded.poem.poemKey);
         final body = NotificationListener<ScrollEndNotification>(
@@ -377,6 +873,9 @@ class _ReaderViewState extends State<ReaderView> {
             state: state,
             reviewMode: reviewMode,
             scrollController: _scrollController,
+            bodyKey: _bodyKey,
+            matches: _matches,
+            activeMatchIndex: _activeMatchIndex,
             onAddToStudy: () => _addToStudy(context),
             onPractice: loaded == null
                 ? null
@@ -399,9 +898,23 @@ class _ReaderViewState extends State<ReaderView> {
                 onGrade: _grade(context),
               )
             : null;
+        final voiceDock = _buildVoiceDock(context);
 
         final showOverflow =
             loaded != null && (loaded.isInStudy || isCustom || hasStudy);
+        final searchToggleButton = (embedded && !reviewMode)
+            ? IconButton(
+                key: const ValueKey('reader-search-toggle-button'),
+                tooltip: l10n.searchInPoemTooltip,
+                icon: Icon(
+                  Icons.search,
+                  color: _embeddedSearchOpen
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                ),
+                onPressed: _toggleEmbeddedSearch,
+              )
+            : null;
         final typographyButton = hasPrefs
             ? IconButton(
                 key: const ValueKey('reader-typography-button'),
@@ -410,15 +923,20 @@ class _ReaderViewState extends State<ReaderView> {
                 onPressed: () => unawaited(_showTypographySheet(context)),
               )
             : null;
+
+        final Widget content;
         if (embedded) {
-          return Column(
+          content = Column(
             children: [
-              if (showOverflow || typographyButton != null)
+              if (searchToggleButton != null ||
+                  showOverflow ||
+                  typographyButton != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
+                      ?searchToggleButton,
                       ?typographyButton,
                       if (showOverflow)
                         _buildOverflowMenu(
@@ -429,23 +947,42 @@ class _ReaderViewState extends State<ReaderView> {
                     ],
                   ),
                 ),
+              if (!reviewMode && _embeddedSearchOpen)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  child: _buildSearchBar(context),
+                ),
               Expanded(child: body),
+              ?voiceDock,
               ?bottomBar,
             ],
           );
+        } else {
+          content = Scaffold(
+            appBar: AppBar(
+              actions: [
+                ?typographyButton,
+                if (showOverflow)
+                  _buildOverflowMenu(context, loaded, hasStudy: hasStudy),
+              ],
+            ),
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!reviewMode)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child: _buildSearchBar(context),
+                  ),
+                Expanded(child: body),
+                ?voiceDock,
+              ],
+            ),
+            bottomNavigationBar: bottomBar,
+          );
         }
 
-        return Scaffold(
-          appBar: AppBar(
-            actions: [
-              ?typographyButton,
-              if (showOverflow)
-                _buildOverflowMenu(context, loaded, hasStudy: hasStudy),
-            ],
-          ),
-          body: body,
-          bottomNavigationBar: bottomBar,
-        );
+        return content;
       },
     );
   }
@@ -808,6 +1345,9 @@ class _ReaderBody extends StatelessWidget {
     required this.state,
     required this.reviewMode,
     required this.scrollController,
+    required this.bodyKey,
+    required this.matches,
+    required this.activeMatchIndex,
     required this.onAddToStudy,
     required this.onPractice,
     required this.onRecite,
@@ -817,6 +1357,9 @@ class _ReaderBody extends StatelessWidget {
   final ReaderState state;
   final bool reviewMode;
   final ScrollController scrollController;
+  final GlobalKey bodyKey;
+  final List<PoemTextMatch> matches;
+  final int activeMatchIndex;
   final VoidCallback onAddToStudy;
   final VoidCallback? onPractice;
   final VoidCallback? onRecite;
@@ -979,10 +1522,7 @@ class _ReaderBody extends StatelessWidget {
                   ],
                   const SizedBox(height: 28),
                   SelectionArea(
-                    child: Text(
-                      poem.body,
-                      style: MnemeTypography.poemStyle(context),
-                    ),
+                    child: _buildBodyText(context, poem.body),
                   ),
                   if (poemAttributionFromKey(
                         poem.poemKey,
@@ -1003,6 +1543,42 @@ class _ReaderBody extends StatelessWidget {
           ),
         ),
     };
+  }
+
+  Widget _buildBodyText(BuildContext context, String body) {
+    final poemStyle = MnemeTypography.poemStyle(context);
+    if (matches.isEmpty) {
+      return Text(body, key: bodyKey, style: poemStyle);
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final spans = <TextSpan>[];
+    var cursor = 0;
+    for (var i = 0; i < matches.length; i++) {
+      final match = matches[i];
+      if (match.start > cursor) {
+        spans.add(TextSpan(text: body.substring(cursor, match.start)));
+      }
+      final isActive = i == activeMatchIndex;
+      spans.add(
+        TextSpan(
+          text: body.substring(match.start, match.end),
+          style: TextStyle(
+            backgroundColor: isActive
+                ? scheme.primary
+                : scheme.primaryContainer.withValues(alpha: 0.55),
+            color: isActive ? scheme.onPrimary : null,
+          ),
+        ),
+      );
+      cursor = match.end;
+    }
+    if (cursor < body.length) {
+      spans.add(TextSpan(text: body.substring(cursor)));
+    }
+    return Text.rich(
+      TextSpan(style: poemStyle, children: spans),
+      key: bodyKey,
+    );
   }
 
   Widget _buildAuthorAndYearWrap(
