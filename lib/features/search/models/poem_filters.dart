@@ -12,6 +12,9 @@ enum PoemStatusFilter {
   /// All matching poems (library + custom works).
   all,
 
+  /// Recently opened poems ordered most recent first.
+  recent,
+
   /// Only poems enrolled in spaced repetition study.
   inStudy,
 
@@ -85,29 +88,71 @@ enum PoemSortOrder {
   studyProgress,
 }
 
-/// Category tab shown when a text search query is active.
-enum SearchResultCategory {
-  /// Matching authors.
-  authors,
-
-  /// Matching poems.
-  poems,
-
-  /// Matching study passages grouped by poem.
-  passages,
-}
-
 /// Immutable filter and sort configuration shared by Home and Author views.
 @immutable
 class PoemFilterState {
   const PoemFilterState({
-    this.status = PoemStatusFilter.due,
+    this.status = PoemStatusFilter.all,
     this.author,
     this.source = PoemSourceFilter.all,
     this.language,
     this.length = PoemLengthFilter.all,
     this.sort = PoemSortOrder.defaultOrder,
+    this.offlineOnly = false,
   });
+
+  /// Parses [json] defensively, falling back to neutral defaults on invalid or
+  /// unknown values and normalizing blank strings to `null`.
+  factory PoemFilterState.fromJson(Map<Object?, Object?> json) {
+    String? asNonEmptyString(Object? value) {
+      if (value is! String) return null;
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    final rawStatus = json['status'];
+    final status = rawStatus is String
+        ? (PoemStatusFilter.values
+                  .where((e) => e.name == rawStatus)
+                  .firstOrNull ??
+              PoemStatusFilter.all)
+        : PoemStatusFilter.all;
+
+    final rawSource = json['source'];
+    final source = rawSource is String
+        ? (PoemSourceFilter.values
+                  .where((e) => e.name == rawSource)
+                  .firstOrNull ??
+              PoemSourceFilter.all)
+        : PoemSourceFilter.all;
+
+    final rawLength = json['length'];
+    final length = rawLength is String
+        ? (PoemLengthFilter.values
+                  .where((e) => e.name == rawLength)
+                  .firstOrNull ??
+              PoemLengthFilter.all)
+        : PoemLengthFilter.all;
+
+    final rawSort = json['sort'];
+    final sort = rawSort is String
+        ? (PoemSortOrder.values.where((e) => e.name == rawSort).firstOrNull ??
+              PoemSortOrder.defaultOrder)
+        : PoemSortOrder.defaultOrder;
+
+    final offlineOnly =
+        json['offlineOnly'] is bool && json['offlineOnly']! as bool;
+
+    return PoemFilterState(
+      status: status,
+      author: asNonEmptyString(json['author']),
+      source: source,
+      language: asNonEmptyString(json['language']),
+      length: length,
+      sort: sort,
+      offlineOnly: offlineOnly,
+    );
+  }
 
   final PoemStatusFilter status;
   final String? author;
@@ -115,16 +160,37 @@ class PoemFilterState {
   final String? language;
   final PoemLengthFilter length;
   final PoemSortOrder sort;
+  final bool offlineOnly;
 
-  /// True when [status], [source], or [length] narrows results away from the
-  /// full library.
+  /// True when [status], [source], [length], or [offlineOnly] narrows results
+  /// away from the full library.
   bool get restrictsLibrary =>
       status != PoemStatusFilter.all ||
       source != PoemSourceFilter.all ||
-      length != PoemLengthFilter.all;
+      length != PoemLengthFilter.all ||
+      offlineOnly;
 
   /// True when any filter or sort differs from [defaults].
   bool isModifiedFrom(PoemFilterState defaults) => this != defaults;
+
+  /// Drops [language] if it is not present in [activeLanguages].
+  PoemFilterState sanitizeLanguages(List<String> activeLanguages) {
+    if (language != null && !activeLanguages.contains(language)) {
+      return copyWith(clearLanguage: true);
+    }
+    return this;
+  }
+
+  /// Serializes this filter state into a JSON-compatible map.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'status': status.name,
+    'author': author,
+    'source': source.name,
+    'language': language,
+    'length': length.name,
+    'sort': sort.name,
+    'offlineOnly': offlineOnly,
+  };
 
   PoemFilterState copyWith({
     PoemStatusFilter? status,
@@ -135,6 +201,7 @@ class PoemFilterState {
     bool clearLanguage = false,
     PoemLengthFilter? length,
     PoemSortOrder? sort,
+    bool? offlineOnly,
   }) {
     return PoemFilterState(
       status: status ?? this.status,
@@ -143,6 +210,7 @@ class PoemFilterState {
       language: clearLanguage ? null : (language ?? this.language),
       length: length ?? this.length,
       sort: sort ?? this.sort,
+      offlineOnly: offlineOnly ?? this.offlineOnly,
     );
   }
 
@@ -154,12 +222,13 @@ class PoemFilterState {
         other.source == source &&
         other.language == language &&
         other.length == length &&
-        other.sort == sort;
+        other.sort == sort &&
+        other.offlineOnly == offlineOnly;
   }
 
   @override
   int get hashCode =>
-      Object.hash(status, author, source, language, length, sort);
+      Object.hash(status, author, source, language, length, sort, offlineOnly);
 }
 
 /// Study chunks and/or whole-poem due item grouped under a single parent poem.

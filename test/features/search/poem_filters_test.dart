@@ -63,14 +63,20 @@ void main() {
   group('PoemFilterState', () {
     test('copyWith, equality, hashCode, restrictsLibrary, isModifiedFrom', () {
       const defaults = PoemFilterState();
-      expect(defaults.status, PoemStatusFilter.due);
-      expect(defaults.status.isChunkQueue, isTrue);
+      expect(defaults.status, PoemStatusFilter.all);
+      expect(defaults.status.isChunkQueue, isFalse);
+      expect(PoemStatusFilter.due.isChunkQueue, isTrue);
       expect(PoemStatusFilter.mistakes.isChunkQueue, isTrue);
       expect(PoemStatusFilter.unlearned.isChunkQueue, isTrue);
-      expect(PoemStatusFilter.all.isChunkQueue, isFalse);
       expect(PoemStatusFilter.inStudy.isChunkQueue, isFalse);
       expect(PoemStatusFilter.notStarted.isChunkQueue, isFalse);
-      expect(defaults.restrictsLibrary, isTrue);
+      expect(defaults.restrictsLibrary, isFalse);
+      expect(
+        const PoemFilterState(
+          status: PoemStatusFilter.due,
+        ).restrictsLibrary,
+        isTrue,
+      );
       expect(
         const PoemFilterState(
           status: PoemStatusFilter.notStarted,
@@ -79,9 +85,13 @@ void main() {
       );
       expect(defaults.isModifiedFrom(defaults), isFalse);
 
-      final all = defaults.copyWith(status: PoemStatusFilter.all);
+      final due = defaults.copyWith(status: PoemStatusFilter.due);
+      expect(due.restrictsLibrary, isTrue);
+      expect(due.isModifiedFrom(defaults), isTrue);
+
+      final all = due.copyWith(status: PoemStatusFilter.all);
       expect(all.restrictsLibrary, isFalse);
-      expect(all.isModifiedFrom(defaults), isTrue);
+      expect(all.isModifiedFrom(defaults), isFalse);
 
       final withFilters = all.copyWith(
         author: 'Pushkin',
@@ -96,7 +106,6 @@ void main() {
         withFilters,
         equals(
           const PoemFilterState(
-            status: PoemStatusFilter.all,
             author: 'Pushkin',
             source: PoemSourceFilter.my,
             language: 'ru',
@@ -108,7 +117,6 @@ void main() {
         withFilters.hashCode,
         equals(
           const PoemFilterState(
-            status: PoemStatusFilter.all,
             author: 'Pushkin',
             source: PoemSourceFilter.my,
             language: 'ru',

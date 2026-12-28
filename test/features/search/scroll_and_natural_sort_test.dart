@@ -229,7 +229,6 @@ void main() {
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         sort: PoemSortOrder.titleAsc,
       ),
       immediate: true,
@@ -283,7 +282,6 @@ void main() {
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         sort: PoemSortOrder.studyProgress,
       ),
       immediate: true,
@@ -296,7 +294,6 @@ void main() {
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         sort: PoemSortOrder.yearAsc,
       ),
       immediate: true,
@@ -351,7 +348,6 @@ void main() {
       query: 'Sonnet',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         sort: PoemSortOrder.titleAsc,
       ),
       immediate: true,
@@ -386,7 +382,10 @@ void main() {
     cubit.load(
       query: '',
       activeLanguages: const ['en'],
-      filters: const PoemFilterState(sort: PoemSortOrder.titleAsc),
+      filters: const PoemFilterState(
+        status: PoemStatusFilter.due,
+        sort: PoemSortOrder.titleAsc,
+      ),
       immediate: true,
     );
     final dueSorted = await _waitLoaded(cubit);
@@ -443,7 +442,7 @@ void main() {
     cubit.load(
       query: '',
       activeLanguages: const ['en'],
-      filters: const PoemFilterState(status: PoemStatusFilter.all),
+      filters: const PoemFilterState(),
       immediate: true,
     );
     final g1 = await _waitLoaded(cubit);
@@ -470,7 +469,6 @@ void main() {
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         author: 'Author 10',
       ),
       immediate: true,
@@ -511,7 +509,6 @@ void main() {
       query: 'Zebra',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         source: PoemSourceFilter.my,
         author: 'Author 10',
       ),
@@ -576,8 +573,6 @@ void main() {
       'Sonnet',
     );
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
     await tester.pumpAndSettle();
     expect(find.text('Search everywhere'), findsOneWidget);
 
@@ -769,7 +764,7 @@ void main() {
     cubit.load(
       query: '',
       activeLanguages: const ['en', 'ru'],
-      filters: const PoemFilterState(status: PoemStatusFilter.all),
+      filters: const PoemFilterState(),
       immediate: true,
     );
     final loaded = await _waitLoaded(cubit);

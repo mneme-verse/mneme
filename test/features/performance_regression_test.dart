@@ -21,12 +21,14 @@ class _SpyPoetryRepository extends PoetryRepository {
     List<String> activeLanguages, {
     bool includeLibrary = true,
     bool includeUser = true,
+    bool offlineOnly = false,
   }) {
     getPoemSortEntriesCalls++;
     return super.getPoemSortEntries(
       activeLanguages,
       includeLibrary: includeLibrary,
       includeUser: includeUser,
+      offlineOnly: offlineOnly,
     );
   }
 
@@ -37,6 +39,7 @@ class _SpyPoetryRepository extends PoetryRepository {
     bool includeLibrary = true,
     bool includeUser = true,
     Set<String> excludeKeys = const <String>{},
+    bool offlineOnly = false,
   }) {
     getDefaultBrowseKeysCalls++;
     return super.getDefaultBrowseKeys(
@@ -45,6 +48,7 @@ class _SpyPoetryRepository extends PoetryRepository {
       includeLibrary: includeLibrary,
       includeUser: includeUser,
       excludeKeys: excludeKeys,
+      offlineOnly: offlineOnly,
     );
   }
 
@@ -120,7 +124,7 @@ void main() {
       cubit.load(
         query: '',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       final loaded = await _waitLoaded(cubit);
@@ -145,14 +149,14 @@ void main() {
         cubit.load(
           query: '',
           activeLanguages: const ['ru'],
-          filters: const PoemFilterState(),
+          filters: const PoemFilterState(status: PoemStatusFilter.due),
           immediate: true,
         );
         await _waitLoaded(cubit);
         cubit.load(
           query: '',
           activeLanguages: const ['ru'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
           immediate: true,
         );
         await _waitLoaded(cubit);
@@ -182,7 +186,6 @@ void main() {
         query: '',
         activeLanguages: const ['ru'],
         filters: const PoemFilterState(
-          status: PoemStatusFilter.all,
           source: PoemSourceFilter.my,
         ),
         immediate: true,
@@ -382,7 +385,6 @@ void main() {
           query: 'alpha',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             source: PoemSourceFilter.my,
             author: 'User Author',
           ),

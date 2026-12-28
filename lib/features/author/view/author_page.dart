@@ -10,11 +10,14 @@ import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
+import 'package:mneme/features/search/widgets/filter_preset_bar.dart';
+import 'package:mneme/features/search/widgets/filter_preset_dialogs.dart';
 import 'package:mneme/features/search/widgets/missing_poem_hint.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
@@ -142,8 +145,163 @@ class _AuthorViewState extends State<AuthorView> {
   int _autoDownloadEpoch = 0;
   bool _autoDownloadTriggered = false;
   bool _localSearchHintDismissed = false;
+  String? _lastAppliedPresetId;
+  List<PoemFilterPreset> _localPresets = kDefaultFilterPresets;
 
   bool get _hasStudy => _maybeReadStudy() != null;
+
+  bool get _hasCloudPoems =>
+      _stats != null && _stats!.downloaded < _stats!.total;
+
+  List<PoemFilterPreset> _currentPresets() =>
+      _maybeReadPrefs()?.state.filterPresets ?? _localPresets;
+
+  List<PoemFilterPreset> _visiblePresets(List<PoemFilterPreset> all) => [
+    for (final preset in all)
+      if (preset.isVisibleOnAuthorPage(hasStudy: _hasStudy)) preset,
+  ];
+
+  PoemFilterPreset? _resolveActivePreset(List<PoemFilterPreset> all) {
+    return resolveActiveFilterPreset(
+      presets: _visiblePresets(all),
+      currentFilters: _filters,
+      currentQuery: _query,
+      activeLanguages: widget.activeLanguages,
+      preferredId: _lastAppliedPresetId,
+      lockedAuthor: widget.authorName,
+    );
+  }
+
+  void _applyPreset(PoemFilterPreset preset) {
+    _stopVoiceIfOpen();
+    final nextFilters = preset.filters
+        .sanitizeLanguages(widget.activeLanguages)
+        .copyWith(author: widget.authorName);
+    final languageChanged = nextFilters.language != _filters.language;
+    setState(() {
+      _filters = nextFilters;
+      _lastAppliedPresetId = preset.id;
+      if (preset.hasQuery) {
+        final nextQuery = preset.query!.trim();
+        _query = nextQuery;
+        _searchController.value = TextEditingValue(
+          text: nextQuery,
+          selection: TextSelection.collapsed(offset: nextQuery.length),
+        );
+      }
+      if (languageChanged) {
+        _autoDownloadEpoch++;
+        _autoDownloadTriggered = false;
+        _downloading = false;
+        _downloadDone = 0;
+        _downloadTotal = 0;
+      }
+    });
+    if (preset.hasQuery) {
+      widget.onQueryChanged?.call(_query);
+    }
+    _load(immediate: true);
+    unawaited(_loadStats());
+  }
+
+  Future<void> _savePreset(PoemFilterPreset preset) async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.saveFilterPreset(preset);
+      return;
+    }
+    setState(() {
+      _localPresets = List<PoemFilterPreset>.unmodifiable([
+        ..._localPresets,
+        preset,
+      ]);
+    });
+  }
+
+  Future<void> _handleSavePresetPressed() async {
+    _stopVoiceIfOpen();
+    final l10n = context.l10n;
+    final presets = _currentPresets();
+    final result = await showFilterPresetEditor(
+      context: context,
+      activeLanguages: widget.activeLanguages,
+      existingIds: {for (final p in presets) p.id},
+      initialFilters: _filters.copyWith(clearAuthor: true),
+      initialQuery: _query,
+      showStudyStatuses: _hasStudy,
+      showOfflineFilter: _hasCloudPoems,
+      allowStartupToggle: false,
+      lockedAuthor: widget.authorName,
+    );
+    if (result == null || !mounted) return;
+    await _savePreset(result.preset);
+    if (!mounted) return;
+    if (result.preset.filters.author == null) {
+      setState(() => _lastAppliedPresetId = result.preset.id);
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l10n.filterPresetSaved)),
+    );
+  }
+
+  Widget _buildFilterPresetAndBar({required double horizontalPad}) {
+    Widget buildBars(List<PoemFilterPreset> allPresets) {
+      final visible = _visiblePresets(allPresets);
+      final activePreset = _resolveActivePreset(allPresets);
+      final hasQuery = _query.trim().isNotEmpty;
+      final canSave =
+          (activePreset == null &&
+              (_filters.isModifiedFrom(_defaultFilters) || hasQuery)) ||
+          (hasQuery && activePreset != null && !activePreset.hasQuery);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FilterPresetBar(
+            presets: visible,
+            activePresetId: activePreset?.id,
+            padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 8),
+            onSelect: _applyPreset,
+          ),
+          GitHubFilterBar(
+            filters: _filters,
+            defaultFilters: _defaultFilters,
+            activeLanguages: widget.activeLanguages,
+            showAuthorFilter: false,
+            showStudyStatuses: _hasStudy,
+            showOfflineFilter: _hasCloudPoems,
+            onChanged: (next) {
+              _stopVoiceIfOpen();
+              final languageChanged = next.language != _filters.language;
+              setState(() {
+                _filters = next.copyWith(author: widget.authorName);
+                if (languageChanged) {
+                  _autoDownloadEpoch++;
+                  _autoDownloadTriggered = false;
+                  _downloading = false;
+                  _downloadDone = 0;
+                  _downloadTotal = 0;
+                }
+              });
+              _load(immediate: true);
+              unawaited(_loadStats());
+            },
+            onSavePreset: canSave
+                ? () => unawaited(_handleSavePresetPressed())
+                : null,
+          ),
+        ],
+      );
+    }
+
+    final prefs = _maybeReadPrefs();
+    if (prefs == null) {
+      return buildBars(_localPresets);
+    }
+    return BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
+      buildWhen: (prev, next) => prev.filterPresets != next.filterPresets,
+      builder: (context, prefsState) => buildBars(prefsState.filterPresets),
+    );
+  }
 
   StudyRepository? _maybeReadStudy() {
     try {
@@ -324,7 +482,6 @@ class _AuthorViewState extends State<AuthorView> {
       _searchController.text = seed;
     }
     _defaultFilters = PoemFilterState(
-      status: PoemStatusFilter.all,
       author: widget.authorName,
     );
     _filters = _defaultFilters;
@@ -371,7 +528,6 @@ class _AuthorViewState extends State<AuthorView> {
       _query = '';
       _expandedGroups.clear();
       _filters = PoemFilterState(
-        status: PoemStatusFilter.all,
         author: widget.authorName,
       );
       _load(immediate: true);
@@ -693,29 +849,7 @@ class _AuthorViewState extends State<AuthorView> {
             },
           ),
         ),
-        GitHubFilterBar(
-          filters: _filters,
-          defaultFilters: _defaultFilters,
-          activeLanguages: widget.activeLanguages,
-          showAuthorFilter: false,
-          showStudyStatuses: _hasStudy,
-          onChanged: (next) {
-            _stopVoiceIfOpen();
-            final languageChanged = next.language != _filters.language;
-            setState(() {
-              _filters = next.copyWith(author: widget.authorName);
-              if (languageChanged) {
-                _autoDownloadEpoch++;
-                _autoDownloadTriggered = false;
-                _downloading = false;
-                _downloadDone = 0;
-                _downloadTotal = 0;
-              }
-            });
-            _load(immediate: true);
-            unawaited(_loadStats());
-          },
-        ),
+        _buildFilterPresetAndBar(horizontalPad: horizontalPad),
         BlocBuilder<SearchCubit, SearchState>(
           bloc: _cubit,
           builder: (context, state) {

@@ -175,6 +175,7 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
     List<String> activeLanguages, {
     bool includeLibrary = true,
     bool includeUser = true,
+    bool offlineOnly = false,
   }) async {
     throw StateError('search boom');
   }
@@ -1086,7 +1087,6 @@ void main() {
           query: '',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             author: 'No Such Author',
           ),
           immediate: true,

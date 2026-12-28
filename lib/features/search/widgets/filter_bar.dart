@@ -13,8 +13,10 @@ class GitHubFilterBar extends StatelessWidget {
     required this.onChanged,
     this.showAuthorFilter = true,
     this.showStudyStatuses = true,
+    this.showOfflineFilter = false,
     this.loadAuthors,
     this.studiedCountByAuthor = const <String, int>{},
+    this.onSavePreset,
     super.key,
   });
 
@@ -24,8 +26,10 @@ class GitHubFilterBar extends StatelessWidget {
   final ValueChanged<PoemFilterState> onChanged;
   final bool showAuthorFilter;
   final bool showStudyStatuses;
+  final bool showOfflineFilter;
   final Future<List<AuthorListItem>> Function()? loadAuthors;
   final Map<String, int> studiedCountByAuthor;
+  final VoidCallback? onSavePreset;
 
   static bool _isDesktop(BuildContext context) =>
       MediaQuery.sizeOf(context).width >= 840;
@@ -56,9 +60,10 @@ class GitHubFilterBar extends StatelessWidget {
           children: [
             _FilterDropdownChip(
               key: const ValueKey('filter-chip-status'),
-              label:
-                  '${l10n.filterStatus}: '
-                  '${_statusLabel(context, filters.status)}',
+              label: filters.status == PoemStatusFilter.all
+                  ? l10n.filterStatus
+                  : '${l10n.filterStatus}: '
+                        '${filterStatusLabel(context, filters.status)}',
               active: statusModified,
               onPressed: () => _pickStatus(context),
             ),
@@ -78,17 +83,29 @@ class GitHubFilterBar extends StatelessWidget {
               key: const ValueKey('filter-chip-source'),
               label: filters.source == PoemSourceFilter.all
                   ? l10n.filterSource
-                  : _sourceLabel(context, filters.source),
+                  : filterSourceLabel(context, filters.source),
               active: sourceModified,
               onPressed: () => _pickSource(context),
             ),
+            if (showOfflineFilter || filters.offlineOnly) ...[
+              const SizedBox(width: 6),
+              _FilterToggleChip(
+                key: const ValueKey('filter-chip-offline'),
+                label: l10n.filterOffline,
+                icon: Icons.offline_pin_outlined,
+                active: filters.offlineOnly,
+                onPressed: () => onChanged(
+                  filters.copyWith(offlineOnly: !filters.offlineOnly),
+                ),
+              ),
+            ],
             if (activeLanguages.length > 1) ...[
               const SizedBox(width: 6),
               _FilterDropdownChip(
                 key: const ValueKey('filter-chip-language'),
                 label: filters.language == null
                     ? l10n.filterLanguage
-                    : _languageLabel(context, filters.language!),
+                    : filterLanguageLabel(context, filters.language!),
                 active: langModified,
                 onPressed: () => _pickLanguage(context),
               ),
@@ -98,7 +115,7 @@ class GitHubFilterBar extends StatelessWidget {
               key: const ValueKey('filter-chip-length'),
               label: filters.length == PoemLengthFilter.all
                   ? l10n.filterLength
-                  : _lengthLabel(context, filters.length),
+                  : filterLengthLabel(context, filters.length),
               active: lengthModified,
               onPressed: () => _pickLength(context),
             ),
@@ -107,7 +124,7 @@ class GitHubFilterBar extends StatelessWidget {
               key: const ValueKey('filter-chip-sort'),
               label: filters.sort == PoemSortOrder.defaultOrder
                   ? l10n.filterSort
-                  : _sortLabel(context, filters.sort),
+                  : filterSortLabel(context, filters.sort),
               active: sortModified,
               onPressed: () => _pickSort(context),
             ),
@@ -123,6 +140,20 @@ class GitHubFilterBar extends StatelessWidget {
                 onPressed: () => onChanged(defaultFilters),
                 icon: const Icon(Icons.refresh, size: 16),
                 label: Text(l10n.filterReset),
+              ),
+            ],
+            if (onSavePreset != null) ...[
+              const SizedBox(width: 4),
+              TextButton.icon(
+                key: const ValueKey('filter-chip-save'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: onSavePreset,
+                icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                label: Text(l10n.filterSave),
               ),
             ],
           ],
@@ -205,6 +236,11 @@ class GitHubFilterBar extends StatelessWidget {
       ),
       if (showStudyStatuses) ...[
         (
+          value: PoemStatusFilter.recent,
+          label: l10n.filterStatusRecent,
+          keySuffix: 'status-recent',
+        ),
+        (
           value: PoemStatusFilter.inStudy,
           label: l10n.filterStatusInStudy,
           keySuffix: 'status-inStudy',
@@ -277,7 +313,7 @@ class GitHubFilterBar extends StatelessWidget {
         for (final lang in activeLanguages)
           (
             value: lang,
-            label: _languageLabel(context, lang),
+            label: filterLanguageLabel(context, lang),
             keySuffix: 'lang-$lang',
           ),
       ],
@@ -359,14 +395,11 @@ class GitHubFilterBar extends StatelessWidget {
     if (loader == null) return;
     final authors = await loader();
     if (!context.mounted) return;
-    final selected = await _showPicker<String>(
+    final selected = await showFilterAuthorPicker(
       context: context,
-      title: context.l10n.filterAuthor,
-      bodyBuilder: (pickerContext) => _AuthorPickerBody(
-        authors: authors,
-        studiedCountByAuthor: studiedCountByAuthor,
-        currentAuthor: filters.author,
-      ),
+      authors: authors,
+      studiedCountByAuthor: studiedCountByAuthor,
+      currentAuthor: filters.author,
     );
     if (selected == null) return;
     onChanged(
@@ -375,52 +408,101 @@ class GitHubFilterBar extends StatelessWidget {
           : filters.copyWith(author: selected),
     );
   }
+}
 
-  static String _statusLabel(BuildContext context, PoemStatusFilter status) {
-    final l10n = context.l10n;
-    return switch (status) {
-      PoemStatusFilter.all => l10n.filterStatusAll,
-      PoemStatusFilter.inStudy => l10n.filterStatusInStudy,
-      PoemStatusFilter.notStarted => l10n.filterStatusNotStarted,
-      PoemStatusFilter.due => l10n.studyTabDue,
-      PoemStatusFilter.mistakes => l10n.studyTabMistakes,
-      PoemStatusFilter.unlearned => l10n.studyTabUnlearned,
-    };
+/// Opens the searchable author picker adaptively as a dialog on desktop or a
+/// bottom sheet on mobile. Returns `''` for "All authors", the selected name,
+/// or `null` when dismissed.
+Future<String?> showFilterAuthorPicker({
+  required BuildContext context,
+  required List<AuthorListItem> authors,
+  required Map<String, int> studiedCountByAuthor,
+  required String? currentAuthor,
+}) {
+  final isDesktop = MediaQuery.sizeOf(context).width >= 840;
+  final title = context.l10n.filterAuthor;
+  Widget bodyBuilder(BuildContext pickerContext) => _AuthorPickerBody(
+    authors: authors,
+    studiedCountByAuthor: studiedCountByAuthor,
+    currentAuthor: currentAuthor,
+  );
+  if (isDesktop) {
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400, maxHeight: 520),
+          child: _PickerFrame(
+            title: title,
+            child: bodyBuilder(dialogContext),
+          ),
+        ),
+      ),
+    );
   }
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    clipBehavior: Clip.antiAlias,
+    builder: (sheetContext) => _PickerFrame(
+      title: title,
+      child: bodyBuilder(sheetContext),
+    ),
+  );
+}
 
-  static String _sourceLabel(BuildContext context, PoemSourceFilter source) {
-    final l10n = context.l10n;
-    return switch (source) {
-      PoemSourceFilter.all => l10n.filterSourceAll,
-      PoemSourceFilter.my => l10n.searchFilterMy,
-      PoemSourceFilter.library => l10n.filterSourceLibrary,
-    };
-  }
+/// Localized display label for [status].
+String filterStatusLabel(BuildContext context, PoemStatusFilter status) {
+  final l10n = context.l10n;
+  return switch (status) {
+    PoemStatusFilter.all => l10n.filterStatusAll,
+    PoemStatusFilter.recent => l10n.filterStatusRecent,
+    PoemStatusFilter.inStudy => l10n.filterStatusInStudy,
+    PoemStatusFilter.notStarted => l10n.filterStatusNotStarted,
+    PoemStatusFilter.due => l10n.studyTabDue,
+    PoemStatusFilter.mistakes => l10n.studyTabMistakes,
+    PoemStatusFilter.unlearned => l10n.studyTabUnlearned,
+  };
+}
 
-  static String _languageLabel(BuildContext context, String lang) {
-    final l10n = context.l10n;
-    return lang == 'ru' ? l10n.languageRussian : l10n.languageEnglish;
-  }
+/// Localized display label for [source].
+String filterSourceLabel(BuildContext context, PoemSourceFilter source) {
+  final l10n = context.l10n;
+  return switch (source) {
+    PoemSourceFilter.all => l10n.filterSourceAll,
+    PoemSourceFilter.my => l10n.searchFilterMy,
+    PoemSourceFilter.library => l10n.filterSourceLibrary,
+  };
+}
 
-  static String _lengthLabel(BuildContext context, PoemLengthFilter length) {
-    final l10n = context.l10n;
-    return switch (length) {
-      PoemLengthFilter.all => l10n.filterLengthAll,
-      PoemLengthFilter.short => l10n.filterLengthShort,
-      PoemLengthFilter.medium => l10n.filterLengthMedium,
-      PoemLengthFilter.long => l10n.filterLengthLong,
-    };
-  }
+/// Localized display label for corpus language code [lang].
+String filterLanguageLabel(BuildContext context, String lang) {
+  final l10n = context.l10n;
+  return lang == 'ru' ? l10n.languageRussian : l10n.languageEnglish;
+}
 
-  static String _sortLabel(BuildContext context, PoemSortOrder sort) {
-    final l10n = context.l10n;
-    return switch (sort) {
-      PoemSortOrder.defaultOrder => l10n.sortDefault,
-      PoemSortOrder.titleAsc => l10n.sortTitleAsc,
-      PoemSortOrder.yearAsc => l10n.sortYearAsc,
-      PoemSortOrder.studyProgress => l10n.sortStudyProgress,
-    };
-  }
+/// Localized display label for [length].
+String filterLengthLabel(BuildContext context, PoemLengthFilter length) {
+  final l10n = context.l10n;
+  return switch (length) {
+    PoemLengthFilter.all => l10n.filterLengthAll,
+    PoemLengthFilter.short => l10n.filterLengthShort,
+    PoemLengthFilter.medium => l10n.filterLengthMedium,
+    PoemLengthFilter.long => l10n.filterLengthLong,
+  };
+}
+
+/// Localized display label for [sort].
+String filterSortLabel(BuildContext context, PoemSortOrder sort) {
+  final l10n = context.l10n;
+  return switch (sort) {
+    PoemSortOrder.defaultOrder => l10n.sortDefault,
+    PoemSortOrder.titleAsc => l10n.sortTitleAsc,
+    PoemSortOrder.yearAsc => l10n.sortYearAsc,
+    PoemSortOrder.studyProgress => l10n.sortStudyProgress,
+  };
 }
 
 class _FilterDropdownChip extends StatelessWidget {
@@ -466,6 +548,59 @@ class _FilterDropdownChip extends StatelessWidget {
           const SizedBox(width: 2),
           Icon(Icons.keyboard_arrow_down, size: 16, color: fg),
         ],
+      ),
+    );
+  }
+}
+
+class _FilterToggleChip extends StatelessWidget {
+  const _FilterToggleChip({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onPressed,
+    super.key,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = active ? scheme.primaryContainer : scheme.surface;
+    final fg = active ? scheme.onPrimaryContainer : scheme.onSurface;
+    final border = active ? scheme.primary : scheme.outlineVariant;
+
+    return Semantics(
+      toggled: active,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: bg,
+          foregroundColor: fg,
+          side: BorderSide(color: border),
+          shape: const StadiumBorder(),
+          minimumSize: const Size(0, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          visualDensity: VisualDensity.compact,
+        ),
+        onPressed: onPressed,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: fg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: fg,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -663,7 +663,6 @@ void main() {
             SearchLoaded(
               [_samplePoem()],
               queryText: 'moon',
-              filters: const PoemFilterState(status: PoemStatusFilter.all),
               semanticActive: true,
             ),
           );

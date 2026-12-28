@@ -589,20 +589,42 @@ def scroll_until_text(page: Page, substring: str, timeout_s: float = 20.0) -> No
 
 def click_semantic(
     page: Page, substring: str, *, role: str | None = None, exact: bool = False,
-    last: bool = False, min_x: float = 0.0, timeout_s: float = 15.0,
+    last: bool = False, min_x: float = 0.0, max_x: float = 1e9,
+    below_header: str | None = None, timeout_s: float = 15.0,
 ) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         hit = page.evaluate(
-            """([sub, role, exact, last, minX]) => {
+            """([sub, role, exact, last, minX, maxX, belowHeader]) => {
                 const els = Array.from(document.querySelectorAll('flt-semantics'));
+                let minY = -1;
+                if (belowHeader) {
+                    const headers = els.filter(e => {
+                        const label = (e.getAttribute('aria-label') || '').trim();
+                        const text = (e.textContent || '').trim();
+                        const r = e.getBoundingClientRect();
+                        if (r.width === 0 || r.height === 0 || r.height > 60) return false;
+                        if (r.left < minX || r.left >= maxX) return false;
+                        return label === belowHeader || label.startsWith(belowHeader + '\\n') ||
+                            text === belowHeader || text.startsWith(belowHeader + '\\n');
+                    });
+                    if (headers.length) {
+                        headers.sort((a, b) => {
+                            const ra = a.getBoundingClientRect();
+                            const rb = b.getBoundingClientRect();
+                            return (ra.width * ra.height) - (rb.width * rb.height);
+                        });
+                        minY = headers[0].getBoundingClientRect().bottom - 2;
+                    }
+                }
                 const matches = els.filter(e => {
                     if (role && (e.getAttribute('role') || '') !== role) return false;
                     const label = (e.getAttribute('aria-label') || '').trim();
                     const text = (e.textContent || '').trim();
                     const r = e.getBoundingClientRect();
                     if (r.width === 0 || r.height === 0) return false;
-                    if (r.left < minX) return false;
+                    if (r.left < minX || r.left >= maxX) return false;
+                    if (minY >= 0 && r.top < minY) return false;
                     if (exact) return label === sub || text === sub;
                     return label.includes(sub) || text.includes(sub);
                 });
@@ -618,14 +640,15 @@ def click_semantic(
                 const r = el.getBoundingClientRect();
                 return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
             }""",
-            [substring, role, exact, last, min_x],
+            [substring, role, exact, last, min_x, max_x, below_header],
         )
         if hit:
             page.mouse.click(hit["x"], hit["y"])
             return
         page.wait_for_timeout(200)
     raise AssertionError(
-        f"Timed out clicking {substring!r} (role={role}, min_x={min_x}). "
+        f"Timed out clicking {substring!r} (role={role}, min_x={min_x}, "
+        f"max_x={max_x}, below_header={below_header}). "
         f"Visible semantics: {all_labels(page)[:25]}"
     )
 
@@ -670,19 +693,20 @@ def complete_english_onboarding(page: Page) -> None:
     # en-US locale preselects English; click Continue directly.
     wait_for_text(page, "Continue (1)", timeout_s=10)
     click_semantic(page, "Continue (1)", role="button")
-    # Empty study queue smart-lands on Library; switch to Study for Due flow.
-    wait_for_text(page, "Library", timeout_s=30)
-    wait_for_text(page, "Status: All", timeout_s=30)
-    click_semantic(page, "Study")
-    wait_for_text(page, "Due", timeout_s=20)
+    # Empty study queue smart-lands on All; switch to Due preset for Due flow.
+    wait_for_text(page, "Manage filters", timeout_s=30)
+    wait_for_text(page, "Status", timeout_s=30)
+    click_semantic(page, "Due", exact=True)
+    wait_for_text(page, "Status: Due", timeout_s=20)
 
 
 def select_status(page: Page, status_name: str) -> None:
     """Opens the Status filter picker and selects the given status label."""
-    click_semantic(page, "Status:")
+    click_semantic(page, "Status", role="button")
     wait_for_text(page, "Not started", timeout_s=10)
-    click_semantic(page, status_name, exact=True)
-    wait_for_text(page, f"Status: {status_name}", timeout_s=10)
+    click_semantic(page, status_name, exact=True, min_x=396)
+    expected = "Status" if status_name == "All" else f"Status: {status_name}"
+    wait_for_text(page, expected, timeout_s=10)
 
 
 def run_e2e(
@@ -906,7 +930,13 @@ def run_e2e(
             select_status(page, "In study")
             type_in_search(page, "The Raven")
             wait_for_text(page, "Edgar Allan Poe", timeout_s=10)
-            click_semantic(page, "Once upon a midnight")
+            wait_for_text(page, "Poems", timeout_s=10)
+            click_semantic(
+                page,
+                "Once upon a midnight",
+                max_x=396,
+                below_header="Poems",
+            )
             wait_for_text(page, "Over many a quaint", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
@@ -960,7 +990,7 @@ def run_e2e(
             click_semantic(page, "Back", role="button")
             page.wait_for_timeout(300)
             click_semantic(page, "Clear search", role="button")
-            wait_for_text(page, "Status:", timeout_s=10)
+            wait_for_text(page, "Status", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).
             opened_practice = False

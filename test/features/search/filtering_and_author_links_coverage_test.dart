@@ -305,7 +305,6 @@ void main() {
       query: 'Ode',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         source: PoemSourceFilter.library,
       ),
       immediate: true,
@@ -372,9 +371,7 @@ void main() {
           body: StatefulBuilder(
             builder: (context, setState) => GitHubFilterBar(
               filters: current,
-              defaultFilters: const PoemFilterState(
-                status: PoemStatusFilter.all,
-              ),
+              defaultFilters: const PoemFilterState(),
               activeLanguages: const ['ru', 'en'],
               studiedCountByAuthor: const {'Alice Poet': 2},
               loadAuthors: () async => const [

@@ -89,6 +89,7 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
     List<String> activeLanguages, {
     bool includeLibrary = true,
     bool includeUser = true,
+    bool offlineOnly = false,
   }) async {
     throw StateError('boom search error');
   }
@@ -100,6 +101,7 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
     bool includeLibrary = true,
     bool includeUser = true,
     Set<String> excludeKeys = const <String>{},
+    bool offlineOnly = false,
   }) async {
     throw StateError('boom search error');
   }
@@ -283,7 +285,7 @@ void main() {
     cubit.load(
       query: '',
       activeLanguages: const ['en'],
-      filters: const PoemFilterState(),
+      filters: const PoemFilterState(status: PoemStatusFilter.due),
       immediate: true,
     );
     final dueState = await _waitLoaded(cubit);
@@ -304,7 +306,6 @@ void main() {
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         source: PoemSourceFilter.library,
       ),
       immediate: true,
@@ -316,7 +317,6 @@ void main() {
       query: 'Alice',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         author: 'Alice Poet',
       ),
       immediate: true,
@@ -825,22 +825,17 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
     await tester.pumpAndSettle();
 
-    // Search unmatched query -> empty Passages & Authors tabs -> clearQuery.
+    // Search unmatched query -> empty unified state -> clearQuery.
     await tester.enterText(
       find.byKey(const ValueKey('home-search-input')),
       'zzzznonexistent',
     );
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('search-tab-passages')));
-    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('home-search-clear')));
     await tester.pumpAndSettle();
 
-    // Search "Bulk" with Status = All -> tap Poems tab -> author link &
-    // home-load-more.
+    // Search "Bulk" with Status = All -> author link & home-load-more.
     await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('picker-option-status-all')));
@@ -850,8 +845,6 @@ void main() {
       'Bulk',
     );
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
     await tester.pumpAndSettle();
     final firstTileAuthor = find
         .descendant(

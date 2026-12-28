@@ -231,7 +231,7 @@ void main() {
       act: (cubit) => cubit.load(
         query: '   ',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
       ),
       wait: const Duration(milliseconds: 20),
       expect: () => [
@@ -250,7 +250,7 @@ void main() {
       act: (cubit) => cubit.load(
         query: 'Poe',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
       ),
       wait: const Duration(milliseconds: 20),
       expect: () => [
@@ -290,7 +290,7 @@ void main() {
       act: (cubit) => cubit.load(
         query: 'Rav',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
       ),
       wait: const Duration(milliseconds: 20),
       expect: () => [const SearchLoading(), isA<SearchError>()],
@@ -306,12 +306,12 @@ void main() {
         ..load(
           query: 'Rav',
           activeLanguages: const ['en'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
         )
         ..load(
           query: 'Annabel',
           activeLanguages: const ['en'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
         ),
       wait: const Duration(milliseconds: 150),
       expect: () => [
@@ -331,7 +331,6 @@ void main() {
         query: '',
         activeLanguages: const ['en'],
         filters: const PoemFilterState(
-          status: PoemStatusFilter.all,
           author: 'Edgar Allan Poe',
         ),
         immediate: true,
@@ -396,12 +395,15 @@ void main() {
         when(
           () => mockRepo.isSemanticSearchReady(any()),
         ).thenReturn(false);
+        when(
+          () => mockRepo.hasUndownloadedPoems(any()),
+        ).thenAnswer((_) async => false);
         return SearchCubit(mockRepo, debounce: Duration.zero);
       },
       act: (cubit) => cubit.load(
         query: 'raven Poe',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       ),
       wait: const Duration(milliseconds: 20),
@@ -451,7 +453,7 @@ void main() {
         ..load(
           query: 'first',
           activeLanguages: const ['en'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
           immediate: true,
         )
         ..load(
@@ -501,7 +503,7 @@ void main() {
         ..load(
           query: 'first query',
           activeLanguages: const ['en'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
           immediate: true,
         )
         ..load(
@@ -564,7 +566,7 @@ void main() {
         ..load(
           query: 'Poe',
           activeLanguages: const ['en'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
           immediate: true,
         );
       await cubit.close();

@@ -1998,6 +1998,20 @@ class PoetryRepository {
     return (downloaded: downloaded, total: total);
   }
 
+  /// True when at least one poem in [activeLanguages] (or across all active
+  /// databases when empty) has not been downloaded offline yet.
+  Future<bool> hasUndownloadedPoems(List<String> activeLanguages) async {
+    if (activeLanguages.isEmpty) {
+      final stats = await downloadStats();
+      return stats.downloaded < stats.total;
+    }
+    for (final lang in activeLanguages) {
+      final stats = await downloadStats(language: lang);
+      if (stats.downloaded < stats.total) return true;
+    }
+    return false;
+  }
+
   /// Returns downloaded/total poem counts for [authorName].
   Future<({int downloaded, int total})> authorDownloadStats(
     String authorName, {
@@ -2244,6 +2258,7 @@ class PoetryRepository {
     List<String> activeLanguages, {
     bool includeLibrary = true,
     bool includeUser = true,
+    bool offlineOnly = false,
   }) async {
     final seen = <String>{};
     final result = <PoemSortEntry>[];
@@ -2293,28 +2308,14 @@ class PoetryRepository {
       for (final entry in entries) {
         final lang = entry.key;
         final db = entry.value;
-        final countRow = await db
-            .customSelect(
-              'SELECT COUNT(*) AS c FROM poems',
-              readsFrom: {db.poems},
-            )
-            .getSingle();
-        final totalCount = countRow.read<int>('c');
-        final cached = _sortEntriesCache[lang];
         final List<PoemSortEntry> langEntries;
-        if (cached != null && cached.count == totalCount) {
-          langEntries = cached.entries;
-        } else {
+        if (offlineOnly) {
           final rows = await db
               .customSelect(
                 'SELECT poem_key, title, year, language, '
-                'COALESCE(popularity, 0) AS popularity, '
-                'CASE '
-                'WHEN line_count IS NOT NULL THEN line_count '
-                'WHEN body_downloaded = 0 THEN 0 '
-                'ELSE NULL '
-                'END AS line_count '
-                'FROM poems',
+                'COALESCE(popularity, 0) AS popularity, line_count '
+                'FROM poems '
+                'WHERE body_downloaded = 1',
                 readsFrom: {db.poems},
               )
               .get();
@@ -2329,7 +2330,44 @@ class PoetryRepository {
                 lineCount: row.readNullable<int>('line_count'),
               ),
           ];
-          _sortEntriesCache[lang] = (count: totalCount, entries: langEntries);
+        } else {
+          final countRow = await db
+              .customSelect(
+                'SELECT COUNT(*) AS c FROM poems',
+                readsFrom: {db.poems},
+              )
+              .getSingle();
+          final totalCount = countRow.read<int>('c');
+          final cached = _sortEntriesCache[lang];
+          if (cached != null && cached.count == totalCount) {
+            langEntries = cached.entries;
+          } else {
+            final rows = await db
+                .customSelect(
+                  'SELECT poem_key, title, year, language, '
+                  'COALESCE(popularity, 0) AS popularity, '
+                  'CASE '
+                  'WHEN line_count IS NOT NULL THEN line_count '
+                  'WHEN body_downloaded = 0 THEN 0 '
+                  'ELSE NULL '
+                  'END AS line_count '
+                  'FROM poems',
+                  readsFrom: {db.poems},
+                )
+                .get();
+            langEntries = [
+              for (final row in rows)
+                (
+                  poemKey: row.read<String>('poem_key'),
+                  title: row.read<String>('title'),
+                  year: row.readNullable<String>('year'),
+                  language: row.read<String>('language'),
+                  popularity: row.read<int>('popularity'),
+                  lineCount: row.readNullable<int>('line_count'),
+                ),
+            ];
+            _sortEntriesCache[lang] = (count: totalCount, entries: langEntries);
+          }
         }
         for (final item in langEntries) {
           if (seen.add(item.poemKey)) {
@@ -2388,6 +2426,7 @@ class PoetryRepository {
     bool includeLibrary = true,
     bool includeUser = true,
     Set<String> excludeKeys = const <String>{},
+    bool offlineOnly = false,
   }) async {
     final seen = <String>{};
     final combined = <String>[];
@@ -2443,26 +2482,14 @@ class PoetryRepository {
     for (final entry in entries) {
       final lang = entry.key;
       final db = entry.value;
-      final countRow = await db
-          .customSelect(
-            'SELECT COUNT(*) AS c FROM poems',
-            readsFrom: {db.poems},
-          )
-          .getSingle();
-      final totalCount = countRow.read<int>('c');
-      final cached = _defaultBrowseCache[lang];
       final List<PoemSortEntry> langEntries;
-      if (cached != null &&
-          cached.count == totalCount &&
-          (cached.limit >= corpusNeeded ||
-              cached.entries.length >= totalCount)) {
-        langEntries = cached.entries;
-      } else {
+      if (offlineOnly) {
         final rows = await db
             .customSelect(
               'SELECT poem_key, title, year, language, '
               'COALESCE(popularity, 0) AS popularity '
               'FROM poems '
+              'WHERE body_downloaded = 1 '
               'ORDER BY COALESCE(popularity, 0) DESC, '
               "LOWER(REPLACE(title, 'ё', 'е')) ASC, "
               'title ASC '
@@ -2482,11 +2509,51 @@ class PoetryRepository {
               lineCount: null,
             ),
         ];
-        _defaultBrowseCache[lang] = (
-          count: totalCount,
-          limit: fetchLimit,
-          entries: langEntries,
-        );
+      } else {
+        final countRow = await db
+            .customSelect(
+              'SELECT COUNT(*) AS c FROM poems',
+              readsFrom: {db.poems},
+            )
+            .getSingle();
+        final totalCount = countRow.read<int>('c');
+        final cached = _defaultBrowseCache[lang];
+        if (cached != null &&
+            cached.count == totalCount &&
+            (cached.limit >= corpusNeeded ||
+                cached.entries.length >= totalCount)) {
+          langEntries = cached.entries;
+        } else {
+          final rows = await db
+              .customSelect(
+                'SELECT poem_key, title, year, language, '
+                'COALESCE(popularity, 0) AS popularity '
+                'FROM poems '
+                'ORDER BY COALESCE(popularity, 0) DESC, '
+                "LOWER(REPLACE(title, 'ё', 'е')) ASC, "
+                'title ASC '
+                'LIMIT ?',
+                variables: [Variable.withInt(fetchLimit)],
+                readsFrom: {db.poems},
+              )
+              .get();
+          langEntries = [
+            for (final row in rows)
+              (
+                poemKey: row.read<String>('poem_key'),
+                title: row.read<String>('title'),
+                year: row.readNullable<String>('year'),
+                language: row.read<String>('language'),
+                popularity: row.read<int>('popularity'),
+                lineCount: null,
+              ),
+          ];
+          _defaultBrowseCache[lang] = (
+            count: totalCount,
+            limit: fetchLimit,
+            entries: langEntries,
+          );
+        }
       }
       corpusCandidates.addAll(langEntries);
     }

@@ -1932,5 +1932,155 @@
     "closeSearch": "Close search",
     "@closeSearch": {
         "description": "Tooltip for closing the inline in-poem search bar"
+    },
+    "filterSave": "Save",
+    "@filterSave": {
+        "description": "Action button in the filter bar to save the current filters as a preset"
+    },
+    "filterSaveAsNew": "Save as new filter",
+    "@filterSaveAsNew": {
+        "description": "Option to save modified filters as a brand new preset"
+    },
+    "filterUpdatePreset": "Update «{name}»",
+    "@filterUpdatePreset": {
+        "description": "Option to overwrite an existing filter preset with the current filters",
+        "placeholders": {
+            "name": {
+                "type": "String"
+            }
+        }
+    },
+    "filterPresetsManage": "Manage filters",
+    "@filterPresetsManage": {
+        "description": "Tooltip and dialog title for managing filter presets"
+    },
+    "filterPresetNew": "New filter",
+    "@filterPresetNew": {
+        "description": "Button and dialog title for creating a new filter preset"
+    },
+    "filterPresetEdit": "Edit filter",
+    "@filterPresetEdit": {
+        "description": "Action and dialog title for editing an existing filter preset"
+    },
+    "filterPresetName": "Name",
+    "@filterPresetName": {
+        "description": "Text field label for a filter preset name"
+    },
+    "filterPresetNameHint": "e.g. Short Pushkin",
+    "@filterPresetNameHint": {
+        "description": "Placeholder hint for a filter preset name"
+    },
+    "filterPresetNameRequired": "Enter a name",
+    "@filterPresetNameRequired": {
+        "description": "Validation message shown when saving a filter preset without a name"
+    },
+    "filterPresetIcon": "Icon",
+    "@filterPresetIcon": {
+        "description": "Section label for choosing a filter preset icon"
+    },
+    "filterPresetIncludeQuery": "Save search query",
+    "@filterPresetIncludeQuery": {
+        "description": "Toggle enabling saving a search query inside a filter preset"
+    },
+    "filterPresetQueryHint": "Search query…",
+    "@filterPresetQueryHint": {
+        "description": "Placeholder hint for the saved search query inside a filter preset"
+    },
+    "filterPresetStartup": "Open on app startup",
+    "@filterPresetStartup": {
+        "description": "Switch making a filter preset the explicit startup preset"
+    },
+    "filterPresetSetStartup": "Set as startup",
+    "@filterPresetSetStartup": {
+        "description": "Menu action pinning a filter preset as the startup view"
+    },
+    "filterPresetClearStartup": "Use smart default on startup",
+    "@filterPresetClearStartup": {
+        "description": "Menu action removing the explicit startup pin from a preset"
+    },
+    "filterPresetStartupBadge": "Startup",
+    "@filterPresetStartupBadge": {
+        "description": "Compact badge marking the pinned startup filter preset"
+    },
+    "filterPresetHide": "Hide",
+    "@filterPresetHide": {
+        "description": "Action hiding a built-in filter preset from the preset bar"
+    },
+    "filterPresetShow": "Show",
+    "@filterPresetShow": {
+        "description": "Action showing a hidden built-in filter preset again"
+    },
+    "filterPresetDelete": "Delete",
+    "@filterPresetDelete": {
+        "description": "Action deleting a custom filter preset"
+    },
+    "filterPresetRestoreDefaults": "Restore defaults",
+    "@filterPresetRestoreDefaults": {
+        "description": "Button restoring built-in filter presets to default settings"
+    },
+    "filterPresetRestoreDefaultsConfirm": "Reset the built-in filters to their original order and settings? Your custom filters will be kept.",
+    "@filterPresetRestoreDefaultsConfirm": {
+        "description": "Confirmation body for restoring default filter presets"
+    },
+    "filterPresetScope": "Scope",
+    "@filterPresetScope": {
+        "description": "Section label when saving a filter from an author page"
+    },
+    "filterPresetScopeAllAuthors": "All authors",
+    "@filterPresetScopeAllAuthors": {
+        "description": "Option saving a preset without an author constraint"
+    },
+    "filterPresetScopeAuthor": "Only {author}",
+    "@filterPresetScopeAuthor": {
+        "description": "Option saving a preset scoped to the current author",
+        "placeholders": {
+            "author": {
+                "type": "String"
+            }
+        }
+    },
+    "filterPresetSaved": "Filter saved",
+    "@filterPresetSaved": {
+        "description": "Snackbar confirming a new filter preset was saved"
+    },
+    "filterPresetUpdated": "Filter updated",
+    "@filterPresetUpdated": {
+        "description": "Snackbar confirming an existing filter preset was updated"
+    },
+    "filterPresetDeleted": "Filter removed",
+    "@filterPresetDeleted": {
+        "description": "Snackbar confirming a filter preset was hidden or deleted"
+    },
+    "filterPresetDefaultsRestored": "Default filters restored",
+    "@filterPresetDefaultsRestored": {
+        "description": "Snackbar confirming built-in filter presets were restored"
+    },
+    "filterPresetBuiltInTag": "Built-in",
+    "@filterPresetBuiltInTag": {
+        "description": "Tag marking a built-in filter preset in the manager dialog"
+    },
+    "filterPresetHiddenTag": "Hidden",
+    "@filterPresetHiddenTag": {
+        "description": "Tag marking a hidden filter preset in the manager dialog"
+    },
+    "filterStatusRecent": "Recent",
+    "@filterStatusRecent": {
+        "description": "Status filter and built-in preset label for recently opened poems"
+    },
+    "filterOffline": "Offline",
+    "@filterOffline": {
+        "description": "Toggle chip label in the filter bar for poems downloaded offline"
+    },
+    "filterOfflineOnly": "Offline only",
+    "@filterOfflineOnly": {
+        "description": "Preset editor switch label restricting results to offline-available poems"
+    },
+    "noRecentPoemsTitle": "No recent poems yet",
+    "@noRecentPoemsTitle": {
+        "description": "Empty state title when the Recent tab has no opened poems"
+    },
+    "noRecentPoemsHint": "Poems you open will appear here for quick access.",
+    "@noRecentPoemsHint": {
+        "description": "Empty state hint explaining how poems appear in the Recent tab"
     }
 }

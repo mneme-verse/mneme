@@ -106,7 +106,7 @@ void main() {
       cubit.load(
         query: 'парус',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
 
@@ -179,7 +179,7 @@ void main() {
       cubit.load(
         query: 'весна',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -223,7 +223,7 @@ void main() {
       cubit.load(
         query: 'парус',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -234,7 +234,7 @@ void main() {
       cubit.load(
         query: 'парус',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -295,7 +295,7 @@ void main() {
       cubit.load(
         query: 'парус',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -347,7 +347,7 @@ void main() {
       cubit.load(
         query: 'парус',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 80));

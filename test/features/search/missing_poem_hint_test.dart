@@ -337,27 +337,12 @@ void main() {
           findsOneWidget,
         );
 
-        // Switch to Passages tab -> no footer and no copyright empty text.
-        await tester.tap(find.byKey(const ValueKey('search-tab-passages')));
-        await tester.pumpAndSettle();
-
-        expect(
-          find.byKey(const ValueKey('search-copyright-footer')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('search-copyright-empty-text')),
-          findsNothing,
-        );
-
-        // Search matching author -> Authors tab shows footer.
+        // Search matching author -> unified feed shows authors & footer.
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'Пушкин',
         );
         await _waitForDebounce(tester);
-        await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
-        await tester.pumpAndSettle();
 
         expect(
           find.byKey(const ValueKey('search-copyright-footer')),
@@ -380,13 +365,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Empty study auto-lands on Library; switch to Study (`due`)
-        // explicitly.
+        // Empty study auto-lands on All; switch to Due preset explicitly.
         await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('home-section-switcher')),
-            matching: find.text('Study'),
-          ),
+          find.byKey(const ValueKey('filter-preset-builtin_due')),
         );
         await tester.pumpAndSettle();
 
@@ -500,14 +481,6 @@ void main() {
         );
         expect(
           find.byKey(const ValueKey('search-copyright-empty-add')),
-          findsOneWidget,
-        );
-
-        // Empty Authors tab also shows the copyright explanation.
-        await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('search-copyright-empty-text')),
           findsOneWidget,
         );
       },
@@ -823,9 +796,12 @@ void main() {
           find.byKey(const ValueKey('search-copyright-empty-text')),
           findsOneWidget,
         );
-        await tester.tap(
-          find.byKey(const ValueKey('search-copyright-empty-add')),
+        final emptyAdd = find.byKey(
+          const ValueKey('search-copyright-empty-add'),
         );
+        await tester.ensureVisible(emptyAdd);
+        await tester.pumpAndSettle();
+        await tester.tap(emptyAdd);
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportPoemPage), findsOneWidget);

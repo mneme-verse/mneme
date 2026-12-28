@@ -310,7 +310,7 @@ void main() {
       cubit.load(
         query: 've',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -328,7 +328,7 @@ void main() {
       cubit.load(
         query: 'nonmatchingtheme',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
