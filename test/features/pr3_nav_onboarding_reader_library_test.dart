@@ -676,12 +676,14 @@ void main() {
         );
 
         await db.batchInsertAuthors([
-          {'id': 1, 'name': 'Poet', 'poem_count': 3},
+          {'id': 1, 'name': 'Poet', 'poem_count': 5},
         ]);
         await db.batchInsertPoemAuthors([
           {'poem_id': 1, 'author_id': 1},
           {'poem_id': 2, 'author_id': 1},
           {'poem_id': 3, 'author_id': 1},
+          {'poem_id': 4, 'author_id': 1},
+          {'poem_id': 5, 'author_id': 1},
         ]);
         await db.batchInsertPoems([
           {
@@ -692,6 +694,7 @@ void main() {
             'poemKey': 'en:short',
             'language': 'en',
             'contentHash': 'a' * 64,
+            'line_count': 4,
           },
           {
             'id': 2,
@@ -701,6 +704,7 @@ void main() {
             'poemKey': 'en:long',
             'language': 'en',
             'contentHash': 'b' * 64,
+            'line_count': 60,
           },
           {
             'id': 3,
@@ -712,9 +716,35 @@ void main() {
             'contentHash': 'c' * 64,
             'body_downloaded': 0,
           },
+          {
+            'id': 4,
+            'title': 'Remote Short Poem',
+            'author_names': 'Poet',
+            'body': '',
+            'poemKey': 'en:remote-short',
+            'language': 'en',
+            'contentHash': 'd' * 64,
+            'body_downloaded': 0,
+            'line_count': 8,
+          },
+          {
+            'id': 5,
+            'title': 'Remote Long Poem',
+            'author_names': 'Poet',
+            'body': '',
+            'poemKey': 'en:remote-long',
+            'language': 'en',
+            'contentHash': 'e' * 64,
+            'body_downloaded': 0,
+            'line_count': 60,
+          },
         ]);
         await study.addPoemToStudy(poemKey: 'en:short', poemBody: _lines(4));
         await study.addPoemToStudy(poemKey: 'en:long', poemBody: _lines(60));
+        await study.addPoemToStudy(
+          poemKey: 'en:remote-short',
+          poemBody: '',
+        );
 
         final cubit = SearchCubit(
           poetry,
@@ -722,7 +752,7 @@ void main() {
         );
         addTearDown(cubit.close);
 
-        // Browse with length filter.
+        // Browse with length filter includes undownloaded rows with line_count.
         cubit.load(
           query: '',
           activeLanguages: const ['en'],
@@ -732,11 +762,28 @@ void main() {
           immediate: true,
         );
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect((cubit.state as SearchLoaded).poems.map((p) => p.poemKey), [
-          'en:short',
-        ]);
+        expect(
+          (cubit.state as SearchLoaded).poems.map((p) => p.poemKey).toSet(),
+          {'en:short', 'en:remote-short'},
+        );
 
-        // inStudy with length filter.
+        // inStudy with length filter includes undownloaded row with line_count.
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.inStudy,
+            length: PoemLengthFilter.short,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(
+          (cubit.state as SearchLoaded).poems.map((p) => p.poemKey).toSet(),
+          {'en:short', 'en:remote-short'},
+        );
+
+        // inStudy with long filter excludes short/undownloaded unknown.
         cubit.load(
           query: '',
           activeLanguages: const ['en'],
@@ -762,9 +809,10 @@ void main() {
           immediate: true,
         );
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect((cubit.state as SearchLoaded).poems.map((p) => p.poemKey), [
-          'en:short',
-        ]);
+        expect(
+          (cubit.state as SearchLoaded).poems.map((p) => p.poemKey).toSet(),
+          {'en:short', 'en:remote-short'},
+        );
 
         // Query search + length filter.
         cubit.load(
@@ -776,9 +824,64 @@ void main() {
           immediate: true,
         );
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect((cubit.state as SearchLoaded).poems.map((p) => p.poemKey), [
-          'en:long',
+        expect(
+          (cubit.state as SearchLoaded).poems.map((p) => p.poemKey).toSet(),
+          {'en:long', 'en:remote-long'},
+        );
+      },
+    );
+
+    test(
+      'SearchCubit paginates undownloaded poems with stored line_count via '
+      'cached keys',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        final poetry = PoetryRepository(db, language: 'en');
+        await db.batchInsertPoems([
+          for (var i = 1; i <= 35; i++)
+            {
+              'id': i,
+              'title': 'Remote Short $i',
+              'author_names': 'Poet',
+              'body': '',
+              'poemKey': 'en:rs:$i',
+              'language': 'en',
+              'contentHash': i.toString().padLeft(64, 'b'),
+              'body_downloaded': 0,
+              'line_count': 10,
+            },
+          {
+            'id': 36,
+            'title': 'Remote Long',
+            'author_names': 'Poet',
+            'body': '',
+            'poemKey': 'en:rl:1',
+            'language': 'en',
+            'contentHash': 'f' * 64,
+            'body_downloaded': 0,
+            'line_count': 80,
+          },
         ]);
+
+        final cubit = SearchCubit(poetry);
+        addTearDown(cubit.close);
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(length: PoemLengthFilter.short),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final page1 = cubit.state as SearchLoaded;
+        expect(page1.poems, hasLength(SearchCubit.pageSize));
+        expect(page1.hasMorePoems, isTrue);
+
+        cubit.loadMore();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final page2 = cubit.state as SearchLoaded;
+        expect(page2.poems, hasLength(35));
+        expect(page2.hasMorePoems, isFalse);
       },
     );
 
@@ -828,6 +931,56 @@ void main() {
       expect(reverted, isTrue);
       expect(deleted, isTrue);
     });
+
+    testWidgets(
+      'PoemListTile shows length badge for undownloaded poem with lineCount '
+      'and hides it when null',
+      (tester) async {
+        const withCount = Poem(
+          id: 2,
+          title: 'Remote With Count',
+          authorNames: 'Poet',
+          body: '',
+          poemKey: 'en:remote-count',
+          language: 'en',
+          contentHash: 'def',
+          bodyDownloaded: false,
+          lineCount: 8,
+        );
+        const withoutCount = Poem(
+          id: 3,
+          title: 'Remote Without Count',
+          authorNames: 'Poet',
+          body: '',
+          poemKey: 'en:remote-no-count',
+          language: 'en',
+          contentHash: 'ghi',
+          bodyDownloaded: false,
+        );
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: Column(
+                children: [
+                  PoemListTile(poem: withCount, onTap: () {}),
+                  PoemListTile(poem: withoutCount, onTap: () {}),
+                ],
+              ),
+            ),
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('poem-length-badge-en:remote-count')),
+          findsOneWidget,
+        );
+        expect(find.text('8 l.'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('poem-length-badge-en:remote-no-count')),
+          findsNothing,
+        );
+        expect(find.byIcon(Icons.cloud_download_outlined), findsNWidgets(2));
+      },
+    );
 
     testWidgets('ImportPoemPage guards unsaved changes on back pop', (
       tester,

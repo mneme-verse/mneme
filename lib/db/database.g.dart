@@ -177,6 +177,17 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _lineCountMeta = const VerificationMeta(
+    'lineCount',
+  );
+  @override
+  late final GeneratedColumn<int> lineCount = GeneratedColumn<int>(
+    'line_count',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -193,6 +204,7 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
     firstLine,
     popularity,
     poetreeId,
+    lineCount,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -308,6 +320,12 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
         poetreeId.isAcceptableOrUnknown(data['poetree_id']!, _poetreeIdMeta),
       );
     }
+    if (data.containsKey('line_count')) {
+      context.handle(
+        _lineCountMeta,
+        lineCount.isAcceptableOrUnknown(data['line_count']!, _lineCountMeta),
+      );
+    }
     return context;
   }
 
@@ -377,6 +395,10 @@ class $PoemsTable extends Poems with TableInfo<$PoemsTable, Poem> {
         DriftSqlType.int,
         data['${effectivePrefix}poetree_id'],
       ),
+      lineCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}line_count'],
+      ),
     );
   }
 
@@ -401,6 +423,7 @@ class Poem extends DataClass implements Insertable<Poem> {
   final String? firstLine;
   final int? popularity;
   final int? poetreeId;
+  final int? lineCount;
   const Poem({
     required this.id,
     required this.title,
@@ -416,6 +439,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     this.firstLine,
     this.popularity,
     this.poetreeId,
+    this.lineCount,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -446,6 +470,9 @@ class Poem extends DataClass implements Insertable<Poem> {
     if (!nullToAbsent || poetreeId != null) {
       map['poetree_id'] = Variable<int>(poetreeId);
     }
+    if (!nullToAbsent || lineCount != null) {
+      map['line_count'] = Variable<int>(lineCount);
+    }
     return map;
   }
 
@@ -475,6 +502,9 @@ class Poem extends DataClass implements Insertable<Poem> {
       poetreeId: poetreeId == null && nullToAbsent
           ? const Value.absent()
           : Value(poetreeId),
+      lineCount: lineCount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lineCount),
     );
   }
 
@@ -498,6 +528,7 @@ class Poem extends DataClass implements Insertable<Poem> {
       firstLine: serializer.fromJson<String?>(json['firstLine']),
       popularity: serializer.fromJson<int?>(json['popularity']),
       poetreeId: serializer.fromJson<int?>(json['poetreeId']),
+      lineCount: serializer.fromJson<int?>(json['lineCount']),
     );
   }
   @override
@@ -518,6 +549,7 @@ class Poem extends DataClass implements Insertable<Poem> {
       'firstLine': serializer.toJson<String?>(firstLine),
       'popularity': serializer.toJson<int?>(popularity),
       'poetreeId': serializer.toJson<int?>(poetreeId),
+      'lineCount': serializer.toJson<int?>(lineCount),
     };
   }
 
@@ -536,6 +568,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     Value<String?> firstLine = const Value.absent(),
     Value<int?> popularity = const Value.absent(),
     Value<int?> poetreeId = const Value.absent(),
+    Value<int?> lineCount = const Value.absent(),
   }) => Poem(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -551,6 +584,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     firstLine: firstLine.present ? firstLine.value : this.firstLine,
     popularity: popularity.present ? popularity.value : this.popularity,
     poetreeId: poetreeId.present ? poetreeId.value : this.poetreeId,
+    lineCount: lineCount.present ? lineCount.value : this.lineCount,
   );
   Poem copyWithCompanion(PoemsCompanion data) {
     return Poem(
@@ -576,6 +610,7 @@ class Poem extends DataClass implements Insertable<Poem> {
           ? data.popularity.value
           : this.popularity,
       poetreeId: data.poetreeId.present ? data.poetreeId.value : this.poetreeId,
+      lineCount: data.lineCount.present ? data.lineCount.value : this.lineCount,
     );
   }
 
@@ -595,7 +630,8 @@ class Poem extends DataClass implements Insertable<Poem> {
           ..write('bodyDownloaded: $bodyDownloaded, ')
           ..write('firstLine: $firstLine, ')
           ..write('popularity: $popularity, ')
-          ..write('poetreeId: $poetreeId')
+          ..write('poetreeId: $poetreeId, ')
+          ..write('lineCount: $lineCount')
           ..write(')'))
         .toString();
   }
@@ -616,6 +652,7 @@ class Poem extends DataClass implements Insertable<Poem> {
     firstLine,
     popularity,
     poetreeId,
+    lineCount,
   );
   @override
   bool operator ==(Object other) =>
@@ -634,7 +671,8 @@ class Poem extends DataClass implements Insertable<Poem> {
           other.bodyDownloaded == this.bodyDownloaded &&
           other.firstLine == this.firstLine &&
           other.popularity == this.popularity &&
-          other.poetreeId == this.poetreeId);
+          other.poetreeId == this.poetreeId &&
+          other.lineCount == this.lineCount);
 }
 
 class PoemsCompanion extends UpdateCompanion<Poem> {
@@ -652,6 +690,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
   final Value<String?> firstLine;
   final Value<int?> popularity;
   final Value<int?> poetreeId;
+  final Value<int?> lineCount;
   const PoemsCompanion({
     this.id = const Value.absent(),
     this.title = const Value.absent(),
@@ -667,6 +706,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     this.firstLine = const Value.absent(),
     this.popularity = const Value.absent(),
     this.poetreeId = const Value.absent(),
+    this.lineCount = const Value.absent(),
   });
   PoemsCompanion.insert({
     this.id = const Value.absent(),
@@ -683,6 +723,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     this.firstLine = const Value.absent(),
     this.popularity = const Value.absent(),
     this.poetreeId = const Value.absent(),
+    this.lineCount = const Value.absent(),
   }) : title = Value(title),
        authorNames = Value(authorNames),
        body = Value(body),
@@ -704,6 +745,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     Expression<String>? firstLine,
     Expression<int>? popularity,
     Expression<int>? poetreeId,
+    Expression<int>? lineCount,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -720,6 +762,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
       if (firstLine != null) 'first_line': firstLine,
       if (popularity != null) 'popularity': popularity,
       if (poetreeId != null) 'poetree_id': poetreeId,
+      if (lineCount != null) 'line_count': lineCount,
     });
   }
 
@@ -738,6 +781,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     Value<String?>? firstLine,
     Value<int?>? popularity,
     Value<int?>? poetreeId,
+    Value<int?>? lineCount,
   }) {
     return PoemsCompanion(
       id: id ?? this.id,
@@ -754,6 +798,7 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
       firstLine: firstLine ?? this.firstLine,
       popularity: popularity ?? this.popularity,
       poetreeId: poetreeId ?? this.poetreeId,
+      lineCount: lineCount ?? this.lineCount,
     );
   }
 
@@ -802,6 +847,9 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
     if (poetreeId.present) {
       map['poetree_id'] = Variable<int>(poetreeId.value);
     }
+    if (lineCount.present) {
+      map['line_count'] = Variable<int>(lineCount.value);
+    }
     return map;
   }
 
@@ -821,7 +869,8 @@ class PoemsCompanion extends UpdateCompanion<Poem> {
           ..write('bodyDownloaded: $bodyDownloaded, ')
           ..write('firstLine: $firstLine, ')
           ..write('popularity: $popularity, ')
-          ..write('poetreeId: $poetreeId')
+          ..write('poetreeId: $poetreeId, ')
+          ..write('lineCount: $lineCount')
           ..write(')'))
         .toString();
   }
@@ -1949,6 +1998,7 @@ typedef $$PoemsTableCreateCompanionBuilder = PoemsCompanion Function({
   Value<String?> firstLine,
   Value<int?> popularity,
   Value<int?> poetreeId,
+  Value<int?> lineCount,
 });
 typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
   Value<int> id,
@@ -1965,6 +2015,7 @@ typedef $$PoemsTableUpdateCompanionBuilder = PoemsCompanion Function({
   Value<String?> firstLine,
   Value<int?> popularity,
   Value<int?> poetreeId,
+  Value<int?> lineCount,
 });
 
 final class $$PoemsTableReferences
@@ -2083,6 +2134,11 @@ class $$PoemsTableFilterComposer extends Composer<_$AppDatabase, $PoemsTable> {
 
   ColumnFilters<int> get poetreeId => $composableBuilder(
     column: $table.poetreeId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lineCount => $composableBuilder(
+    column: $table.lineCount,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2215,6 +2271,11 @@ class $$PoemsTableOrderingComposer
     column: $table.poetreeId,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get lineCount => $composableBuilder(
+    column: $table.lineCount,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$PoemsTableAnnotationComposer
@@ -2275,6 +2336,9 @@ class $$PoemsTableAnnotationComposer
 
   GeneratedColumn<int> get poetreeId =>
       $composableBuilder(column: $table.poetreeId, builder: (column) => column);
+
+  GeneratedColumn<int> get lineCount =>
+      $composableBuilder(column: $table.lineCount, builder: (column) => column);
 
   Expression<T> poemAuthorsRefs<T extends Object>(
     Expression<T> Function($$PoemAuthorsTableAnnotationComposer a) f,
@@ -2369,6 +2433,7 @@ class $$PoemsTableTableManager
                 Value<String?> firstLine = const Value.absent(),
                 Value<int?> popularity = const Value.absent(),
                 Value<int?> poetreeId = const Value.absent(),
+                Value<int?> lineCount = const Value.absent(),
               }) => PoemsCompanion(
                 id: id,
                 title: title,
@@ -2384,6 +2449,7 @@ class $$PoemsTableTableManager
                 firstLine: firstLine,
                 popularity: popularity,
                 poetreeId: poetreeId,
+                lineCount: lineCount,
               ),
           createCompanionCallback:
               ({
@@ -2401,6 +2467,7 @@ class $$PoemsTableTableManager
                 Value<String?> firstLine = const Value.absent(),
                 Value<int?> popularity = const Value.absent(),
                 Value<int?> poetreeId = const Value.absent(),
+                Value<int?> lineCount = const Value.absent(),
               }) => PoemsCompanion.insert(
                 id: id,
                 title: title,
@@ -2416,6 +2483,7 @@ class $$PoemsTableTableManager
                 firstLine: firstLine,
                 popularity: popularity,
                 poetreeId: poetreeId,
+                lineCount: lineCount,
               ),
           withReferenceMapper: (p0) => p0
               .map(

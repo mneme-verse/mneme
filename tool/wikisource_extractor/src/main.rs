@@ -1159,19 +1159,32 @@ fn finalize_extraction(
             }
 
             for info in [imm_info, root_info].into_iter().flatten() {
+                let mut inherited_author = false;
                 if poem.author_name.is_empty()
                     && let Some(a) = &info.author_name
                 {
                     poem.author_name = a.clone();
+                    inherited_author = true;
                 }
-                if poem.inline_born.is_none() {
-                    poem.inline_born = info.inline_born;
+                let same_author = !filter::is_anonymous_author(&poem.author_name)
+                    && (inherited_author
+                        || info.author_name.as_deref().is_some_and(|pa| {
+                            filter::norm_author_key(pa)
+                                == filter::norm_author_key(&poem.author_name)
+                        }));
+                if same_author {
+                    if poem.inline_born.is_none() {
+                        poem.inline_born = info.inline_born;
+                    }
+                    if poem.inline_died.is_none() {
+                        poem.inline_died = info.inline_died;
+                    }
+                    if poem.year_created.is_none() {
+                        poem.year_created = info.year;
+                    }
                 }
-                if poem.inline_died.is_none() {
-                    poem.inline_died = info.inline_died;
-                }
-                if poem.year_created.is_none() {
-                    poem.year_created = info.year;
+                if poem.pd_year.is_none() {
+                    poem.pd_year = info.year;
                 }
                 poem.is_explicit_pd_old |= info.is_explicit_pd_old;
                 poem.has_us_only_pd |= info.has_us_only_pd;
@@ -1218,6 +1231,14 @@ fn finalize_extraction(
     let mut inline_deaths: HashMap<String, Option<i32>> = HashMap::new();
     let mut inline_borns: HashMap<String, Option<i32>> = HashMap::new();
     for poem in &resolved_candidates {
+        if filter::is_anonymous_author(&poem.author_name) {
+            continue;
+        }
+        if let (Some(b), Some(d)) = (poem.inline_born, poem.inline_died)
+            && b > d
+        {
+            continue;
+        }
         let key = filter::norm_author_key(&poem.author_name);
         if key.is_empty() {
             continue;
@@ -1705,6 +1726,7 @@ fn process_line(raw: &str, cfg: &FilterConfig) -> LineResult {
             resolved_died: None,
             wikidata_id: None,
             year_created: extracted.year_created,
+            pd_year: extracted.pd_year,
             quality: extracted.quality,
             stanzas: extracted.stanzas,
             has_yo_tag,
@@ -1931,6 +1953,7 @@ mod tests {
             resolved_died: None,
             wikidata_id: None,
             year_created: year,
+            pd_year: year,
             quality: 75,
             stanzas: vec![vec!["a".into(), "b".into()]],
             has_yo_tag: false,
@@ -2003,6 +2026,7 @@ mod tests {
             resolved_died: Some(1924),
             wikidata_id: None,
             year_created: Some(1909),
+            pd_year: Some(1909),
             quality: 50,
             stanzas: vec![vec![
                 "Твои стихи поют как звучный ручей".into(),
@@ -2027,6 +2051,7 @@ mod tests {
             resolved_died: Some(1924),
             wikidata_id: None,
             year_created: Some(1909),
+            pd_year: Some(1909),
             quality: 75,
             stanzas: vec![
                 vec!["Твои стихи поют как звучный ручей".into()],
@@ -3256,6 +3281,7 @@ mod tests {
         assert_eq!(doc["author"][0]["name"], "William Shakespeare");
         assert_eq!(doc["author"][0]["born"], 1564);
         assert_eq!(doc["author"][0]["died"], 1616);
+        assert!(doc.get("year_created").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3420,7 +3446,11 @@ And summer's lease hath all too short a date: <span class="wst-pline wst-pline-r
             serde_json::from_str(&fs::read_to_string(out_dir.join("ws_202.json")).unwrap())
                 .unwrap();
         assert_eq!(s1["title"], "Sonnet 1");
-        assert!(out_dir.join("ws_203.json").exists());
+        assert!(s1.get("year_created").is_none());
+        let s2: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_203.json")).unwrap())
+                .unwrap();
+        assert!(s2.get("year_created").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3484,6 +3514,7 @@ And summer's lease hath all too short a date: <span class="wst-pline wst-pline-r
             resolved_died: Some(1616),
             wikidata_id: Some("Q692".to_string()),
             year_created: Some(1609),
+            pd_year: Some(1609),
             quality: 75,
             stanzas: vec![lines.iter().map(|s| (*s).to_string()).collect()],
             has_yo_tag: false,
@@ -3609,5 +3640,265 @@ I never writ, nor no man ever loved.";
              It is the star to every wandering bark,\n\
              Whose worth's unknown, although his height be taken."
         ));
+    }
+
+    #[test]
+    fn sanitizes_posthumous_and_pre_birth_years_while_preserving_pd_gate() {
+        // Russian: ws-published after death is cleared from year_created.
+        let sumarokov_html = r#"
+            <span id="ws-title">Брат и сестра</span>
+            <span id="ws-author">Александр Петрович Сумароков (1717–1777)</span>
+            <span id="ws-published">1781</span>
+            <div class="poem"><p>Строка первая стиха<br/>Строка вторая стиха</p></div>
+        "#;
+        let parsed_pub = html_parser::extract_from_article_for_lang(
+            "Брат и сестра",
+            sumarokov_html,
+            None,
+            &["Категория:Русская поэзия".into()],
+            WikisourceLang::Ru,
+        )
+        .unwrap();
+        assert_eq!(parsed_pub.year_created, Some(1781));
+        assert_eq!(parsed_pub.pd_year, Some(1781));
+
+        let mut p_pub = base_poem("Александр Петрович Сумароков", parsed_pub.year_created);
+        p_pub.inline_born = Some(1717);
+        p_pub.inline_died = Some(1777);
+        p_pub.pd_year = parsed_pub.pd_year;
+        assert_eq!(
+            apply_pd_gate(&mut p_pub, &HashMap::new(), &FilterConfig::default()),
+            Ok(())
+        );
+        assert_eq!(p_pub.year_created, None);
+
+        // Russian: wikitext | ДАТАСОЗДАНИЯ = takes priority over HTML ws-published.
+        let wt = "{{Отексте\n| НАЗВАНИЕ = Брат и сестра\n| ДАТАСОЗДАНИЯ = 1760\n}}";
+        let parsed_wt = html_parser::extract_from_article_for_lang(
+            "Брат и сестра",
+            sumarokov_html,
+            Some(wt),
+            &["Категория:Русская поэзия".into()],
+            WikisourceLang::Ru,
+        )
+        .unwrap();
+        assert_eq!(parsed_wt.year_created, Some(1760));
+        assert_eq!(parsed_wt.pd_year, Some(1760));
+
+        // English: undated author inside an 1880 anthology parent (no parent author)
+        // still passes apply_pd_gate via pd_year, yet does not inherit 1880 into year_created.
+        let dir = std::env::temp_dir().join(format!("ws_en_anthology_pd_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let out_dir = dir.join("out");
+
+        let anthology = make_en_article_json(
+            300,
+            "Victorian Verse Anthology",
+            &["Category:Poetry collections", "Category:1880 works"],
+            &[],
+            r#"<span id="ws-year">1880</span>"#,
+            None,
+        );
+        let child = make_en_article_json(
+            301,
+            "Victorian Verse Anthology/Forgotten Song",
+            &["Category:Subpages"],
+            &[],
+            r#"<span id="ws-author">Obscure Poet</span><span class="header-section-text">Forgotten Song</span><div class="poem"><p>Soft falls the evening rain<br/>Across the silent lane.</p></div>"#,
+            None,
+        );
+        fs::write(&input_path, format!("{anthology}\n{child}\n")).unwrap();
+
+        let en_cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            max_undated_poem_year: WikisourceLang::En.default_max_undated_poem_year(),
+            ..FilterConfig::default()
+        };
+        let report = run_extract(&input_path, &out_dir, None, None, None, &en_cfg).unwrap();
+        assert_eq!(report.written, 1);
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_301.json")).unwrap())
+                .unwrap();
+        assert!(saved.get("year_created").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+
+        // Corrupted lifespan (born > died) does not reject a valid year_created.
+        let mut corrupted = base_poem("Shakhovskoy", Some(1832));
+        corrupted.inline_born = Some(1877);
+        corrupted.inline_died = Some(1846);
+        assert_eq!(
+            apply_pd_gate(&mut corrupted, &HashMap::new(), &FilterConfig::default()),
+            Ok(())
+        );
+        assert_eq!(corrupted.year_created, Some(1832));
+    }
+
+    #[test]
+    fn does_not_inherit_parent_year_or_dates_across_anthologies_or_anonymous() {
+        let dir = std::env::temp_dir().join(format!("ws_en_no_poison_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input_path = dir.join("en.ndjson");
+        let out_dir = dir.join("out");
+
+        // Periodical root Punch (1841, no author) -> subpage by C. L. Graves (1856-1944).
+        let punch = make_en_article_json(
+            400,
+            "Punch",
+            &["Category:Poetry", "Category:1841 works"],
+            &[],
+            r#"<span id="ws-year">1841</span>"#,
+            None,
+        );
+        let graves_author = serde_json::json!({
+            "name": "Author:C. L. Graves (1856-1944)",
+            "identifier": 401,
+            "categories": [],
+            "templates": [],
+        })
+        .to_string();
+        let graves_poem = make_en_article_json(
+            402,
+            "Punch/Burgomaster Max",
+            &["Category:Poems"],
+            &[],
+            r#"<span id="ws-author">C. L. Graves</span><span class="header-section-text">Burgomaster Max</span><div class="poem"><p>Brave stood the burgomaster tall<br/>Against the tide beside the wall.</p></div>"#,
+            None,
+        );
+
+        // Burns collection (1759-1796, year 1911) -> Anonymous subpage must not inherit
+        // Burns's dates or year, nor poison another Anonymous poem.
+        let burns_root = make_en_article_json(
+            410,
+            "The Merry Muses of Caledonia",
+            &[
+                "Category:Poetry collections",
+                "Category:1911 works",
+                "Category:PD-old",
+            ],
+            &[],
+            r#"<span id="ws-author">Robert Burns (1759-1796)</span><span id="ws-year">1911</span>"#,
+            None,
+        );
+        let anon_sub = make_en_article_json(
+            411,
+            "The Merry Muses of Caledonia/Old Ballad",
+            &["Category:Poems", "Category:PD-old"],
+            &[],
+            r#"<span id="ws-author">Anonymous</span><span class="header-section-text">Old Ballad</span><div class="poem"><p>Once long ago beneath the moon<br/>The piper played a merry tune.</p></div>"#,
+            None,
+        );
+        let anon_other = make_en_article_json(
+            412,
+            "The Overflow of Clancy",
+            &["Category:Poems", "Category:PD-old"],
+            &[],
+            r#"<span id="ws-author">Anonymous</span><span id="ws-title">The Overflow of Clancy</span><span id="ws-year">1892</span><div class="poem"><p>When Clancy struck the garden gate<br/>The neighbours came to watch his fate.</p></div>"#,
+            None,
+        );
+
+        fs::write(
+            &input_path,
+            format!(
+                "{punch}\n{graves_author}\n{graves_poem}\n{burns_root}\n{anon_sub}\n{anon_other}\n"
+            ),
+        )
+        .unwrap();
+
+        let en_cfg = FilterConfig {
+            lang: WikisourceLang::En,
+            max_undated_poem_year: WikisourceLang::En.default_max_undated_poem_year(),
+            ..FilterConfig::default()
+        };
+        let report = run_extract(&input_path, &out_dir, None, None, None, &en_cfg).unwrap();
+        assert_eq!(report.written, 3);
+
+        let graves_doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_402.json")).unwrap())
+                .unwrap();
+        assert!(graves_doc.get("year_created").is_none());
+
+        let anon_sub_doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_411.json")).unwrap())
+                .unwrap();
+        assert!(anon_sub_doc["author"][0].get("born").is_none());
+        assert!(anon_sub_doc["author"][0].get("died").is_none());
+        assert!(anon_sub_doc.get("year_created").is_none());
+
+        let anon_other_doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("ws_412.json")).unwrap())
+                .unwrap();
+        assert!(anon_other_doc["author"][0].get("born").is_none());
+        assert!(anon_other_doc["author"][0].get("died").is_none());
+        assert_eq!(anon_other_doc["year_created"], 1892);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collapse_editions_rescues_earliest_valid_year_from_collapsed_editions() {
+        let lines_long_s = vec![vec![
+            "Shall I compare thee to a ſummers day".into(),
+            "Thou art more louely and more temperate".into(),
+            "Rough windes do ſhake the darling buds of May".into(),
+            "And ſummers leaſe hath all too ſhort a date".into(),
+        ]];
+        let lines_modern = vec![vec![
+            "Shall I compare thee to a summers day".into(),
+            "Thou art more lovely and more temperate".into(),
+            "Rough winds do shake the darling buds of May".into(),
+            "And summers lease hath all too short a date".into(),
+        ]];
+
+        let mut quarto = base_poem("William Shakespeare", Some(1609));
+        quarto.identifier = 10;
+        quarto.page_name = "Shake-speares Sonnets/Sonnet 18".into();
+        quarto.title = "Sonnet 18".into();
+        quarto.stanzas = lines_long_s;
+        quarto.has_long_s = true;
+        quarto.quality = 50;
+
+        let mut yale = base_poem("William Shakespeare", None);
+        yale.identifier = 20;
+        yale.page_name = "Shakespeare's Sonnets (1923) Yale/Text/Sonnet 18".into();
+        yale.title = "Sonnet 18".into();
+        yale.stanzas = lines_modern;
+        yale.has_long_s = false;
+        yale.quality = 100;
+
+        let (winners, collapsed) = collapse_editions(vec![quarto, yale]);
+        assert_eq!(collapsed, 1);
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].identifier, 20);
+        assert_eq!(winners[0].year_created, Some(1609));
+
+        // Two valid in-lifetime editions: higher quality wins and keeps the earlier year.
+        let mut early = base_poem("John Keats", Some(1817));
+        early.identifier = 30;
+        early.page_name = "Poems (1817)/Sample".into();
+        early.title = "Sample".into();
+        early.quality = 50;
+        early.stanzas = vec![vec![
+            "A thing of beauty is a joy for ever".into(),
+            "Its loveliness increases it will never".into(),
+            "Pass into nothingness but still will keep".into(),
+            "A bower quiet for us and a sleep".into(),
+        ]];
+
+        let mut later = base_poem("John Keats", Some(1821));
+        later.identifier = 40;
+        later.page_name = "Sample".into();
+        later.title = "Sample".into();
+        later.quality = 100;
+        later.stanzas = early.stanzas.clone();
+
+        let (winners2, collapsed2) = collapse_editions(vec![early, later]);
+        assert_eq!(collapsed2, 1);
+        assert_eq!(winners2.len(), 1);
+        assert_eq!(winners2[0].identifier, 40);
+        assert_eq!(winners2[0].year_created, Some(1817));
     }
 }

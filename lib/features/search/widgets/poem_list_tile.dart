@@ -49,7 +49,11 @@ class PoemListTile extends StatelessWidget {
       body: poem.body,
       storedFirstLine: poem.firstLine,
     );
-    final lineCount = poem.bodyDownloaded ? countPoemLength(poem.body) : 0;
+    final lineCount = resolvePoemLineCount(
+      body: poem.body,
+      storedLineCount: poem.lineCount,
+      bodyDownloaded: poem.bodyDownloaded,
+    );
     final hasActions = onEdit != null || onDelete != null || onRevert != null;
 
     final leadingIcon = inStudy

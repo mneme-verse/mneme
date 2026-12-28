@@ -112,6 +112,7 @@ pub struct ParsedPoem {
     pub resolved_died: Option<i32>,
     pub wikidata_id: Option<String>,
     pub year_created: Option<i32>,
+    pub pd_year: Option<i32>,
     pub quality: i32,
     pub stanzas: Vec<Vec<String>>,
     pub has_yo_tag: bool,

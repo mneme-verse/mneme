@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/poem_length.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 
@@ -165,6 +166,7 @@ Poem userPoemToPoem(UserPoem row) {
     language: row.language,
     contentHash: row.contentHash,
     bodyDownloaded: true,
+    lineCount: countPoemLength(row.body),
   );
 }
 

@@ -362,6 +362,207 @@ void main() {
         'Другой «вариант»',
       ]);
     });
+
+    test('drops posthumous source year_published fallback', () {
+      final pushkin = extractPoemData({
+        'id': 'plays-02',
+        'title': 'Борис Годунов',
+        'author': {'name': 'Пушкин', 'born': 1799, 'died': 1837},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'source': {'year_published': 1937},
+      }, 'ru');
+      final kipling = extractPoemData({
+        'id': 'kipling-1',
+        'title': 'The Years Between',
+        'author': {'name': 'Kipling', 'born': 1865, 'died': 1936},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'source': {'year_published': 1959},
+      }, 'en');
+
+      expect(pushkin!['year'], isNull);
+      expect(kipling!['year'], isNull);
+    });
+
+    test('keeps in-lifetime source year_published fallback', () {
+      final keats = extractPoemData({
+        'id': 'keats-1820',
+        'title': 'Ode on a Grecian Urn',
+        'author': {'name': 'Keats', 'born': 1795, 'died': 1821},
+        'body': [
+          {'text': 'Thou still unravish’d bride of quietness,'},
+        ],
+        'source': {'year_published': 1820},
+      }, 'en');
+
+      expect(keats!['year'], '1820');
+    });
+
+    test('drops posthumous year_created without falling back to published', () {
+      final sonnet = extractPoemData({
+        'id': 'ws-18',
+        'title': 'Sonnet 18',
+        'author': {'name': 'William Shakespeare', 'born': 1564, 'died': 1616},
+        'body': [
+          {'text': "Shall I compare thee to a summer's day?"},
+        ],
+        'year_created': 1923,
+        'source': {'year_published': 1609},
+      }, 'en');
+
+      expect(sonnet!['year'], isNull);
+    });
+
+    test('drops pre-birth and under-age-5 year_created and keeps born + 5', () {
+      Map<String, dynamic> poem(int yearCreated) => {
+        'id': 'graves-$yearCreated',
+        'title': 'Test',
+        'author': {'name': 'C. L. Graves', 'born': 1856, 'died': 1944},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': yearCreated,
+      };
+
+      expect(extractPoemData(poem(1841), 'en')!['year'], isNull);
+      expect(extractPoemData(poem(1860), 'en')!['year'], isNull);
+      expect(extractPoemData(poem(1861), 'en')!['year'], '1861');
+    });
+
+    test('validates year_created ranges against author lifespan', () {
+      final posthumous = extractPoemData({
+        'id': 'zag-1',
+        'title': 'Posthumous',
+        'author': {'name': 'Zagorskij', 'born': 1804, 'died': 1824},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': [1825, 1830],
+      }, 'ru');
+      final preBirth = extractPoemData({
+        'id': 'sob-1',
+        'title': 'Pre-birth',
+        'author': {'name': 'Sobolevskij', 'born': 1856, 'died': 1929},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': [1828, 1832],
+      }, 'ru');
+      final overlapping = extractPoemData({
+        'id': 'mej-1',
+        'title': 'Overlapping',
+        'author': {'name': 'Mej', 'born': 1822, 'died': 1862},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': [1822, 1862],
+      }, 'ru');
+
+      expect(posthumous!['year'], isNull);
+      expect(preBirth!['year'], isNull);
+      expect(overlapping!['year'], '[1822,1862]');
+    });
+
+    test('parses string ISO born and died values', () {
+      final poe = extractPoemData({
+        'id': 'poe-1',
+        'title': 'The Raven',
+        'author': {
+          'name': 'Edgar Allan Poe',
+          'born': '1809-01-19',
+          'died': '1849-10-07',
+        },
+        'body': [
+          {'text': 'Once upon a midnight dreary'},
+        ],
+        'source': {'year_published': 1850},
+      }, 'en');
+
+      expect(poe!['year'], isNull);
+    });
+
+    test('ignores corrupted born > died lifespans and anonymous dates', () {
+      final corrupted = extractPoemData({
+        'id': 'shakh-1',
+        'title': 'Corrupted Lifespan',
+        'author': {'name': 'Shakhovskoy', 'born': 1877, 'died': 1846},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': 1832,
+      }, 'ru');
+      final anon = extractPoemData({
+        'id': 'anon-1',
+        'title': 'Anonymous Ballad',
+        'author': {'name': 'Anonymous', 'born': 1759, 'died': 1796},
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': 1892,
+      }, 'en');
+
+      expect(corrupted!['year'], '1832');
+      expect(anon!['year'], '1892');
+    });
+
+    test('uses minBorn/maxDied only when all non-anonymous authors dated', () {
+      final bothDated = extractPoemData({
+        'id': 'collab-1',
+        'title': 'Both Dated',
+        'author': [
+          {'name': 'A1', 'born': 1800, 'died': 1850},
+          {'name': 'A2', 'born': 1820, 'died': 1880},
+        ],
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': 1870,
+      }, 'en');
+      final afterBoth = extractPoemData({
+        'id': 'collab-2',
+        'title': 'After Both',
+        'author': [
+          {'name': 'A1', 'born': 1800, 'died': 1850},
+          {'name': 'A2', 'born': 1820, 'died': 1880},
+        ],
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': 1881,
+      }, 'en');
+      final partiallyDated = extractPoemData({
+        'id': 'collab-3',
+        'title': 'Partially Dated',
+        'author': [
+          {'name': 'A1', 'born': 1800, 'died': 1850},
+          {'name': 'A2'},
+        ],
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': 1870,
+      }, 'en');
+      final withAnon = extractPoemData({
+        'id': 'collab-4',
+        'title': 'With Anonymous',
+        'author': [
+          {'name': 'A1', 'born': 1800, 'died': 1850},
+          {'name': 'Anonymous', 'born': 1700, 'died': 1999},
+        ],
+        'body': [
+          {'text': 'Line 1'},
+        ],
+        'year_created': 1860,
+      }, 'en');
+
+      expect(bothDated!['year'], '1870');
+      expect(afterBoth!['year'], isNull);
+      expect(partiallyDated!['year'], '1870');
+      expect(withAnon!['year'], isNull);
+    });
   });
 
   group('PoeTreeBuilder', () {
@@ -1508,6 +1709,7 @@ void main() {
         expect(before.popularity, 1234);
         expect(catalogAuthor.popularity, 4200);
         expect(before.firstLine, 'Waves roll across the deep blue sea');
+        expect(before.lineCount, 2);
 
         // Verify L2 standalone FTS contains 5-column poems_fts with first_line.
         final ftsProbe = sqlite3.open(
@@ -1546,6 +1748,91 @@ void main() {
         expect(after.bodyDownloaded, isTrue);
         expect(after.body, contains('Waves roll across the deep blue sea'));
         expect(after.firstLine, 'Waves roll across the deep blue sea');
+        expect(after.lineCount, 2);
+      },
+    );
+
+    test(
+      'buildModularArtifacts backfills line_count when source DB lacks column',
+      () async {
+        const lang = 'en';
+        final legacyDbPath = path.join(tempDir.path, '$lang.db');
+        sqlite3.open(legacyDbPath)
+          ..execute('''
+            CREATE TABLE poems (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              title TEXT NOT NULL,
+              author_names TEXT NOT NULL,
+              body TEXT NOT NULL,
+              year TEXT,
+              alt_titles TEXT,
+              poem_key TEXT NOT NULL UNIQUE,
+              language TEXT NOT NULL,
+              content_hash TEXT NOT NULL,
+              first_line TEXT
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE authors (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              poem_count INTEGER NOT NULL DEFAULT 0
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE poem_authors (
+              poem_id INTEGER NOT NULL,
+              author_id INTEGER NOT NULL,
+              PRIMARY KEY (poem_id, author_id)
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE metadata (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE poem_passages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              poem_id INTEGER NOT NULL,
+              start_token INTEGER NOT NULL,
+              end_token INTEGER NOT NULL,
+              search_text TEXT NOT NULL
+            )
+          ''')
+          ..execute(
+            'INSERT INTO authors (id, name, poem_count) '
+            "VALUES (1, 'Legacy Poet', 1)",
+          )
+          ..execute(
+            'INSERT INTO poems (id, title, author_names, body, poem_key, '
+            "language, content_hash, first_line) VALUES (1, 'Legacy', "
+            "'Legacy Poet', 'First line\n\nSecond line\nThird line', "
+            "'poetree:en:legacy1', 'en', '${'a' * 64}', 'First line')",
+          )
+          ..execute('INSERT INTO poem_authors VALUES (1, 1)')
+          ..close();
+
+        final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
+          dbOutputDir: tempDir.path,
+          compressor: (filePath) async {
+            final src = File(filePath);
+            File(path.setExtension(filePath, '.db.gz'))
+                .writeAsBytesSync(GZipCodec().encode(src.readAsBytesSync()));
+          },
+          minPoemsForStanzaCheck: 1,
+        );
+        await builder.buildModularArtifacts([lang], majorAuthorThreshold: 1);
+
+        final catalogDb = AppDatabase(
+          NativeDatabase(File(path.join(tempDir.path, 'en.catalog.db'))),
+        );
+        addTearDown(catalogDb.close);
+        final row = (await catalogDb.select(catalogDb.poems).get()).single;
+        expect(row.bodyDownloaded, isFalse);
+        expect(row.lineCount, 3);
       },
     );
 
@@ -1562,6 +1849,7 @@ void main() {
       expect(result, isNotNull);
       expect(result!['poemKey'], 'poetree:ru:pu3-188');
       expect(result['poetree_id'], 39044);
+      expect(result['line_count'], 1);
     });
 
     test('fetchPoeTreePoemIds maps JSON id to numeric id_ via API', () async {

@@ -241,6 +241,7 @@ void main() {
             year: p.year,
             language: p.language,
             popularity: p.popularity ?? 0,
+            lineCount: p.lineCount,
           ),
       ];
       expect(

@@ -239,6 +239,12 @@ pub fn collapse_editions(mut poems: Vec<ParsedPoem>) -> (Vec<ParsedPoem>, usize)
             }
             collapsed += 1;
             if let Some(other) = slots[idx].take() {
+                if let Some(other_year) = other.year_created {
+                    winner.year_created = Some(match winner.year_created {
+                        Some(wy) => wy.min(other_year),
+                        None => other_year,
+                    });
+                }
                 let trimmed = other.title.trim();
                 let lower = trimmed.to_lowercase();
                 if !trimmed.is_empty() && seen_titles.insert(lower) {

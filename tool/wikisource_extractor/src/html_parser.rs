@@ -155,6 +155,7 @@ pub struct ExtractedHtml {
     pub inline_born: Option<i32>,
     pub inline_died: Option<i32>,
     pub year_created: Option<i32>,
+    pub pd_year: Option<i32>,
     pub quality: i32,
     pub stanzas: Vec<Vec<String>>,
     pub is_translation: bool,
@@ -275,7 +276,7 @@ pub fn extract_from_article_for_lang(
         return None;
     }
 
-    let year_created = extract_year(&dom, parser, wikitext, categories, lang);
+    let (year_created, pd_year) = extract_years(&dom, parser, wikitext, categories, lang);
     let quality = extract_quality_for_lang(categories, html, lang);
     let mut stanzas = extract_stanzas(&dom, parser, &title);
     let from_poem_div = !stanzas.is_empty();
@@ -306,6 +307,7 @@ pub fn extract_from_article_for_lang(
         inline_born,
         inline_died,
         year_created,
+        pd_year,
         quality,
         stanzas,
         is_translation,
@@ -667,10 +669,10 @@ fn extract_year(
     categories: &[String],
     lang: WikisourceLang,
 ) -> Option<i32> {
-    let ids: &[&str] = match lang {
-        WikisourceLang::Ru => &["ws-created", "ws-published"],
-        WikisourceLang::En => &["ws-year", "ws-created", "ws-published", "header_year_text"],
-    };
+    extract_years(dom, parser, wikitext, categories, lang).1
+}
+
+fn extract_year_from_ids(dom: &VDom<'_>, parser: &Parser<'_>, ids: &[&str]) -> Option<i32> {
     for id in ids {
         if let Some(handle) = dom.get_element_by_id(*id)
             && let Some(node) = handle.get(parser)
@@ -681,10 +683,10 @@ fn extract_year(
             }
         }
     }
-    let cat_re = match lang {
-        WikisourceLang::Ru => &*RE_CAT_YEAR,
-        WikisourceLang::En => &*RE_EN_CAT_YEAR,
-    };
+    None
+}
+
+fn extract_year_from_categories(categories: &[String], cat_re: &Regex) -> Option<i32> {
     for cat in categories {
         if let Some(caps) = cat_re.captures(cat)
             && let Ok(y) = caps[1].parse::<i32>()
@@ -692,18 +694,47 @@ fn extract_year(
             return Some(y);
         }
     }
-    if let Some(wt) = wikitext {
-        let wt_re = match lang {
-            WikisourceLang::Ru => &*RE_WIKI_DATE_PARAM,
-            WikisourceLang::En => &*RE_EN_WIKI_YEAR_PARAM,
-        };
-        if let Some(caps) = wt_re.captures(wt)
-            && let Some(y) = find_year(&caps[1])
-        {
-            return Some(y);
+    None
+}
+
+fn extract_years(
+    dom: &VDom<'_>,
+    parser: &Parser<'_>,
+    wikitext: Option<&str>,
+    categories: &[String],
+    lang: WikisourceLang,
+) -> (Option<i32>, Option<i32>) {
+    match lang {
+        WikisourceLang::Ru => {
+            let created = extract_year_from_ids(dom, parser, &["ws-created"]).or_else(|| {
+                wikitext.and_then(|wt| {
+                    RE_WIKI_DATE_PARAM
+                        .captures(wt)
+                        .and_then(|c| find_year(&c[1]))
+                })
+            });
+            let published = extract_year_from_ids(dom, parser, &["ws-published"])
+                .or_else(|| extract_year_from_categories(categories, &RE_CAT_YEAR));
+            let resolved = created.or(published);
+            (resolved, resolved)
+        }
+        WikisourceLang::En => {
+            let year = extract_year_from_ids(
+                dom,
+                parser,
+                &["ws-created", "ws-year", "ws-published", "header_year_text"],
+            )
+            .or_else(|| extract_year_from_categories(categories, &RE_EN_CAT_YEAR))
+            .or_else(|| {
+                wikitext.and_then(|wt| {
+                    RE_EN_WIKI_YEAR_PARAM
+                        .captures(wt)
+                        .and_then(|c| find_year(&c[1]))
+                })
+            });
+            (year, year)
         }
     }
-    None
 }
 
 fn find_year(text: &str) -> Option<i32> {

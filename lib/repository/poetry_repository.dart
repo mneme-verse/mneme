@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/poem_length.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
@@ -112,11 +113,19 @@ class PoetryRepository {
   static const _backgroundMergePause = Duration(milliseconds: 16);
   static const _authorDownloadPause = Duration(milliseconds: 8);
 
+  Poem _withBody(Poem poem, String body) => poem.copyWith(
+    body: body,
+    bodyDownloaded: true,
+    lineCount: Value(
+      resolvePoemLineCount(body: body, storedLineCount: poem.lineCount),
+    ),
+  );
+
   Poem _applyPendingBody(Poem poem) {
     if (poem.bodyDownloaded) return poem;
     final pending = _pendingShardBodies[poem.poemKey];
     if (pending == null) return poem;
-    return poem.copyWith(body: pending, bodyDownloaded: true);
+    return _withBody(poem, pending);
   }
 
   /// Waits for any in-flight background shard merges to finish committing.
@@ -1624,7 +1633,7 @@ class PoetryRepository {
       if (awaitMerge) {
         await _pendingShardMerges[mergeKey];
       }
-      return poem.copyWith(body: cachedBody, bodyDownloaded: true);
+      return _withBody(poem, cachedBody);
     }
 
     final pendingOverlay = _pendingOverlayReady[mergeKey];
@@ -1678,7 +1687,7 @@ class PoetryRepository {
         await mergeFuture;
       }
       if (priorityBody != null) {
-        return poem.copyWith(body: priorityBody, bodyDownloaded: true);
+        return _withBody(poem, priorityBody);
       }
       await mergeFuture;
       return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
@@ -1708,7 +1717,7 @@ class PoetryRepository {
       await mergeFuture;
     }
     if (matchedBody != null) {
-      return poem.copyWith(body: matchedBody, bodyDownloaded: true);
+      return _withBody(poem, matchedBody);
     }
     await mergeFuture;
     return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
@@ -1727,7 +1736,7 @@ class PoetryRepository {
       if (awaitMerge) {
         await _pendingShardMerges[mergeKey];
       }
-      return poem.copyWith(body: overlayBody, bodyDownloaded: true);
+      return _withBody(poem, overlayBody);
     }
     await _pendingShardMerges[mergeKey];
     return (await getPoemByKey(poem.poemKey, language: lang)) ?? poem;
@@ -1788,6 +1797,7 @@ class PoetryRepository {
             includePassages: includePassages,
             onBodiesChunkCommitted: (persistedKeys) {
               persistedKeys.forEach(_pendingShardBodies.remove);
+              _sortEntriesCache.clear();
             },
           );
           if (onMerged != null) {
@@ -1925,6 +1935,7 @@ class PoetryRepository {
           includePassages: includePassages,
           onBodiesChunkCommitted: (persistedKeys) {
             persistedKeys.forEach(_pendingShardBodies.remove);
+            _sortEntriesCache.clear();
           },
         );
         _emitDownloadedKeys([
@@ -2265,7 +2276,7 @@ class PoetryRepository {
           : 'WHERE ${conditions.join(' AND ')}';
       final rows = await userDb
           .customSelect(
-            'SELECT poem_key, title, year, language FROM user_poems '
+            'SELECT poem_key, title, year, language, body FROM user_poems '
             '$whereClause',
             variables: [
               if (hasLang)
@@ -2283,6 +2294,7 @@ class PoetryRepository {
             year: row.readNullable<String>('year'),
             language: row.read<String>('language'),
             popularity: 0,
+            lineCount: countPoemLength(row.read<String>('body')),
           ));
         }
       }
@@ -2301,7 +2313,8 @@ class PoetryRepository {
           final rows = await db
               .customSelect(
                 'SELECT poem_key, title, year, language, '
-                'COALESCE(popularity, 0) AS popularity FROM poems '
+                'COALESCE(popularity, 0) AS popularity, line_count '
+                'FROM poems '
                 'WHERE body_downloaded = 1',
                 readsFrom: {db.poems},
               )
@@ -2314,6 +2327,7 @@ class PoetryRepository {
                 year: row.readNullable<String>('year'),
                 language: row.read<String>('language'),
                 popularity: row.read<int>('popularity'),
+                lineCount: row.readNullable<int>('line_count'),
               ),
           ];
         } else {
@@ -2331,7 +2345,13 @@ class PoetryRepository {
             final rows = await db
                 .customSelect(
                   'SELECT poem_key, title, year, language, '
-                  'COALESCE(popularity, 0) AS popularity FROM poems',
+                  'COALESCE(popularity, 0) AS popularity, '
+                  'CASE '
+                  'WHEN line_count IS NOT NULL THEN line_count '
+                  'WHEN body_downloaded = 0 THEN 0 '
+                  'ELSE NULL '
+                  'END AS line_count '
+                  'FROM poems',
                   readsFrom: {db.poems},
                 )
                 .get();
@@ -2343,6 +2363,7 @@ class PoetryRepository {
                   year: row.readNullable<String>('year'),
                   language: row.read<String>('language'),
                   popularity: row.read<int>('popularity'),
+                  lineCount: row.readNullable<int>('line_count'),
                 ),
             ];
             _sortEntriesCache[lang] = (count: totalCount, entries: langEntries);
@@ -2485,6 +2506,7 @@ class PoetryRepository {
               year: row.readNullable<String>('year'),
               language: row.read<String>('language'),
               popularity: row.read<int>('popularity'),
+              lineCount: null,
             ),
         ];
       } else {
@@ -2523,6 +2545,7 @@ class PoetryRepository {
                 year: row.readNullable<String>('year'),
                 language: row.read<String>('language'),
                 popularity: row.read<int>('popularity'),
+                lineCount: null,
               ),
           ];
           _defaultBrowseCache[lang] = (
@@ -2599,6 +2622,7 @@ typedef PoemSortEntry = ({
   String? year,
   String language,
   int popularity,
+  int? lineCount,
 });
 
 /// Lowercases [value] and folds Russian `ё` to `е` for case- and

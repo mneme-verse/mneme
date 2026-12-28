@@ -219,6 +219,7 @@ void main() {
             year: i.isEven ? '${1800 + (i % 200)}' : null,
             language: 'ru',
             popularity: i % 500,
+            lineCount: null,
           ),
       ];
       final progress = <String, double>{

@@ -111,3 +111,11 @@ keeping PoeTree rows as `poetree:<lang>:<id>`.
 - **Deduplication:** collapses duplicate Wikisource editions per author
   (merging alternate titles into `alt_titles`) and deduplicates against PoeTree
   via normalized text and 6-word-gram overlap.
+- **Lifespan-bounded years:** separates the copyright-gate year (`pd_year`,
+  which may come from `ws-published` or a parent collection/anthology) from
+  the emitted `year_created`. Output years prioritize creation-date fields
+  (`ws-created`, `| ДАТАСОЗДАНИЯ =`) over publication fields, never inherit
+  dates across differing or anonymous authors (anthologies/periodicals), drop
+  dates outside a known author's lifespan (`< born + 5` or `> died`, ignoring
+  inverted corrupted ranges and anonymous authors), and preserve the earliest
+  valid year across collapsed editions.
