@@ -6,6 +6,7 @@ import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:mneme/db/corpus_body_carry_over.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:path/path.dart' as p;
@@ -43,7 +44,11 @@ QueryExecutor openCorpusConnection({
 
     if (activePack != null) {
       if (!_packInstalled(file, activePack)) {
-        final sha = await _decompressAtomicallyAndHash(activePack, file);
+        final sha = await _decompressAtomicallyAndHash(
+          activePack,
+          file,
+          carryOverFromPrevious: true,
+        );
         await _markPackInstalled(file, activePack);
         await _writePackShaMarker(activePack, sha);
         debugPrint(
@@ -135,7 +140,11 @@ Future<void> deleteFtsDatabaseFiles(File file) async {
   }
 }
 
-Future<String> _decompressAtomicallyAndHash(File pack, File destination) async {
+Future<String> _decompressAtomicallyAndHash(
+  File pack,
+  File destination, {
+  bool carryOverFromPrevious = false,
+}) async {
   // Decompress to a temporary file and rename atomically, so an interruption
   // can never leave a truncated live database behind. Compute the SHA-256 of
   // the compressed archive in the same isolate read before removing it.
@@ -147,6 +156,21 @@ Future<String> _decompressAtomicallyAndHash(File pack, File destination) async {
   });
   final staging = File('${destination.path}.tmp');
   await staging.writeAsBytes(result.bytes, flush: true);
+  if (carryOverFromPrevious && destination.existsSync()) {
+    // Reuse poem bodies already downloaded into the database being replaced
+    // when their content is unchanged, instead of re-downloading shards.
+    final stagedPath = staging.path;
+    final previousPath = destination.path;
+    final carried = await Isolate.run(
+      () => carryOverDownloadedBodies(
+        stagedPath: stagedPath,
+        previousPath: previousPath,
+      ),
+    );
+    if (carried > 0) {
+      debugPrint('Carried over $carried downloaded poem bodies.');
+    }
+  }
   await staging.rename(destination.path);
   return result.hash;
 }
