@@ -2055,7 +2055,7 @@ class _HomeViewState extends State<HomeView> {
               isDesktop ? 12 : 16,
               0,
               isDesktop ? 8 : 12,
-              6,
+              8,
             ),
             onSelect: _applyPreset,
             onEdit: (preset) => unawaited(_openEditPreset(preset)),

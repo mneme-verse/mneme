@@ -422,7 +422,7 @@ class _FilterPresetEditorBodyState extends State<_FilterPresetEditorBody> {
                   ),
                 ],
                 const SizedBox(height: 14),
-                if (widget.showStudyStatuses)
+                if (widget.showStudyStatuses) ...[
                   _EditorDropdown<PoemStatusFilter>(
                     key: const ValueKey('preset-editor-status'),
                     label: l10n.filterStatus,
@@ -442,26 +442,18 @@ class _FilterPresetEditorBodyState extends State<_FilterPresetEditorBody> {
                       }
                     },
                   ),
-                if (widget.lockedAuthor == null && widget.loadAuthors != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('preset-editor-author'),
-                      onPressed: () => unawaited(_pickAuthor()),
-                      icon: const Icon(Icons.person_outline, size: 18),
-                      label: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          _filters.author == null
-                              ? '${l10n.filterAuthor}: ${l10n.filterAllAuthors}'
-                              : '${l10n.filterAuthor}: ${_filters.author}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
+                  const SizedBox(height: 10),
+                ],
+                if (widget.lockedAuthor == null &&
+                    widget.loadAuthors != null) ...[
+                  _EditorPickerField(
+                    key: const ValueKey('preset-editor-author'),
+                    label: l10n.filterAuthor,
+                    valueText: _filters.author ?? l10n.filterAllAuthors,
+                    onTap: () => unawaited(_pickAuthor()),
                   ),
-                const SizedBox(height: 10),
+                  const SizedBox(height: 10),
+                ],
                 _EditorDropdown<PoemSourceFilter>(
                   key: const ValueKey('preset-editor-source'),
                   label: l10n.filterSource,
@@ -643,6 +635,58 @@ class _EditorDropdown<T> extends StatelessWidget {
           isDense: true,
           items: items,
           onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
+
+class _EditorPickerField extends StatelessWidget {
+  const _EditorPickerField({
+    required this.label,
+    required this.valueText,
+    required this.onTap,
+    super.key,
+  });
+
+  final String label;
+  final String valueText;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+        ),
+        child: SizedBox(
+          height: 24,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  valueText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+              Icon(
+                Icons.arrow_drop_down,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
         ),
       ),
     );

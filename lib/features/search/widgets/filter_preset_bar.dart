@@ -14,7 +14,7 @@ class FilterPresetBar extends StatelessWidget {
     this.onToggleStartup,
     this.onDeleteOrHide,
     this.onManage,
-    this.padding = const EdgeInsets.fromLTRB(12, 0, 12, 6),
+    this.padding = const EdgeInsets.fromLTRB(12, 0, 12, 8),
     super.key,
   });
 
@@ -33,51 +33,63 @@ class FilterPresetBar extends StatelessWidget {
     final l10n = context.l10n;
     final hasActions =
         onEdit != null || onToggleStartup != null || onDeleteOrHide != null;
+    final resolved = padding.resolve(Directionality.of(context));
 
     return Padding(
       key: const ValueKey('filter-preset-bar'),
-      padding: padding,
-      child: Row(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (var i = 0; i < presets.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 6),
-                    _PresetChip(
-                      key: ValueKey('filter-preset-${presets[i].id}'),
-                      preset: presets[i],
-                      label: presets[i].resolveLabel(l10n),
-                      selected: presets[i].id == activePresetId,
-                      isStartup: presets[i].id == startupPresetId,
-                      onPressed: () => onSelect(presets[i]),
-                      onShowActions: hasActions
-                          ? (anchor) => _showPresetMenu(
-                              context,
-                              presets[i],
-                              anchor: anchor,
-                            )
-                          : null,
-                    ),
-                  ],
-                ],
-              ),
+      padding: EdgeInsets.only(top: resolved.top, bottom: resolved.bottom),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
             ),
           ),
-          if (onManage != null) ...[
-            const SizedBox(width: 4),
-            IconButton(
-              key: const ValueKey('filter-presets-manage-button'),
-              tooltip: l10n.filterPresetsManage,
-              visualDensity: VisualDensity.compact,
-              iconSize: 20,
-              icon: const Icon(Icons.tune),
-              onPressed: onManage,
-            ),
-          ],
-        ],
+        ),
+        child: Padding(
+          padding: EdgeInsets.only(left: resolved.left, right: resolved.right),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < presets.length; i++)
+                        _PresetTab(
+                          key: ValueKey('filter-preset-${presets[i].id}'),
+                          preset: presets[i],
+                          label: presets[i].resolveLabel(l10n),
+                          selected: presets[i].id == activePresetId,
+                          isStartup: presets[i].id == startupPresetId,
+                          onPressed: () => onSelect(presets[i]),
+                          onShowActions: hasActions
+                              ? (anchor) => _showPresetMenu(
+                                  context,
+                                  presets[i],
+                                  anchor: anchor,
+                                )
+                              : null,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              if (onManage != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  key: const ValueKey('filter-presets-manage-button'),
+                  tooltip: l10n.filterPresetsManage,
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 20,
+                  icon: const Icon(Icons.tune),
+                  onPressed: onManage,
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -244,8 +256,8 @@ class FilterPresetBar extends StatelessWidget {
   }
 }
 
-class _PresetChip extends StatelessWidget {
-  const _PresetChip({
+class _PresetTab extends StatelessWidget {
+  const _PresetTab({
     required this.preset,
     required this.label,
     required this.selected,
@@ -266,15 +278,12 @@ class _PresetChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final bg = selected ? scheme.primaryContainer : scheme.surfaceContainerLow;
-    final fg = selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant;
-    final border = selected ? scheme.primary : scheme.outlineVariant;
+    final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
 
-    final chip = Material(
-      color: bg,
-      shape: StadiumBorder(side: BorderSide(color: border)),
-      clipBehavior: Clip.antiAlias,
+    final tab = Material(
+      color: Colors.transparent,
       child: InkWell(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
         onTap: onPressed,
         onLongPress: onShowActions == null
             ? null
@@ -283,43 +292,54 @@ class _PresetChip extends StatelessWidget {
                 final anchor = box?.localToGlobal(Offset(0, box.size.height));
                 onShowActions!(anchor);
               },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                filterPresetIconData(preset.iconKey),
-                size: 16,
-                color: fg,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: fg,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        child: Semantics(
+          selected: selected,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            constraints: const BoxConstraints(minHeight: 40),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: selected ? scheme.primary : Colors.transparent,
+                  width: 2.5,
                 ),
               ),
-              if (isStartup) ...[
-                const SizedBox(width: 4),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Icon(
-                  Icons.star,
-                  size: 12,
-                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                  filterPresetIconData(preset.iconKey),
+                  size: 16,
+                  color: fg,
                 ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: fg,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+                if (isStartup) ...[
+                  const SizedBox(width: 4),
+                  Icon(Icons.star, size: 12, color: fg),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
     );
 
-    if (onShowActions == null) return chip;
+    if (onShowActions == null) return tab;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onSecondaryTapDown: (details) => onShowActions!(details.globalPosition),
-      child: chip,
+      child: tab,
     );
   }
 }

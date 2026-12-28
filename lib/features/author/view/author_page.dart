@@ -255,7 +255,7 @@ class _AuthorViewState extends State<AuthorView> {
           FilterPresetBar(
             presets: visible,
             activePresetId: activePreset?.id,
-            padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 6),
+            padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 8),
             onSelect: _applyPreset,
           ),
           GitHubFilterBar(
