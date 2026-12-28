@@ -110,6 +110,7 @@ class _AppState extends State<App> {
   late final bool _ownsWebSession;
   StreamSubscription<IncomingShare>? _shareSubscription;
   IncomingShare? _pendingShare;
+  late final Future<void> _prefsLoadFuture;
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   final Map<String, AppDatabase> _databases = <String, AppDatabase>{};
   final Map<String, FtsDatabase> _ftsDatabases = <String, FtsDatabase>{};
@@ -153,7 +154,7 @@ class _AppState extends State<App> {
     _shareIntentService = widget.shareIntentService ?? ShareIntentService();
     _shareSubscription = _shareIntentService.shares.listen(_onIncomingShare);
     unawaited(_checkInitialShare());
-    unawaited(_preferencesCubit.load());
+    _prefsLoadFuture = _preferencesCubit.load();
     unawaited(_restoreState());
   }
 
@@ -275,6 +276,7 @@ class _AppState extends State<App> {
   }
 
   Future<void> _restoreState() async {
+    await _prefsLoadFuture;
     final prefs = await _resolvePrefs();
     final completed = prefs.getBool('onboarding_completed') ?? false;
     final corpusSkipped = prefs.getBool('corpus_skipped') ?? false;

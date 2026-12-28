@@ -146,7 +146,7 @@ void main() {
       search.load(
         query: 'Verse',
         activeLanguages: const ['en'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -922,7 +922,7 @@ void main() {
       cubit.load(
         query: 'мо',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -931,7 +931,7 @@ void main() {
       cubit.load(
         query: 'п!',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -942,7 +942,6 @@ void main() {
         query: 'море',
         activeLanguages: const ['ru'],
         filters: const PoemFilterState(
-          status: PoemStatusFilter.all,
           author: 'Михаил Юрьевич Лермонтов',
         ),
         immediate: true,
@@ -956,7 +955,7 @@ void main() {
       cubit.load(
         query: 'море Лермонтов',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -972,7 +971,7 @@ void main() {
       cubit.load(
         query: 'Лермонтов несуществующееслово',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));

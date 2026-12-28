@@ -15,6 +15,11 @@ class HomeSessionState {
     this.authorFilter,
     this.languageFilter,
     this.studyTab = 'due',
+    this.statusFilter,
+    this.sourceFilter,
+    this.lengthFilter,
+    this.sortOrder,
+    this.activePresetId,
     this.selectedSearchPoemKey,
     this.selectedSearchChunkId,
     this.selectedStudyChunkId,
@@ -33,6 +38,11 @@ class HomeSessionState {
       authorFilter: _asNullableString(json['authorFilter']),
       languageFilter: _asNullableString(json['languageFilter']),
       studyTab: _asStudyTab(json['studyTab']),
+      statusFilter: _asNullableString(json['statusFilter']),
+      sourceFilter: _asNullableString(json['sourceFilter']),
+      lengthFilter: _asNullableString(json['lengthFilter']),
+      sortOrder: _asNullableString(json['sortOrder']),
+      activePresetId: _asNullableString(json['activePresetId']),
       selectedSearchPoemKey: _asNullableString(json['selectedSearchPoemKey']),
       selectedSearchChunkId: _asInt(json['selectedSearchChunkId']),
       selectedStudyChunkId: _asInt(json['selectedStudyChunkId']),
@@ -53,6 +63,11 @@ class HomeSessionState {
   final String? authorFilter;
   final String? languageFilter;
   final String studyTab;
+  final String? statusFilter;
+  final String? sourceFilter;
+  final String? lengthFilter;
+  final String? sortOrder;
+  final String? activePresetId;
   final String? selectedSearchPoemKey;
   final int? selectedSearchChunkId;
   final int? selectedStudyChunkId;
@@ -68,6 +83,11 @@ class HomeSessionState {
     Object? authorFilter = _sentinel,
     Object? languageFilter = _sentinel,
     String? studyTab,
+    Object? statusFilter = _sentinel,
+    Object? sourceFilter = _sentinel,
+    Object? lengthFilter = _sentinel,
+    Object? sortOrder = _sentinel,
+    Object? activePresetId = _sentinel,
     Object? selectedSearchPoemKey = _sentinel,
     Object? selectedSearchChunkId = _sentinel,
     Object? selectedStudyChunkId = _sentinel,
@@ -87,6 +107,21 @@ class HomeSessionState {
           ? this.languageFilter
           : languageFilter as String?,
       studyTab: studyTab ?? this.studyTab,
+      statusFilter: identical(statusFilter, _sentinel)
+          ? this.statusFilter
+          : statusFilter as String?,
+      sourceFilter: identical(sourceFilter, _sentinel)
+          ? this.sourceFilter
+          : sourceFilter as String?,
+      lengthFilter: identical(lengthFilter, _sentinel)
+          ? this.lengthFilter
+          : lengthFilter as String?,
+      sortOrder: identical(sortOrder, _sentinel)
+          ? this.sortOrder
+          : sortOrder as String?,
+      activePresetId: identical(activePresetId, _sentinel)
+          ? this.activePresetId
+          : activePresetId as String?,
       selectedSearchPoemKey: identical(selectedSearchPoemKey, _sentinel)
           ? this.selectedSearchPoemKey
           : selectedSearchPoemKey as String?,
@@ -116,6 +151,11 @@ class HomeSessionState {
     'authorFilter': authorFilter,
     'languageFilter': languageFilter,
     'studyTab': studyTab,
+    if (statusFilter != null) 'statusFilter': statusFilter,
+    if (sourceFilter != null) 'sourceFilter': sourceFilter,
+    if (lengthFilter != null) 'lengthFilter': lengthFilter,
+    if (sortOrder != null) 'sortOrder': sortOrder,
+    if (activePresetId != null) 'activePresetId': activePresetId,
     'selectedSearchPoemKey': selectedSearchPoemKey,
     'selectedSearchChunkId': selectedSearchChunkId,
     'selectedStudyChunkId': selectedStudyChunkId,
@@ -135,6 +175,11 @@ class HomeSessionState {
             other.authorFilter == authorFilter &&
             other.languageFilter == languageFilter &&
             other.studyTab == studyTab &&
+            other.statusFilter == statusFilter &&
+            other.sourceFilter == sourceFilter &&
+            other.lengthFilter == lengthFilter &&
+            other.sortOrder == sortOrder &&
+            other.activePresetId == activePresetId &&
             other.selectedSearchPoemKey == selectedSearchPoemKey &&
             other.selectedSearchChunkId == selectedSearchChunkId &&
             other.selectedStudyChunkId == selectedStudyChunkId &&
@@ -152,6 +197,11 @@ class HomeSessionState {
     authorFilter,
     languageFilter,
     studyTab,
+    statusFilter,
+    sourceFilter,
+    lengthFilter,
+    sortOrder,
+    activePresetId,
     selectedSearchPoemKey,
     selectedSearchChunkId,
     selectedStudyChunkId,

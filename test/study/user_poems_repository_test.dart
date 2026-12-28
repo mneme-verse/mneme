@@ -497,7 +497,6 @@ void main() {
           query: '',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             source: PoemSourceFilter.my,
             author: 'Another Writer',
           ),

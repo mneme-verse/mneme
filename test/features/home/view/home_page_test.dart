@@ -130,17 +130,14 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.byKey(const ValueKey('home-section-switcher')),
+          find.byKey(const ValueKey('filter-preset-bar')),
           findsOneWidget,
         );
-        // Empty study auto-lands on Library (shows poems instead of empty
+        // Empty study auto-lands on All (shows poems instead of empty
         // queue).
         expect(find.text('Nothing due'), findsNothing);
         await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('home-section-switcher')),
-            matching: find.text('Study'),
-          ),
+          find.byKey(const ValueKey('filter-preset-builtin_due')),
         );
         await tester.pumpAndSettle();
         expect(find.text('Nothing due'), findsOneWidget);
@@ -370,8 +367,14 @@ void main() {
         await tester.ensureVisible(resetChip);
         await tester.tap(resetChip);
         await tester.pumpAndSettle();
+        expect(find.text('Status'), findsOneWidget);
 
-        // Tap author link on study group -> pushes AuthorPage.
+        // Switch back to Due preset and tap author link on study group ->
+        // pushes AuthorPage.
+        await tester.tap(
+          find.byKey(const ValueKey('filter-preset-builtin_due')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('group-author-link-${raven.poemKey}')),
         );

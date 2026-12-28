@@ -5,6 +5,7 @@ import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Policy controlling automatic background downloading of poem shards.
@@ -71,6 +72,8 @@ class AppPreferencesState {
     this.searchIndexPromptDismissed = false,
     this.readerScrollOffsets = const <String, double>{},
     this.dailyNewChunkLimit = AppPreferencesCubit.defaultDailyNewChunkLimit,
+    this.filterPresets = kDefaultFilterPresets,
+    this.startupPresetId,
   });
 
   /// Selected Material theme mode.
@@ -106,6 +109,12 @@ class AppPreferencesState {
   /// Maximum number of new (never-reviewed) chunks unlocked per day.
   final int dailyNewChunkLimit;
 
+  /// Ordered list of built-in and custom filter presets.
+  final List<PoemFilterPreset> filterPresets;
+
+  /// Explicitly pinned startup preset ID, or `null` for smart default.
+  final String? startupPresetId;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
@@ -118,6 +127,9 @@ class AppPreferencesState {
     bool? searchIndexPromptDismissed,
     Map<String, double>? readerScrollOffsets,
     int? dailyNewChunkLimit,
+    List<PoemFilterPreset>? filterPresets,
+    String? startupPresetId,
+    bool clearStartupPreset = false,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
@@ -135,6 +147,10 @@ class AppPreferencesState {
           searchIndexPromptDismissed ?? this.searchIndexPromptDismissed,
       readerScrollOffsets: readerScrollOffsets ?? this.readerScrollOffsets,
       dailyNewChunkLimit: dailyNewChunkLimit ?? this.dailyNewChunkLimit,
+      filterPresets: filterPresets ?? this.filterPresets,
+      startupPresetId: clearStartupPreset
+          ? null
+          : (startupPresetId ?? this.startupPresetId),
     );
   }
 
@@ -148,6 +164,12 @@ class AppPreferencesState {
     for (final entry in readerScrollOffsets.entries) {
       if (other.readerScrollOffsets[entry.key] != entry.value) return false;
     }
+    if (other.filterPresets.length != filterPresets.length) {
+      return false;
+    }
+    for (var i = 0; i < filterPresets.length; i++) {
+      if (other.filterPresets[i] != filterPresets[i]) return false;
+    }
     return other.themeMode == themeMode &&
         other.themeStyle == themeStyle &&
         other.poemFontSize == poemFontSize &&
@@ -158,7 +180,8 @@ class AppPreferencesState {
             cellularAutoDownloadPromptShown &&
         other.searchCopyrightHintDismissed == searchCopyrightHintDismissed &&
         other.searchIndexPromptDismissed == searchIndexPromptDismissed &&
-        other.dailyNewChunkLimit == dailyNewChunkLimit;
+        other.dailyNewChunkLimit == dailyNewChunkLimit &&
+        other.startupPresetId == startupPresetId;
   }
 
   @override
@@ -176,6 +199,8 @@ class AppPreferencesState {
       readerScrollOffsets.entries.map((e) => Object.hash(e.key, e.value)),
     ),
     dailyNewChunkLimit,
+    Object.hashAll(filterPresets),
+    startupPresetId,
   );
 }
 
@@ -183,7 +208,8 @@ class AppPreferencesState {
 /// `theme_style`, `poem_font_size`, `app_locale`, `last_voice_language`,
 /// `auto_download_policy`, `cellular_auto_download_prompt_shown`,
 /// `search_copyright_hint_dismissed`, `search_index_prompt_dismissed`,
-/// `reader_scroll_offsets`, `daily_new_chunk_limit`).
+/// `reader_scroll_offsets`, `daily_new_chunk_limit`, `filter_presets`,
+/// `startup_preset_id`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({
     Future<SharedPreferences>? prefs,
@@ -253,6 +279,14 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   /// SharedPreferences key for the daily new chunk pacing limit.
   static const String dailyNewChunkLimitKey = 'daily_new_chunk_limit';
 
+  /// SharedPreferences key storing customized filter presets as versioned JSON.
+  static const String filterPresetsKey = 'filter_presets';
+
+  /// SharedPreferences key storing the explicitly pinned startup preset ID.
+  static const String startupPresetIdKey = 'startup_preset_id';
+
+  static const int _filterPresetsSchemaVersion = 1;
+
   final Future<SharedPreferences> _prefsFuture;
   final bool _isWeb;
   final TargetPlatform? _targetPlatform;
@@ -276,6 +310,39 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     }
   }
 
+  static List<PoemFilterPreset> _decodeFilterPresets(String? raw) {
+    if (raw == null || raw.isEmpty) return kDefaultFilterPresets;
+    try {
+      final decoded = jsonDecode(raw);
+      final List<Object?>? items;
+      if (decoded is Map<Object?, Object?>) {
+        final nested = decoded['presets'];
+        items = nested is List<Object?> ? nested : null;
+      } else if (decoded is List<Object?>) {
+        items = decoded;
+      } else {
+        items = null;
+      }
+      if (items == null) return kDefaultFilterPresets;
+      final parsed = <PoemFilterPreset>[];
+      for (final item in items) {
+        if (item is Map<Object?, Object?>) {
+          final preset = PoemFilterPreset.fromJson(item);
+          if (preset != null) parsed.add(preset);
+        }
+      }
+      return mergeStoredFilterPresets(parsed);
+    } on FormatException {
+      return kDefaultFilterPresets;
+    }
+  }
+
+  static String _encodeFilterPresets(List<PoemFilterPreset> presets) =>
+      jsonEncode(<String, Object?>{
+        'version': _filterPresetsSchemaVersion,
+        'presets': [for (final preset in presets) preset.toJson()],
+      });
+
   /// Loads persisted preferences from storage.
   Future<void> load() async {
     final prefs = await _prefsFuture;
@@ -295,6 +362,14 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
       prefs.getString(readerScrollOffsetsKey),
     );
     final rawDailyLimit = prefs.getInt(dailyNewChunkLimitKey);
+    final presets = _decodeFilterPresets(prefs.getString(filterPresetsKey));
+    final rawStartupId = prefs.getString(startupPresetIdKey);
+    final startupPresetId =
+        rawStartupId != null &&
+            rawStartupId.isNotEmpty &&
+            presets.any((p) => p.id == rawStartupId && !p.hidden)
+        ? rawStartupId
+        : null;
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -341,6 +416,8 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         searchIndexPromptDismissed: indexPromptDismissed,
         readerScrollOffsets: scrollOffsets,
         dailyNewChunkLimit: dailyLimit,
+        filterPresets: presets,
+        startupPresetId: startupPresetId,
       ),
     );
   }
@@ -473,5 +550,157 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     emit(state.copyWith(dailyNewChunkLimit: clamped));
     final prefs = await _prefsFuture;
     unawaited(prefs.setInt(dailyNewChunkLimitKey, clamped));
+  }
+
+  Future<void> _persistFilterPresets(
+    List<PoemFilterPreset> presets, {
+    required String? startupPresetId,
+  }) async {
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setString(filterPresetsKey, _encodeFilterPresets(presets)));
+    if (startupPresetId == null || startupPresetId.isEmpty) {
+      unawaited(prefs.remove(startupPresetIdKey));
+    } else {
+      unawaited(prefs.setString(startupPresetIdKey, startupPresetId));
+    }
+  }
+
+  /// Inserts or updates [preset] by `id` and optionally updates the pinned
+  /// startup preset.
+  Future<void> saveFilterPreset(
+    PoemFilterPreset preset, {
+    bool? setAsStartup,
+  }) async {
+    final updated = List<PoemFilterPreset>.of(state.filterPresets);
+    final idx = updated.indexWhere((p) => p.id == preset.id);
+    if (idx >= 0) {
+      updated[idx] = preset;
+    } else {
+      updated.add(preset);
+    }
+    var nextStartup = state.startupPresetId;
+    if (setAsStartup == true && !preset.hidden) {
+      nextStartup = preset.id;
+    } else if (setAsStartup == false && nextStartup == preset.id) {
+      nextStartup = null;
+    } else if (preset.hidden && nextStartup == preset.id) {
+      nextStartup = null;
+    }
+    final frozen = List<PoemFilterPreset>.unmodifiable(updated);
+    emit(
+      state.copyWith(
+        filterPresets: frozen,
+        startupPresetId: nextStartup,
+        clearStartupPreset: nextStartup == null,
+      ),
+    );
+    await _persistFilterPresets(frozen, startupPresetId: nextStartup);
+  }
+
+  /// Removes a custom preset or hides a built-in preset, clearing the startup
+  /// pin if it referenced [id].
+  Future<void> deleteFilterPreset(String id) async {
+    final idx = state.filterPresets.indexWhere((p) => p.id == id);
+    if (idx < 0) return;
+    final target = state.filterPresets[idx];
+    final updated = List<PoemFilterPreset>.of(state.filterPresets);
+    if (target.isBuiltIn) {
+      updated[idx] = target.copyWith(hidden: true);
+    } else {
+      updated.removeAt(idx);
+    }
+    final nextStartup = state.startupPresetId == id
+        ? null
+        : state.startupPresetId;
+    final frozen = List<PoemFilterPreset>.unmodifiable(updated);
+    emit(
+      state.copyWith(
+        filterPresets: frozen,
+        startupPresetId: nextStartup,
+        clearStartupPreset: nextStartup == null,
+      ),
+    );
+    await _persistFilterPresets(frozen, startupPresetId: nextStartup);
+  }
+
+  /// Toggles visibility of the preset with [id]. Hiding the pinned startup
+  /// preset clears the pin.
+  Future<void> setFilterPresetHidden(
+    String id, {
+    required bool hidden,
+  }) async {
+    final idx = state.filterPresets.indexWhere((p) => p.id == id);
+    if (idx < 0) return;
+    final updated = List<PoemFilterPreset>.of(state.filterPresets);
+    updated[idx] = updated[idx].copyWith(hidden: hidden);
+    final nextStartup = hidden && state.startupPresetId == id
+        ? null
+        : state.startupPresetId;
+    final frozen = List<PoemFilterPreset>.unmodifiable(updated);
+    emit(
+      state.copyWith(
+        filterPresets: frozen,
+        startupPresetId: nextStartup,
+        clearStartupPreset: nextStartup == null,
+      ),
+    );
+    await _persistFilterPresets(frozen, startupPresetId: nextStartup);
+  }
+
+  /// Reorders a preset from [oldIndex] to [newIndex] using
+  /// `ReorderableListView.onReorderItem` post-removal indexing semantics.
+  Future<void> reorderFilterPresets(int oldIndex, int newIndex) async {
+    final list = List<PoemFilterPreset>.of(state.filterPresets);
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    if (newIndex < 0 || newIndex >= list.length) return;
+    if (newIndex == oldIndex) return;
+    final moved = list.removeAt(oldIndex);
+    list.insert(newIndex, moved);
+    final frozen = List<PoemFilterPreset>.unmodifiable(list);
+    emit(state.copyWith(filterPresets: frozen));
+    await _persistFilterPresets(frozen, startupPresetId: state.startupPresetId);
+  }
+
+  /// Pins [id] as the explicit startup preset, or passes `null` to restore
+  /// the smart default behavior.
+  Future<void> setStartupPresetId(String? id) async {
+    final valid =
+        id != null &&
+            id.isNotEmpty &&
+            state.filterPresets.any((p) => p.id == id && !p.hidden)
+        ? id
+        : null;
+    emit(
+      state.copyWith(
+        startupPresetId: valid,
+        clearStartupPreset: valid == null,
+      ),
+    );
+    final prefs = await _prefsFuture;
+    if (valid == null) {
+      unawaited(prefs.remove(startupPresetIdKey));
+    } else {
+      unawaited(prefs.setString(startupPresetIdKey, valid));
+    }
+  }
+
+  /// Restores the bundled built-in presets to their factory order, labels,
+  /// icons, and filters while preserving any custom user-created presets.
+  Future<void> restoreDefaultFilterPresets() async {
+    final customPresets = [
+      for (final preset in state.filterPresets)
+        if (!preset.isBuiltIn) preset,
+    ];
+    final restored = List<PoemFilterPreset>.unmodifiable([
+      ...kDefaultFilterPresets,
+      ...customPresets,
+    ]);
+    emit(
+      state.copyWith(
+        filterPresets: restored,
+        clearStartupPreset: true,
+      ),
+    );
+    await _persistFilterPresets(restored, startupPresetId: null);
   }
 }

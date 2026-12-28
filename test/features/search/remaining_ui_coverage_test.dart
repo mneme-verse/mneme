@@ -283,7 +283,7 @@ void main() {
     cubit.load(
       query: '',
       activeLanguages: const ['en'],
-      filters: const PoemFilterState(),
+      filters: const PoemFilterState(status: PoemStatusFilter.due),
       immediate: true,
     );
     final dueState = await _waitLoaded(cubit);
@@ -304,7 +304,6 @@ void main() {
       query: '',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         source: PoemSourceFilter.library,
       ),
       immediate: true,
@@ -316,7 +315,6 @@ void main() {
       query: 'Alice',
       activeLanguages: const ['en'],
       filters: const PoemFilterState(
-        status: PoemStatusFilter.all,
         author: 'Alice Poet',
       ),
       immediate: true,

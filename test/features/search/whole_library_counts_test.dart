@@ -319,7 +319,7 @@ void main() {
         cubit.load(
           query: 'тест',
           activeLanguages: const ['ru'],
-          filters: const PoemFilterState(),
+          filters: const PoemFilterState(status: PoemStatusFilter.due),
           immediate: true,
         );
         final loaded = await loadedFuture;
@@ -373,10 +373,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('home-section-switcher')),
-            matching: find.text('Изучение'),
-          ),
+          find.byKey(const ValueKey('filter-preset-builtin_due')),
         );
         await tester.pumpAndSettle();
 

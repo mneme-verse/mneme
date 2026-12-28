@@ -408,15 +408,12 @@ void main() {
         expect(find.byKey(const ValueKey('nav-study')), findsNothing);
         expect(find.byKey(const ValueKey('nav-library')), findsNothing);
         expect(
-          find.byKey(const ValueKey('home-section-switcher')),
+          find.byKey(const ValueKey('filter-preset-bar')),
           findsOneWidget,
         );
         expect(find.text('Nothing due'), findsNothing);
         await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('home-section-switcher')),
-            matching: find.text('Study'),
-          ),
+          find.byKey(const ValueKey('filter-preset-builtin_due')),
         );
         await tester.pumpAndSettle();
         expect(find.text('Nothing due'), findsOneWidget);

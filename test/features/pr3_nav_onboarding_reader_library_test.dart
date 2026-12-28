@@ -630,16 +630,14 @@ void main() {
     });
 
     testWidgets('GitHubFilterBar picks all length options', (tester) async {
-      var current = const PoemFilterState(status: PoemStatusFilter.all);
+      var current = const PoemFilterState();
       await tester.pumpWidget(
         _wrapApp(
           Scaffold(
             body: StatefulBuilder(
               builder: (context, setState) => GitHubFilterBar(
                 filters: current,
-                defaultFilters: const PoemFilterState(
-                  status: PoemStatusFilter.all,
-                ),
+                defaultFilters: const PoemFilterState(),
                 activeLanguages: const ['en'],
                 onChanged: (next) => setState(() => current = next),
               ),
@@ -729,7 +727,6 @@ void main() {
           query: '',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             length: PoemLengthFilter.short,
           ),
           immediate: true,
@@ -759,7 +756,6 @@ void main() {
           query: '',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             author: 'Poet',
             length: PoemLengthFilter.short,
           ),
@@ -775,7 +771,6 @@ void main() {
           query: 'Poem',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             length: PoemLengthFilter.long,
           ),
           immediate: true,
@@ -1062,9 +1057,9 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Populated study stays on Study initially.
+          // Populated study stays on Study (Due preset) initially.
           expect(
-            find.byKey(const ValueKey('home-section-switcher')),
+            find.byKey(const ValueKey('filter-preset-bar')),
             findsOneWidget,
           );
           expect(
@@ -1072,12 +1067,9 @@ void main() {
             findsNothing,
           );
 
-          // Switch to Library -> no inline recent poems carousel.
+          // Switch to All -> no inline recent poems carousel.
           await tester.tap(
-            find.descendant(
-              of: find.byKey(const ValueKey('home-section-switcher')),
-              matching: find.text('Library'),
-            ),
+            find.byKey(const ValueKey('filter-preset-builtin_all')),
           );
           await tester.pumpAndSettle();
           expect(
@@ -1419,7 +1411,6 @@ void main() {
             query: '',
             activeLanguages: const ['en'],
             filters: const PoemFilterState(
-              status: PoemStatusFilter.all,
               length: PoemLengthFilter.short,
             ),
             immediate: true,
@@ -1553,10 +1544,7 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('home-search-clear')));
           await tester.pumpAndSettle();
           await tester.tap(
-            find.descendant(
-              of: find.byKey(const ValueKey('home-section-switcher')),
-              matching: find.text('Study'),
-            ),
+            find.byKey(const ValueKey('filter-preset-builtin_due')),
           );
           await tester.pumpAndSettle();
           await tester.tap(
@@ -1634,12 +1622,9 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Switch to Library, open Recent poems sheet, & tap recent poem card.
+          // Switch to All, open Recent poems sheet, & tap recent poem card.
           await tester.tap(
-            find.descendant(
-              of: find.byKey(const ValueKey('home-section-switcher')),
-              matching: find.text('Library'),
-            ),
+            find.byKey(const ValueKey('filter-preset-builtin_all')),
           );
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('home-recent-button')));

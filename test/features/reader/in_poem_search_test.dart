@@ -172,12 +172,12 @@ void main() {
             .getTopLeft(find.byKey(const ValueKey('home-search-input')))
             .dy;
         final switcherTop = tester
-            .getTopLeft(find.byKey(const ValueKey('home-section-switcher')))
+            .getTopLeft(find.byKey(const ValueKey('filter-preset-bar')))
             .dy;
         expect(
           homeBarTop,
           lessThan(switcherTop),
-          reason: 'SearchBar must sit above SegmentedButton to avoid jumping',
+          reason: 'SearchBar must sit above FilterPresetBar to avoid jumping',
         );
 
         await tester.pumpWidget(
@@ -662,7 +662,9 @@ void main() {
         await tester.pumpAndSettle();
 
         // Switch to Library tab and search for "Pushkin lantern".
-        await tester.tap(find.text('Library'));
+        await tester.tap(
+          find.byKey(const ValueKey('filter-preset-builtin_all')),
+        );
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
@@ -759,7 +761,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Library'));
+      await tester.tap(find.byKey(const ValueKey('filter-preset-builtin_all')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('home-search-input')),
@@ -885,7 +887,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Library'));
+        await tester.tap(
+          find.byKey(const ValueKey('filter-preset-builtin_all')),
+        );
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
@@ -938,7 +942,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Library'));
+        await tester.tap(
+          find.byKey(const ValueKey('filter-preset-builtin_all')),
+        );
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),

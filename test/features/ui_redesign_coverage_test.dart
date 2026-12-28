@@ -1086,7 +1086,6 @@ void main() {
           query: '',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             author: 'No Such Author',
           ),
           immediate: true,

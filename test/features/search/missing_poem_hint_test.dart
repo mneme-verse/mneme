@@ -380,13 +380,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Empty study auto-lands on Library; switch to Study (`due`)
-        // explicitly.
+        // Empty study auto-lands on All; switch to Due preset explicitly.
         await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('home-section-switcher')),
-            matching: find.text('Study'),
-          ),
+          find.byKey(const ValueKey('filter-preset-builtin_due')),
         );
         await tester.pumpAndSettle();
 
@@ -823,9 +819,12 @@ void main() {
           find.byKey(const ValueKey('search-copyright-empty-text')),
           findsOneWidget,
         );
-        await tester.tap(
-          find.byKey(const ValueKey('search-copyright-empty-add')),
+        final emptyAdd = find.byKey(
+          const ValueKey('search-copyright-empty-add'),
         );
+        await tester.ensureVisible(emptyAdd);
+        await tester.pumpAndSettle();
+        await tester.tap(emptyAdd);
         await tester.pumpAndSettle();
 
         expect(find.byType(ImportPoemPage), findsOneWidget);

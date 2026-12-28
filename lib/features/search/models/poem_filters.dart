@@ -108,13 +108,62 @@ enum SearchResultCategory {
 @immutable
 class PoemFilterState {
   const PoemFilterState({
-    this.status = PoemStatusFilter.due,
+    this.status = PoemStatusFilter.all,
     this.author,
     this.source = PoemSourceFilter.all,
     this.language,
     this.length = PoemLengthFilter.all,
     this.sort = PoemSortOrder.defaultOrder,
   });
+
+  /// Parses [json] defensively, falling back to neutral defaults on invalid or
+  /// unknown values and normalizing blank strings to `null`.
+  factory PoemFilterState.fromJson(Map<Object?, Object?> json) {
+    String? asNonEmptyString(Object? value) {
+      if (value is! String) return null;
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    final rawStatus = json['status'];
+    final status = rawStatus is String
+        ? (PoemStatusFilter.values
+                  .where((e) => e.name == rawStatus)
+                  .firstOrNull ??
+              PoemStatusFilter.all)
+        : PoemStatusFilter.all;
+
+    final rawSource = json['source'];
+    final source = rawSource is String
+        ? (PoemSourceFilter.values
+                  .where((e) => e.name == rawSource)
+                  .firstOrNull ??
+              PoemSourceFilter.all)
+        : PoemSourceFilter.all;
+
+    final rawLength = json['length'];
+    final length = rawLength is String
+        ? (PoemLengthFilter.values
+                  .where((e) => e.name == rawLength)
+                  .firstOrNull ??
+              PoemLengthFilter.all)
+        : PoemLengthFilter.all;
+
+    final rawSort = json['sort'];
+    final sort = rawSort is String
+        ? (PoemSortOrder.values.where((e) => e.name == rawSort).firstOrNull ??
+              PoemSortOrder.defaultOrder)
+        : PoemSortOrder.defaultOrder;
+
+    return PoemFilterState(
+      status: status,
+      author: asNonEmptyString(json['author']),
+      source: source,
+      language: asNonEmptyString(json['language']),
+      length: length,
+      sort: sort,
+    );
+  }
 
   final PoemStatusFilter status;
   final String? author;
@@ -132,6 +181,24 @@ class PoemFilterState {
 
   /// True when any filter or sort differs from [defaults].
   bool isModifiedFrom(PoemFilterState defaults) => this != defaults;
+
+  /// Drops [language] if it is not present in [activeLanguages].
+  PoemFilterState sanitizeLanguages(List<String> activeLanguages) {
+    if (language != null && !activeLanguages.contains(language)) {
+      return copyWith(clearLanguage: true);
+    }
+    return this;
+  }
+
+  /// Serializes this filter state into a JSON-compatible map.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'status': status.name,
+    'author': author,
+    'source': source.name,
+    'language': language,
+    'length': length.name,
+    'sort': sort.name,
+  };
 
   PoemFilterState copyWith({
     PoemStatusFilter? status,

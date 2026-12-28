@@ -21,11 +21,14 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
+import 'package:mneme/features/search/widgets/filter_preset_bar.dart';
+import 'package:mneme/features/search/widgets/filter_preset_dialogs.dart';
 import 'package:mneme/features/search/widgets/missing_poem_hint.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
@@ -67,9 +70,6 @@ String resolveSearchPromptLanguage({
   }
   return activeLanguages.first;
 }
-
-/// Top-level sections switched via the Material 3 segmented button.
-enum HomeSection { study, library }
 
 /// Unified top-level screen combining a fixed [SearchBar] with integrated voice
 /// search, an always-visible GitHub-for-Android style filter bar, search
@@ -229,8 +229,10 @@ class _HomeViewState extends State<HomeView> {
   bool _localSearchIndexPromptDismissed = false;
   bool _autoLandedSection = false;
   bool _pendingRestore = false;
-  HomeSection _section = HomeSection.study;
-  PoemStatusFilter _lastStudyStatus = PoemStatusFilter.due;
+  bool _explicitStartupUsed = false;
+  String? _lastAppliedPresetId;
+  List<PoemFilterPreset> _localPresets = kDefaultFilterPresets;
+  String? _localStartupPresetId;
   CorpusManifest? _indexManifest;
   bool _indexManifestAttempted = false;
   bool _indexInstalling = false;
@@ -241,7 +243,7 @@ class _HomeViewState extends State<HomeView> {
   StreamSubscription<ResourceState>? _indexProgressSub;
   String? _indexInstallError;
 
-  late PoemFilterState _defaultFilters;
+  static const PoemFilterState _defaultFilters = PoemFilterState();
   late PoemFilterState _filters;
   String _query = '';
   SearchResultCategory? _manualCategory;
@@ -278,6 +280,7 @@ class _HomeViewState extends State<HomeView> {
         ? selChunks[_selectedChunkIndex.clamp(0, selChunks.length - 1)].chunkId
         : _pendingChunkId;
     final poemKey = _selectedPoem?.poemKey ?? _pendingPoemKey;
+    final activePreset = _resolveActivePreset();
     session.updateHome(
       (_) => HomeSessionState(
         searchQuery: _query,
@@ -286,6 +289,11 @@ class _HomeViewState extends State<HomeView> {
         authorFilter: _filters.author,
         languageFilter: _filters.language,
         studyTab: _studyTabName,
+        statusFilter: _filters.status.name,
+        sourceFilter: _filters.source.name,
+        lengthFilter: _filters.length.name,
+        sortOrder: _filters.sort.name,
+        activePresetId: activePreset?.id,
         selectedSearchPoemKey: poemKey,
         selectedSearchChunkId: chunkId,
         selectedStudyChunkId: chunkId,
@@ -498,27 +506,282 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
-  void _selectSection(HomeSection next) {
-    if (_section == next) return;
+  List<PoemFilterPreset> _currentPresets() =>
+      _maybeReadPrefs()?.state.filterPresets ?? _localPresets;
+
+  String? _currentStartupPresetId() =>
+      _maybeReadPrefs()?.state.startupPresetId ?? _localStartupPresetId;
+
+  List<PoemFilterPreset> _visiblePresets([List<PoemFilterPreset>? all]) {
+    final source = all ?? _currentPresets();
+    return [
+      for (final preset in source)
+        if (preset.isVisibleOnHome(hasStudy: _hasStudy)) preset,
+    ];
+  }
+
+  PoemFilterPreset? _resolveActivePreset([List<PoemFilterPreset>? all]) {
+    return resolveActiveFilterPreset(
+      presets: _visiblePresets(all),
+      currentFilters: _filters,
+      currentQuery: _query,
+      activeLanguages: _activeLanguages,
+      preferredId: _lastAppliedPresetId,
+    );
+  }
+
+  void _applyPreset(PoemFilterPreset preset) {
     _stopVoiceIfOpen();
-    final nextStatus = switch (next) {
-      HomeSection.library => PoemStatusFilter.all,
-      HomeSection.study => _lastStudyStatus,
-    };
+    final nextFilters = preset.filters.sanitizeLanguages(_activeLanguages);
     setState(() {
-      if (_filters.status.isChunkQueue ||
-          _filters.status == PoemStatusFilter.inStudy) {
-        _lastStudyStatus = _filters.status;
+      _filters = nextFilters;
+      _lastAppliedPresetId = preset.id;
+      if (preset.hasQuery) {
+        final nextQuery = preset.query!.trim();
+        _query = nextQuery;
+        _searchController.value = TextEditingValue(
+          text: nextQuery,
+          selection: TextSelection.collapsed(offset: nextQuery.length),
+        );
+        _manualCategory = null;
       }
-      _section = next;
-      _filters = _filters.copyWith(status: nextStatus);
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
       _pendingChunkId = null;
     });
+    if (preset.hasQuery) {
+      _maybeLoadIndexManifest();
+    }
     _syncHomeSession();
     _load(immediate: true);
+  }
+
+  Future<void> _savePreset(
+    PoemFilterPreset preset, {
+    bool? setAsStartup,
+  }) async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.saveFilterPreset(preset, setAsStartup: setAsStartup);
+      return;
+    }
+    setState(() {
+      final updated = List<PoemFilterPreset>.of(_localPresets);
+      final idx = updated.indexWhere((p) => p.id == preset.id);
+      if (idx >= 0) {
+        updated[idx] = preset;
+      } else {
+        updated.add(preset);
+      }
+      _localPresets = List<PoemFilterPreset>.unmodifiable(updated);
+      if (setAsStartup == true && !preset.hidden) {
+        _localStartupPresetId = preset.id;
+      } else if (setAsStartup == false && _localStartupPresetId == preset.id) {
+        _localStartupPresetId = null;
+      } else if (preset.hidden && _localStartupPresetId == preset.id) {
+        _localStartupPresetId = null;
+      }
+    });
+  }
+
+  Future<void> _deleteOrHidePreset(String id) async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.deleteFilterPreset(id);
+      return;
+    }
+    setState(() {
+      final updated = List<PoemFilterPreset>.of(_localPresets);
+      final idx = updated.indexWhere((p) => p.id == id);
+      if (idx >= 0) {
+        if (updated[idx].isBuiltIn) {
+          updated[idx] = updated[idx].copyWith(hidden: true);
+        } else {
+          updated.removeAt(idx);
+        }
+        _localPresets = List<PoemFilterPreset>.unmodifiable(updated);
+        if (_localStartupPresetId == id) _localStartupPresetId = null;
+      }
+    });
+  }
+
+  Future<void> _setPresetHidden(String id, {required bool hidden}) async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.setFilterPresetHidden(id, hidden: hidden);
+      return;
+    }
+    setState(() {
+      final updated = List<PoemFilterPreset>.of(_localPresets);
+      final idx = updated.indexWhere((p) => p.id == id);
+      if (idx >= 0) {
+        updated[idx] = updated[idx].copyWith(hidden: hidden);
+        _localPresets = List<PoemFilterPreset>.unmodifiable(updated);
+        if (hidden && _localStartupPresetId == id) _localStartupPresetId = null;
+      }
+    });
+  }
+
+  Future<void> _reorderPresets(int oldIndex, int newIndex) async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.reorderFilterPresets(oldIndex, newIndex);
+      return;
+    }
+    setState(() {
+      final list = List<PoemFilterPreset>.of(_localPresets);
+      if (oldIndex < 0 || oldIndex >= list.length) return;
+      if (newIndex < 0 || newIndex >= list.length || newIndex == oldIndex) {
+        return;
+      }
+      final moved = list.removeAt(oldIndex);
+      list.insert(newIndex, moved);
+      _localPresets = List<PoemFilterPreset>.unmodifiable(list);
+    });
+  }
+
+  Future<void> _setStartupPreset(String? id) async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.setStartupPresetId(id);
+      return;
+    }
+    setState(() {
+      _localStartupPresetId = id;
+    });
+  }
+
+  Future<void> _restoreDefaultPresets() async {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      await prefs.restoreDefaultFilterPresets();
+      return;
+    }
+    setState(() {
+      final custom = _localPresets.where((p) => !p.isBuiltIn).toList();
+      _localPresets = List<PoemFilterPreset>.unmodifiable([
+        ...kDefaultFilterPresets,
+        ...custom,
+      ]);
+      _localStartupPresetId = null;
+    });
+  }
+
+  Future<void> _toggleStartupPreset(PoemFilterPreset preset) async {
+    final current = _currentStartupPresetId();
+    await _setStartupPreset(current == preset.id ? null : preset.id);
+  }
+
+  Future<void> _handleSavePresetPressed() async {
+    _stopVoiceIfOpen();
+    final l10n = context.l10n;
+    final presets = _currentPresets();
+    final activePreset = _resolveActivePreset(presets);
+    final lastId = _lastAppliedPresetId;
+    final lastPreset = lastId == null
+        ? null
+        : presets.where((p) => p.id == lastId && !p.hidden).firstOrNull;
+
+    if (activePreset == null && lastPreset != null) {
+      final choice = await showSaveFilterChoiceSheet(
+        context: context,
+        existingPresetName: lastPreset.resolveLabel(l10n),
+      );
+      if (choice == null || !mounted) return;
+      if (choice == SaveFilterChoice.updateExisting) {
+        final nextQuery = lastPreset.hasQuery
+            ? (_query.trim().isEmpty ? null : _query.trim())
+            : null;
+        final updated = lastPreset.copyWith(
+          filters: _filters,
+          query: nextQuery,
+          clearQuery: nextQuery == null,
+        );
+        await _savePreset(updated);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(l10n.filterPresetUpdated)),
+        );
+        return;
+      }
+    }
+
+    final result = await showFilterPresetEditor(
+      context: context,
+      activeLanguages: _activeLanguages,
+      existingIds: {for (final p in presets) p.id},
+      initialFilters: _filters,
+      initialQuery: _query,
+      showStudyStatuses: _hasStudy,
+      loadAuthors: () =>
+          context.read<PoetryRepository>().getAllAuthorItems(_activeLanguages),
+      studiedCountByAuthor: context.read<SearchCubit>().state is SearchLoaded
+          ? (context.read<SearchCubit>().state as SearchLoaded)
+                .studiedCountByAuthor
+          : const <String, int>{},
+    );
+    if (result == null || !mounted) return;
+    await _savePreset(result.preset, setAsStartup: result.setAsStartup);
+    if (!mounted) return;
+    setState(() => _lastAppliedPresetId = result.preset.id);
+    _syncHomeSession();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l10n.filterPresetSaved)),
+    );
+  }
+
+  Future<void> _openEditPreset(PoemFilterPreset preset) async {
+    _stopVoiceIfOpen();
+    final l10n = context.l10n;
+    final presets = _currentPresets();
+    final startupId = _currentStartupPresetId();
+    final searchState = context.read<SearchCubit>().state;
+    final result = await showFilterPresetEditor(
+      context: context,
+      activeLanguages: _activeLanguages,
+      existingIds: {for (final p in presets) p.id},
+      existing: preset,
+      isStartup: startupId == preset.id,
+      showStudyStatuses: _hasStudy,
+      loadAuthors: () =>
+          context.read<PoetryRepository>().getAllAuthorItems(_activeLanguages),
+      studiedCountByAuthor: searchState is SearchLoaded
+          ? searchState.studiedCountByAuthor
+          : const <String, int>{},
+    );
+    if (result == null || !mounted) return;
+    await _savePreset(result.preset, setAsStartup: result.setAsStartup);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l10n.filterPresetUpdated)),
+    );
+  }
+
+  Future<void> _openManagePresets() async {
+    _stopVoiceIfOpen();
+    final searchState = context.read<SearchCubit>().state;
+    await showManageFilterPresetsDialog(
+      context: context,
+      activeLanguages: _activeLanguages,
+      showStudyStatuses: _hasStudy,
+      initialPresets: _currentPresets(),
+      initialStartupPresetId: _currentStartupPresetId(),
+      prefsCubit: _maybeReadPrefs(),
+      loadAuthors: () =>
+          context.read<PoetryRepository>().getAllAuthorItems(_activeLanguages),
+      studiedCountByAuthor: searchState is SearchLoaded
+          ? searchState.studiedCountByAuthor
+          : const <String, int>{},
+      callbacks: FilterPresetManagerCallbacks(
+        onSave: _savePreset,
+        onDelete: _deleteOrHidePreset,
+        onSetHidden: _setPresetHidden,
+        onReorder: _reorderPresets,
+        onSetStartup: _setStartupPreset,
+        onRestoreDefaults: _restoreDefaultPresets,
+      ),
+    );
   }
 
   void _dismissSearchIndexPrompt() {
@@ -922,11 +1185,36 @@ class _HomeViewState extends State<HomeView> {
   @override
   void initState() {
     super.initState();
-    _defaultFilters = PoemFilterState(
-      status: _hasStudy ? PoemStatusFilter.due : PoemStatusFilter.all,
-    );
     _filters = _defaultFilters;
-    _section = _hasStudy ? HomeSection.study : HomeSection.library;
+    final visible = _visiblePresets();
+    final startupId = _currentStartupPresetId();
+    final explicitStartup = startupId == null
+        ? null
+        : visible.where((p) => p.id == startupId).firstOrNull;
+    if (explicitStartup != null) {
+      _filters = explicitStartup.filters.sanitizeLanguages(_activeLanguages);
+      _lastAppliedPresetId = explicitStartup.id;
+      _explicitStartupUsed = true;
+      if (explicitStartup.hasQuery) {
+        _query = explicitStartup.query!.trim();
+        _searchController.text = _query;
+      }
+    } else if (_hasStudy) {
+      final smartDefault =
+          visible
+              .where((p) => p.id == BuiltInFilterPreset.due.id)
+              .firstOrNull ??
+          visible.firstOrNull;
+      if (smartDefault != null) {
+        _filters = smartDefault.filters.sanitizeLanguages(_activeLanguages);
+        _lastAppliedPresetId = smartDefault.id;
+        if (smartDefault.hasQuery) {
+          _query = smartDefault.query!.trim();
+          _searchController.text = _query;
+        }
+      }
+    }
+
     final poetry = _maybeReadPoetry();
     if (poetry != null) {
       AutoDownloadGuard? guard;
@@ -961,39 +1249,61 @@ class _HomeViewState extends State<HomeView> {
     final pending = _webSession?.peekPendingRestore();
     if (pending != null) {
       _pendingRestore = true;
+      _explicitStartupUsed = false;
       _webSession!.beginRestore();
       final home = pending.home;
       _query = home.searchQuery;
       _searchController.text = _query;
-      var status = _defaultFilters.status;
-      if (home.studyOnly) {
+      final PoemStatusFilter status;
+      if (home.statusFilter != null) {
+        status =
+            PoemStatusFilter.values
+                .where((e) => e.name == home.statusFilter)
+                .firstOrNull ??
+            PoemStatusFilter.all;
+      } else if (home.studyOnly) {
         status = PoemStatusFilter.inStudy;
       } else if (home.studyTab == 'mistakes') {
         status = PoemStatusFilter.mistakes;
       } else if (home.studyTab == 'unlearned') {
         status = PoemStatusFilter.unlearned;
+      } else if (_hasStudy) {
+        status = PoemStatusFilter.due;
+      } else {
+        status = PoemStatusFilter.all;
       }
+      final source = home.sourceFilter != null
+          ? (PoemSourceFilter.values
+                    .where((e) => e.name == home.sourceFilter)
+                    .firstOrNull ??
+                PoemSourceFilter.all)
+          : (home.customOnly ? PoemSourceFilter.my : PoemSourceFilter.all);
+      final length = home.lengthFilter != null
+          ? (PoemLengthFilter.values
+                    .where((e) => e.name == home.lengthFilter)
+                    .firstOrNull ??
+                PoemLengthFilter.all)
+          : PoemLengthFilter.all;
+      final sort = home.sortOrder != null
+          ? (PoemSortOrder.values
+                    .where((e) => e.name == home.sortOrder)
+                    .firstOrNull ??
+                PoemSortOrder.defaultOrder)
+          : PoemSortOrder.defaultOrder;
       final validLang =
           home.languageFilter != null &&
               _activeLanguages.contains(home.languageFilter)
           ? home.languageFilter
           : null;
-      _filters = _defaultFilters.copyWith(
+      _filters = PoemFilterState(
         status: status,
-        source: home.customOnly ? PoemSourceFilter.my : PoemSourceFilter.all,
+        source: source,
         author: home.authorFilter,
-        clearAuthor: home.authorFilter == null,
         language: validLang,
-        clearLanguage: validLang == null,
+        length: length,
+        sort: sort,
       );
-      _section =
-          (status.isChunkQueue || status == PoemStatusFilter.inStudy) &&
-              _hasStudy
-          ? HomeSection.study
-          : HomeSection.library;
-      if (status.isChunkQueue || status == PoemStatusFilter.inStudy) {
-        _lastStudyStatus = status;
-      }
+      _lastAppliedPresetId = home.activePresetId;
       _pendingPoemKey = home.selectedSearchPoemKey ?? home.selectedStudyPoemKey;
       _pendingChunkId = home.selectedSearchChunkId ?? home.selectedStudyChunkId;
       _embeddedChunkDisplayMode = _parseChunkDisplayMode(
@@ -1090,15 +1400,6 @@ class _HomeViewState extends State<HomeView> {
     _stopVoiceIfOpen();
     setState(() {
       _filters = next;
-      if (_hasStudy) {
-        if (next.status.isChunkQueue ||
-            next.status == PoemStatusFilter.inStudy) {
-          _section = HomeSection.study;
-          _lastStudyStatus = next.status;
-        } else {
-          _section = HomeSection.library;
-        }
-      }
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -1111,7 +1412,6 @@ class _HomeViewState extends State<HomeView> {
   void _searchEverywhere() {
     _stopVoiceIfOpen();
     setState(() {
-      _section = HomeSection.library;
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
         source: PoemSourceFilter.all,
@@ -1253,12 +1553,14 @@ class _HomeViewState extends State<HomeView> {
         _pendingPoemKey = null;
         _pendingChunkId = null;
       }
-      _section = HomeSection.library;
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
         source: isMyWork ? PoemSourceFilter.my : PoemSourceFilter.all,
         clearAuthor: clearAuthor,
       );
+      _lastAppliedPresetId = isMyWork
+          ? BuiltInFilterPreset.my.id
+          : BuiltInFilterPreset.all.id;
       _selectedPoem = poem;
       _selectedPoemReviewMode = false;
       _selectedChunks = null;
@@ -1634,20 +1936,21 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  void _maybeAutoLandSection(SearchState state) {
+  void _maybeAutoLandEmptyStudy(SearchState state) {
     if (_autoLandedSection || state is! SearchLoaded) return;
     if (_pendingRestore ||
+        _explicitStartupUsed ||
         !_hasStudy ||
         _query.trim().isNotEmpty ||
-        _filters != _defaultFilters) {
+        _filters != const PoemFilterState(status: PoemStatusFilter.due)) {
       _autoLandedSection = true;
       return;
     }
     _autoLandedSection = true;
     if (state.studyGroups.isEmpty && state.studiedPoemKeys.isEmpty) {
       setState(() {
-        _section = HomeSection.library;
-        _filters = _filters.copyWith(status: PoemStatusFilter.all);
+        _filters = _defaultFilters;
+        _lastAppliedPresetId = BuiltInFilterPreset.all.id;
       });
       _syncHomeSession();
       _load(immediate: true);
@@ -1730,53 +2033,39 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildHomeColumn({
-    required bool isDesktop,
-    required ThemeData theme,
-    required AppLocalizations l10n,
-  }) {
-    return BlocListener<SearchCubit, SearchState>(
-      listener: (_, state) => _maybeAutoLandSection(state),
-      child: Column(
+  Widget _buildFilterPresetAndBar({required bool isDesktop}) {
+    Widget buildBars(
+      List<PoemFilterPreset> allPresets,
+      String? startupPresetId,
+    ) {
+      final visible = _visiblePresets(allPresets);
+      final activePreset = _resolveActivePreset(allPresets);
+      final hasQuery = _query.trim().isNotEmpty;
+      final canSave =
+          (activePreset == null &&
+              (_filters.isModifiedFrom(_defaultFilters) || hasQuery)) ||
+          (hasQuery && activePreset != null && !activePreset.hasQuery);
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
+          FilterPresetBar(
+            presets: visible,
+            activePresetId: activePreset?.id,
+            startupPresetId: startupPresetId,
             padding: EdgeInsets.fromLTRB(
               isDesktop ? 12 : 16,
-              8,
-              isDesktop ? 12 : 16,
-              8,
+              0,
+              isDesktop ? 8 : 12,
+              6,
             ),
-            child: _buildSearchBar(),
+            onSelect: _applyPreset,
+            onEdit: (preset) => unawaited(_openEditPreset(preset)),
+            onToggleStartup: (preset) =>
+                unawaited(_toggleStartupPreset(preset)),
+            onDeleteOrHide: (preset) =>
+                unawaited(_deleteOrHidePreset(preset.id)),
+            onManage: () => unawaited(_openManagePresets()),
           ),
-          if (_hasStudy)
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                isDesktop ? 12 : 16,
-                0,
-                isDesktop ? 12 : 16,
-                4,
-              ),
-              child: SegmentedButton<HomeSection>(
-                key: const ValueKey('home-section-switcher'),
-                showSelectedIcon: false,
-                segments: [
-                  ButtonSegment<HomeSection>(
-                    value: HomeSection.study,
-                    icon: const Icon(Icons.school_outlined, size: 18),
-                    label: Text(l10n.navStudy),
-                  ),
-                  ButtonSegment<HomeSection>(
-                    value: HomeSection.library,
-                    icon: const Icon(Icons.menu_book_outlined, size: 18),
-                    label: Text(l10n.filterSourceLibrary),
-                  ),
-                ],
-                selected: {_section},
-                onSelectionChanged: (selection) =>
-                    _selectSection(selection.first),
-              ),
-            ),
           BlocBuilder<SearchCubit, SearchState>(
             builder: (context, state) {
               final studiedByAuthor = state is SearchLoaded
@@ -1792,9 +2081,49 @@ class _HomeViewState extends State<HomeView> {
                     .read<PoetryRepository>()
                     .getAllAuthorItems(_activeLanguages),
                 onChanged: _updateFilters,
+                onSavePreset: canSave
+                    ? () => unawaited(_handleSavePresetPressed())
+                    : null,
               );
             },
           ),
+        ],
+      );
+    }
+
+    final prefs = _maybeReadPrefs();
+    if (prefs == null) {
+      return buildBars(_localPresets, _localStartupPresetId);
+    }
+    return BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
+      buildWhen: (prev, next) =>
+          prev.filterPresets != next.filterPresets ||
+          prev.startupPresetId != next.startupPresetId,
+      builder: (context, prefsState) =>
+          buildBars(prefsState.filterPresets, prefsState.startupPresetId),
+    );
+  }
+
+  Widget _buildHomeColumn({
+    required bool isDesktop,
+    required ThemeData theme,
+    required AppLocalizations l10n,
+  }) {
+    return BlocListener<SearchCubit, SearchState>(
+      listener: (_, state) => _maybeAutoLandEmptyStudy(state),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              isDesktop ? 12 : 16,
+              8,
+              isDesktop ? 12 : 16,
+              8,
+            ),
+            child: _buildSearchBar(),
+          ),
+          _buildFilterPresetAndBar(isDesktop: isDesktop),
           Expanded(
             child: BlocBuilder<SearchCubit, SearchState>(
               builder: (context, state) {

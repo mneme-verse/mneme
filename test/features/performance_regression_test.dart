@@ -120,7 +120,7 @@ void main() {
       cubit.load(
         query: '',
         activeLanguages: const ['ru'],
-        filters: const PoemFilterState(status: PoemStatusFilter.all),
+        filters: const PoemFilterState(),
         immediate: true,
       );
       final loaded = await _waitLoaded(cubit);
@@ -145,14 +145,14 @@ void main() {
         cubit.load(
           query: '',
           activeLanguages: const ['ru'],
-          filters: const PoemFilterState(),
+          filters: const PoemFilterState(status: PoemStatusFilter.due),
           immediate: true,
         );
         await _waitLoaded(cubit);
         cubit.load(
           query: '',
           activeLanguages: const ['ru'],
-          filters: const PoemFilterState(status: PoemStatusFilter.all),
+          filters: const PoemFilterState(),
           immediate: true,
         );
         await _waitLoaded(cubit);
@@ -182,7 +182,6 @@ void main() {
         query: '',
         activeLanguages: const ['ru'],
         filters: const PoemFilterState(
-          status: PoemStatusFilter.all,
           source: PoemSourceFilter.my,
         ),
         immediate: true,
@@ -381,7 +380,6 @@ void main() {
           query: 'alpha',
           activeLanguages: const ['en'],
           filters: const PoemFilterState(
-            status: PoemStatusFilter.all,
             source: PoemSourceFilter.my,
             author: 'User Author',
           ),
