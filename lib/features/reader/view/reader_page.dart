@@ -35,10 +35,10 @@ import 'package:mneme/resources/poem_attribution.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
 /// Distraction-free poem reader. Centered serif reading column with pinned
-/// in-poem search (mobile) or toggleable search (desktop split-pane), action
-/// row (`Recite` + `Add to study` or `Practice` + `In study` badge), overflow
-/// menu (`Edit` / `Delete` for custom works and `Remove from study`), and
-/// pinned `FsrsGradeBar` when embedded or opened in review mode.
+/// `Search / recite` bar (with voice recitation targeting the open poem),
+/// action row (`Add to study` or `Practice` + `In study` badge), overflow menu
+/// (`Edit` / `Delete` for custom works and `Remove from study`), and pinned
+/// `FsrsGradeBar` when embedded or opened in review mode.
 class ReaderPage extends StatefulWidget {
   const ReaderPage({
     required this.poemId,
@@ -212,6 +212,7 @@ class _ReaderViewState extends State<ReaderView> {
   final GlobalKey _bodyKey = GlobalKey();
   AppPreferencesCubit? _prefsCubit;
   VoiceSearchController? _voice;
+  Poem? _activePoem;
   String? _activePoemKey;
   String? _activePoemLanguage;
   String? _activePoemBody;
@@ -220,7 +221,6 @@ class _ReaderViewState extends State<ReaderView> {
   double _lastSavedOffset = 0;
 
   String _query = '';
-  bool _embeddedSearchOpen = false;
   String? _cachedMatchBody;
   String? _cachedMatchQuery;
   List<PoemTextMatch> _matches = const [];
@@ -252,8 +252,7 @@ class _ReaderViewState extends State<ReaderView> {
       _activateSearch();
       return true;
     }
-    if (key == LogicalKeyboardKey.escape &&
-        ((embedded && _embeddedSearchOpen) || _searchFocusNode.hasFocus)) {
+    if (key == LogicalKeyboardKey.escape && _searchFocusNode.hasFocus) {
       _handleEscape();
       return true;
     }
@@ -274,14 +273,71 @@ class _ReaderViewState extends State<ReaderView> {
       phonemizer: maybeReadPhonemizer(context),
       autoDownloadGuard: _maybeRead<AutoDownloadGuard>(context),
       driverFactory: widget.voiceDriverFactory,
-      allowEscalation: false,
       onTranscriptChanged: _setQueryFromVoice,
       onClearQuery: _clearSearchQuery,
-      onEscalate: (_) {}, // coverage:ignore-line
+      onEscalate: _handleVoiceEscalation,
       onLanguagePersisted: (lang) =>
           unawaited(_prefsCubit?.setLastVoiceLanguage(lang)),
       modelNameResolver: (modelId) =>
           localizedSpeechModelName(context.l10n, modelId),
+    );
+  }
+
+  RecitationTarget? _buildRecitationTarget() {
+    final poem = _activePoem;
+    if (poem == null) return null;
+    return RecitationTarget(
+      poemId: poem.id,
+      poemKey: poem.poemKey,
+      poemTitle: poem.title,
+      poemAuthorNames: poem.authorNames,
+      poemBody: poem.body,
+    );
+  }
+
+  void _applyReturnedSearchQuery(String query) {
+    if (!mounted) return;
+    _setQueryFromVoice(query);
+  }
+
+  void _handleVoiceEscalation(RecitationHandoff handoff) {
+    if (!mounted) {
+      // coverage:ignore-start
+      unawaited(handoff.driver.dispose());
+      unawaited(handoff.cubit.close());
+      return;
+      // coverage:ignore-end
+    }
+    final poem = _activePoem;
+    final lang = _voice?.activeLanguage ?? 'en';
+    final modelId = resolveSpeechModelForVoice(
+      context,
+      language: lang,
+      overrideModelId: widget.speechModelId,
+    );
+    unawaited(
+      Navigator.of(context)
+          .push(
+            RecitationPage.route(
+              handoff: handoff,
+              language: lang,
+              availableLanguages: [lang],
+              modelId: modelId,
+              target: _buildRecitationTarget(),
+              escalatedFromSearch: true,
+              onBackToSearch: _applyReturnedSearchQuery,
+              onAuthorTap: onAuthorTap,
+            ),
+          )
+          .then((_) async {
+            if (!mounted || poem == null) return;
+            await context.read<ReaderCubit>().load(
+              poem.id,
+              poemKey: poem.poemKey,
+              language: poem.language,
+            );
+            onStudyChanged?.call();
+          }),
     );
   }
 
@@ -303,7 +359,7 @@ class _ReaderViewState extends State<ReaderView> {
   void didUpdateWidget(covariant ReaderView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.embedded &&
-        !_embeddedSearchOpen &&
+        _query.trim().isEmpty &&
         widget.externalSearchQuery != oldWidget.externalSearchQuery) {
       final body = _activePoemBody;
       final nextQuery = (widget.externalSearchQuery ?? '').trim();
@@ -333,7 +389,7 @@ class _ReaderViewState extends State<ReaderView> {
 
   String get _effectiveQuery {
     if (reviewMode) return '';
-    if (embedded && !_embeddedSearchOpen) {
+    if (embedded && _query.trim().isEmpty) {
       return (widget.externalSearchQuery ?? '').trim();
     }
     return _query.trim();
@@ -361,18 +417,17 @@ class _ReaderViewState extends State<ReaderView> {
 
   void _activateSearch() {
     if (reviewMode) return;
-    if (embedded && !_embeddedSearchOpen) {
+    if (embedded && _query.isEmpty) {
       final external = (widget.externalSearchQuery ?? '').trim();
-      setState(() {
-        _embeddedSearchOpen = true;
-        if (_query.isEmpty && external.isNotEmpty) {
+      if (external.isNotEmpty) {
+        setState(() {
           _query = external;
           _searchController.value = TextEditingValue(
             text: external,
             selection: TextSelection.collapsed(offset: external.length),
           );
-        }
-      });
+        });
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _searchFocusNode.requestFocus();
@@ -381,25 +436,9 @@ class _ReaderViewState extends State<ReaderView> {
 
   void _handleEscape() {
     if (reviewMode) return;
-    if (embedded && _embeddedSearchOpen) {
-      _closeEmbeddedSearch();
-    } else if (_searchFocusNode.hasFocus) {
+    if (_searchFocusNode.hasFocus) {
       _searchFocusNode.unfocus();
     }
-  }
-
-  void _toggleEmbeddedSearch() {
-    if (_embeddedSearchOpen) {
-      _closeEmbeddedSearch();
-    } else {
-      _activateSearch();
-    }
-  }
-
-  void _closeEmbeddedSearch() {
-    _stopVoiceIfOpen();
-    _searchFocusNode.unfocus();
-    setState(() => _embeddedSearchOpen = false);
   }
 
   void _clearSearchQuery() {
@@ -543,6 +582,7 @@ class _ReaderViewState extends State<ReaderView> {
       language: lang,
       availableLanguages: [lang],
       modelId: modelId,
+      target: _buildRecitationTarget(),
       confirmDownload: _confirmVoiceModelDownload,
       notificationText: l10n.recitationNotificationText,
       permissionDeniedMessage: l10n.microphonePermissionDenied,
@@ -737,7 +777,7 @@ class _ReaderViewState extends State<ReaderView> {
         EdgeInsetsDirectional.only(start: 12, end: 8),
       ),
       leading: const Icon(Icons.search),
-      hintText: l10n.searchInPoemHint,
+      hintText: l10n.searchOrReciteHint,
       textInputAction: TextInputAction.search,
       onChanged: _onSearchChanged,
       onSubmitted: (_) {
@@ -786,14 +826,7 @@ class _ReaderViewState extends State<ReaderView> {
               _clearSearchQuery();
             },
           ),
-        ] else if (embedded && _embeddedSearchOpen)
-          IconButton(
-            key: const ValueKey('reader-search-close'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.closeSearch,
-            icon: const Icon(Icons.close, size: 20),
-            onPressed: _closeEmbeddedSearch,
-          ),
+        ],
         if (voice != null)
           ListenableBuilder(
             listenable: voice,
@@ -851,6 +884,7 @@ class _ReaderViewState extends State<ReaderView> {
       builder: (context, state) {
         final loaded = state is ReaderLoaded ? state : null;
         if (loaded != null) {
+          _activePoem = loaded.poem;
           _activePoemLanguage = loaded.poem.language;
           _activePoemBody = loaded.poem.body;
           _syncMatches(loaded.poem.body, _effectiveQuery);
@@ -859,6 +893,7 @@ class _ReaderViewState extends State<ReaderView> {
             hasInitialMatches: _matches.isNotEmpty,
           );
         } else {
+          _activePoem = null;
           _activePoemBody = null;
           _matches = const [];
           _cachedMatchBody = null;
@@ -881,7 +916,6 @@ class _ReaderViewState extends State<ReaderView> {
             onPractice: loaded == null
                 ? null
                 : () => _practice(context, loaded),
-            onRecite: loaded == null ? null : () => _recite(context, loaded),
             onAuthorTap: onAuthorTap,
           ),
         );
@@ -903,19 +937,6 @@ class _ReaderViewState extends State<ReaderView> {
 
         final showOverflow =
             loaded != null && (loaded.isInStudy || isCustom || hasStudy);
-        final searchToggleButton = (embedded && !reviewMode)
-            ? IconButton(
-                key: const ValueKey('reader-search-toggle-button'),
-                tooltip: l10n.searchInPoemTooltip,
-                icon: Icon(
-                  Icons.search,
-                  color: _embeddedSearchOpen
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
-                ),
-                onPressed: _toggleEmbeddedSearch,
-              )
-            : null;
         final typographyButton = hasPrefs
             ? IconButton(
                 key: const ValueKey('reader-typography-button'),
@@ -929,15 +950,31 @@ class _ReaderViewState extends State<ReaderView> {
         if (embedded) {
           content = Column(
             children: [
-              if (searchToggleButton != null ||
-                  showOverflow ||
-                  typographyButton != null)
+              if (!reviewMode)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(child: _buildSearchBar(context)),
+                      if (typographyButton != null) ...[
+                        const SizedBox(width: 4),
+                        typographyButton,
+                      ],
+                      if (showOverflow)
+                        _buildOverflowMenu(
+                          context,
+                          loaded,
+                          hasStudy: hasStudy,
+                        ),
+                    ],
+                  ),
+                )
+              else if (showOverflow || typographyButton != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      ?searchToggleButton,
                       ?typographyButton,
                       if (showOverflow)
                         _buildOverflowMenu(
@@ -947,11 +984,6 @@ class _ReaderViewState extends State<ReaderView> {
                         ),
                     ],
                   ),
-                ),
-              if (!reviewMode && _embeddedSearchOpen)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                  child: _buildSearchBar(context),
                 ),
               Expanded(child: body),
               ?voiceDock,
@@ -1351,7 +1383,6 @@ class _ReaderBody extends StatelessWidget {
     required this.activeMatchIndex,
     required this.onAddToStudy,
     required this.onPractice,
-    required this.onRecite,
     this.onAuthorTap,
   });
 
@@ -1363,7 +1394,6 @@ class _ReaderBody extends StatelessWidget {
   final int activeMatchIndex;
   final VoidCallback onAddToStudy;
   final VoidCallback? onPractice;
-  final VoidCallback? onRecite;
   final ValueChanged<String>? onAuthorTap;
 
   @override
@@ -1503,12 +1533,6 @@ class _ReaderBody extends StatelessWidget {
                       spacing: 12,
                       runSpacing: 10,
                       children: [
-                        FilledButton.icon(
-                          key: const ValueKey('reader-recite-button'),
-                          onPressed: onRecite,
-                          icon: const Icon(Icons.mic),
-                          label: Text(l10n.recite),
-                        ),
                         if (isInStudy)
                           FilledButton.tonalIcon(
                             key: const ValueKey('reader-practice-button'),

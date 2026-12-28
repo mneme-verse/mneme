@@ -1,6 +1,7 @@
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
@@ -44,6 +45,8 @@ class RecitationPoemText extends StatefulWidget {
     this.revealUpToToken,
     this.frontierKey,
     this.transitionDuration = const Duration(milliseconds: 280),
+    this.searchMatches = const <PoemTextMatch>[],
+    this.activeSearchMatchIndex = 0,
     super.key,
   });
 
@@ -67,6 +70,12 @@ class RecitationPoemText extends StatefulWidget {
 
   /// Duration of smooth per-token reveal/verdict transitions.
   final Duration transitionDuration;
+
+  /// Optional in-text search matches to highlight on visible tokens.
+  final List<PoemTextMatch> searchMatches;
+
+  /// Index of the active match inside [searchMatches] for stronger tinting.
+  final int activeSearchMatchIndex;
 
   @override
   State<RecitationPoemText> createState() => _RecitationPoemTextState();
@@ -359,6 +368,29 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           backgroundColor: backgroundColor,
         );
         heardOpacity = t;
+      }
+      final searchMatches = widget.searchMatches;
+      var inSearchMatch = false;
+      var isActiveSearchMatch = false;
+      if (!isHidden && searchMatches.isNotEmpty) {
+        final activeIdx = widget.activeSearchMatchIndex;
+        for (var m = 0; m < searchMatches.length; m++) {
+          final match = searchMatches[m];
+          if (token.start < match.end && token.end > match.start) {
+            inSearchMatch = true;
+            if (m == activeIdx) {
+              isActiveSearchMatch = true;
+              break;
+            }
+          }
+        }
+      }
+      if (inSearchMatch) {
+        tokenStyle = tokenStyle.copyWith(
+          backgroundColor: isActiveSearchMatch
+              ? colorScheme.tertiaryContainer
+              : colorScheme.secondaryContainer.withValues(alpha: 0.7),
+        );
       }
       final semanticsLabel = switch (verdict) {
         WordVerdict.wrong when heard != null => l10n.wordSubstituted(

@@ -13,6 +13,7 @@ import 'package:mneme/features/import/share_intent_service.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
+import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/cross_script_phonetics.dart';
@@ -695,6 +696,7 @@ class _AppState extends State<App> {
         RepositoryProvider.value(value: widget.manifestClient),
         RepositoryProvider.value(value: _semanticSearch),
         RepositoryProvider.value(value: _autoDownloadGuard),
+        RepositoryProvider.value(value: FtsModuleReloader(_reloadFtsDatabase)),
         if (_phonemizer case final phonemizer?)
           RepositoryProvider<Phonemizer>.value(value: phonemizer),
       ],

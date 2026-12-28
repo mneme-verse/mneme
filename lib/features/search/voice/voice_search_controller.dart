@@ -7,6 +7,7 @@ import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
+import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -104,6 +105,7 @@ class VoiceSearchController extends ChangeNotifier {
   String? _activeModelId;
   String? _languageFilter;
   String? _preferredAuthor;
+  RecitationTarget? _target;
   String _notificationText = 'Listening…';
   String _permissionDeniedMessage = 'Microphone permission denied';
   LocatedPassage? _locatedMatch;
@@ -151,6 +153,14 @@ class VoiceSearchController extends ChangeNotifier {
   /// Confident early match (`3..6` words) shown as a quick manual check chip.
   LocatedPassage? get locatedMatch => _locatedMatch;
 
+  /// Poem title to show on the quick recitation escalation chip, if any.
+  ///
+  /// When a focused [RecitationTarget] is active, the chip is shown
+  /// immediately while listening so the user can jump straight into
+  /// closed-book checking from word 1.
+  String? get escalationChipTitle =>
+      allowEscalation ? (_locatedMatch?.poemTitle ?? _target?.poemTitle) : null;
+
   /// Starts a voice search session for [language].
   ///
   /// On native platforms, if the required speech or VAD model is missing,
@@ -166,6 +176,7 @@ class VoiceSearchController extends ChangeNotifier {
     String? modelId,
     String? languageFilter,
     String? preferredAuthor,
+    RecitationTarget? target,
     bool persistLanguage = false,
   }) async {
     if (_disposed) return;
@@ -175,6 +186,7 @@ class VoiceSearchController extends ChangeNotifier {
     _activeModelId = modelId;
     _languageFilter = languageFilter;
     _preferredAuthor = preferredAuthor;
+    _target = target;
     _notificationText = notificationText;
     _permissionDeniedMessage = permissionDeniedMessage;
 
@@ -277,6 +289,7 @@ class VoiceSearchController extends ChangeNotifier {
 
     final cubit = RecitationCubit(
       poetryRepository: _poetryRepository,
+      target: target,
       phonemizer: phonemizer,
       autoDownloadGuard: autoDownloadGuard,
       onCellularAutoDownloadBlocked: onCellularAutoDownloadBlocked,
@@ -285,6 +298,15 @@ class VoiceSearchController extends ChangeNotifier {
     );
     final driver = _createDriver(language: language, modelId: modelId)
       ..notificationText = notificationText;
+    if (target != null) {
+      driver.setVocabulary(
+        extractRecitationVocabulary(
+          target.poemBody,
+          startToken: target.startToken,
+          endToken: target.endToken,
+        ),
+      );
+    }
     _cubit = cubit;
     _driver = driver;
     _cubitSub = cubit.stream.listen(
@@ -359,6 +381,7 @@ class VoiceSearchController extends ChangeNotifier {
       modelId: _activeModelId,
       languageFilter: _languageFilter,
       preferredAuthor: _preferredAuthor,
+      target: _target,
       confirmDownload: confirmDownload,
       notificationText: _notificationText,
       permissionDeniedMessage: _permissionDeniedMessage,
@@ -379,6 +402,7 @@ class VoiceSearchController extends ChangeNotifier {
       modelId: modelId ?? _activeModelId,
       languageFilter: _languageFilter,
       preferredAuthor: _preferredAuthor,
+      target: _target,
       confirmDownload: confirmDownload,
       notificationText: _notificationText,
       permissionDeniedMessage: _permissionDeniedMessage,
@@ -387,13 +411,14 @@ class VoiceSearchController extends ChangeNotifier {
   }
 
   /// Immediately hands off the active voice search session to `RecitationPage`
-  /// when the user taps the early match chip (`3..6` matched words).
+  /// when the user taps the quick recitation chip.
   void escalateNow() {
     if (_disposed ||
+        !allowEscalation ||
         _phase != VoiceSearchPhase.listening ||
         _driver == null ||
         _cubit == null ||
-        _locatedMatch == null) {
+        (_locatedMatch == null && _target == null)) {
       return;
     }
     _performHandoff();

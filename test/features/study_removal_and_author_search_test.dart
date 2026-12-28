@@ -429,7 +429,9 @@ void main() {
         expect(await study.chunksForPoem(birch.poemKey), hasLength(2));
 
         // Remove middle chunk while driver is listening -> index stays 1.
-        await tester.tap(find.text('Check by voice'));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(driver.isListening, isTrue);
         await tester.tap(
@@ -636,7 +638,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Search in Александр Пушкин…'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('author-search-input')),
+            matching: find.text('Search / recite'),
+          ),
+          findsOneWidget,
+        );
         expect(find.text('Зимнее утро'), findsOneWidget);
         expect(find.text('Берёза'), findsOneWidget);
 
@@ -715,7 +723,13 @@ void main() {
           find.byKey(const ValueKey('search-author-result-Александр Пушкин')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Search in Александр Пушкин…'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('author-search-input')),
+            matching: find.text('Search / recite'),
+          ),
+          findsOneWidget,
+        );
 
         await tester.enterText(
           find.byKey(const ValueKey('author-search-input')),

@@ -22,6 +22,7 @@ import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
@@ -934,6 +935,11 @@ class _HomeViewState extends State<HomeView> {
       ],
       afterInstalled: () async => widget.onFtsModuleChanged?.call(lang),
     );
+  }
+
+  Future<void> _onVoiceFtsInstalled(String lang) async {
+    await widget.onFtsModuleChanged?.call(lang);
+    if (mounted) _load(immediate: true);
   }
 
   Future<void> _installSemanticFromPrompt(String lang) async {
@@ -2164,6 +2170,11 @@ class _HomeViewState extends State<HomeView> {
                   confirmDownload: _confirmVoiceModelDownload,
                 ),
               ),
+              footerBuilder: (context, lang) => VoiceFtsIndexHint(
+                key: ValueKey('voice-fts-index-$lang'),
+                language: lang,
+                onInstalled: _onVoiceFtsInstalled,
+              ),
             ),
         ],
       ),
@@ -2214,9 +2225,7 @@ class _HomeViewState extends State<HomeView> {
             },
           ),
       ],
-      hintText: _filters.author != null
-          ? l10n.searchInAuthorHint(_filters.author!)
-          : l10n.searchAllLibraryHint,
+      hintText: l10n.searchOrReciteHint,
       onChanged: (value) {
         _stopVoiceIfOpen();
         setState(() {

@@ -1402,9 +1402,11 @@ void main() {
         await tester.pumpAndSettle();
 
         // Trigger _ensureDriver -> _maybeReadSelectedModel byLanguage lookup.
-        await tester.tap(find.text('Check by voice'));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Stop'));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.pumpAndSettle();
 
         // Grade -> calls onCompleted in embedded mode.
