@@ -17,6 +17,7 @@ class Poems extends Table {
   TextColumn get firstLine => text().nullable()();
   IntColumn get popularity => integer().nullable()();
   IntColumn get poetreeId => integer().nullable()();
+  IntColumn get lineCount => integer().nullable()();
 
   @override
   List<Set<Column>> get uniqueKeys => [

@@ -1709,6 +1709,7 @@ void main() {
         expect(before.popularity, 1234);
         expect(catalogAuthor.popularity, 4200);
         expect(before.firstLine, 'Waves roll across the deep blue sea');
+        expect(before.lineCount, 2);
 
         // Verify L2 standalone FTS contains 5-column poems_fts with first_line.
         final ftsProbe = sqlite3.open(
@@ -1747,6 +1748,91 @@ void main() {
         expect(after.bodyDownloaded, isTrue);
         expect(after.body, contains('Waves roll across the deep blue sea'));
         expect(after.firstLine, 'Waves roll across the deep blue sea');
+        expect(after.lineCount, 2);
+      },
+    );
+
+    test(
+      'buildModularArtifacts backfills line_count when source DB lacks column',
+      () async {
+        const lang = 'en';
+        final legacyDbPath = path.join(tempDir.path, '$lang.db');
+        sqlite3.open(legacyDbPath)
+          ..execute('''
+            CREATE TABLE poems (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              title TEXT NOT NULL,
+              author_names TEXT NOT NULL,
+              body TEXT NOT NULL,
+              year TEXT,
+              alt_titles TEXT,
+              poem_key TEXT NOT NULL UNIQUE,
+              language TEXT NOT NULL,
+              content_hash TEXT NOT NULL,
+              first_line TEXT
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE authors (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              poem_count INTEGER NOT NULL DEFAULT 0
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE poem_authors (
+              poem_id INTEGER NOT NULL,
+              author_id INTEGER NOT NULL,
+              PRIMARY KEY (poem_id, author_id)
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE metadata (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            )
+          ''')
+          ..execute('''
+            CREATE TABLE poem_passages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              poem_id INTEGER NOT NULL,
+              start_token INTEGER NOT NULL,
+              end_token INTEGER NOT NULL,
+              search_text TEXT NOT NULL
+            )
+          ''')
+          ..execute(
+            'INSERT INTO authors (id, name, poem_count) '
+            "VALUES (1, 'Legacy Poet', 1)",
+          )
+          ..execute(
+            'INSERT INTO poems (id, title, author_names, body, poem_key, '
+            "language, content_hash, first_line) VALUES (1, 'Legacy', "
+            "'Legacy Poet', 'First line\n\nSecond line\nThird line', "
+            "'poetree:en:legacy1', 'en', '${'a' * 64}', 'First line')",
+          )
+          ..execute('INSERT INTO poem_authors VALUES (1, 1)')
+          ..close();
+
+        final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
+          dbOutputDir: tempDir.path,
+          compressor: (filePath) async {
+            final src = File(filePath);
+            File(path.setExtension(filePath, '.db.gz'))
+                .writeAsBytesSync(GZipCodec().encode(src.readAsBytesSync()));
+          },
+          minPoemsForStanzaCheck: 1,
+        );
+        await builder.buildModularArtifacts([lang], majorAuthorThreshold: 1);
+
+        final catalogDb = AppDatabase(
+          NativeDatabase(File(path.join(tempDir.path, 'en.catalog.db'))),
+        );
+        addTearDown(catalogDb.close);
+        final row = (await catalogDb.select(catalogDb.poems).get()).single;
+        expect(row.bodyDownloaded, isFalse);
+        expect(row.lineCount, 3);
       },
     );
 
@@ -1763,6 +1849,7 @@ void main() {
       expect(result, isNotNull);
       expect(result!['poemKey'], 'poetree:ru:pu3-188');
       expect(result['poetree_id'], 39044);
+      expect(result['line_count'], 1);
     });
 
     test('fetchPoeTreePoemIds maps JSON id to numeric id_ via API', () async {

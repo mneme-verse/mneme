@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/poem_first_line.dart';
+import 'package:mneme/db/poem_length.dart';
 
 Future<void> seedDatabase(AppDatabase db, {String? language}) async {
   final allPoems = {
@@ -76,6 +77,7 @@ Future<void> seedDatabase(AppDatabase db, {String? language}) async {
     final title = poem['title']! as String;
     final body = poem['body']! as String;
     poem['contentHash'] = sha256.convert(utf8.encode(body)).toString();
+    poem['line_count'] = countPoemLength(body);
     final firstLine = resolveDisplayFirstLine(title: title, body: body);
     if (firstLine != null) {
       poem['first_line'] = firstLine;

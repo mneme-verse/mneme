@@ -333,11 +333,11 @@ void main() {
     });
 
     test(
-      'accepts schema_version 4, 5, and 6 and rejects schema_version 7',
+      'accepts schema_version 4, 5, 6, and 7 and rejects schema_version 8',
       () async {
         expect(maxSupportedCorpusSchemaVersion, corpusSchemaVersion);
         final hash = 'd' * 64;
-        for (final version in [4, 5, 6]) {
+        for (final version in [4, 5, 6, 7]) {
           final client = clientFor({
             'ru': {
               'file': 'ru.catalog.db.gz',
@@ -359,17 +359,17 @@ void main() {
           expect(pack.isModular, isTrue);
         }
 
-        final v7Client = clientFor({
+        final v8Client = clientFor({
           'ru': {
             'file': 'ru.db.gz',
             'sha256': hash,
             'size': 2048,
             'version': corpusDataVersion,
-            'schema_version': 7,
+            'schema_version': 8,
           },
         });
         await expectLater(
-          v7Client.packFor('ru'),
+          v8Client.packFor('ru'),
           throwsA(isA<CorpusManifestException>()),
         );
       },
@@ -626,19 +626,19 @@ void main() {
           );
         }
 
-        // Picks older compatible schema 6 when top entry is future schema 7.
+        // Picks older compatible schema 7 when top entry is future schema 8.
         final compat = clientReturning(
           (_) async => http.Response(
             jsonEncode({
               'version': '2.0+0',
-              'schema_version': 7,
+              'schema_version': 8,
               'releases': [
                 'not-a-map',
-                {'version': '2.0+0', 'schema_version': 7},
+                {'version': '2.0+0', 'schema_version': 8},
                 {
                   'version': '1.0+42',
                   'tag': 'data-v1.0+42',
-                  'schema_version': 6,
+                  'schema_version': 7,
                 },
               ],
             }),
@@ -652,9 +652,9 @@ void main() {
           (_) async => http.Response(
             jsonEncode({
               'version': '2.0+0',
-              'schema_version': 7,
+              'schema_version': 8,
               'releases': [
-                {'version': '2.0+0', 'schema_version': 7},
+                {'version': '2.0+0', 'schema_version': 8},
               ],
             }),
             200,

@@ -4,6 +4,9 @@ import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 
+export 'package:mneme/db/poem_length.dart'
+    show countPoemLength, resolvePoemLineCount;
+
 /// Status filter in the unified GitHub-style filter bar.
 enum PoemStatusFilter {
   /// All matching poems (library + custom works).
@@ -58,23 +61,13 @@ enum PoemLengthFilter {
   long;
 
   /// Returns `true` when a poem with [lines] non-empty lines matches this
-  /// bucket. Undownloaded poems (`lines <= 0`) match only [all].
+  /// bucket. Poems without a known line count (`lines <= 0`) match only [all].
   bool matchesLineCount(int lines) => switch (this) {
     PoemLengthFilter.all => true,
     PoemLengthFilter.short => lines > 0 && lines <= 16,
     PoemLengthFilter.medium => lines >= 17 && lines <= 48,
     PoemLengthFilter.long => lines >= 49,
   };
-}
-
-/// Counts non-empty lines in [body], returning `0` when [body] is blank.
-int countPoemLength(String body) {
-  if (body.trim().isEmpty) return 0;
-  var count = 0;
-  for (final line in body.split('\n')) {
-    if (line.trim().isNotEmpty) count++;
-  }
-  return count;
 }
 
 /// Sort order for poem lists.

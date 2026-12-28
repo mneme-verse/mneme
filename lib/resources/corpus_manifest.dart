@@ -27,7 +27,7 @@ const corpusDataVersion = '1.0+14';
 
 /// Highest corpus database schema version accepted by this app binary.
 /// Kept in sync with `corpusSchemaVersion` in `lib/db/database.dart`.
-const maxSupportedCorpusSchemaVersion = 6;
+const maxSupportedCorpusSchemaVersion = 7;
 
 /// Release tag for a corpus data version, e.g. `data-v1.0+14`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
@@ -219,7 +219,7 @@ class CorpusManifest {
 }
 
 /// Thrown when the published manifest does not satisfy the schema-two through
-/// schema-six contract.
+/// schema-seven contract.
 class CorpusManifestException implements Exception {
   const CorpusManifestException(this.message);
 
@@ -383,7 +383,7 @@ class CorpusManifestClient {
   /// Returns the pack entry for [language].
   ///
   /// Throws [CorpusManifestException] for missing entries or entries that
-  /// violate the schema-two through schema-six contract.
+  /// violate the schema-two through schema-seven contract.
   Future<CorpusPackInfo> packFor(String language) async {
     final response = await _fetchManifest();
     final body = utf8.decode(response.bodyBytes);
