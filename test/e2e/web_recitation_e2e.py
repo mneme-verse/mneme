@@ -21,10 +21,12 @@ microphone:
 from __future__ import annotations
 
 import argparse
+import array
 import gzip
 import hashlib
 import http.server
 import json
+import math
 import os
 import re
 import shutil
@@ -39,8 +41,10 @@ import time
 import urllib.request
 import wave
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from playwright.sync_api import Page, sync_playwright
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
 
 GIGAAM_MODEL_ID = "sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"
 SHERPA_MODELS_BASE_URL = (
@@ -101,6 +105,65 @@ CORPUS_MANIFEST_DART = (
 )
 
 
+def trim_loop_silence(
+    wav_path: Path,
+    *,
+    max_leading_s: float = 0.45,
+    max_trailing_s: float = 0.95,
+    rms_threshold: float = 0.005,
+    frame_ms: int = 20,
+) -> None:
+    """Caps leading and trailing silence in a 16-bit mono PCM WAV file.
+
+    Chromium loops `--use-file-for-fake-audio-capture` continuously from
+    browser start, so each E2E voice step enters listening at an arbitrary
+    loop phase. Capping wrap-around silence to <= 1.40 s (0.45 s leading +
+    0.95 s trailing) keeps enough silence for Silero VAD's 0.768 s
+    utterance-end detection and 0.384 s pre-roll while staying well below
+    VoiceSearchController.defaultSilenceTimeout (2.8 s).
+    """
+    with wave.open(str(wav_path), "rb") as wf:
+        nchannels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    if nchannels != 1 or sampwidth != 2 or framerate <= 0:
+        return
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    frame_len = max(1, int(framerate * frame_ms / 1000))
+    first_active: int | None = None
+    last_active: int | None = None
+    for idx, offset in enumerate(range(0, len(samples), frame_len)):
+        chunk = samples[offset : offset + frame_len]
+        if not chunk:
+            break
+        rms = math.sqrt(sum((s / 32768.0) ** 2 for s in chunk) / len(chunk))
+        if rms >= rms_threshold:
+            if first_active is None:
+                first_active = idx
+            last_active = idx
+    if first_active is None or last_active is None:
+        return
+    start = max(0, first_active * frame_len - int(framerate * max_leading_s))
+    end = min(
+        len(samples),
+        (last_active + 1) * frame_len + int(framerate * max_trailing_s),
+    )
+    if start == 0 and end == len(samples):
+        return
+    trimmed = samples[start:end]
+    if sys.byteorder != "little":
+        trimmed.byteswap()
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(nchannels)
+        wf.setsampwidth(sampwidth)
+        wf.setframerate(framerate)
+        wf.writeframes(trimmed.tobytes())
+
+
 def decode_audio_to_temp_wav(src: Path) -> Path:
     """Decodes an Ogg Opus fixture to a temporary 16 kHz mono PCM16 WAV file."""
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
@@ -126,29 +189,31 @@ def decode_audio_to_temp_wav(src: Path) -> Path:
                 ],
                 check=True,
             )
+            trim_loop_silence(wav_path)
             return wav_path
         except Exception:
             wav_path.unlink(missing_ok=True)
             raise
     try:
         import av
-        import numpy as np
 
+        samples = array.array("h")
         with av.open(str(src)) as container:
             stream = container.streams.audio[0]
             resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
-            parts = []
             for frame in container.decode(stream):
                 for rframe in resampler.resample(frame):
-                    parts.append(rframe.to_ndarray().reshape(-1))
+                    samples.frombytes(bytes(rframe.planes[0]))
             for rframe in resampler.resample(None):
-                parts.append(rframe.to_ndarray().reshape(-1))
-        pcm = np.concatenate(parts).astype(np.int16)
+                samples.frombytes(bytes(rframe.planes[0]))
+        if sys.byteorder != "little":
+            samples.byteswap()
         with wave.open(str(wav_path), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(16000)
-            wf.writeframes(pcm.tobytes())
+            wf.writeframes(samples.tobytes())
+        trim_loop_silence(wav_path)
         return wav_path
     except Exception:
         wav_path.unlink(missing_ok=True)
@@ -797,6 +862,8 @@ def run_e2e(
         return p.chromium.launch(**launch_kwargs)
 
     try:
+        from playwright.sync_api import sync_playwright
+
         with sync_playwright() as p:
             browser = _launch_browser(p, short_wav)
             context = browser.new_context(
@@ -950,12 +1017,17 @@ def run_e2e(
                     break
                 if any("Recite «The Raven»" in s for s in labels_now):
                     try:
+                        # ActionChip renders via RawChip with `checked: false` on
+                        # Flutter Web, giving it role="checkbox" rather than
+                        # role="button"; omit role so the chip is actually clicked.
                         click_semantic(
                             page,
                             "Recite «The Raven»",
-                            role="button",
-                            timeout_s=3,
+                            min_x=396,
+                            timeout_s=1.0,
                         )
+                        page.wait_for_timeout(250)
+                        continue
                     except AssertionError:
                         pass
                 page.wait_for_timeout(150)
