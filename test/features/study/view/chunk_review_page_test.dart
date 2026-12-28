@@ -130,6 +130,14 @@ void main() {
     registerFallbackValue(ffi.Pointer<ffi.Void>.fromAddress(0));
     registerFallbackValue(fsrs.Rating.good);
     registerFallbackValue(normalizeRecitationText(''));
+    registerFallbackValue(
+      const LockedResource(
+        id: 'fallback',
+        url: 'https://example.com/fallback',
+        sha256: '0',
+        sizeBytes: 1,
+      ),
+    );
     when(
       () => bindings.openSession(any()),
     ).thenReturn((0, ffi.Pointer<ffi.Void>.fromAddress(1)));
@@ -328,22 +336,40 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
 
-        // One-tap inline voice check: starts listening immediately without
-        // pushing another screen.
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        // One-tap inline voice check via Search / recite mic: opens bottom
+        // dock without pushing another screen or populating the search bar.
+        expect(find.byKey(const ValueKey('chunk-check-voice')), findsNothing);
+        expect(find.text('Search / recite'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('chunk-stop-voice')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-stop')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('voice-search-silence-progress')),
+          findsNothing,
+        );
         expect(find.text('Listening…'), findsOneWidget);
 
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
-        expect(find.text('Alpha beta gamma'), findsOneWidget);
-
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-stop-voice')),
+        expect(
+          find.byKey(const ValueKey('voice-search-transcript')),
+          findsOneWidget,
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        expect(find.text('Alpha beta gamma'), findsOneWidget);
+        expect(
+          tester
+              .widget<SearchBar>(
+                find.byKey(const ValueKey('chunk-search-input')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
@@ -368,7 +394,9 @@ void main() {
         // grading while listening (auto-stops driver and advances to chunk 2).
         await tester.tap(find.text('Reveal'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
@@ -430,15 +458,13 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-stop-voice')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
@@ -447,32 +473,24 @@ void main() {
 
         // 2) Partial take -> shows percentage banner.
         when(() => bindings.streamText(any())).thenReturn('Alpha beta');
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-check-voice')),
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-stop-voice')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
         expect(find.text('67%'), findsOneWidget);
 
-        // 3) Permission denied -> shows error message.
+        // 3) Permission denied -> shows error message in dock.
         audio.permission = false;
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-check-voice')),
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         expect(
           find.textContaining('Microphone access is denied'),
@@ -485,7 +503,9 @@ void main() {
           () => bindings.openSession(any()),
         ).thenReturn((8, ffi.nullptr));
         when(() => bindings.statusString(any())).thenReturn('backend');
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(find.textContaining('backend'), findsOneWidget);
         when(
@@ -496,13 +516,17 @@ void main() {
         audio.startHook = () => Future<Stream<Uint8List>>.error(
           StateError('mic broken'),
         );
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(find.textContaining('mic broken'), findsOneWidget);
         audio.startHook = null;
 
         // 6) Mid-take stream error -> surfaces via driver.onError.
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         audio.controller.addError(StateError('stream died'));
         await tester.runAsync(
@@ -513,9 +537,11 @@ void main() {
 
         // 7) Stop error -> surfaces without crashing.
         audio.stopHook = () => Future<void>.error(StateError('stop failed'));
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
@@ -566,9 +592,14 @@ void main() {
           studyOverride: failingStudy,
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('chunk-audio-level')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
         driver.onPrepareProgress?.call(
           const TranscribePrepareProgress(
             stage: TranscribePrepareStage.downloading,
@@ -578,7 +609,7 @@ void main() {
         );
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('chunk-prepare-progress')),
+          find.byKey(const ValueKey('voice-search-prepare-progress')),
           findsOneWidget,
         );
         expect(
@@ -591,9 +622,10 @@ void main() {
         await tester.pump();
         expect(
           tester
-              .widget<LinearProgressIndicator>(
-                find.byKey(const ValueKey('chunk-audio-level')),
+              .widget<ValueListenableBuilder<double>>(
+                find.byKey(const ValueKey('voice-search-waveform')),
               )
+              .valueListenable
               .value,
           closeTo(0.5, 0.001),
         );
@@ -601,7 +633,7 @@ void main() {
         await tester.pump();
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
@@ -624,10 +656,16 @@ void main() {
           const ChunkReviewPage(key: ValueKey('no-driver'), chunks: [item]),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('chunk-voice-error')),
+          find.byKey(const ValueKey('voice-search-dock')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('voice-search-retry')),
           findsOneWidget,
         );
 
@@ -669,7 +707,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
@@ -764,35 +804,49 @@ void main() {
       expect(find.text('Due'), findsOneWidget);
     });
 
-    testWidgets('ReaderPage recite button pushes targeted RecitationPage', (
-      tester,
-    ) async {
-      final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
-      await tester.pumpWidget(
-        MultiRepositoryProvider(
-          providers: [
-            RepositoryProvider.value(value: poetry),
-            RepositoryProvider.value(value: study),
-          ],
-          child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: ReaderPage(poemId: poem.id),
+    testWidgets(
+      'ReaderPage mic button opens dock with immediate Recite chip',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider.value(value: poetry),
+              RepositoryProvider.value(value: study),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ReaderPage(
+                poemId: poem.id,
+                voiceDriverFactory: ({required language, modelId}) =>
+                    makeDriver(),
+              ),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      // Verify recite button is present and triggers navigation route builder.
-      expect(
-        find.byKey(const ValueKey('reader-recite-button')),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const ValueKey('reader-recite-button')));
-      await tester.pump();
-      // Suppress expected missing ResourceRepository error from default driver.
-      tester.takeException();
-    });
+        expect(
+          find.byKey(const ValueKey('reader-recite-button')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('voice-search-escalate-chip')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('voice-search-escalate-chip')),
+        );
+        await tester.pump();
+        // Suppress expected missing ResourceRepository error if any.
+        tester.takeException();
+      },
+    );
   });
 
   group('RecitationCubit target mode and RecitationPage study saving', () {
@@ -1013,15 +1067,13 @@ void main() {
           findsNothing,
         );
 
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         audio.controller.add(Uint8List(32000));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-stop-voice')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
@@ -1370,18 +1422,16 @@ void main() {
         expect(find.text('After epsilon zeta'), findsOneWidget);
 
         // Voice check keeps expanded context visible.
-        final checkVoice = find.byKey(const ValueKey('chunk-check-voice'));
-        await tester.ensureVisible(checkVoice);
-        await tester.pumpAndSettle();
+        final checkVoice = find.byKey(
+          const ValueKey('chunk-voice-search-button'),
+        );
         await tester.tap(checkVoice);
         await tester.pumpAndSettle();
         expect(find.text('Before alpha beta'), findsOneWidget);
         expect(find.text('After epsilon zeta'), findsOneWidget);
         audio.controller.add(Uint8List(8));
         await tester.pumpAndSettle();
-        final stopVoice = find.byKey(const ValueKey('chunk-stop-voice'));
-        await tester.ensureVisible(stopVoice);
-        await tester.pumpAndSettle();
+        final stopVoice = find.byKey(const ValueKey('voice-search-stop'));
         await tester.tap(stopVoice);
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -1403,9 +1453,17 @@ void main() {
 
         await pumpApp(tester, ChunkReviewPage(chunks: items, initialIndex: 1));
         await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
         await tester.tap(
           find.byKey(const ValueKey('chunk-context-before-expand')),
         );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey('chunk-context-after-expand')),
         );
@@ -1465,6 +1523,340 @@ void main() {
           findsNothing,
         );
         expect(find.text('Show previous'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Search / recite bar highlights revealed, mistakes, and context matches '
+      'without leaking hidden chunk words',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-search',
+          title: 'Chunk Search',
+          body:
+              'Before lantern glow\n\n'
+              'Middle lantern light lantern\n\n'
+              'After lantern dusk',
+        );
+        final src = items[1];
+        final middle = StudyChunkItem(
+          chunkId: src.chunkId,
+          poemId: src.poemId,
+          poemKey: src.poemKey,
+          poemTitle: src.poemTitle,
+          authorNames: src.authorNames,
+          language: src.language,
+          poemBody: src.poemBody,
+          chunkIndex: src.chunkIndex,
+          startToken: src.startToken,
+          endToken: src.endToken,
+          startLine: src.startLine,
+          endLine: src.endLine,
+          excerpt: src.excerpt,
+          status: StudyChunkStatus.mistake,
+          wrongWordsCount: 1,
+          totalWordsCount: src.totalWordsCount,
+          lastScore: 0.67,
+          mistakes: const <SavedWordMistake>[
+            (tokenIndex: 4, heard: 'candle'),
+          ],
+        );
+
+        await pumpApp(
+          tester,
+          Scaffold(
+            body: ChunkReviewPage(
+              chunks: [middle],
+              recitationDriver: makeDriver(),
+              embedded: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('chunk-search-input')),
+          findsOneWidget,
+        );
+        expect(find.text('Search / recite'), findsOneWidget);
+
+        // Ctrl+F focuses the search bar.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+
+        // Mistakes mode highlights both active and inactive matches in
+        // RecitationPoemText.
+        await tester.enterText(
+          find.byKey(const ValueKey('chunk-search-input')),
+          'lantern',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-search-count')),
+          findsOneWidget,
+        );
+        expect(find.text('1/2'), findsOneWidget);
+
+        // Enter (onSubmitted) advances match, Shift+Enter goes back.
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(find.text('2/2'), findsOneWidget);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(find.text('1/2'), findsOneWidget);
+
+        // Escape unfocuses the search bar.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+
+        // Switching to Hidden mode must NOT match or reveal hidden chunk text.
+        await tester.tap(find.text('Hide'));
+        await tester.pumpAndSettle();
+        expect(find.text('0/0'), findsOneWidget);
+
+        // Expanding before and after context while hidden searches only
+        // visible context (2 matches).
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('1/1'), findsOneWidget);
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-context-after-expand')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('1/2'), findsOneWidget);
+
+        // Switching to Reveal searches before + chunk(2) + after = 4 matches.
+        await tester.tap(find.text('Reveal'));
+        await tester.pumpAndSettle();
+        expect(find.text('1/4'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-search-next')));
+        await tester.pumpAndSettle();
+        expect(find.text('2/4'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('chunk-search-next')));
+        await tester.pumpAndSettle();
+        expect(find.text('3/4'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('chunk-search-next')));
+        await tester.pumpAndSettle();
+        expect(find.text('4/4'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-search-prev')));
+        await tester.pumpAndSettle();
+        expect(find.text('3/4'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-search-count')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'cancelling voice dock aborts without saving result or loading player',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-cancel',
+          title: 'Chunk Cancel',
+          body: 'Alpha beta gamma',
+        );
+        final player = _FakeRecordingPlayer();
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: items,
+            recitationDriver: makeDriver(),
+            recordingPlayer: player,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('voice-search-silence-progress')),
+          findsNothing,
+        );
+
+        audio.controller.add(Uint8List(16000));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(find.byKey(const ValueKey('chunk-voice-result')), findsNothing);
+        expect(player.loaded, isEmpty);
+
+        // Tapping the search bar mic button while listening stops and
+        // evaluates.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-voice-result')),
+          findsOneWidget,
+        );
+
+        // Error state retry button restarts voice check.
+        audio.permission = false;
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('voice-search-retry')),
+          findsOneWidget,
+        );
+        audio.permission = true;
+        await tester.tap(find.byKey(const ValueKey('voice-search-retry')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-stop')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'cancelling active speech model download from search bar clears dock',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-dl-cancel',
+          title: 'Download Cancel',
+          body: 'Alpha beta gamma',
+        );
+        final resources = _MockResourceRepository();
+        final states = StreamController<ResourceState>.broadcast();
+        final installCompleter = Completer<File>();
+        addTearDown(states.close);
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.states).thenAnswer((_) => states.stream);
+        when(() => resources.installSpeechModel(any())).thenAnswer(
+          (_) => installCompleter.future,
+        );
+        when(() => resources.cancel(any())).thenAnswer((invocation) {
+          final id = invocation.positionalArguments.first as String;
+          if (!installCompleter.isCompleted) {
+            installCompleter.completeError(InstallCanceledException(id));
+          }
+        });
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider.value(value: poetry),
+              RepositoryProvider.value(value: study),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ChunkReviewPage(chunks: items),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('voice-search-prepare-progress')),
+          findsOneWidget,
+        );
+
+        // Cancel via search bar button while downloading.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        verify(() => resources.cancel(any())).called(1);
+      },
+    );
+
+    testWidgets(
+      'external speech model download cancellation clears dock progress',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-dl-ext-cancel',
+          title: 'External Download Cancel',
+          body: 'Alpha beta gamma',
+        );
+        final resources = _MockResourceRepository();
+        final states = StreamController<ResourceState>.broadcast();
+        final installCompleter = Completer<File>();
+        addTearDown(states.close);
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.states).thenAnswer((_) => states.stream);
+        when(() => resources.installSpeechModel(any())).thenAnswer(
+          (_) => installCompleter.future,
+        );
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider.value(value: poetry),
+              RepositoryProvider.value(value: study),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ChunkReviewPage(chunks: items),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('voice-search-prepare-progress')),
+          findsOneWidget,
+        );
+
+        installCompleter.completeError(
+          const InstallCanceledException('ext-cancel'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(find.byKey(const ValueKey('chunk-voice-error')), findsNothing);
       },
     );
   });

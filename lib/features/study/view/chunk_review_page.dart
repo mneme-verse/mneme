@@ -14,6 +14,7 @@ import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
+import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
@@ -22,6 +23,8 @@ import 'package:mneme/features/recitation/view/recitation_page.dart'
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
+import 'package:mneme/features/search/voice/voice_search_controller.dart';
+import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -32,7 +35,6 @@ import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
-import 'package:mneme/resources/app_settings_launcher.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -163,10 +165,19 @@ class ChunkReviewPage extends StatefulWidget {
 
 class _ChunkReviewPageState extends State<ChunkReviewPage> {
   static const _busyReason = 'chunk_review_voice';
+  static final ButtonStyle _searchBarActionStyle = IconButton.styleFrom(
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    minimumSize: const Size(32, 40),
+    padding: EdgeInsets.zero,
+    shape: const CircleBorder(),
+  );
 
   late List<StudyChunkItem> _chunks;
   late final RecitationCubit _recitationCubit;
   late final RecordingPlayer _player;
+  final ScrollController _scrollController = ScrollController();
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   WebSessionController? _webSession;
   Object? _routeToken;
   RecitationDriver? _driver;
@@ -178,12 +189,19 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   final Set<int> _peekedTokens = <int>{};
   int _beforeContextCount = 0;
   int _afterContextCount = 0;
+  String _query = '';
+  int _activeMatchIndex = 0;
+  int _totalMatchCount = 0;
   bool _submitting = false;
   bool _dirty = false;
   String? _voiceError;
+  Object? _voiceDownloadError;
   bool _permissionDenied = false;
   bool _finalizingVoice = false;
+  bool _cancelingVoice = false;
   Timer? _autoStopTimer;
+  int _voiceSessionEpoch = 0;
+  String? _activeDownloadResourceId;
   bool _hasPendingVoiceTake = false;
   List<SavedWordMistake>? _pendingVoiceMistakes;
   double? _pendingVoiceScore;
@@ -194,16 +212,67 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   _ChunkUndoEntry? _lastUndo;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
 
+  void _clearSearchState() {
+    _searchController.clear();
+    _query = '';
+    _activeMatchIndex = 0;
+    _totalMatchCount = 0;
+  }
+
   void _resetVoiceTakeState() {
     _autoStopTimer?.cancel();
     _autoStopTimer = null;
     _voiceError = null;
+    _voiceDownloadError = null;
     _permissionDenied = false;
     _finalizingVoice = false;
     _hasPendingVoiceTake = false;
     _pendingVoiceMistakes = null;
     _pendingVoiceScore = null;
     _suggestedRating = null;
+  }
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    final key = event.logicalKey;
+    final kb = HardwareKeyboard.instance;
+    if (key == LogicalKeyboardKey.keyF &&
+        (kb.isControlPressed || kb.isMetaPressed)) {
+      _searchFocusNode.requestFocus();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.escape && _searchFocusNode.hasFocus) {
+      _searchFocusNode.unfocus();
+      return true;
+    }
+    return false;
+  }
+
+  KeyEventResult _handleSearchKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.enter &&
+        HardwareKeyboard.instance.isShiftPressed) {
+      _previousMatch();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _nextMatch() {
+    if (_totalMatchCount == 0) return;
+    setState(() {
+      _activeMatchIndex = (_activeMatchIndex + 1) % _totalMatchCount;
+    });
+  }
+
+  void _previousMatch() {
+    if (_totalMatchCount == 0) return;
+    setState(() {
+      _activeMatchIndex =
+          (_activeMatchIndex - 1 + _totalMatchCount) % _totalMatchCount;
+    });
   }
 
   (ChunkDisplayMode, double) _defaultDisplayState(StudyChunkItem item) {
@@ -275,6 +344,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   @override
   void initState() {
     super.initState();
+    _searchFocusNode.onKeyEvent = _handleSearchKeyEvent;
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
     _chunks = List<StudyChunkItem>.of(widget.chunks);
     _index = widget.initialIndex.clamp(0, _chunks.length - 1);
     _applyDefaultDisplayForCurrent(explicitMode: widget.initialDisplayMode);
@@ -300,6 +371,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         (oldWidget.initialIndex != widget.initialIndex ||
             oldWidget.chunks.firstOrNull?.chunkId !=
                 widget.chunks.firstOrNull?.chunkId)) {
+      _voiceSessionEpoch++;
       if (_driver?.isListening ?? false) {
         unawaited(_driver?.stop());
         _recitationCubit.stop();
@@ -310,7 +382,9 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _applyDefaultDisplayForCurrent(explicitMode: widget.initialDisplayMode);
       _beforeContextCount = widget.initialBeforeContext;
       _afterContextCount = widget.initialAfterContext;
+      _clearSearchState();
       _resetVoiceTakeState();
+      _prepareProgress = null;
       _recitationCubit.setTarget(_targetFor(_chunks[_index]));
       unawaited(_loadIntervalPreviews());
     }
@@ -318,6 +392,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 
   @override
   void dispose() {
+    _voiceSessionEpoch++;
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
+    _searchFocusNode.dispose();
+    _searchController.dispose();
+    _scrollController.dispose();
     _autoStopTimer?.cancel();
     _autoStopTimer = null;
     final token = _routeToken;
@@ -466,7 +545,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     }
   }
 
-  Future<bool> _ensureModelsPresent(StudyChunkItem item) async {
+  Future<bool> _ensureModelsPresent(StudyChunkItem item, int epoch) async {
     if (kIsWeb || widget.recitationDriver != null) return true;
     final ResourceRepository resources;
     try {
@@ -487,12 +566,15 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       modelName: localizedSpeechModelName(l10n, modelId),
       sizeMb: totalDownloadSizeMb(missing),
     );
-    if (!confirmed || !mounted) return false;
+    if (!confirmed || !mounted || epoch != _voiceSessionEpoch) return false;
 
     final totalAll = missing.fold<int>(0, (sum, r) => sum + r.sizeBytes);
     var completedBytes = 0;
     var activeResourceId = missing.first.id;
+    _activeDownloadResourceId = activeResourceId;
     setState(() {
+      _voiceError = null;
+      _voiceDownloadError = null;
       _prepareProgress = TranscribePrepareProgress(
         stage: TranscribePrepareStage.downloading,
         totalBytes: totalAll,
@@ -501,6 +583,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _syncSessionBusy();
     final downloadSub = resources.states.listen((update) {
       if (!mounted ||
+          epoch != _voiceSessionEpoch ||
           update.id != activeResourceId ||
           update.phase != ResourcePhase.downloading) {
         return;
@@ -515,14 +598,22 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     });
     try {
       for (final resource in missing) {
-        if (!mounted) return false;
+        if (!mounted || epoch != _voiceSessionEpoch) return false;
         activeResourceId = resource.id;
+        _activeDownloadResourceId = resource.id;
         await resources.installSpeechModel(resource);
         completedBytes += resource.sizeBytes;
       }
+    } on InstallCanceledException {
+      if (mounted && epoch == _voiceSessionEpoch) {
+        setState(() => _prepareProgress = null);
+        _syncSessionBusy();
+      }
+      return false;
     } on Object catch (e) {
-      if (mounted) {
+      if (mounted && epoch == _voiceSessionEpoch) {
         setState(() {
+          _voiceDownloadError = e;
           _voiceError = formatDownloadError(context.l10n, e);
           _prepareProgress = null;
         });
@@ -530,9 +621,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       }
       return false;
     } finally {
+      if (_activeDownloadResourceId == activeResourceId) {
+        _activeDownloadResourceId = null;
+      }
       await downloadSub.cancel();
     }
-    return mounted;
+    return mounted && epoch == _voiceSessionEpoch;
   }
 
   Future<void> _startVoiceCheck() async {
@@ -541,14 +635,15 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         (_driver?.isListening ?? false)) {
       return;
     }
+    final epoch = ++_voiceSessionEpoch;
     final l10n = context.l10n;
     final item = _current;
-    final ready = await _ensureModelsPresent(item);
-    if (!ready || !mounted) return;
+    final ready = await _ensureModelsPresent(item, epoch);
+    if (!ready || !mounted || epoch != _voiceSessionEpoch) return;
     unawaited(HapticFeedback.selectionClick());
     _audioLevel.value = 0;
     await _player.clear();
-    if (!mounted) return;
+    if (!mounted || epoch != _voiceSessionEpoch) return;
     setState(() {
       _resetVoiceTakeState();
       _prepareProgress = const TranscribePrepareProgress(
@@ -580,7 +675,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       await driver.start();
     } on RecitationPermissionDenied {
       _recitationCubit.stop();
-      if (mounted) {
+      if (mounted && epoch == _voiceSessionEpoch) {
         setState(() {
           _permissionDenied = true;
           _voiceError = l10n.microphonePermissionDeniedHint;
@@ -591,7 +686,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       return;
     } on TranscribeEngineException catch (e) {
       _recitationCubit.stop();
-      if (mounted) {
+      if (mounted && epoch == _voiceSessionEpoch) {
         setState(() {
           _voiceError = e.message;
           _prepareProgress = null;
@@ -601,7 +696,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       return;
     } on Object catch (e) {
       _recitationCubit.stop();
-      if (mounted) {
+      if (mounted && epoch == _voiceSessionEpoch) {
         setState(() {
           _voiceError = '$e';
           _prepareProgress = null;
@@ -610,7 +705,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       }
       return;
     }
-    if (mounted) {
+    if (mounted && epoch == _voiceSessionEpoch) {
       setState(() => _prepareProgress = null);
       _syncSessionBusy();
     }
@@ -620,15 +715,16 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (_finalizingVoice) return;
     _autoStopTimer?.cancel();
     _autoStopTimer = null;
+    final epoch = _voiceSessionEpoch;
     unawaited(HapticFeedback.lightImpact());
     setState(() => _finalizingVoice = true);
     _syncSessionBusy();
     try {
       await _driver?.stop();
     } on Object catch (e) {
-      if (mounted) _voiceError = '$e';
+      if (mounted && epoch == _voiceSessionEpoch) _voiceError = '$e';
     }
-    if (!mounted) return;
+    if (!mounted || epoch != _voiceSessionEpoch) return;
     _recitationCubit.stop();
     setState(() => _finalizingVoice = false);
     _syncSessionBusy();
@@ -636,9 +732,45 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     if (recording != null) {
       await _player.load(recording);
     }
-    if (!mounted) return;
+    if (!mounted || epoch != _voiceSessionEpoch) return;
     _evaluateVoiceCheck();
     _syncSessionViewState();
+  }
+
+  Future<void> _cancelVoiceCheck() async {
+    _voiceSessionEpoch++;
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
+    final downloadId = _activeDownloadResourceId;
+    _activeDownloadResourceId = null;
+    _audioLevel.value = 0;
+    _recitationCubit
+      ..stop()
+      ..setTarget(_targetFor(_current));
+    if (mounted) {
+      setState(() {
+        _cancelingVoice = true;
+        _prepareProgress = null;
+        _finalizingVoice = false;
+        _voiceError = null;
+        _voiceDownloadError = null;
+        _permissionDenied = false;
+      });
+      _syncSessionBusy();
+    }
+    if (downloadId != null && mounted) {
+      context.read<ResourceRepository>().cancel(downloadId);
+    }
+    final driver = _driver;
+    if (driver != null && driver.isListening) {
+      try {
+        await driver.stop();
+      } on Object catch (_) {}
+    }
+    if (mounted) {
+      setState(() => _cancelingVoice = false);
+      _syncSessionBusy();
+    }
   }
 
   void _evaluateVoiceCheck() {
@@ -756,6 +888,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           _applyDefaultDisplayForCurrent();
           _beforeContextCount = 0;
           _afterContextCount = 0;
+          _clearSearchState();
           _resetVoiceTakeState();
           _submitting = false;
         });
@@ -805,6 +938,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _mode = undo.previousMode;
       _concealment = undo.previousConcealment;
       _peekedTokens.clear();
+      _clearSearchState();
       _resetVoiceTakeState();
     });
     _recitationCubit.setTarget(_targetFor(_chunks[_index]));
@@ -980,11 +1114,104 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _applyDefaultDisplayForCurrent();
       _beforeContextCount = 0;
       _afterContextCount = 0;
+      _clearSearchState();
       _resetVoiceTakeState();
     });
     _recitationCubit.setTarget(_targetFor(_chunks[_index]));
     unawaited(_loadIntervalPreviews());
     _syncSessionViewState();
+  }
+
+  Widget _buildSearchBar(BuildContext context, {required bool isListening}) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasQuery = _query.trim().isNotEmpty;
+    final isVoiceActive =
+        isListening || _prepareProgress != null || _finalizingVoice;
+    final countText = _totalMatchCount == 0
+        ? '0/0'
+        : '${_activeMatchIndex + 1}/$_totalMatchCount';
+
+    return SearchBar(
+      key: const ValueKey('chunk-search-input'),
+      controller: _searchController,
+      focusNode: _searchFocusNode,
+      elevation: const WidgetStatePropertyAll<double>(0),
+      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+        EdgeInsetsDirectional.only(start: 12, end: 8),
+      ),
+      leading: const Icon(Icons.search),
+      hintText: l10n.searchOrReciteHint,
+      textInputAction: TextInputAction.search,
+      onChanged: (value) {
+        setState(() {
+          _query = value;
+          _activeMatchIndex = 0;
+        });
+      },
+      onSubmitted: (_) {
+        _nextMatch();
+        _searchFocusNode.requestFocus();
+      },
+      trailing: [
+        if (hasQuery) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              countText,
+              key: const ValueKey('chunk-search-count'),
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: _totalMatchCount == 0
+                    ? scheme.error
+                    : scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('chunk-search-prev'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.previousMatch,
+            icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+            onPressed: _totalMatchCount > 1 ? _previousMatch : null,
+          ),
+          IconButton(
+            key: const ValueKey('chunk-search-next'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.nextMatch,
+            icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+            onPressed: _totalMatchCount > 1 ? _nextMatch : null,
+          ),
+          IconButton(
+            key: const ValueKey('chunk-search-clear'),
+            style: _searchBarActionStyle,
+            tooltip: l10n.clearSearch,
+            icon: const Icon(Icons.close, size: 20),
+            onPressed: () {
+              setState(_clearSearchState);
+            },
+          ),
+        ],
+        IconButton(
+          key: const ValueKey('chunk-voice-search-button'),
+          style: _searchBarActionStyle,
+          tooltip: isVoiceActive ? l10n.stop : l10n.voiceSearchTooltip,
+          color: isVoiceActive ? scheme.primary : null,
+          icon: Icon(
+            isVoiceActive ? Icons.stop_circle_outlined : Icons.mic,
+            size: 20,
+          ),
+          onPressed: _finalizingVoice
+              ? null
+              : isListening
+              ? () => unawaited(_stopVoiceCheck())
+              : _prepareProgress != null
+              ? () => unawaited(_cancelVoiceCheck())
+              : () => unawaited(_startVoiceCheck()),
+        ),
+      ],
+    );
   }
 
   @override
@@ -1010,12 +1237,72 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     );
     final activeMistakes = _pendingVoiceMistakes ?? item.mistakes;
     final hasMistakes = activeMistakes.isNotEmpty;
-    final isListening = _driver?.isListening ?? false;
+    final isListening = !_cancelingVoice && (_driver?.isListening ?? false);
+    final trimmedQuery = _query.trim();
+    final beforeText = contextWindow.beforeStanzas.join('\n\n');
+    final afterText = contextWindow.afterStanzas.join('\n\n');
+    final beforeMatches = trimmedQuery.isEmpty || beforeText.isEmpty
+        ? const <PoemTextMatch>[]
+        : findPoemTextMatches(beforeText, trimmedQuery);
+    final chunkMatches =
+        trimmedQuery.isEmpty || _mode == ChunkDisplayMode.hidden
+        ? const <PoemTextMatch>[]
+        : findPoemTextMatches(chunkText, trimmedQuery);
+    final afterMatches = trimmedQuery.isEmpty || afterText.isEmpty
+        ? const <PoemTextMatch>[]
+        : findPoemTextMatches(afterText, trimmedQuery);
+    final totalMatches =
+        beforeMatches.length + chunkMatches.length + afterMatches.length;
+    _totalMatchCount = totalMatches;
+    final effectiveActiveIndex = totalMatches == 0
+        ? -1
+        : _activeMatchIndex.clamp(0, totalMatches - 1);
+    final activeBeforeIndex =
+        effectiveActiveIndex >= 0 && effectiveActiveIndex < beforeMatches.length
+        ? effectiveActiveIndex
+        : -1;
+    final chunkOffset = beforeMatches.length;
+    final activeChunkIndex =
+        effectiveActiveIndex >= chunkOffset &&
+            effectiveActiveIndex < chunkOffset + chunkMatches.length
+        ? effectiveActiveIndex - chunkOffset
+        : -1;
+    final afterOffset = chunkOffset + chunkMatches.length;
+    final activeAfterIndex =
+        effectiveActiveIndex >= afterOffset &&
+            effectiveActiveIndex < afterOffset + afterMatches.length
+        ? effectiveActiveIndex - afterOffset
+        : -1;
 
     final content = BlocBuilder<RecitationCubit, RecitationState>(
       bloc: _recitationCubit,
       builder: (context, recitationState) {
         final error = _voiceError ?? recitationState.error?.toString();
+        final VoiceSearchPhase dockPhase;
+        if (_prepareProgress != null) {
+          dockPhase =
+              _prepareProgress!.stage == TranscribePrepareStage.downloading
+              ? VoiceSearchPhase.downloading
+              : VoiceSearchPhase.preparing;
+        } else if (isListening || _finalizingVoice) {
+          dockPhase = VoiceSearchPhase.listening;
+        } else if (error != null) {
+          dockPhase = VoiceSearchPhase.error;
+        } else {
+          dockPhase = VoiceSearchPhase.idle;
+        }
+        final dockStatusLabel = switch (dockPhase) {
+          VoiceSearchPhase.listening =>
+            _finalizingVoice ? l10n.transcribing : l10n.listening,
+          VoiceSearchPhase.error =>
+            _voiceDownloadError != null
+                ? formatDownloadError(l10n, _voiceDownloadError)
+                : (error ?? ''),
+          _ =>
+            _prepareProgress != null
+                ? formatPrepareLabel(l10n, _prepareProgress!)
+                : l10n.preparingSpeechModel,
+        };
         final intervalLabels = _intervalDurations.isEmpty
             ? null
             : <fsrs.Rating, String>{
@@ -1026,24 +1313,21 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           children: [
             if (widget.embedded)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        l10n.chunkReviewTitle(_index + 1, _chunks.length),
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
+                      child: _buildSearchBar(context, isListening: isListening),
                     ),
-                    if (_lastUndo != null)
+                    if (_lastUndo != null) ...[
+                      const SizedBox(width: 4),
                       IconButton(
                         key: const ValueKey('chunk-undo-grade'),
                         tooltip: l10n.undo,
                         onPressed: () => unawaited(_undoLastGrade()),
                         icon: const Icon(Icons.undo),
                       ),
+                    ],
                     IconButton(
                       key: const ValueKey('chunk-open-full-poem'),
                       tooltip: l10n.openFullPoem,
@@ -1053,11 +1337,17 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                     _buildOverflowMenu(context),
                   ],
                 ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: _buildSearchBar(context, isListening: isListening),
               ),
             if (_chunks.length > 1)
               LinearProgressIndicator(value: (_index + 1) / _chunks.length),
             Expanded(
               child: ListView(
+                controller: _scrollController,
                 padding: const EdgeInsets.all(20),
                 children: [
                   Center(
@@ -1066,6 +1356,15 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (widget.embedded) ...[
+                            Text(
+                              l10n.chunkReviewTitle(_index + 1, _chunks.length),
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                          ],
                           Text(
                             item.poemTitle,
                             style: theme.textTheme.headlineSmall?.copyWith(
@@ -1138,37 +1437,6 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                 ),
                             ],
                           ),
-                          if (error != null) ...[
-                            const SizedBox(height: 12),
-                            Text(
-                              error,
-                              key: const ValueKey('chunk-voice-error'),
-                              style: TextStyle(color: scheme.error),
-                            ),
-                            if (_permissionDenied &&
-                                canOpenAppSettings(platform: widget.platform))
-                              Padding(
-                                padding: const EdgeInsets.only(top: 8),
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: OutlinedButton.icon(
-                                    key: const ValueKey(
-                                      'chunk-open-app-settings',
-                                    ),
-                                    onPressed: () => unawaited(
-                                      openSystemAppSettings(
-                                        platform: widget.platform,
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.settings_outlined,
-                                      size: 18,
-                                    ),
-                                    label: Text(l10n.openAppSettings),
-                                  ),
-                                ),
-                              ),
-                          ],
                           if (_hasPendingVoiceTake) ...[
                             const SizedBox(height: 12),
                             _ChunkVoiceResultBanner(
@@ -1378,13 +1646,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                         20,
                                         16,
                                       ),
-                                      child: Text(
-                                        contextWindow.beforeStanzas.join(
-                                          '\n\n',
-                                        ),
+                                      child: _buildHighlightedText(
+                                        context,
+                                        beforeText,
                                         key: const ValueKey(
                                           'chunk-context-before-text',
                                         ),
+                                        matches: beforeMatches,
+                                        activeMatchIndex: activeBeforeIndex,
                                         style:
                                             MnemeTypography.poemStyle(
                                               context,
@@ -1416,7 +1685,8 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                     normalizedChunk: normalizedChunk,
                                     item: item,
                                     mistakes: activeMistakes,
-                                    hypothesis: recitationState.hypothesis,
+                                    searchMatches: chunkMatches,
+                                    activeSearchMatchIndex: activeChunkIndex,
                                     liveFeedback:
                                         recitationState.located == null
                                         ? null
@@ -1439,11 +1709,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                         20,
                                         4,
                                       ),
-                                      child: Text(
-                                        contextWindow.afterStanzas.join('\n\n'),
+                                      child: _buildHighlightedText(
+                                        context,
+                                        afterText,
                                         key: const ValueKey(
                                           'chunk-context-after-text',
                                         ),
+                                        matches: afterMatches,
+                                        activeMatchIndex: activeAfterIndex,
                                         style:
                                             MnemeTypography.poemStyle(
                                               context,
@@ -1480,83 +1753,9 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                               ),
                             ),
                           ],
-                          const SizedBox(height: 16),
-                          if (_prepareProgress != null)
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                FilledButton.tonalIcon(
-                                  key: const ValueKey('chunk-preparing-voice'),
-                                  onPressed: null,
-                                  icon: const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  ),
-                                  label: Text(
-                                    formatPrepareLabel(l10n, _prepareProgress!),
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                LinearProgressIndicator(
-                                  key: const ValueKey('chunk-prepare-progress'),
-                                  value: _prepareProgress!.fraction,
-                                ),
-                              ],
-                            )
-                          else if (_finalizingVoice)
-                            FilledButton.tonalIcon(
-                              key: const ValueKey('chunk-finalizing-voice'),
-                              onPressed: null,
-                              icon: const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                              label: Text(l10n.transcribing),
-                            )
-                          else if (isListening)
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                FilledButton.icon(
-                                  key: const ValueKey('chunk-stop-voice'),
-                                  onPressed: _stopVoiceCheck,
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: scheme.errorContainer,
-                                    foregroundColor: scheme.onErrorContainer,
-                                  ),
-                                  icon: const Icon(Icons.stop),
-                                  label: Text(l10n.stop),
-                                ),
-                                const SizedBox(height: 8),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: ValueListenableBuilder<double>(
-                                    valueListenable: _audioLevel,
-                                    builder: (context, level, _) =>
-                                        LinearProgressIndicator(
-                                          key: const ValueKey(
-                                            'chunk-audio-level',
-                                          ),
-                                          value: level,
-                                          minHeight: 6,
-                                        ),
-                                  ),
-                                ),
-                              ],
-                            )
-                          else ...[
-                            FilledButton.tonalIcon(
-                              key: const ValueKey('chunk-check-voice'),
-                              onPressed: _startVoiceCheck,
-                              icon: const Icon(Icons.mic),
-                              label: Text(l10n.checkByVoice),
-                            ),
+                          if (!isListening &&
+                              _prepareProgress == null &&
+                              !_finalizingVoice)
                             ValueListenableBuilder<RecordingPlaybackState>(
                               valueListenable: _player.state,
                               builder: (context, playbackState, _) {
@@ -1564,18 +1763,31 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                   return const SizedBox.shrink();
                                 }
                                 return Padding(
-                                  padding: const EdgeInsets.only(top: 12),
+                                  padding: const EdgeInsets.only(top: 16),
                                   child: RecitationPlaybackBar(player: _player),
                                 );
                               },
                             ),
-                          ],
                         ],
                       ),
                     ),
                   ),
                 ],
               ),
+            ),
+            VoiceDockPanel(
+              isOpen: dockPhase != VoiceSearchPhase.idle,
+              phase: dockPhase,
+              statusLabel: dockStatusLabel,
+              transcript: recitationState.hypothesis,
+              audioLevel: _audioLevel,
+              prepareProgress: _prepareProgress,
+              isFinalizing: _finalizingVoice,
+              isPermissionDenied: _permissionDenied,
+              platform: widget.platform,
+              onStop: () => unawaited(_stopVoiceCheck()),
+              onCancel: () => unawaited(_cancelVoiceCheck()),
+              onRetry: () => unawaited(_startVoiceCheck()),
             ),
             FsrsGradeBar(
               enabled: !_submitting,
@@ -1623,6 +1835,48 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   }
 }
 
+Widget _buildHighlightedText(
+  BuildContext context,
+  String text, {
+  required List<PoemTextMatch> matches,
+  required int activeMatchIndex,
+  required TextStyle style,
+  Key? key,
+}) {
+  if (matches.isEmpty) {
+    return Text(text, key: key, style: style);
+  }
+  final scheme = Theme.of(context).colorScheme;
+  final spans = <TextSpan>[];
+  var cursor = 0;
+  for (var i = 0; i < matches.length; i++) {
+    final match = matches[i];
+    if (match.start > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, match.start)));
+    }
+    final isActive = i == activeMatchIndex;
+    spans.add(
+      TextSpan(
+        text: text.substring(match.start, match.end),
+        style: TextStyle(
+          backgroundColor: isActive
+              ? scheme.primary
+              : scheme.primaryContainer.withValues(alpha: 0.55),
+          color: isActive ? scheme.onPrimary : null,
+        ),
+      ),
+    );
+    cursor = match.end;
+  }
+  if (cursor < text.length) {
+    spans.add(TextSpan(text: text.substring(cursor)));
+  }
+  return Text.rich(
+    TextSpan(style: style, children: spans),
+    key: key,
+  );
+}
+
 class _ChunkContentBody extends StatelessWidget {
   const _ChunkContentBody({
     required this.mode,
@@ -1634,7 +1888,8 @@ class _ChunkContentBody extends StatelessWidget {
     required this.normalizedChunk,
     required this.item,
     required this.mistakes,
-    required this.hypothesis,
+    required this.searchMatches,
+    required this.activeSearchMatchIndex,
     required this.liveFeedback,
   });
 
@@ -1647,36 +1902,23 @@ class _ChunkContentBody extends StatelessWidget {
   final NormalizedText normalizedChunk;
   final StudyChunkItem item;
   final List<SavedWordMistake> mistakes;
-  final String hypothesis;
+  final List<PoemTextMatch> searchMatches;
+  final int activeSearchMatchIndex;
   final List<WordFeedback>? liveFeedback;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final bodyStyle = MnemeTypography.poemStyle(context);
     final seed = chunkConcealmentSeed(item.chunkId, item.startToken);
 
     if (isListening && mode == ChunkDisplayMode.hidden) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _ConcealableChunkText(
-            normalized: normalizedChunk,
-            fraction: concealment,
-            seed: seed,
-            peekedTokens: peekedTokens,
-            onTogglePeek: onTogglePeek,
-            style: bodyStyle,
-          ),
-          const Divider(height: 24),
-          Text(
-            hypothesis.isEmpty ? context.l10n.listening : hypothesis,
-            key: const ValueKey('chunk-live-hypothesis'),
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
+      return _ConcealableChunkText(
+        normalized: normalizedChunk,
+        fraction: concealment,
+        seed: seed,
+        peekedTokens: peekedTokens,
+        onTogglePeek: onTogglePeek,
+        style: bodyStyle,
       );
     }
 
@@ -1684,6 +1926,8 @@ class _ChunkContentBody extends StatelessWidget {
       return RecitationPoemText(
         normalizedText: normalizedChunk,
         feedback: liveFeedback!,
+        searchMatches: searchMatches,
+        activeSearchMatchIndex: activeSearchMatchIndex,
       );
     }
 
@@ -1703,10 +1947,15 @@ class _ChunkContentBody extends StatelessWidget {
           endToken: item.endToken,
           mistakes: mistakes,
         ),
+        searchMatches: searchMatches,
+        activeSearchMatchIndex: activeSearchMatchIndex,
       ),
-      ChunkDisplayMode.revealed => Text(
+      ChunkDisplayMode.revealed => _buildHighlightedText(
+        context,
         chunkText,
         key: const ValueKey('chunk-revealed-text'),
+        matches: searchMatches,
+        activeMatchIndex: activeSearchMatchIndex,
         style: bodyStyle,
       ),
     };

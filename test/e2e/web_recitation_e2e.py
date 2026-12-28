@@ -858,7 +858,7 @@ def run_e2e(
 
             # 3) Main-screen voice search -> auto-escalate to recitation
             print("Step 3: Main-screen voice search with real sherpa-onnx WASM & FTS5 lookup")
-            click_semantic(page, "Voice search or recite", role="button")
+            click_semantic(page, "Search or recite", role="button")
             labels_on_open = all_labels(page)
             assert not any("Ready to recite" in s for s in labels_on_open), (
                 "Interstitial 'Ready to recite' screen should be skipped!"
@@ -1067,7 +1067,7 @@ def run_e2e(
             enable_semantics(long_page)
             complete_english_onboarding(long_page)
 
-            click_semantic(long_page, "Voice search or recite", role="button")
+            click_semantic(long_page, "Search or recite", role="button")
             wait_for_text(long_page, "Listening", timeout_s=120)
 
             max_correct = 0

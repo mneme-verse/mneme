@@ -258,6 +258,7 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
 
+        expect(find.text('Search / recite'), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('home-voice-search-button')),
         );
@@ -498,6 +499,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Search / recite'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('author-voice-search-button')),

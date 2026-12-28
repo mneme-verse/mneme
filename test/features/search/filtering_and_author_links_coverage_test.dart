@@ -593,7 +593,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+    await tester.tap(find.byKey(const ValueKey('chunk-voice-search-button')));
     await tester.pumpAndSettle();
     expect(driver.isListening, isTrue);
     await tester.tap(find.byKey(const ValueKey('chunk-author-link')));

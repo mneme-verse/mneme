@@ -188,7 +188,7 @@
     "@noUnlearnedChunks": {
         "description": "Empty state for unlearned tab"
     },
-    "nothingDueHint": "Search for a poem above or tap Recite to start spaced repetition.",
+    "nothingDueHint": "Search for a poem above or tap the microphone to recite and start spaced repetition.",
     "@nothingDueHint": {
         "description": "Helpful hint shown when the study queue is empty"
     },
@@ -1460,7 +1460,7 @@
     "@recitationNotificationText": {
         "description": "Android foreground service notification text while listening to a recitation"
     },
-    "voiceSearchTooltip": "Voice search or recite",
+    "voiceSearchTooltip": "Search or recite",
     "@voiceSearchTooltip": {
         "description": "Tooltip for the microphone button in search bars that starts voice search and automatic recitation checking"
     },
@@ -1472,7 +1472,7 @@
     "@voiceSearchCancel": {
         "description": "Action label to cancel voice search or model download"
     },
-    "voiceSearchCheckPoem": "Check «{title}»",
+    "voiceSearchCheckPoem": "Recite «{title}»",
     "@voiceSearchCheckPoem": {
         "description": "Quick action chip label in voice search dock to manually escalate into recitation checking",
         "placeholders": {
@@ -1916,6 +1916,10 @@
     "searchInPoemHint": "Search in poem…",
     "@searchInPoemHint": {
         "description": "Placeholder text for the in-poem search bar on the reader screen"
+    },
+    "searchOrReciteHint": "Search / recite",
+    "@searchOrReciteHint": {
+        "description": "Unified placeholder for search bars that also support voice recitation"
     },
     "searchInPoemTooltip": "Search in poem",
     "@searchInPoemTooltip": {

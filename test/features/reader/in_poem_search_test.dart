@@ -14,6 +14,7 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -380,8 +381,8 @@ void main() {
 
   group('Desktop embedded search and shortcuts', () {
     testWidgets(
-      'highlights externalSearchQuery while closed, reacts to updates, opens '
-      'via toggle/Ctrl+F, closes via close/Esc',
+      'keeps Search / recite visible, highlights externalSearchQuery when '
+      'local query is empty, and supports Ctrl/Meta+F and Escape focus',
       (tester) async {
         String? externalQuery = 'lantern';
         late StateSetter rebuild;
@@ -413,13 +414,25 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('reader-search-input')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('reader-search-toggle-button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('reader-recite-button')),
+          findsNothing,
+        );
+        expect(find.text('Search / recite'), findsOneWidget);
         expect(
           find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
           findsOneWidget,
         );
 
-        // External query update re-highlights.
+        // External query update re-highlights while local query is empty.
         rebuild(() => externalQuery = 'bright');
         await tester.pumpAndSettle();
         expect(
@@ -427,41 +440,21 @@ void main() {
           findsOneWidget,
         );
 
-        // Open via toggle button; pre-fills external query 'bright'.
-        await tester.tap(
-          find.byKey(const ValueKey('reader-search-toggle-button')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('reader-search-input')),
-          findsOneWidget,
-        );
-        expect(find.text('1/1'), findsOneWidget);
-
-        // Close via toggle button.
-        await tester.tap(
-          find.byKey(const ValueKey('reader-search-toggle-button')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
-
-        // Open via Ctrl+F, clear, close via close button.
+        // Ctrl+F seeds external query 'bright' and focuses the bar.
         await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pumpAndSettle();
+        expect(find.text('1/1'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('reader-search-input')),
           findsOneWidget,
         );
 
-        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('reader-search-close')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
-
-        // Open via Meta+F and close via Escape.
+        // Meta+F focuses and Escape unfocuses without hiding the search bar.
         await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
@@ -473,7 +466,10 @@ void main() {
 
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('reader-search-input')),
+          findsOneWidget,
+        );
       },
     );
   });
@@ -954,15 +950,103 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(
-          find.byKey(const ValueKey('reader-search-toggle-button')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
           find.byKey(const ValueKey('reader-voice-search-button')),
         );
         await tester.pumpAndSettle();
         expect(requestedModels.last, ('ru', russianSpeechModelId));
         expect(requestedModels, hasLength(3));
+      },
+    );
+
+    testWidgets(
+      'ReaderPage mic shows immediate Recite chip, escalates on tap, and '
+      'auto-escalates on matched lines with back-to-search support',
+      (tester) async {
+        final fakeDriver = _FakeRecitationDriver();
+        await tester.pumpWidget(
+          wrap(
+            ReaderPage(
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+              speechModelId: defaultSpeechModelId,
+              voiceDriverFactory: ({required language, modelId}) => fakeDriver,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('reader-recite-button')),
+          findsNothing,
+        );
+        expect(find.text('Search / recite'), findsOneWidget);
+
+        // 1. Open voice dock -> immediate Recite chip is visible before speech.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        final chip = find.byKey(const ValueKey('voice-search-escalate-chip'));
+        expect(chip, findsOneWidget);
+        expect(find.text('Recite «Winter Lantern»'), findsOneWidget);
+
+        // Tapping the chip hands off into targeted RecitationPage.
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.text('Recite'), findsWidgets);
+
+        // Return to reader search.
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ReaderPage), findsOneWidget);
+
+        // 2. Speaking matched lines auto-escalates into RecitationPage.
+        final fakeDriver2 = _FakeRecitationDriver();
+        await tester.pumpWidget(
+          wrap(
+            ReaderPage(
+              key: const ValueKey('reader-auto-escalate'),
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+              speechModelId: defaultSpeechModelId,
+              voiceDriverFactory: ({required language, modelId}) => fakeDriver2,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await fakeDriver2.onTranscript(
+            'Line 1 about gentle dawn and quiet sky\n'
+            'Line 2 about gentle dawn and quiet sky',
+          );
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsOneWidget);
+
+        // Tapping Search results restores query in ReaderPage.
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(ReaderPage), findsOneWidget);
+        expect(
+          tester
+              .widget<SearchBar>(
+                find.byKey(const ValueKey('reader-search-input')),
+              )
+              .controller
+              ?.text,
+          contains('gentle dawn'),
+        );
       },
     );
   });

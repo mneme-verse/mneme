@@ -840,7 +840,7 @@ class _AuthorViewState extends State<AuthorView> {
                 },
               ),
             ],
-            hintText: l10n.searchInAuthorHint(widget.authorName),
+            hintText: l10n.searchOrReciteHint,
             onChanged: (value) {
               _stopVoiceIfOpen();
               setState(() => _query = value);

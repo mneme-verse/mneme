@@ -517,6 +517,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('reader-recite-button')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('reader-voice-search-button')),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);

@@ -6,6 +6,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
@@ -88,8 +89,12 @@ class _FakeDriver implements RecitationDriver {
     }
   }
 
+  List<String> lastVocabulary = const <String>[];
+
   @override
-  void setVocabulary(List<String> vocabulary) {}
+  void setVocabulary(List<String> vocabulary) {
+    lastVocabulary = List<String>.of(vocabulary);
+  }
 
   @override
   Future<void> dispose() async {
@@ -1012,6 +1017,64 @@ void main() {
         disposingController.dispose();
         await dlFuture;
         verify(() => dlRes.cancel(defaultSpeechModelId)).called(1);
+      },
+    );
+
+    test(
+      'target sets vocabulary, exposes escalationChipTitle immediately, '
+      'allows early escalateNow, and preserves target across retry',
+      () async {
+        final drivers = <_FakeDriver>[];
+        RecitationHandoff? escalated;
+        var shouldFail = true;
+        final controller = VoiceSearchController(
+          poetryRepository: poetry,
+          driverFactory: ({required language, modelId}) {
+            final d = _FakeDriver()
+              ..startError = shouldFail
+                  ? const TranscribeEngineException('temp error')
+                  : null;
+            drivers.add(d);
+            return d;
+          },
+          onTranscriptChanged: (_) {},
+          onClearQuery: () {},
+          onEscalate: (handoff) => escalated = handoff,
+        );
+        addTearDown(controller.dispose);
+
+        const target = RecitationTarget(
+          poemId: 1,
+          poemKey: 'test:target',
+          poemTitle: 'Target Poem',
+          poemAuthorNames: 'Author',
+          poemBody: 'Golden sunlight warms the hills',
+        );
+
+        await controller.start(
+          language: 'en',
+          availableLanguages: const ['en'],
+          target: target,
+          confirmDownload: (_, _) async => true,
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+        expect(controller.phase, VoiceSearchPhase.error);
+        expect(drivers.last.lastVocabulary, isNotEmpty);
+
+        // Retry must preserve target and vocabulary.
+        shouldFail = false;
+        await controller.retry(confirmDownload: (_, _) async => true);
+        expect(controller.phase, VoiceSearchPhase.listening);
+        expect(drivers.last.lastVocabulary, isNotEmpty);
+        expect(controller.escalationChipTitle, 'Target Poem');
+
+        // Escalate immediately before any transcript arrives.
+        controller.escalateNow();
+        expect(escalated, isNotNull);
+        expect(controller.phase, VoiceSearchPhase.idle);
+        await escalated!.driver.dispose();
+        await escalated!.cubit.close();
       },
     );
   });

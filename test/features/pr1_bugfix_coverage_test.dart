@@ -276,7 +276,9 @@ void main() {
         await tester.pumpAndSettle();
 
         // 1) Missing model -> cancel returns cleanly without error.
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('voice-download-confirm-dialog')),
@@ -284,11 +286,13 @@ void main() {
         );
         await tester.tap(find.byKey(const ValueKey('voice-download-cancel')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('chunk-voice-error')), findsNothing);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
 
         // 2) Missing model -> confirm, install fails -> surfaces error.
         shouldFailInstall = true;
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
         await tester.pumpAndSettle();
@@ -296,7 +300,9 @@ void main() {
 
         // 3) Missing model -> confirm, install succeeds -> starts listening.
         shouldFailInstall = false;
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
         await tester.runAsync(
@@ -324,22 +330,22 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(created.listening, isTrue);
 
         // Stopping with no transcript (located == null) shows No words matched.
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.pumpAndSettle();
         expect(find.text('No words matched yet'), findsOneWidget);
 
         // Switching embedded chunk while listening stops active driver via
         // didUpdateWidget.
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-check-voice')),
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         expect(created.listening, isTrue);
         await tester.pumpWidget(
@@ -391,13 +397,15 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         await tester.runAsync(() async {
           await created.onTranscript('Alpha');
         });
         await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('chunk-stop-voice')));
+        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
         await tester.pumpAndSettle();
         expect(find.text('No words matched yet'), findsOneWidget);
       },
@@ -497,7 +505,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(
           find.textContaining('Microphone access is denied'),
@@ -509,7 +519,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Chunk 2 of 2'), findsOneWidget);
 
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(
           find.textContaining('Microphone access is denied'),

@@ -859,14 +859,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Читать вслух').first);
+      await tester.tap(find.text('Наизусть').first);
       await tester.pumpAndSettle();
 
       expect(
         find.textContaining('Нет доступа к микрофону.'),
         findsOneWidget,
       );
-      expect(driver.notificationText, 'Слушаю чтение вслух…');
+      expect(driver.notificationText, 'Слушаю чтение наизусть…');
     });
 
     testWidgets('ChunkReviewPage shows Russian permission denied message', (
@@ -931,14 +931,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Проверить голосом'));
+      await tester.tap(find.byKey(const ValueKey('chunk-voice-search-button')));
       await tester.pumpAndSettle();
 
       expect(
         find.textContaining('Нет доступа к микрофону.'),
         findsOneWidget,
       );
-      expect(driver.notificationText, 'Слушаю чтение вслух…');
+      expect(driver.notificationText, 'Слушаю чтение наизусть…');
     });
   });
 }

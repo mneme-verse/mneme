@@ -2214,9 +2214,7 @@ class _HomeViewState extends State<HomeView> {
             },
           ),
       ],
-      hintText: _filters.author != null
-          ? l10n.searchInAuthorHint(_filters.author!)
-          : l10n.searchAllLibraryHint,
+      hintText: l10n.searchOrReciteHint,
       onChanged: (value) {
         _stopVoiceIfOpen();
         setState(() {

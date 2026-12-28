@@ -750,18 +750,13 @@ void main() {
         await tester.pumpAndSettle();
 
         // Start voice check and reach final word to trigger auto-stop.
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-check-voice')),
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         await driver.onTranscript('Morning summer light across the sea');
         await tester.pump(const Duration(milliseconds: 100));
-        expect(
-          find.byKey(const ValueKey('chunk-finalizing-voice')),
-          findsOneWidget,
-        );
+        expect(find.text('Transcribing…'), findsWidgets);
         stopCompleter.complete();
         await tester.pumpAndSettle();
 
@@ -807,7 +802,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(completedCalls, 2);
 
-        // Permission denied on Android -> shows Open settings button.
+        // Permission denied on Android -> shows Open settings button in dock.
         final denyDriver = _FakeDriver(
           startError: const RecitationPermissionDenied(),
         );
@@ -822,21 +817,17 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-check-voice')),
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-check-voice')));
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('chunk-open-app-settings')),
+          find.byKey(const ValueKey('voice-search-open-settings')),
           findsOneWidget,
         );
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-open-app-settings')),
+        await tester.tap(
+          find.byKey(const ValueKey('voice-search-open-settings')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chunk-open-app-settings')));
         await tester.pump();
       },
     );
