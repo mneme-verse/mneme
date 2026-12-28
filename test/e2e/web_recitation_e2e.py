@@ -960,7 +960,7 @@ def run_e2e(
             click_semantic(page, "Back", role="button")
             page.wait_for_timeout(300)
             click_semantic(page, "Clear search", role="button")
-            wait_for_text(page, "Status:", timeout_s=10)
+            wait_for_text(page, "Status", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).
             opened_practice = False

@@ -577,9 +577,8 @@ class _HomeViewState extends State<HomeView> {
       _localPresets = List<PoemFilterPreset>.unmodifiable(updated);
       if (setAsStartup == true && !preset.hidden) {
         _localStartupPresetId = preset.id;
-      } else if (setAsStartup == false && _localStartupPresetId == preset.id) {
-        _localStartupPresetId = null;
-      } else if (preset.hidden && _localStartupPresetId == preset.id) {
+      } else if ((setAsStartup == false || preset.hidden) &&
+          _localStartupPresetId == preset.id) {
         _localStartupPresetId = null;
       }
     });

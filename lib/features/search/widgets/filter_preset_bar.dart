@@ -109,7 +109,7 @@ class FilterPresetBar extends StatelessWidget {
                 children: [
                   const Icon(Icons.edit_outlined, size: 18),
                   const SizedBox(width: 10),
-                  Text(l10n.filterPresetEdit),
+                  Flexible(child: Text(l10n.filterPresetEdit)),
                 ],
               ),
             ),
@@ -124,10 +124,12 @@ class FilterPresetBar extends StatelessWidget {
                     size: 18,
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    isStartup
-                        ? l10n.filterPresetClearStartup
-                        : l10n.filterPresetSetStartup,
+                  Flexible(
+                    child: Text(
+                      isStartup
+                          ? l10n.filterPresetClearStartup
+                          : l10n.filterPresetSetStartup,
+                    ),
                   ),
                 ],
               ),
@@ -145,10 +147,12 @@ class FilterPresetBar extends StatelessWidget {
                     size: 18,
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    preset.isBuiltIn
-                        ? l10n.filterPresetHide
-                        : l10n.filterPresetDelete,
+                  Flexible(
+                    child: Text(
+                      preset.isBuiltIn
+                          ? l10n.filterPresetHide
+                          : l10n.filterPresetDelete,
+                    ),
                   ),
                 ],
               ),

@@ -344,8 +344,11 @@ PoemFilterPreset? resolveActiveFilterPreset({
 int _presetIdCounter = 0;
 
 /// Generates a unique identifier for a user-created filter preset.
-String generateFilterPresetId({Set<String> existingIds = const <String>{}}) {
-  final micros = DateTime.now().microsecondsSinceEpoch;
+String generateFilterPresetId({
+  Set<String> existingIds = const <String>{},
+  int? timestampMicros,
+}) {
+  final micros = timestampMicros ?? DateTime.now().microsecondsSinceEpoch;
   var candidate = 'custom_${micros}_${_presetIdCounter++}';
   while (existingIds.contains(candidate)) {
     candidate = 'custom_${micros}_${_presetIdCounter++}';

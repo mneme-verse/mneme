@@ -153,15 +153,12 @@ class _AuthorViewState extends State<AuthorView> {
   List<PoemFilterPreset> _currentPresets() =>
       _maybeReadPrefs()?.state.filterPresets ?? _localPresets;
 
-  List<PoemFilterPreset> _visiblePresets([List<PoemFilterPreset>? all]) {
-    final source = all ?? _currentPresets();
-    return [
-      for (final preset in source)
-        if (preset.isVisibleOnAuthorPage(hasStudy: _hasStudy)) preset,
-    ];
-  }
+  List<PoemFilterPreset> _visiblePresets(List<PoemFilterPreset> all) => [
+    for (final preset in all)
+      if (preset.isVisibleOnAuthorPage(hasStudy: _hasStudy)) preset,
+  ];
 
-  PoemFilterPreset? _resolveActivePreset([List<PoemFilterPreset>? all]) {
+  PoemFilterPreset? _resolveActivePreset(List<PoemFilterPreset> all) {
     return resolveActiveFilterPreset(
       presets: _visiblePresets(all),
       currentFilters: _filters,
@@ -211,14 +208,10 @@ class _AuthorViewState extends State<AuthorView> {
       return;
     }
     setState(() {
-      final updated = List<PoemFilterPreset>.of(_localPresets);
-      final idx = updated.indexWhere((p) => p.id == preset.id);
-      if (idx >= 0) {
-        updated[idx] = preset;
-      } else {
-        updated.add(preset);
-      }
-      _localPresets = List<PoemFilterPreset>.unmodifiable(updated);
+      _localPresets = List<PoemFilterPreset>.unmodifiable([
+        ..._localPresets,
+        preset,
+      ]);
     });
   }
 
