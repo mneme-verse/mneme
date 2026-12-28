@@ -766,35 +766,98 @@ pub fn is_pre_1918_text(body: &str) -> bool {
     RE_PRE1918_HARD_SIGN.find_iter(body).count() >= 2
 }
 
+/// Returns `true` when [name] is empty or represents an anonymous/unknown author.
+pub fn is_anonymous_author(name: &str) -> bool {
+    let key = norm_author_key(name);
+    key.is_empty()
+        || matches!(
+            key.as_str(),
+            "anonymous"
+                | "[anonymous]"
+                | "unknown"
+                | "unknown author"
+                | "various"
+                | "various authors"
+                | "неизвестный автор"
+                | "неизвестен"
+                | "народная"
+                | "без автора"
+        )
+}
+
+/// Returns `true` when [year] is plausible for an author with the given lifespan.
+///
+/// Corrupted lifespans where `born > died` are ignored rather than falsely rejecting
+/// valid dates. Works dated before `born + 5` or after `died` are rejected as
+/// likely edition/publication or mis-inherited dates.
+pub fn is_plausible_poem_year(year: i32, born: Option<i32>, died: Option<i32>) -> bool {
+    if let (Some(b), Some(d)) = (born, died)
+        && b > d
+    {
+        return true;
+    }
+    if died.is_some_and(|d| year > d) {
+        return false;
+    }
+    if born.is_some_and(|b| year < b + 5) {
+        return false;
+    }
+    true
+}
+
+/// Clears `poem.year_created` when it falls outside a known non-anonymous author's lifespan.
+pub fn sanitize_poem_year(poem: &mut ParsedPoem) {
+    if is_anonymous_author(&poem.author_name) {
+        return;
+    }
+    if let Some(y) = poem.year_created
+        && !is_plausible_poem_year(y, poem.resolved_born, poem.resolved_died)
+    {
+        poem.year_created = None;
+    }
+}
+
 /// Resolves author metadata from the author index and enforces the strict global PD gate.
 pub fn apply_pd_gate(
     poem: &mut ParsedPoem,
     authors: &HashMap<String, AuthorInfo>,
     cfg: &FilterConfig,
 ) -> Result<(), RejectReason> {
-    let key = norm_author_key(&poem.author_name);
-    if let Some(info) = authors.get(&key) {
-        poem.resolved_born = info.born.or(poem.inline_born);
-        poem.resolved_died = info.died.or(poem.inline_died);
-        if poem.wikidata_id.is_none() {
-            poem.wikidata_id = info.wikidata_id.clone();
-        }
+    if is_anonymous_author(&poem.author_name) {
+        poem.resolved_born = None;
+        poem.resolved_died = None;
     } else {
-        poem.resolved_born = poem.inline_born;
-        poem.resolved_died = poem.inline_died;
+        let key = norm_author_key(&poem.author_name);
+        if let Some(info) = authors.get(&key) {
+            poem.resolved_born = info.born.or(poem.inline_born);
+            poem.resolved_died = info.died.or(poem.inline_died);
+            if poem.wikidata_id.is_none() {
+                poem.wikidata_id = info.wikidata_id.clone();
+            }
+        } else {
+            poem.resolved_born = poem.inline_born;
+            poem.resolved_died = poem.inline_died;
+        }
     }
 
     match poem.resolved_died {
-        Some(died) if died <= cfg.max_death_year => Ok(()),
+        Some(died) if died <= cfg.max_death_year => {
+            sanitize_poem_year(poem);
+            Ok(())
+        }
         Some(_) => Err(RejectReason::CopyrightedAuthor),
         None => {
             // For English Wikisource, explicit global PD-old* categories (excluding US-only PD)
             // allow undated works when the author's death year is unavailable offline.
             if cfg.lang == WikisourceLang::En && poem.is_explicit_pd_old {
+                sanitize_poem_year(poem);
                 return Ok(());
             }
-            match poem.year_created {
-                Some(year) if year <= cfg.max_undated_poem_year => Ok(()),
+            match poem.pd_year.or(poem.year_created) {
+                Some(year) if year <= cfg.max_undated_poem_year => {
+                    sanitize_poem_year(poem);
+                    Ok(())
+                }
                 Some(_) => Err(RejectReason::UnknownDeathAfterCutoff),
                 None => Err(RejectReason::UnknownDeathNoYear),
             }

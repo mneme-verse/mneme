@@ -1997,6 +1997,84 @@ Object? _readStanzaId(Map<String, dynamic> line) {
   return raw;
 }
 
+const _anonymousAuthorNames = {
+  'anonymous',
+  '[anonymous]',
+  'unknown',
+  'unknown author',
+  'various',
+  'various authors',
+  'неизвестный автор',
+  'неизвестен',
+  'народная',
+  'без автора',
+};
+
+final _leadingYearPattern = RegExp(r'^\s*(\d{3,4})\b');
+
+int? _parseAuthorYear(Object? raw) {
+  if (raw is int) return raw;
+  if (raw is String) {
+    final match = _leadingYearPattern.firstMatch(raw);
+    if (match != null) return int.tryParse(match.group(1)!);
+  }
+  return null;
+}
+
+({int? minBorn, int? maxDied}) _extractAuthorLifespan(Object? authorData) {
+  final List<Object?> items;
+  if (authorData is List) {
+    items = authorData;
+  } else if (authorData is Map<String, dynamic>) {
+    items = [authorData];
+  } else {
+    return (minBorn: null, maxDied: null);
+  }
+
+  final borns = <int>[];
+  final dieds = <int>[];
+  var nonAnonCount = 0;
+
+  for (final item in items) {
+    if (item is! Map<String, dynamic>) continue;
+    final rawName = (item['name'] as String?) ?? '';
+    final normName = rawName.trim().toLowerCase().replaceAll('ё', 'е');
+    if (normName.isEmpty || _anonymousAuthorNames.contains(normName)) continue;
+    nonAnonCount++;
+    var born = _parseAuthorYear(item['born']);
+    var died = _parseAuthorYear(item['died']);
+    if (born != null && died != null && born > died) {
+      born = null;
+      died = null;
+    }
+    if (born != null) borns.add(born);
+    if (died != null) dieds.add(died);
+  }
+
+  if (nonAnonCount == 0) return (minBorn: null, maxDied: null);
+  final minBorn = borns.length == nonAnonCount ? borns.reduce(math.min) : null;
+  final maxDied = dieds.length == nonAnonCount ? dieds.reduce(math.max) : null;
+  return (minBorn: minBorn, maxDied: maxDied);
+}
+
+bool _isPlausiblePoemYear(int year, {int? minBorn, int? maxDied}) {
+  if (maxDied != null && year > maxDied) return false;
+  if (minBorn != null && year < minBorn + 5) return false;
+  return true;
+}
+
+bool _isPlausiblePoemYearRange(
+  List<int> years, {
+  int? minBorn,
+  int? maxDied,
+}) {
+  final lo = years.reduce(math.min);
+  final hi = years.reduce(math.max);
+  if (maxDied != null && lo > maxDied) return false;
+  if (minBorn != null && hi < minBorn + 5) return false;
+  return true;
+}
+
 /// Extract and map PoeTree JSON to Map structure for JSON insert.
 ///
 /// Identity uses the upstream poem id when present and falls back to a
@@ -2090,17 +2168,38 @@ Map<String, dynamic>? extractPoemData(
     final body = lines.join('\n');
     final cleaned = cleanPoemTitleAndFirstLine(rawTitle: title, body: body);
 
+    final lifespan = _extractAuthorLifespan(authorData);
     String? year;
     final yearCreated = data['year_created'];
     if (yearCreated is int) {
-      year = yearCreated.toString();
+      if (_isPlausiblePoemYear(
+        yearCreated,
+        minBorn: lifespan.minBorn,
+        maxDied: lifespan.maxDied,
+      )) {
+        year = yearCreated.toString();
+      }
     } else if (yearCreated is List && yearCreated.isNotEmpty) {
-      year = json.encode(yearCreated);
-    }
-    if (year == null) {
+      final intYears = yearCreated.whereType<int>().toList();
+      if (intYears.isEmpty ||
+          _isPlausiblePoemYearRange(
+            intYears,
+            minBorn: lifespan.minBorn,
+            maxDied: lifespan.maxDied,
+          )) {
+        year = json.encode(yearCreated);
+      }
+    } else if (yearCreated == null) {
       final source = data['source'] as Map<String, dynamic>?;
       final yearPub = source?['year_published'];
-      if (yearPub is int) year = yearPub.toString();
+      if (yearPub is int &&
+          _isPlausiblePoemYear(
+            yearPub,
+            minBorn: lifespan.minBorn,
+            maxDied: lifespan.maxDied,
+          )) {
+        year = yearPub.toString();
+      }
     }
 
     final contentHash = sha256.convert(utf8.encode(body)).toString();
