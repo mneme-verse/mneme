@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:mneme/db/poem_length.dart';
 import 'package:mneme/db/tables.dart';
 
 part 'database.g.dart';
@@ -14,9 +15,11 @@ const minMigratableCorpusSchemaVersion = 2;
 /// L0 catalogs can display and search opening lines without downloading poem
 /// bodies. v5 adds nullable `popularity` to `poems` and `authors` for offline
 /// Wikimedia pageview popularity ranking. v6 adds nullable `poetree_id` to
-/// `poems` for direct PoeTree browser links. Upgrading from v2/v3/v4/v5 runs
-/// non-destructive `ALTER TABLE` statements (and rebuilds `poems_fts` for v4).
-const corpusSchemaVersion = 6;
+/// `poems` for direct PoeTree browser links. v7 adds nullable `line_count` to
+/// `poems` so L0 catalogs can display and filter poem lengths without
+/// downloading poem bodies. Upgrading from v2/v3/v4/v5/v6 runs non-destructive
+/// `ALTER TABLE` statements (and rebuilds `poems_fts` for v4).
+const corpusSchemaVersion = 7;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {
@@ -91,6 +94,11 @@ class AppDatabase extends _$AppDatabase {
             'ALTER TABLE poems ADD COLUMN poetree_id INTEGER',
           );
         }
+        if (from < 7) {
+          await customStatement(
+            'ALTER TABLE poems ADD COLUMN line_count INTEGER',
+          );
+        }
       },
     );
   }
@@ -157,7 +165,7 @@ class AppDatabase extends _$AppDatabase {
       INSERT INTO poems (
         id, title, author_names, body, year, alt_titles, poem_key, language,
         content_hash, shard_id, body_downloaded, first_line, popularity,
-        poetree_id
+        poetree_id, line_count
       )
       SELECT
         json_extract(value, '$.id'),
@@ -173,7 +181,8 @@ class AppDatabase extends _$AppDatabase {
         COALESCE(json_extract(value, '$.body_downloaded'), 1),
         json_extract(value, '$.first_line'),
         json_extract(value, '$.popularity'),
-        json_extract(value, '$.poetree_id')
+        json_extract(value, '$.poetree_id'),
+        json_extract(value, '$.line_count')
       FROM json_each(?)
       ''',
       [jsonString],
@@ -331,12 +340,18 @@ class AppDatabase extends _$AppDatabase {
       List<({String poemKey, int id, String body})> chunk,
     ) async {
       final payload = json.encode([
-        for (final entry in chunk) {'id': entry.id, 'body': entry.body},
+        for (final entry in chunk)
+          {
+            'id': entry.id,
+            'body': entry.body,
+            'line_count': countPoemLength(entry.body),
+          },
       ]);
       await customStatement(
         'UPDATE poems '
         r"SET body = json_extract(j.value, '$.body'), "
-        'body_downloaded = 1 '
+        'body_downloaded = 1, '
+        r"line_count = json_extract(j.value, '$.line_count') "
         'FROM json_each(?) AS j '
         r"WHERE poems.id = json_extract(j.value, '$.id')",
         [payload],

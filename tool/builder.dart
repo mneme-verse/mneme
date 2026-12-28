@@ -13,6 +13,7 @@ import 'package:drift/native.dart';
 import 'package:http/http.dart' as http;
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/poem_first_line.dart';
+import 'package:mneme/db/poem_length.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:path/path.dart' as path;
@@ -1397,11 +1398,13 @@ class PoeTreeBuilder {
         };
         final hasPoemPop = poemCols.contains('popularity');
         final hasPoemPoeTreeId = poemCols.contains('poetree_id');
+        final hasPoemLineCount = poemCols.contains('line_count');
         final poemRows = source.select(
           'SELECT id, title, author_names, body, year, alt_titles, '
           'poem_key, language, content_hash, first_line'
           '${hasPoemPop ? ', popularity' : ''}'
-          '${hasPoemPoeTreeId ? ', poetree_id' : ''} '
+          '${hasPoemPoeTreeId ? ', poetree_id' : ''}'
+          '${hasPoemLineCount ? ', line_count' : ''} '
           'FROM poems ORDER BY id ASC',
         );
 
@@ -1428,7 +1431,7 @@ class PoeTreeBuilder {
           }
         }
 
-        // 1. Build L0 catalog database (schema v6 via AppDatabase).
+        // 1. Build L0 catalog database (schema v7 via AppDatabase).
         final catalogFile = File(path.join(dbDir.path, '$lang.catalog.db'));
         if (catalogFile.existsSync()) catalogFile.deleteSync();
         final catalogDb = AppDatabase(NativeDatabase(catalogFile));
@@ -1489,6 +1492,9 @@ class PoeTreeBuilder {
                 'first_line': r['first_line'],
                 if (hasPoemPop) 'popularity': r['popularity'],
                 if (hasPoemPoeTreeId) 'poetree_id': r['poetree_id'],
+                'line_count':
+                    (hasPoemLineCount ? r['line_count'] as int? : null) ??
+                    countPoemLength((r['body'] as String?) ?? ''),
               },
           ];
           for (var i = 0; i < catalogPoems.length; i += _dbInsertBatchSize) {
@@ -2229,6 +2235,7 @@ Map<String, dynamic>? extractPoemData(
       'contentHash': contentHash,
       'first_line': cleaned.firstLine,
       'poetree_id': ?poetreeId,
+      'line_count': countPoemLength(body),
     };
   } catch (_) {
     // Skip malformed poems

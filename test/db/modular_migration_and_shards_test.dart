@@ -243,6 +243,101 @@ void main() {
       expect(version, corpusSchemaVersion);
     });
 
+    test('migrates v6 database non-destructively to v7', () async {
+      final file = File(p.join(tempDir.path, 'v6.db'));
+      sqlite3.open(file.path)
+        ..execute('''
+          CREATE TABLE poems (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author_names TEXT NOT NULL,
+            body TEXT NOT NULL,
+            year TEXT,
+            alt_titles TEXT,
+            poem_key TEXT NOT NULL UNIQUE,
+            language TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            shard_id TEXT,
+            body_downloaded INTEGER NOT NULL DEFAULT 1,
+            first_line TEXT,
+            popularity INTEGER,
+            poetree_id INTEGER
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE authors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            poem_count INTEGER NOT NULL DEFAULT 0,
+            popularity INTEGER
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE poem_authors (
+            poem_id INTEGER NOT NULL,
+            author_id INTEGER NOT NULL,
+            PRIMARY KEY (poem_id, author_id)
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''')
+        ..execute('''
+          CREATE TABLE poem_passages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poem_id INTEGER NOT NULL,
+            start_token INTEGER NOT NULL,
+            end_token INTEGER NOT NULL,
+            search_text TEXT NOT NULL
+          )
+        ''')
+        ..execute(
+          'INSERT INTO poems (title, author_names, body, poem_key, language, '
+          'content_hash, shard_id, body_downloaded, poetree_id) VALUES '
+          "('Remote', 'Author', '', 'ru:v6', 'ru', '${'c' * 64}', 'b001', 0, "
+          '123)',
+        )
+        ..execute('PRAGMA user_version = 6')
+        ..close();
+
+      final db = AppDatabase(NativeDatabase(file));
+      addTearDown(db.close);
+
+      final before = (await db.select(db.poems).get()).single;
+      expect(before.poemKey, 'ru:v6');
+      expect(before.poetreeId, 123);
+      expect(before.lineCount, isNull);
+      expect(before.bodyDownloaded, isFalse);
+
+      final version = (await db.customSelect('PRAGMA user_version').getSingle())
+          .read<int>('user_version');
+      expect(version, corpusSchemaVersion);
+
+      await db.customStatement(
+        'CREATE VIRTUAL TABLE poems_fts USING fts5( '
+        'title, author_names, body, alt_titles, first_line, '
+        "content='poems', content_rowid='id')",
+      );
+      await db.customStatement(
+        "INSERT INTO poems_fts(poems_fts) VALUES('rebuild')",
+      );
+      await db.createFtsTriggers();
+      await db.mergeShardData(
+        poemBodies: const [
+          (poemKey: 'ru:v6', body: 'Line 1\n\nLine 2\nLine 3'),
+        ],
+        passages: const [],
+        includePassages: false,
+      );
+
+      final after = (await db.select(db.poems).get()).single;
+      expect(after.bodyDownloaded, isTrue);
+      expect(after.lineCount, 3);
+    });
+
     test(
       'mergeShardData updates poems_fts and replaces external-content '
       'passages_fts safely',
