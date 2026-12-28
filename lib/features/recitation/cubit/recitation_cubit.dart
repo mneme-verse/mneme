@@ -8,37 +8,22 @@ import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
 
-/// Minimum matched words required to auto-escalate voice search into
-/// recitation checking regardless of line count.
-const int voiceSearchAutoEscalateMinWords = 7;
+/// Minimum correctly matched words required to auto-escalate voice search
+/// into recitation checking.
+///
+/// Matches [minLocatedWords] so escalation happens as soon as a poem is
+/// confidently located, while the user is still reciting (before a pause
+/// could auto-stop the search session).
+const int voiceSearchAutoEscalateMinWords = minLocatedWords;
 
-/// Minimum distinct matched poem lines that enables earlier auto-escalation
-/// when paired with [voiceSearchAutoEscalateMinWordsMultiLine].
-const int voiceSearchAutoEscalateMinLines = 2;
-
-/// Minimum matched words required when [voiceSearchAutoEscalateMinLines] or
-/// more distinct lines match.
-const int voiceSearchAutoEscalateMinWordsMultiLine = 5;
-
-/// Returns `true` when [state] represents a confident multi-word recitation
-/// match that should automatically escalate from voice search into
-/// `RecitationPage`.
+/// Returns `true` when [state] represents a confident recitation match that
+/// should automatically escalate from voice search into `RecitationPage`.
 bool shouldAutoEscalateRecitation(RecitationState state) {
-  final located = state.located;
-  if (located == null || state.score < minLocatedScore) return false;
-  final tokens = located.normalizedText.tokens;
-  var matchedWords = 0;
-  final matchedLines = <int>{};
-  for (final word in state.feedback) {
-    if (word.verdict != WordVerdict.correct) continue;
-    matchedWords++;
-    if (word.tokenIndex >= 0 && word.tokenIndex < tokens.length) {
-      matchedLines.add(tokens[word.tokenIndex].lineIndex);
-    }
-  }
-  if (matchedWords >= voiceSearchAutoEscalateMinWords) return true;
-  return matchedLines.length >= voiceSearchAutoEscalateMinLines &&
-      matchedWords >= voiceSearchAutoEscalateMinWordsMultiLine;
+  if (state.located == null || state.score < minLocatedScore) return false;
+  final matchedWords = state.feedback
+      .where((word) => word.verdict == WordVerdict.correct)
+      .length;
+  return matchedWords >= voiceSearchAutoEscalateMinWords;
 }
 
 /// Phases of a recitation attempt.

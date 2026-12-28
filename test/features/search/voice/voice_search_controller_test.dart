@@ -284,8 +284,8 @@ void main() {
     });
 
     test(
-      '3-6 matched words exposes locatedMatch and manual escalateNow hands off '
-      'without disposing live driver or cubit',
+      'located poem (3+ words) auto-escalates immediately without disposing '
+      'live driver or cubit, while 2 words keep searching',
       () async {
         final driver = _FakeDriver();
         RecitationHandoff? handoff;
@@ -306,13 +306,18 @@ void main() {
           permissionDeniedMessage: 'Denied',
         );
 
-        await driver.onTranscript('alpha beta gamma delta');
+        await driver.onTranscript('alpha beta');
         expect(handoff, isNull);
         expect(controller.phase, VoiceSearchPhase.listening);
-        expect(controller.locatedMatch?.poemTitle, 'Alpha Poem');
+        expect(controller.locatedMatch, isNull);
 
+        // Manual escalation is ignored until a poem is located.
         controller.escalateNow();
+        expect(handoff, isNull);
+
+        await driver.onTranscript('alpha beta gamma delta');
         expect(handoff, isNotNull);
+        expect(handoff!.cubit.state.located?.poemTitle, 'Alpha Poem');
         expect(identical(handoff!.driver, driver), isTrue);
         expect(handoff!.cubit.isClosed, isFalse);
         expect(driver.disposeCalls, 0);

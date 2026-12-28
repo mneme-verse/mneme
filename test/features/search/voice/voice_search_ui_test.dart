@@ -569,16 +569,13 @@ void main() {
         driver!.onAudioLevel?.call(0.5);
         await tester.pump(const Duration(milliseconds: 100));
 
-        // 4 matched words displays quick Check chip -> tap escalates manually.
-        await driver!.onTranscript('golden sunlight warms the');
+        // 2 words keep searching; once the poem is located (4 matched words)
+        // voice search escalates straight into RecitationPage mid-recitation.
+        await driver!.onTranscript('golden sunlight');
         await tester.pump(const Duration(milliseconds: 300));
-        expect(
-          find.byKey(const ValueKey('voice-search-escalate-chip')),
-          findsOneWidget,
-        );
-        await tester.tap(
-          find.byKey(const ValueKey('voice-search-escalate-chip')),
-        );
+        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        await driver!.onTranscript('golden sunlight warms the');
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         expect(find.byType(RecitationPage), findsOneWidget);
