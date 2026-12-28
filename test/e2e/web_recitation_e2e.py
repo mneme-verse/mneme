@@ -589,20 +589,42 @@ def scroll_until_text(page: Page, substring: str, timeout_s: float = 20.0) -> No
 
 def click_semantic(
     page: Page, substring: str, *, role: str | None = None, exact: bool = False,
-    last: bool = False, min_x: float = 0.0, timeout_s: float = 15.0,
+    last: bool = False, min_x: float = 0.0, max_x: float = 1e9,
+    below_header: str | None = None, timeout_s: float = 15.0,
 ) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         hit = page.evaluate(
-            """([sub, role, exact, last, minX]) => {
+            """([sub, role, exact, last, minX, maxX, belowHeader]) => {
                 const els = Array.from(document.querySelectorAll('flt-semantics'));
+                let minY = -1;
+                if (belowHeader) {
+                    const headers = els.filter(e => {
+                        const label = (e.getAttribute('aria-label') || '').trim();
+                        const text = (e.textContent || '').trim();
+                        const r = e.getBoundingClientRect();
+                        if (r.width === 0 || r.height === 0 || r.height > 60) return false;
+                        if (r.left < minX || r.left >= maxX) return false;
+                        return label === belowHeader || label.startsWith(belowHeader + '\\n') ||
+                            text === belowHeader || text.startsWith(belowHeader + '\\n');
+                    });
+                    if (headers.length) {
+                        headers.sort((a, b) => {
+                            const ra = a.getBoundingClientRect();
+                            const rb = b.getBoundingClientRect();
+                            return (ra.width * ra.height) - (rb.width * rb.height);
+                        });
+                        minY = headers[0].getBoundingClientRect().bottom - 2;
+                    }
+                }
                 const matches = els.filter(e => {
                     if (role && (e.getAttribute('role') || '') !== role) return false;
                     const label = (e.getAttribute('aria-label') || '').trim();
                     const text = (e.textContent || '').trim();
                     const r = e.getBoundingClientRect();
                     if (r.width === 0 || r.height === 0) return false;
-                    if (r.left < minX) return false;
+                    if (r.left < minX || r.left >= maxX) return false;
+                    if (minY >= 0 && r.top < minY) return false;
                     if (exact) return label === sub || text === sub;
                     return label.includes(sub) || text.includes(sub);
                 });
@@ -618,14 +640,15 @@ def click_semantic(
                 const r = el.getBoundingClientRect();
                 return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
             }""",
-            [substring, role, exact, last, min_x],
+            [substring, role, exact, last, min_x, max_x, below_header],
         )
         if hit:
             page.mouse.click(hit["x"], hit["y"])
             return
         page.wait_for_timeout(200)
     raise AssertionError(
-        f"Timed out clicking {substring!r} (role={role}, min_x={min_x}). "
+        f"Timed out clicking {substring!r} (role={role}, min_x={min_x}, "
+        f"max_x={max_x}, below_header={below_header}). "
         f"Visible semantics: {all_labels(page)[:25]}"
     )
 
@@ -907,7 +930,13 @@ def run_e2e(
             select_status(page, "In study")
             type_in_search(page, "The Raven")
             wait_for_text(page, "Edgar Allan Poe", timeout_s=10)
-            click_semantic(page, "Once upon a midnight")
+            wait_for_text(page, "Poems", timeout_s=10)
+            click_semantic(
+                page,
+                "Once upon a midnight",
+                max_x=396,
+                below_header="Poems",
+            )
             wait_for_text(page, "Over many a quaint", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
