@@ -1726,6 +1726,45 @@ void main() {
               .select('SELECT first_line FROM poems_index WHERE poem_id = 1')
               .single;
           expect(idxRow['first_line'], 'Waves roll across the deep blue sea');
+
+          // Contentless: no stored copy of poem or passage text.
+          final tables = ftsProbe
+              .select("SELECT name FROM sqlite_schema WHERE type = 'table'")
+              .map((r) => r['name'] as String)
+              .toSet();
+          expect(tables, isNot(contains('poems_fts_content')));
+          final passageCols = ftsProbe
+              .select('PRAGMA table_info(poem_passages)')
+              .map((r) => r['name'] as String)
+              .toList();
+          expect(passageCols, isNot(contains('search_text')));
+          expect(
+            passageCols,
+            containsAll(['poem_id', 'poem_key', 'start_token', 'end_token']),
+          );
+
+          // The client's lexical, phrase and passage queries still resolve.
+          final hit = ftsProbe.select(
+            'SELECT pi.poem_key, bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0) '
+            'AS s FROM poems_fts '
+            'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
+            'WHERE poems_fts MATCH ?',
+            ['"wav"*'],
+          );
+          expect(hit.single['poem_key'], isNotNull);
+          final phrase = ftsProbe.select(
+            'SELECT rowid FROM poems_fts WHERE poems_fts MATCH ?',
+            ['body : "deep blue sea"'],
+          );
+          expect(phrase, hasLength(1));
+          final passageHits = ftsProbe.select(
+            'WITH hits AS (SELECT rowid, rank FROM passages_fts '
+            'WHERE passages_fts MATCH ? ORDER BY rank LIMIT 5) '
+            'SELECT p.poem_key, p.start_token, p.end_token FROM hits '
+            'JOIN poem_passages p ON p.id = hits.rowid',
+            ['"memory"'],
+          );
+          expect(passageHits, isNotEmpty);
         } finally {
           ftsProbe.close();
         }

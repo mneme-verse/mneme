@@ -456,8 +456,13 @@ void main() {
         packUrl('slow.bin'),
         shaOf(payload),
       );
+      // The phase flips to downloading before the request is sent; cancel
+      // only once the first chunk is on disk so there is a prefix to keep.
+      final partFile = File('${tempDir.path}/corpora/slow.bin.part');
       while (repository.stateOf('slow.bin').phase !=
-          ResourcePhase.downloading) {
+              ResourcePhase.downloading ||
+          !partFile.existsSync() ||
+          partFile.lengthSync() < 1024) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       repository.cancel('slow.bin');

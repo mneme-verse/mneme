@@ -461,7 +461,8 @@ void main() {
           {'poem_id': 2, 'author_id': 1},
         ]);
 
-        // Build L2 standalone FTS database covering both poems' full bodies.
+        // Build L2 standalone FTS database covering both poems' full bodies,
+        // using the contentless schema shipped by the builder.
         final ftsRaw = sqlite3.openInMemory()
           ..execute(
             'CREATE TABLE poems_index (poem_id INTEGER PRIMARY KEY, '
@@ -469,27 +470,17 @@ void main() {
             'author_names TEXT NOT NULL, year INTEGER, alt_titles TEXT, '
             'shard_id TEXT, content_hash TEXT NOT NULL)',
           )
-          ..execute('''
-            CREATE VIRTUAL TABLE poems_fts USING fts5(
-              title, author_names, body, alt_titles,
-              prefix='2 3', tokenize='unicode61 remove_diacritics 2'
-            )
-          ''')
+          ..execute(ftsModulePoemsFtsDdl)
           ..execute('''
             CREATE TABLE poem_passages (
               id INTEGER PRIMARY KEY,
               poem_id INTEGER NOT NULL,
               poem_key TEXT NOT NULL,
               start_token INTEGER NOT NULL,
-              end_token INTEGER NOT NULL,
-              search_text TEXT NOT NULL
+              end_token INTEGER NOT NULL
             )
           ''')
-          ..execute('''
-            CREATE VIRTUAL TABLE passages_fts USING fts5(
-              search_text, content='poem_passages', content_rowid='id'
-            )
-          ''')
+          ..execute(ftsModulePassagesFtsDdl)
           ..execute(
             "INSERT INTO poems_index VALUES (1, 'en:1', 'Alpha Poem', "
             "'Author A', NULL, NULL, 'a1', '${'c' * 64}')",
@@ -508,10 +499,7 @@ void main() {
             "alt_titles) VALUES (2, 'Beta Poem', 'Author A', 'Moonlight sea', "
             'NULL)',
           )
-          ..execute(
-            "INSERT INTO poem_passages VALUES (1, 1, 'en:1', 0, 2, "
-            "'ocean waves')",
-          )
+          ..execute("INSERT INTO poem_passages VALUES (1, 1, 'en:1', 0, 2)")
           ..execute(
             'INSERT INTO passages_fts (rowid, search_text) VALUES (1, '
             "'ocean waves')",

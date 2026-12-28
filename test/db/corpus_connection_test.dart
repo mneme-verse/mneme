@@ -161,6 +161,71 @@ void main() {
     );
   });
 
+  test('new catalog pack keeps unchanged downloaded bodies', () async {
+    Future<void> insert(
+      File file, {
+      required String key,
+      required String body,
+      required bool downloaded,
+      String hash = 'c',
+    }) async {
+      final db = AppDatabase(NativeDatabase(file));
+      await db
+          .into(db.poems)
+          .insert(
+            PoemsCompanion.insert(
+              title: key,
+              authorNames: 'Test Author',
+              body: body,
+              poemKey: key,
+              language: 'en',
+              contentHash: hash * 64,
+              bodyDownloaded: Value(downloaded),
+            ),
+          );
+      await db.close();
+    }
+
+    final previous = File(p.join(docsDir.path, 'en.db'));
+    await insert(previous, key: 'same', body: 'Kept body', downloaded: true);
+    await insert(
+      previous,
+      key: 'edited',
+      body: 'Old body',
+      downloaded: true,
+    );
+
+    final source = File(p.join(supportDir.path, 'source.db'));
+    await insert(source, key: 'same', body: '', downloaded: false);
+    await insert(
+      source,
+      key: 'edited',
+      body: '',
+      downloaded: false,
+      hash: 'd',
+    );
+    final packDir = Directory(p.join(supportDir.path, 'corpora'))..createSync();
+    await File(
+      p.join(packDir.path, 'en.catalog.db.gz'),
+    ).writeAsBytes(GZipCodec().encode(await source.readAsBytes()));
+
+    final db = AppDatabase(
+      openCorpusConnection(
+        name: 'en',
+        supportDir: supportDir,
+        documentsDir: docsDir,
+      ),
+    );
+    addTearDown(db.close);
+    final rows = {
+      for (final row in await db.select(db.poems).get()) row.poemKey: row,
+    };
+    expect(rows['same']!.body, 'Kept body');
+    expect(rows['same']!.bodyDownloaded, isTrue);
+    expect(rows['edited']!.body, isEmpty);
+    expect(rows['edited']!.bodyDownloaded, isFalse);
+  });
+
   group('bundled asset fallback', () {
     late Uint8List assetBytes;
 

@@ -617,6 +617,93 @@ void main() {
     );
 
     testWidgets(
+      'corpus bump keeps packs and modules unchanged in the new release '
+      'and removes only changed ones',
+      (tester) async {
+        final model = speechModelForLanguage('en');
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          selectedLanguagesPrefKey: ['en'],
+          'installed_corpus_version': '0.0+0',
+          installedCorpusVersionPrefKeyForLanguage('en'): '0.0+0',
+          'installed_model_id': model.id,
+          'installed_model_sha256': model.sha256,
+        });
+        final catalogBytes = utf8.encode('en-catalog-unchanged');
+        final ftsBytes = utf8.encode('en-fts-unchanged');
+        final newVecBytes = utf8.encode('en-vec-new');
+        final harness = _AppHarness()..installGateFiles(language: 'en');
+        // Catalog-based install: only the catalog pack is present.
+        File('${harness.corpusDir.path}/en.db.gz').deleteSync();
+        final catalog = File('${harness.corpusDir.path}/en.catalog.db.gz')
+          ..writeAsBytesSync(catalogBytes);
+        final fts = File('${harness.corpusDir.path}/en.fts.db.gz')
+          ..writeAsBytesSync(ftsBytes);
+        final staleVec = File('${harness.corpusDir.path}/en.vec.bin.gz')
+          ..writeAsStringSync('en-vec-old');
+        final manifestJson = json.encode({
+          'en': {
+            'file': 'en.db.gz',
+            'size': 1,
+            'sha256': sha256.convert(utf8.encode('en-full')).toString(),
+            'version': corpusDataVersion,
+            'schema_version': 3,
+            'modules': {
+              'catalog': {
+                'file': 'en.catalog.db.gz',
+                'size': catalogBytes.length,
+                'sha256': sha256.convert(catalogBytes).toString(),
+              },
+              'fts': {
+                'file': 'en.fts.db.gz',
+                'size': ftsBytes.length,
+                'sha256': sha256.convert(ftsBytes).toString(),
+              },
+              'vectors': {
+                'file': 'en.vec.bin.gz',
+                'size': newVecBytes.length,
+                'sha256': sha256.convert(newVecBytes).toString(),
+                'model_id': defaultEmbeddingModelId,
+                'dims': 32,
+              },
+            },
+          },
+        });
+        final requested = <String>[];
+        final client = MockClient((req) async {
+          requested.add(req.url.path);
+          if (req.url.path.endsWith('manifest.json')) {
+            return http.Response(manifestJson, 200);
+          }
+          return http.Response('not found', 404);
+        });
+
+        await tester.pumpWidget(harness.build(client: client));
+        await _pumpWithIoUntil(
+          tester,
+          () => find.byType(HomePage).evaluate().isNotEmpty,
+        );
+
+        expect(find.text('Select Language'), findsNothing);
+        expect(find.byType(HomePage), findsOneWidget);
+        expect(catalog.existsSync(), isTrue);
+        expect(fts.existsSync(), isTrue);
+        expect(staleVec.existsSync(), isFalse);
+        expect(
+          requested.where((path) => !path.endsWith('manifest.json')),
+          isEmpty,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('installed_corpus_version'), corpusDataVersion);
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          corpusDataVersion,
+        );
+      },
+    );
+
+    testWidgets(
       'self-heals mismatched packs and modules against manifest when '
       'per-language version is missing',
       (tester) async {
@@ -859,6 +946,34 @@ void main() {
     );
 
     testWidgets(
+      'purges leftover modules on offline corpus bump with nothing installed',
+      (tester) async {
+        final client = MockClient((_) async => http.Response('offline', 503));
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          selectedLanguagesPrefKey: ['en'],
+          'installed_corpus_version': '0.0+0',
+          installedCorpusVersionPrefKeyForLanguage('en'): '0.0+0',
+        });
+        final harness = _AppHarness();
+        final staleFts = File('${harness.corpusDir.path}/en.fts.db.gz')
+          ..writeAsStringSync('stale-fts');
+
+        await tester.pumpWidget(harness.build(client: client));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select Language'), findsOneWidget);
+        expect(staleFts.existsSync(), isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
       'opens home when installed version matches dynamically discovered latest',
       (tester) async {
         final client = MockClient((req) async {
@@ -948,7 +1063,10 @@ void main() {
             latestUrl: 'https://example.test/latest.json',
           ),
         );
-        await tester.pumpAndSettle();
+        await _pumpWithIoUntil(
+          tester,
+          () => find.text('Select Language').evaluate().isNotEmpty,
+        );
 
         expect(find.text('Select Language'), findsOneWidget);
         expect(harness.openedLanguages, isEmpty);
@@ -1102,6 +1220,21 @@ void main() {
       },
     );
   });
+}
+
+/// Pumps frames while letting real file IO (e.g. SHA-256 verification of
+/// installed packs) complete, until [done] holds, then settles.
+Future<void> _pumpWithIoUntil(
+  WidgetTester tester,
+  bool Function() done,
+) async {
+  for (var i = 0; i < 40 && !done(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump();
+  }
+  await tester.pumpAndSettle();
 }
 
 /// Builds the [App] with in-memory databases and no network access.

@@ -195,11 +195,86 @@ class _AppState extends State<App> {
 
   Future<void> _purgeStaleCorpusResources(SharedPreferences prefs) async {
     for (final lang in onboardingLanguages) {
-      await prefs.remove(installedCorpusVersionPrefKeyForLanguage(lang));
-      await _uninstallCorpusPackSafe('$lang.db.gz');
-      await _uninstallCorpusPackSafe('$lang.catalog.db.gz');
-      await _uninstallModuleSafe('$lang.fts.db.gz');
-      await _uninstallModuleSafe(vectorIndexFileFor(lang));
+      await _purgeLanguageResources(prefs, lang);
+    }
+  }
+
+  Future<void> _purgeLanguageResources(
+    SharedPreferences prefs,
+    String lang,
+  ) async {
+    await prefs.remove(installedCorpusVersionPrefKeyForLanguage(lang));
+    await _uninstallCorpusPackSafe('$lang.db.gz');
+    await _uninstallCorpusPackSafe('$lang.catalog.db.gz');
+    await _uninstallModuleSafe('$lang.fts.db.gz');
+    await _uninstallModuleSafe(vectorIndexFileFor(lang));
+  }
+
+  /// Removes installed packs and modules whose SHA-256 no longer matches
+  /// [manifest] and stamps the per-language corpus version for languages
+  /// that remain installed.
+  ///
+  /// Files that did not change between corpus releases are kept, so a
+  /// release only downloads what actually changed. When [purgeMissing] is
+  /// true, resources of languages absent from [manifest] are removed too.
+  Future<void> _pruneAgainstManifest(
+    SharedPreferences prefs,
+    CorpusManifest manifest, {
+    bool purgeMissing = false,
+  }) async {
+    for (final lang in onboardingLanguages) {
+      final pack = manifest.packs[lang];
+      if (pack == null) {
+        if (purgeMissing) await _purgeLanguageResources(prefs, lang);
+        continue;
+      }
+      final fullId = '$lang.db.gz';
+      if (widget.resources.isCorpusPackPresent(fullId) &&
+          !await widget.resources.isCorpusPackInstalled(
+            fullId,
+            pack.sha256,
+          )) {
+        await widget.resources.uninstallCorpusPack(fullId);
+      }
+      final catalog = pack.modules?.catalog;
+      final catalogId = '$lang.catalog.db.gz';
+      if (widget.resources.isCorpusPackPresent(catalogId) &&
+          (catalog == null ||
+              !await widget.resources.isCorpusPackInstalled(
+                catalog.file,
+                catalog.sha256,
+              ))) {
+        await widget.resources.uninstallCorpusPack(catalogId);
+      }
+      final fts = pack.modules?.fts;
+      final ftsId = '$lang.fts.db.gz';
+      if (widget.resources.isModulePresent(ftsId) &&
+          (fts == null ||
+              !await widget.resources.isModuleInstalled(
+                ftsId,
+                fts.sha256,
+              ))) {
+        await widget.resources.uninstallModule(ftsId);
+      }
+      final vec = pack.modules?.vectors;
+      final vecId = vectorIndexFileFor(lang);
+      if (widget.resources.isModulePresent(vecId) &&
+          (vec == null ||
+              !await widget.resources.isModuleInstalled(
+                vecId,
+                vec.sha256,
+              ))) {
+        await widget.resources.uninstallModule(vecId);
+      }
+      final versionKey = installedCorpusVersionPrefKeyForLanguage(lang);
+      if (widget.resources.isLanguageInstalled(lang)) {
+        final verifiedVersion = pack.version.isNotEmpty
+            ? pack.version
+            : widget.manifestClient.activeVersion;
+        await prefs.setString(versionKey, verifiedVersion);
+      } else {
+        await prefs.remove(versionKey);
+      }
     }
   }
 
@@ -209,69 +284,18 @@ class _AppState extends State<App> {
   ) async {
     try {
       final manifest = await widget.manifestClient.fetchManifest(retry: false);
-      for (final lang in onboardingLanguages) {
-        final pack = manifest.packs[lang];
-        if (pack == null) continue;
-        final fullId = '$lang.db.gz';
-        if (widget.resources.isCorpusPackPresent(fullId) &&
-            !await widget.resources.isCorpusPackInstalled(
-              fullId,
-              pack.sha256,
-            )) {
-          await widget.resources.uninstallCorpusPack(fullId);
-        }
-        final catalog = pack.modules?.catalog;
-        final catalogId = '$lang.catalog.db.gz';
-        if (widget.resources.isCorpusPackPresent(catalogId) &&
-            (catalog == null ||
-                !await widget.resources.isCorpusPackInstalled(
-                  catalog.file,
-                  catalog.sha256,
-                ))) {
-          await widget.resources.uninstallCorpusPack(catalogId);
-        }
-        final fts = pack.modules?.fts;
-        final ftsId = '$lang.fts.db.gz';
-        if (widget.resources.isModulePresent(ftsId) &&
-            (fts == null ||
-                !await widget.resources.isModuleInstalled(
-                  ftsId,
-                  fts.sha256,
-                ))) {
-          await widget.resources.uninstallModule(ftsId);
-        }
-        final vec = pack.modules?.vectors;
-        final vecId = vectorIndexFileFor(lang);
-        if (widget.resources.isModulePresent(vecId) &&
-            (vec == null ||
-                !await widget.resources.isModuleInstalled(
-                  vecId,
-                  vec.sha256,
-                ))) {
-          await widget.resources.uninstallModule(vecId);
-        }
-        if (widget.resources.isLanguageInstalled(lang)) {
-          final verifiedVersion = pack.version.isNotEmpty
-              ? pack.version
-              : widget.manifestClient.activeVersion;
-          await prefs.setString(
-            installedCorpusVersionPrefKeyForLanguage(lang),
-            verifiedVersion,
-          );
-        }
-      }
+      await _pruneAgainstManifest(prefs, manifest);
       return activeLanguages.every(widget.resources.isLanguageInstalled);
     } on Object catch (_) {
       return true;
     }
   }
 
-  Future<bool> _canReachManifest() async {
+  Future<CorpusManifest?> _tryFetchManifest() async {
     try {
-      await widget.manifestClient.fetchManifest(retry: false);
-      return true;
+      return await widget.manifestClient.fetchManifest(retry: false);
     } on Object {
-      return false;
+      return null;
     }
   }
 
@@ -289,7 +313,18 @@ class _AppState extends State<App> {
       final hasInstalled = storedLanguages.any(
         widget.resources.isLanguageInstalled,
       );
-      if (!hasInstalled || await _canReachManifest()) {
+      final manifest = await _tryFetchManifest();
+      if (!mounted) return;
+      if (manifest != null) {
+        // Keep every pack and module whose bytes are unchanged in the new
+        // release; only changed or dropped files are removed (and, for
+        // missing language packs, reinstalled by onboarding).
+        await _pruneAgainstManifest(prefs, manifest, purgeMissing: true);
+        if (storedLanguages.isNotEmpty &&
+            storedLanguages.every(widget.resources.isLanguageInstalled)) {
+          await prefs.setString('installed_corpus_version', targetVersion);
+        }
+      } else if (!hasInstalled) {
         await _purgeStaleCorpusResources(prefs);
       } else {
         offlineStaleCorpusOk = true;
