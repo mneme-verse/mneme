@@ -150,6 +150,9 @@ class _AuthorViewState extends State<AuthorView> {
 
   bool get _hasStudy => _maybeReadStudy() != null;
 
+  bool get _hasCloudPoems =>
+      _stats != null && _stats!.downloaded < _stats!.total;
+
   List<PoemFilterPreset> _currentPresets() =>
       _maybeReadPrefs()?.state.filterPresets ?? _localPresets;
 
@@ -226,6 +229,7 @@ class _AuthorViewState extends State<AuthorView> {
       initialFilters: _filters.copyWith(clearAuthor: true),
       initialQuery: _query,
       showStudyStatuses: _hasStudy,
+      showOfflineFilter: _hasCloudPoems,
       allowStartupToggle: false,
       lockedAuthor: widget.authorName,
     );
@@ -264,6 +268,7 @@ class _AuthorViewState extends State<AuthorView> {
             activeLanguages: widget.activeLanguages,
             showAuthorFilter: false,
             showStudyStatuses: _hasStudy,
+            showOfflineFilter: _hasCloudPoems,
             onChanged: (next) {
               _stopVoiceIfOpen();
               final languageChanged = next.language != _filters.language;

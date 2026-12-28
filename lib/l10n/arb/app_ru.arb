@@ -407,5 +407,10 @@
     "filterPresetDeleted": "Фильтр удалён",
     "filterPresetDefaultsRestored": "Стандартные фильтры восстановлены",
     "filterPresetBuiltInTag": "Встроенный",
-    "filterPresetHiddenTag": "Скрыт"
+    "filterPresetHiddenTag": "Скрыт",
+    "filterStatusRecent": "Недавние",
+    "filterOffline": "Офлайн",
+    "filterOfflineOnly": "Только офлайн",
+    "noRecentPoemsTitle": "Недавних стихов пока нет",
+    "noRecentPoemsHint": "Открытые стихотворения появятся здесь для быстрого доступа."
 }

@@ -337,27 +337,12 @@ void main() {
           findsOneWidget,
         );
 
-        // Switch to Passages tab -> no footer and no copyright empty text.
-        await tester.tap(find.byKey(const ValueKey('search-tab-passages')));
-        await tester.pumpAndSettle();
-
-        expect(
-          find.byKey(const ValueKey('search-copyright-footer')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('search-copyright-empty-text')),
-          findsNothing,
-        );
-
-        // Search matching author -> Authors tab shows footer.
+        // Search matching author -> unified feed shows authors & footer.
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'Пушкин',
         );
         await _waitForDebounce(tester);
-        await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
-        await tester.pumpAndSettle();
 
         expect(
           find.byKey(const ValueKey('search-copyright-footer')),
@@ -496,14 +481,6 @@ void main() {
         );
         expect(
           find.byKey(const ValueKey('search-copyright-empty-add')),
-          findsOneWidget,
-        );
-
-        // Empty Authors tab also shows the copyright explanation.
-        await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('search-copyright-empty-text')),
           findsOneWidget,
         );
       },

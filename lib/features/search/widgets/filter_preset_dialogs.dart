@@ -152,6 +152,7 @@ Future<FilterPresetEditorResult?> showFilterPresetEditor({
   String initialQuery = '',
   bool isStartup = false,
   bool showStudyStatuses = true,
+  bool showOfflineFilter = false,
   bool allowStartupToggle = true,
   String? lockedAuthor,
   Future<List<AuthorListItem>> Function()? loadAuthors,
@@ -170,6 +171,7 @@ Future<FilterPresetEditorResult?> showFilterPresetEditor({
       initialQuery: initialQuery,
       isStartup: isStartup,
       showStudyStatuses: showStudyStatuses,
+      showOfflineFilter: showOfflineFilter,
       allowStartupToggle: allowStartupToggle,
       lockedAuthor: lockedAuthor,
       loadAuthors: loadAuthors,
@@ -185,6 +187,7 @@ class _FilterPresetEditorBody extends StatefulWidget {
     required this.initialQuery,
     required this.isStartup,
     required this.showStudyStatuses,
+    required this.showOfflineFilter,
     required this.allowStartupToggle,
     required this.studiedCountByAuthor,
     this.existing,
@@ -200,6 +203,7 @@ class _FilterPresetEditorBody extends StatefulWidget {
   final String initialQuery;
   final bool isStartup;
   final bool showStudyStatuses;
+  final bool showOfflineFilter;
   final bool allowStartupToggle;
   final String? lockedAuthor;
   final Future<List<AuthorListItem>> Function()? loadAuthors;
@@ -545,6 +549,16 @@ class _FilterPresetEditorBodyState extends State<_FilterPresetEditorBody> {
                     }
                   },
                 ),
+                if (widget.showOfflineFilter || _filters.offlineOnly)
+                  SwitchListTile(
+                    key: const ValueKey('preset-editor-offline'),
+                    contentPadding: EdgeInsets.zero,
+                    value: _filters.offlineOnly,
+                    title: Text(l10n.filterOfflineOnly),
+                    onChanged: (value) => setState(
+                      () => _filters = _filters.copyWith(offlineOnly: value),
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 CheckboxListTile(
                   key: const ValueKey('preset-editor-include-query'),
@@ -715,6 +729,9 @@ String summarizeFilterPreset(BuildContext context, PoemFilterPreset preset) {
   if (f.sort != PoemSortOrder.defaultOrder) {
     parts.add(filterSortLabel(context, f.sort));
   }
+  if (f.offlineOnly) {
+    parts.add(context.l10n.filterOfflineOnly);
+  }
   if (preset.hasQuery) {
     parts.add('«${preset.query!}»');
   }
@@ -754,6 +771,7 @@ Future<void> showManageFilterPresetsDialog({
   required List<PoemFilterPreset> initialPresets,
   required String? initialStartupPresetId,
   required FilterPresetManagerCallbacks callbacks,
+  bool showOfflineFilter = false,
   AppPreferencesCubit? prefsCubit,
   Future<List<AuthorListItem>> Function()? loadAuthors,
   Map<String, int> studiedCountByAuthor = const <String, int>{},
@@ -766,6 +784,7 @@ Future<void> showManageFilterPresetsDialog({
     bodyBuilder: (dialogContext) => _ManageFilterPresetsBody(
       activeLanguages: activeLanguages,
       showStudyStatuses: showStudyStatuses,
+      showOfflineFilter: showOfflineFilter,
       initialPresets: initialPresets,
       initialStartupPresetId: initialStartupPresetId,
       callbacks: callbacks,
@@ -780,6 +799,7 @@ class _ManageFilterPresetsBody extends StatefulWidget {
   const _ManageFilterPresetsBody({
     required this.activeLanguages,
     required this.showStudyStatuses,
+    required this.showOfflineFilter,
     required this.initialPresets,
     required this.initialStartupPresetId,
     required this.callbacks,
@@ -790,6 +810,7 @@ class _ManageFilterPresetsBody extends StatefulWidget {
 
   final List<String> activeLanguages;
   final bool showStudyStatuses;
+  final bool showOfflineFilter;
   final List<PoemFilterPreset> initialPresets;
   final String? initialStartupPresetId;
   final FilterPresetManagerCallbacks callbacks;
@@ -826,6 +847,7 @@ class _ManageFilterPresetsBodyState extends State<_ManageFilterPresetsBody> {
       activeLanguages: widget.activeLanguages,
       existingIds: {for (final p in presets) p.id},
       showStudyStatuses: widget.showStudyStatuses,
+      showOfflineFilter: widget.showOfflineFilter,
       loadAuthors: widget.loadAuthors,
       studiedCountByAuthor: widget.studiedCountByAuthor,
     );
@@ -852,6 +874,7 @@ class _ManageFilterPresetsBodyState extends State<_ManageFilterPresetsBody> {
       existing: preset,
       isStartup: startupId == preset.id,
       showStudyStatuses: widget.showStudyStatuses,
+      showOfflineFilter: widget.showOfflineFilter,
       loadAuthors: widget.loadAuthors,
       studiedCountByAuthor: widget.studiedCountByAuthor,
     );

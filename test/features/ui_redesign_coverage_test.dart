@@ -175,6 +175,7 @@ class _FailingSearchPoetryRepository extends PoetryRepository {
     List<String> activeLanguages, {
     bool includeLibrary = true,
     bool includeUser = true,
+    bool offlineOnly = false,
   }) async {
     throw StateError('search boom');
   }

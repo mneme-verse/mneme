@@ -5,6 +5,7 @@ import 'package:mneme/l10n/l10n.dart';
 /// Built-in filter presets bundled with the app.
 enum BuiltInFilterPreset {
   all('builtin_all'),
+  recent('builtin_recent'),
   due('builtin_due'),
   mistakes('builtin_mistakes'),
   inStudy('builtin_in_study'),
@@ -27,6 +28,7 @@ enum BuiltInFilterPreset {
 /// Curated icon keys selectable for filter presets.
 const List<String> filterPresetIconKeys = <String>[
   'library',
+  'history',
   'schedule',
   'mistakes',
   'study',
@@ -43,6 +45,7 @@ const List<String> filterPresetIconKeys = <String>[
 /// Resolves a stored icon key to a Material [IconData].
 IconData filterPresetIconData(String key) => switch (key) {
   'library' => Icons.menu_book_outlined,
+  'history' => Icons.history,
   'schedule' => Icons.schedule_outlined,
   'mistakes' => Icons.error_outline,
   'study' => Icons.school_outlined,
@@ -64,6 +67,12 @@ const List<PoemFilterPreset> kDefaultFilterPresets = <PoemFilterPreset>[
     builtIn: BuiltInFilterPreset.all,
     iconKey: 'library',
     filters: PoemFilterState(),
+  ),
+  PoemFilterPreset(
+    id: 'builtin_recent',
+    builtIn: BuiltInFilterPreset.recent,
+    iconKey: 'history',
+    filters: PoemFilterState(status: PoemStatusFilter.recent),
   ),
   PoemFilterPreset(
     id: 'builtin_due',
@@ -148,6 +157,7 @@ class PoemFilterPreset {
   static String _defaultIconFor(BuiltInFilterPreset builtIn) =>
       switch (builtIn) {
         BuiltInFilterPreset.all => 'library',
+        BuiltInFilterPreset.recent => 'history',
         BuiltInFilterPreset.due => 'schedule',
         BuiltInFilterPreset.mistakes => 'mistakes',
         BuiltInFilterPreset.inStudy => 'study',
@@ -187,6 +197,7 @@ class PoemFilterPreset {
     if (override != null && override.isNotEmpty) return override;
     return switch (builtIn) {
       BuiltInFilterPreset.all => l10n.filterStatusAll,
+      BuiltInFilterPreset.recent => l10n.filterStatusRecent,
       BuiltInFilterPreset.due => l10n.studyTabDue,
       BuiltInFilterPreset.mistakes => l10n.studyTabMistakes,
       BuiltInFilterPreset.inStudy => l10n.filterStatusInStudy,

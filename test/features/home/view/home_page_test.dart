@@ -254,8 +254,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Мой дядя самых честных правил'), findsOneWidget);
 
-        // Search "Пушкин" under default Due filter -> auto-selects Authors tab
-        // with strict "Search everywhere" banner.
+        // Search "Пушкин" under default Due filter -> unified feed shows
+        // Passages and Authors sections with strict "Search everywhere" banner.
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'Пушкин',
@@ -263,32 +263,64 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
 
+        final searchScrollable = find
+            .descendant(
+              of:
+                  find
+                      .byKey(const ValueKey('home-search-input'))
+                      .evaluate()
+                      .isEmpty
+                  ? find.byType(HomePage)
+                  : find.byType(Scaffold),
+              matching: find.byType(Scrollable),
+            )
+            .last;
         expect(
-          find.byKey(const ValueKey('search-tab-authors')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('search-author-result-Александр Пушкин')),
+          find.byKey(const ValueKey('search-section-passages')),
           findsOneWidget,
         );
         expect(
           find.byKey(const ValueKey('search-fallback-library')),
           findsOneWidget,
         );
-
-        // Switch to Passages tab -> grouped, Onegin still collapsed cleanly.
-        await tester.tap(find.byKey(const ValueKey('search-tab-passages')));
-        await tester.pumpAndSettle();
         expect(find.text('Евгений Онегин'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('search-author-result-Александр Пушкин')),
+          200,
+          scrollable: searchScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('search-section-authors')),
+          findsOneWidget,
+        );
 
         // Tap "Search everywhere" -> clears strict status/source filters,
         // keeping query and revealing all 3 Pushkin poems.
-        await tester.tap(find.byKey(const ValueKey('search-fallback-library')));
+        final fallbackBtn = find.byKey(
+          const ValueKey('search-fallback-library'),
+        );
+        await tester.scrollUntilVisible(
+          fallbackBtn,
+          -200,
+          scrollable: searchScrollable,
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
+        await tester.tap(fallbackBtn);
         await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('Пророк'),
+          200,
+          scrollable: searchScrollable,
+        );
         expect(find.text('Пророк'), findsOneWidget);
-        expect(find.text('Евгений Онегин'), findsOneWidget);
+        expect(find.text('Евгений Онегин'), findsWidgets);
+        await tester.scrollUntilVisible(
+          find.text('Зимнее утро'),
+          200,
+          scrollable: searchScrollable,
+        );
         expect(find.text('Зимнее утро'), findsOneWidget);
       },
     );
@@ -383,7 +415,7 @@ void main() {
         await tester.pageBack();
         await tester.pumpAndSettle();
 
-        // Search Poe, switch to Poems, open Reader, tap author -> pushes
+        // Search Poe, open Reader, tap author -> pushes
         // AuthorPage on top of ReaderPage (Back returns to ReaderPage).
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
@@ -393,9 +425,14 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('search-fallback-library')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
+        final annabelLee = find.text('Annabel Lee');
+        await tester.scrollUntilVisible(
+          annabelLee,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Annabel Lee'));
+        await tester.tap(annabelLee);
         await tester.pumpAndSettle();
         expect(find.byType(ReaderPage), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('reader-author-link')));
@@ -442,15 +479,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Search Poe, switch to Poems, select Annabel Lee on right pane.
+        // Search Poe, select Annabel Lee on right pane.
         await tester.enterText(
           find.byKey(const ValueKey('home-search-input')),
           'Poe',
         );
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
-        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Annabel Lee').first);
         await tester.tap(find.text('Annabel Lee').first);
         await tester.pumpAndSettle();
         expect(
@@ -701,8 +737,6 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
-        await tester.pumpAndSettle();
 
         expect(find.text('Frost and sun'), findsOneWidget);
         final firstLineWidget = tester.widget<Text>(find.text('Frost and sun'));
@@ -713,12 +747,13 @@ void main() {
         // Deduplicated title "I loved you" should appear only once (no repeat).
         expect(find.text('I loved you'), findsOneWidget);
 
-        // 2) Switch to Authors tab and tap author to enter author filter.
-        await tester.tap(find.byKey(const ValueKey('search-tab-authors')));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('search-author-result-Test Poet')),
+        // 2) Tap author in the Authors section to enter author filter.
+        final authorResult = find.byKey(
+          const ValueKey('search-author-result-Test Poet'),
         );
+        await tester.ensureVisible(authorResult);
+        await tester.pumpAndSettle();
+        await tester.tap(authorResult);
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
 

@@ -9,6 +9,9 @@ enum PoemStatusFilter {
   /// All matching poems (library + custom works).
   all,
 
+  /// Recently opened poems ordered most recent first.
+  recent,
+
   /// Only poems enrolled in spaced repetition study.
   inStudy,
 
@@ -92,18 +95,6 @@ enum PoemSortOrder {
   studyProgress,
 }
 
-/// Category tab shown when a text search query is active.
-enum SearchResultCategory {
-  /// Matching authors.
-  authors,
-
-  /// Matching poems.
-  poems,
-
-  /// Matching study passages grouped by poem.
-  passages,
-}
-
 /// Immutable filter and sort configuration shared by Home and Author views.
 @immutable
 class PoemFilterState {
@@ -114,6 +105,7 @@ class PoemFilterState {
     this.language,
     this.length = PoemLengthFilter.all,
     this.sort = PoemSortOrder.defaultOrder,
+    this.offlineOnly = false,
   });
 
   /// Parses [json] defensively, falling back to neutral defaults on invalid or
@@ -155,6 +147,9 @@ class PoemFilterState {
               PoemSortOrder.defaultOrder)
         : PoemSortOrder.defaultOrder;
 
+    final offlineOnly =
+        json['offlineOnly'] is bool && json['offlineOnly']! as bool;
+
     return PoemFilterState(
       status: status,
       author: asNonEmptyString(json['author']),
@@ -162,6 +157,7 @@ class PoemFilterState {
       language: asNonEmptyString(json['language']),
       length: length,
       sort: sort,
+      offlineOnly: offlineOnly,
     );
   }
 
@@ -171,13 +167,15 @@ class PoemFilterState {
   final String? language;
   final PoemLengthFilter length;
   final PoemSortOrder sort;
+  final bool offlineOnly;
 
-  /// True when [status], [source], or [length] narrows results away from the
-  /// full library.
+  /// True when [status], [source], [length], or [offlineOnly] narrows results
+  /// away from the full library.
   bool get restrictsLibrary =>
       status != PoemStatusFilter.all ||
       source != PoemSourceFilter.all ||
-      length != PoemLengthFilter.all;
+      length != PoemLengthFilter.all ||
+      offlineOnly;
 
   /// True when any filter or sort differs from [defaults].
   bool isModifiedFrom(PoemFilterState defaults) => this != defaults;
@@ -198,6 +196,7 @@ class PoemFilterState {
     'language': language,
     'length': length.name,
     'sort': sort.name,
+    'offlineOnly': offlineOnly,
   };
 
   PoemFilterState copyWith({
@@ -209,6 +208,7 @@ class PoemFilterState {
     bool clearLanguage = false,
     PoemLengthFilter? length,
     PoemSortOrder? sort,
+    bool? offlineOnly,
   }) {
     return PoemFilterState(
       status: status ?? this.status,
@@ -217,6 +217,7 @@ class PoemFilterState {
       language: clearLanguage ? null : (language ?? this.language),
       length: length ?? this.length,
       sort: sort ?? this.sort,
+      offlineOnly: offlineOnly ?? this.offlineOnly,
     );
   }
 
@@ -228,12 +229,13 @@ class PoemFilterState {
         other.source == source &&
         other.language == language &&
         other.length == length &&
-        other.sort == sort;
+        other.sort == sort &&
+        other.offlineOnly == offlineOnly;
   }
 
   @override
   int get hashCode =>
-      Object.hash(status, author, source, language, length, sort);
+      Object.hash(status, author, source, language, length, sort, offlineOnly);
 }
 
 /// Study chunks and/or whole-poem due item grouped under a single parent poem.

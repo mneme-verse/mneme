@@ -8,7 +8,6 @@ import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
-import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/import/share_intent_service.dart';
 import 'package:mneme/features/import/text_import_parser.dart';
@@ -246,7 +245,8 @@ class _HomeViewState extends State<HomeView> {
   static const PoemFilterState _defaultFilters = PoemFilterState();
   late PoemFilterState _filters;
   String _query = '';
-  SearchResultCategory? _manualCategory;
+  bool _authorsExpanded = false;
+  bool _passagesExpanded = false;
   WebSessionController? _webSession;
   Poem? _selectedPoem;
   bool _selectedPoemReviewMode = false;
@@ -293,6 +293,7 @@ class _HomeViewState extends State<HomeView> {
         sourceFilter: _filters.source.name,
         lengthFilter: _filters.length.name,
         sortOrder: _filters.sort.name,
+        offlineOnly: _filters.offlineOnly,
         activePresetId: activePreset?.id,
         selectedSearchPoemKey: poemKey,
         selectedSearchChunkId: chunkId,
@@ -543,8 +544,9 @@ class _HomeViewState extends State<HomeView> {
           text: nextQuery,
           selection: TextSelection.collapsed(offset: nextQuery.length),
         );
-        _manualCategory = null;
       }
+      _authorsExpanded = false;
+      _passagesExpanded = false;
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -713,6 +715,7 @@ class _HomeViewState extends State<HomeView> {
       initialFilters: _filters,
       initialQuery: _query,
       showStudyStatuses: _hasStudy,
+      showOfflineFilter: _hasCloudPoems(),
       loadAuthors: () =>
           context.read<PoetryRepository>().getAllAuthorItems(_activeLanguages),
       studiedCountByAuthor: context.read<SearchCubit>().state is SearchLoaded
@@ -730,6 +733,11 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
+  bool _hasCloudPoems() {
+    final state = context.read<SearchCubit>().state;
+    return state is SearchLoaded && state.hasCloudPoems;
+  }
+
   Future<void> _openEditPreset(PoemFilterPreset preset) async {
     _stopVoiceIfOpen();
     final l10n = context.l10n;
@@ -743,6 +751,7 @@ class _HomeViewState extends State<HomeView> {
       existing: preset,
       isStartup: startupId == preset.id,
       showStudyStatuses: _hasStudy,
+      showOfflineFilter: _hasCloudPoems(),
       loadAuthors: () =>
           context.read<PoetryRepository>().getAllAuthorItems(_activeLanguages),
       studiedCountByAuthor: searchState is SearchLoaded
@@ -764,6 +773,7 @@ class _HomeViewState extends State<HomeView> {
       context: context,
       activeLanguages: _activeLanguages,
       showStudyStatuses: _hasStudy,
+      showOfflineFilter: _hasCloudPoems(),
       initialPresets: _currentPresets(),
       initialStartupPresetId: _currentStartupPresetId(),
       prefsCubit: _maybeReadPrefs(),
@@ -1168,7 +1178,8 @@ class _HomeViewState extends State<HomeView> {
     );
     setState(() {
       _query = value;
-      _manualCategory = null;
+      _authorsExpanded = false;
+      _passagesExpanded = false;
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -1301,6 +1312,7 @@ class _HomeViewState extends State<HomeView> {
         language: validLang,
         length: length,
         sort: sort,
+        offlineOnly: home.offlineOnly,
       );
       _lastAppliedPresetId = home.activePresetId;
       _pendingPoemKey = home.selectedSearchPoemKey ?? home.selectedStudyPoemKey;
@@ -1376,7 +1388,8 @@ class _HomeViewState extends State<HomeView> {
     _searchController.clear();
     setState(() {
       _query = '';
-      _manualCategory = null;
+      _authorsExpanded = false;
+      _passagesExpanded = false;
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -1399,6 +1412,8 @@ class _HomeViewState extends State<HomeView> {
     _stopVoiceIfOpen();
     setState(() {
       _filters = next;
+      _authorsExpanded = false;
+      _passagesExpanded = false;
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -1415,8 +1430,10 @@ class _HomeViewState extends State<HomeView> {
         status: PoemStatusFilter.all,
         source: PoemSourceFilter.all,
         length: PoemLengthFilter.all,
+        offlineOnly: false,
       );
-      _manualCategory = null;
+      _authorsExpanded = false;
+      _passagesExpanded = false;
       _selectedPoem = null;
       _selectedChunks = null;
       _pendingPoemKey = null;
@@ -1548,10 +1565,11 @@ class _HomeViewState extends State<HomeView> {
       if (clearQueryOnSave) {
         _searchController.clear();
         _query = '';
-        _manualCategory = null;
         _pendingPoemKey = null;
         _pendingChunkId = null;
       }
+      _authorsExpanded = false;
+      _passagesExpanded = false;
       _filters = _filters.copyWith(
         status: PoemStatusFilter.all,
         source: isMyWork ? PoemSourceFilter.my : PoemSourceFilter.all,
@@ -1735,18 +1753,6 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
-  SearchResultCategory _resolveCategory(SearchLoaded state) {
-    final manual = _manualCategory;
-    if (manual != null) return manual;
-    if (isStrongAuthorQuery(state.queryText, state.authors)) {
-      return SearchResultCategory.authors;
-    }
-    if (state.poems.isNotEmpty) return SearchResultCategory.poems;
-    if (state.authors.isNotEmpty) return SearchResultCategory.authors;
-    if (state.studyGroups.isNotEmpty) return SearchResultCategory.passages;
-    return SearchResultCategory.poems;
-  }
-
   (StudyChunkItem?, List<StudyChunkItem>, int, Poem?) _resolveDesktopDetail(
     SearchLoaded state,
   ) {
@@ -1906,7 +1912,6 @@ class _HomeViewState extends State<HomeView> {
               ],
             ),
             actions: [
-              _buildRecentActionButton(isDesktop: false),
               IconButton(
                 key: const ValueKey('home-import-button'),
                 tooltip: l10n.importWork,
@@ -2013,7 +2018,6 @@ class _HomeViewState extends State<HomeView> {
                 ),
               ),
             ],
-            _buildRecentActionButton(isDesktop: true),
             IconButton(
               key: const ValueKey('home-import-button'),
               tooltip: l10n.importWork,
@@ -2075,6 +2079,7 @@ class _HomeViewState extends State<HomeView> {
                 defaultFilters: _defaultFilters,
                 activeLanguages: _activeLanguages,
                 showStudyStatuses: _hasStudy,
+                showOfflineFilter: state is SearchLoaded && state.hasCloudPoems,
                 studiedCountByAuthor: studiedByAuthor,
                 loadAuthors: () => context
                     .read<PoetryRepository>()
@@ -2216,7 +2221,8 @@ class _HomeViewState extends State<HomeView> {
         _stopVoiceIfOpen();
         setState(() {
           _query = value;
-          _manualCategory = null;
+          _authorsExpanded = false;
+          _passagesExpanded = false;
           _selectedPoem = null;
           _selectedChunks = null;
           _pendingPoemKey = null;
@@ -2260,7 +2266,6 @@ class _HomeViewState extends State<HomeView> {
     required bool isDesktop,
   }) {
     final hasQuery = state.queryText.isNotEmpty;
-    final category = hasQuery ? _resolveCategory(state) : null;
     final showLangBadge =
         _activeLanguages.length > 1 && _filters.language == null;
     const bottomPad = 24.0;
@@ -2269,34 +2274,17 @@ class _HomeViewState extends State<HomeView> {
         state.filters.restrictsLibrary &&
         counts != null &&
         (counts.authors > 0 || counts.poems > 0);
-    final supportsCopyrightHint =
-        hasQuery &&
-        (category == SearchResultCategory.poems ||
-            category == SearchResultCategory.authors) &&
-        !hasRestrictedLibraryMatches;
-    final categoryHasResults = switch (category) {
-      SearchResultCategory.poems => state.poems.isNotEmpty,
-      SearchResultCategory.authors => state.authors.isNotEmpty,
-      SearchResultCategory.passages => state.studyGroups.isNotEmpty,
-      null => false,
-    };
+    final supportsCopyrightHint = hasQuery && !hasRestrictedLibraryMatches;
+    final hasPoemsOrAuthors =
+        state.poems.isNotEmpty || state.authors.isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (hasQuery && category != null)
-          _SearchCategoryTabs(
-            selected: category,
-            authorsCount: state.authors.length,
-            poemsCount: state.poems.length,
-            passagesCount: state.totalStudyItems,
-            onSelected: (next) => setState(() => _manualCategory = next),
-          ),
         Expanded(
-          child: hasQuery && category != null
-              ? _buildSearchCategoryBody(
+          child: hasQuery
+              ? _buildUnifiedSearchBody(
                   state,
-                  category: category,
                   isDesktop: isDesktop,
                   showLangBadge: showLangBadge,
                   bottomPad: bottomPad,
@@ -2309,7 +2297,7 @@ class _HomeViewState extends State<HomeView> {
                   bottomPad: bottomPad,
                 ),
         ),
-        if (supportsCopyrightHint && categoryHasResults)
+        if (supportsCopyrightHint && hasPoemsOrAuthors)
           _buildSearchCopyrightFooter(),
       ],
     );
@@ -2455,88 +2443,6 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildRecentActionButton({required bool isDesktop}) {
-    return BlocSelector<SearchCubit, SearchState, List<RecentPoem>>(
-      selector: (state) =>
-          state is SearchLoaded ? state.recentPoems : const <RecentPoem>[],
-      builder: (context, recents) {
-        if (recents.isEmpty) return const SizedBox.shrink();
-        return IconButton(
-          key: const ValueKey('home-recent-button'),
-          tooltip: context.l10n.recentPoems,
-          icon: const Icon(Icons.history),
-          onPressed: () => unawaited(
-            _openRecentPoemsSheet(context, recents, isDesktop: isDesktop),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _openRecentPoemsSheet(
-    BuildContext context,
-    List<RecentPoem> recents, {
-    required bool isDesktop,
-  }) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    return showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          key: const ValueKey('recent-poems-sheet'),
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                l10n.recentPoems,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: recents.length,
-                itemBuilder: (context, index) {
-                  final item = recents[index];
-                  return ListTile(
-                    key: ValueKey('recent-poem-card-${item.poemKey}'),
-                    leading: const Icon(Icons.history),
-                    title: Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      item.authorNames,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      unawaited(
-                        _openPoemByKey(
-                          item.poemKey,
-                          item.language,
-                          isDesktop: isDesktop,
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildPoemTile(
     Poem poem,
     SearchLoaded state, {
@@ -2574,14 +2480,14 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildSearchCategoryBody(
+  Widget _buildUnifiedSearchBody(
     SearchLoaded state, {
-    required SearchResultCategory category,
     required bool isDesktop,
     required bool showLangBadge,
     required double bottomPad,
     required bool showCopyrightHint,
   }) {
+    final l10n = context.l10n;
     final counts = state.wholeLibraryCounts;
     final banner =
         state.filters.restrictsLibrary &&
@@ -2593,86 +2499,156 @@ class _HomeViewState extends State<HomeView> {
             onSearchEverywhere: _searchEverywhere,
           )
         : null;
-    final indexPrompt = state.queryText.isNotEmpty
-        ? _buildSearchIndexPrompt(state.queryText)
-        : null;
+    final indexPrompt = _buildSearchIndexPrompt(state.queryText);
 
-    if (category == SearchResultCategory.poems && state.poems.isNotEmpty) {
-      final headerItems = <Widget>[
-        ?indexPrompt,
-        ?banner,
-      ];
-      final footerCount = state.hasMorePoems ? 1 : 0;
-      return ListView.builder(
-        key: ValueKey(
-          'home-search-poems-${state.queryText}-${state.filters.hashCode}',
-        ),
+    final hasAuthors = state.authors.isNotEmpty;
+    final hasPassages = state.studyGroups.isNotEmpty;
+    final hasPoems = state.poems.isNotEmpty;
+    final nonEmptyCount =
+        (hasAuthors ? 1 : 0) + (hasPassages ? 1 : 0) + (hasPoems ? 1 : 0);
+
+    if (nonEmptyCount == 0) {
+      return ListView(
         padding: EdgeInsets.only(bottom: bottomPad),
-        itemCount: headerItems.length + state.poems.length + footerCount,
-        itemBuilder: (context, index) {
-          if (index < headerItems.length) return headerItems[index];
-          final poemIndex = index - headerItems.length;
-          if (poemIndex >= state.poems.length) {
-            return AutoLoadMoreTrigger(
-              key: ValueKey('home-auto-load-${state.poems.length}'),
-              onLoadMore: context.read<SearchCubit>().loadMore,
-            );
-          }
-          return _buildPoemTile(
-            state.poems[poemIndex],
-            state,
-            isDesktop: isDesktop,
-            showLangBadge: showLangBadge,
-          );
-        },
+        children: [
+          indexPrompt,
+          ?banner,
+          _buildEmptySearch(
+            showClear: banner == null,
+            showCopyrightHint: showCopyrightHint,
+          ),
+        ],
       );
     }
 
-    final items = switch (category) {
-      SearchResultCategory.authors =>
-        state.authors.isEmpty
-            ? <Widget>[
-                _buildEmptySearch(
-                  showClear: banner == null,
-                  showCopyrightHint: showCopyrightHint,
-                ),
-              ]
-            : <Widget>[
-                for (final item in state.authors)
-                  AuthorListTile(
-                    item: item,
-                    studiedCount:
-                        state.studiedCountByAuthor[item.author.name] ?? 0,
-                    onTap: () => _openAuthor(
-                      item.author.name,
-                      isDesktop: isDesktop,
-                    ),
-                  ),
-              ],
-      SearchResultCategory.poems => <Widget>[
-        _buildEmptySearch(
-          showClear: banner == null,
-          showCopyrightHint: showCopyrightHint,
-        ),
-      ],
-      SearchResultCategory.passages =>
-        state.studyGroups.isEmpty
-            ? <Widget>[
-                _buildEmptySearch(
-                  showClear: banner == null,
-                  showCopyrightHint: showCopyrightHint,
-                ),
-              ]
-            : _buildStudyGroupWidgets(
-                state,
-                isDesktop: isDesktop,
-                showLangBadge: showLangBadge,
-              ),
-    };
+    final showSectionHeaders = nonEmptyCount >= 2;
+    const previewCount = 3;
+    final prefixWidgets = <Widget>[indexPrompt, ?banner];
 
-    return ListView(
+    void appendAuthors() {
+      if (!hasAuthors) return;
+      if (showSectionHeaders) {
+        prefixWidgets.add(
+          _SearchSectionHeader(
+            key: const ValueKey('search-section-authors'),
+            title: l10n.searchTabAuthors,
+            count: state.authors.length,
+          ),
+        );
+      }
+      final visibleAuthors = _authorsExpanded
+          ? state.authors
+          : state.authors.take(previewCount).toList();
+      for (final item in visibleAuthors) {
+        prefixWidgets.add(
+          AuthorListTile(
+            item: item,
+            studiedCount: state.studiedCountByAuthor[item.author.name] ?? 0,
+            onTap: () => _openAuthor(
+              item.author.name,
+              isDesktop: isDesktop,
+            ),
+          ),
+        );
+      }
+      if (!_authorsExpanded && state.authors.length > previewCount) {
+        prefixWidgets.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: const ValueKey('search-section-authors-show-all'),
+                onPressed: () => setState(() => _authorsExpanded = true),
+                child: Text(l10n.showAllCount(state.authors.length)),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    void appendPassages() {
+      if (!hasPassages) return;
+      if (showSectionHeaders) {
+        prefixWidgets.add(
+          _SearchSectionHeader(
+            key: const ValueKey('search-section-passages'),
+            title: l10n.searchTabPassages,
+            count: state.totalStudyItems,
+          ),
+        );
+      }
+      final visibleGroups = _passagesExpanded
+          ? state.studyGroups
+          : state.studyGroups.take(previewCount).toList();
+      prefixWidgets.addAll(
+        _buildStudyGroupWidgets(
+          state,
+          groups: visibleGroups,
+          isDesktop: isDesktop,
+          showLangBadge: showLangBadge,
+        ),
+      );
+      if (!_passagesExpanded && state.studyGroups.length > previewCount) {
+        prefixWidgets.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: const ValueKey('search-section-passages-show-all'),
+                onPressed: () => setState(() => _passagesExpanded = true),
+                child: Text(l10n.showAllCount(state.studyGroups.length)),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    if (_filters.status.isChunkQueue) {
+      appendPassages();
+      appendAuthors();
+    } else {
+      appendAuthors();
+      appendPassages();
+    }
+
+    if (hasPoems && showSectionHeaders) {
+      prefixWidgets.add(
+        _SearchSectionHeader(
+          key: const ValueKey('search-section-poems'),
+          title: l10n.searchTabPoems,
+          count: state.poems.length,
+          hasMore: state.hasMorePoems,
+        ),
+      );
+    }
+
+    final footerCount = hasPoems && state.hasMorePoems ? 1 : 0;
+    return ListView.builder(
+      key: ValueKey(
+        'home-search-unified-${state.queryText}-${state.filters.hashCode}',
+      ),
       padding: EdgeInsets.only(bottom: bottomPad),
-      children: [?indexPrompt, ?banner, ...items],
+      itemCount: prefixWidgets.length + state.poems.length + footerCount,
+      itemBuilder: (context, index) {
+        if (index < prefixWidgets.length) return prefixWidgets[index];
+        final poemIndex = index - prefixWidgets.length;
+        if (poemIndex >= state.poems.length) {
+          return AutoLoadMoreTrigger(
+            key: ValueKey('home-auto-load-${state.poems.length}'),
+            onLoadMore: context.read<SearchCubit>().loadMore,
+          );
+        }
+        return _buildPoemTile(
+          state.poems[poemIndex],
+          state,
+          isDesktop: isDesktop,
+          showLangBadge: showLangBadge,
+        );
+      },
     );
   }
 
@@ -2717,6 +2693,20 @@ class _HomeViewState extends State<HomeView> {
     }
 
     if (state.poems.isEmpty) {
+      if (_filters.status == PoemStatusFilter.recent) {
+        return ListView(
+          padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
+          children: [
+            _EmptyStudyState(
+              status: PoemStatusFilter.recent,
+              onShowAll: () => _updateFilters(
+                _filters.copyWith(status: PoemStatusFilter.all),
+              ),
+              onImport: () => unawaited(_openImport()),
+            ),
+          ],
+        );
+      }
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -2762,9 +2752,11 @@ class _HomeViewState extends State<HomeView> {
     SearchLoaded state, {
     required bool isDesktop,
     required bool showLangBadge,
+    List<StudyPoemGroup>? groups,
   }) {
     final l10n = context.l10n;
-    final allChunks = [for (final g in state.studyGroups) ...g.chunks];
+    final effectiveGroups = groups ?? state.studyGroups;
+    final allChunks = [for (final g in effectiveGroups) ...g.chunks];
     final selectedChunkId =
         isDesktop && _selectedChunks != null && _selectedChunks!.isNotEmpty
         ? _selectedChunks![_selectedChunkIndex.clamp(
@@ -2785,7 +2777,7 @@ class _HomeViewState extends State<HomeView> {
             label: Text(l10n.startPractice(allChunks.length)),
           ),
         ),
-      for (final group in state.studyGroups)
+      for (final group in effectiveGroups)
         StudyPoemGroupTile(
           group: group,
           statusFilter: _filters.status,
@@ -2976,120 +2968,52 @@ class _HomeViewState extends State<HomeView> {
   }
 }
 
-class _SearchCategoryTabs extends StatelessWidget {
-  const _SearchCategoryTabs({
-    required this.selected,
-    required this.authorsCount,
-    required this.poemsCount,
-    required this.passagesCount,
-    required this.onSelected,
+class _SearchSectionHeader extends StatelessWidget {
+  const _SearchSectionHeader({
+    required this.title,
+    required this.count,
+    this.hasMore = false,
+    super.key,
   });
 
-  final SearchResultCategory selected;
-  final int authorsCount;
-  final int poemsCount;
-  final int passagesCount;
-  final ValueChanged<SearchResultCategory> onSelected;
+  final String title;
+  final int count;
+  final bool hasMore;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final scheme = Theme.of(context).colorScheme;
-    final tabs = [
-      (
-        category: SearchResultCategory.authors,
-        label: l10n.searchTabAuthors,
-        count: authorsCount,
-        key: const ValueKey('search-tab-authors'),
-      ),
-      (
-        category: SearchResultCategory.poems,
-        label: l10n.searchTabPoems,
-        count: poemsCount,
-        key: const ValueKey('search-tab-poems'),
-      ),
-      (
-        category: SearchResultCategory.passages,
-        label: l10n.searchTabPassages,
-        count: passagesCount,
-        key: const ValueKey('search-tab-passages'),
-      ),
-    ];
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final countLabel = hasMore ? '$count+' : '$count';
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
       child: Row(
         children: [
-          for (final tab in tabs)
-            Expanded(
-              child: InkWell(
-                key: tab.key,
-                onTap: () => onSelected(tab.category),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 10,
-                    horizontal: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        width: 2,
-                        color: selected == tab.category
-                            ? scheme.primary
-                            : Colors.transparent,
-                      ),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          tab.label,
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: selected == tab.category
-                                    ? scheme.onSurface
-                                    : scheme.onSurfaceVariant,
-                                fontWeight: selected == tab.category
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: selected == tab.category
-                              ? scheme.primaryContainer
-                              : scheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          child: Text(
-                            '${tab.count}',
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(
-                                  color: selected == tab.category
-                                      ? scheme.onPrimaryContainer
-                                      : scheme.onSurfaceVariant,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+          Text(
+            title,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 6),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              child: Text(
+                countLabel,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
+          ),
         ],
       ),
     );
@@ -3173,11 +3097,14 @@ class _EmptyStudyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
+    final isRecent = status == PoemStatusFilter.recent;
     final title = switch (status) {
+      PoemStatusFilter.recent => l10n.noRecentPoemsTitle,
       PoemStatusFilter.mistakes => l10n.noMistakeChunks,
       PoemStatusFilter.unlearned => l10n.noUnlearnedChunks,
       _ => l10n.nothingDue,
     };
+    final hint = isRecent ? l10n.noRecentPoemsHint : l10n.nothingDueHint;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 16),
@@ -3185,7 +3112,7 @@ class _EmptyStudyState extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.done_all_outlined,
+            isRecent ? Icons.history : Icons.done_all_outlined,
             size: 40,
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -3197,7 +3124,7 @@ class _EmptyStudyState extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            l10n.nothingDueHint,
+            hint,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),

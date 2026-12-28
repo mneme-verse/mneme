@@ -934,7 +934,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('filter-preset-custom_ru_q')));
+      final customPresetTab = find.byKey(
+        const ValueKey('filter-preset-custom_ru_q'),
+      );
+      await tester.ensureVisible(customPresetTab);
+      await tester.pumpAndSettle();
+      await tester.tap(customPresetTab);
       await tester.pumpAndSettle();
       expect(
         tester
@@ -1375,5 +1380,516 @@ void main() {
       await tester.tap(delCustom);
       await tester.pumpAndSettle();
     });
+  });
+
+  group('unified search feed, recent tab, and offline filter coverage', () {
+    test('PoemFilterState and HomeSessionState persist offlineOnly', () {
+      const state = PoemFilterState(offlineOnly: true);
+      expect(state.restrictsLibrary, isTrue);
+      expect(state.copyWith(offlineOnly: false).offlineOnly, isFalse);
+      expect(PoemFilterState.fromJson(state.toJson()), state);
+      expect(
+        PoemFilterState.fromJson(const {'offlineOnly': 'yes'}).offlineOnly,
+        isFalse,
+      );
+      expect(state.hashCode, const PoemFilterState(offlineOnly: true).hashCode);
+
+      const session = HomeSessionState(offlineOnly: true);
+      expect(session.toJson()['offlineOnly'], isTrue);
+      expect(HomeSessionState.fromJson(session.toJson()), session);
+      expect(session.copyWith(offlineOnly: false).offlineOnly, isFalse);
+      expect(
+        session.hashCode,
+        const HomeSessionState(offlineOnly: true).hashCode,
+      );
+    });
+
+    test(
+      'PoetryRepository offlineOnly helpers and SearchCubit recent/offline '
+      'branches',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final studyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(() async {
+          await studyDb.close();
+          await db.close();
+        });
+
+        await db.batchInsertAuthors([
+          {'id': 1, 'name': 'Offline Poet', 'poem_count': 2},
+          {'id': 2, 'name': 'Cloud Poet', 'poem_count': 1},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Alpha Local',
+            'author_names': 'Offline Poet',
+            'body': 'Sun shines bright\nMorning light',
+            'year': '1820',
+            'alt_titles': null,
+            'poemKey': 'en:local1',
+            'language': 'en',
+            'contentHash': 'a'.padLeft(64, '0'),
+            'body_downloaded': 1,
+            'popularity': 10,
+          },
+          {
+            'id': 2,
+            'title': 'Beta Local',
+            'author_names': 'Offline Poet',
+            'body': 'Moon glows soft\nNight aloft',
+            'year': '1830',
+            'alt_titles': null,
+            'poemKey': 'en:local2',
+            'language': 'en',
+            'contentHash': 'b'.padLeft(64, '0'),
+            'body_downloaded': 1,
+            'popularity': 20,
+          },
+          {
+            'id': 3,
+            'title': 'Gamma Cloud',
+            'author_names': 'Cloud Poet',
+            'body': '',
+            'year': '1840',
+            'alt_titles': null,
+            'poemKey': 'en:cloud1',
+            'language': 'en',
+            'contentHash': 'c'.padLeft(64, '0'),
+            'body_downloaded': 0,
+            'popularity': 30,
+          },
+          {
+            'id': 4,
+            'title': 'Delta Ru Local',
+            'author_names': 'Offline Poet',
+            'body': 'Тихая ночь\nЯсный свет',
+            'year': '1850',
+            'alt_titles': null,
+            'poemKey': 'ru:local4',
+            'language': 'ru',
+            'contentHash': 'd'.padLeft(64, '0'),
+            'body_downloaded': 1,
+            'popularity': 5,
+          },
+        ]);
+        await db.batchInsertPoemAuthors([
+          {'poem_id': 1, 'author_id': 1},
+          {'poem_id': 2, 'author_id': 1},
+          {'poem_id': 3, 'author_id': 2},
+          {'poem_id': 4, 'author_id': 1},
+        ]);
+
+        final poetry = PoetryRepository(db, userPoemsDb: studyDb);
+        final study = StudyRepository(studyDb);
+
+        expect(await poetry.hasUndownloadedPoems(const []), isTrue);
+        expect(await poetry.hasUndownloadedPoems(const ['en']), isTrue);
+
+        final sortOffline = await poetry.getPoemSortEntries(
+          const ['en'],
+          offlineOnly: true,
+        );
+        expect(
+          sortOffline.map((e) => e.poemKey),
+          ['en:local1', 'en:local2', 'ru:local4'],
+        );
+
+        final browseOffline = await poetry.getDefaultBrowseKeys(
+          const ['en'],
+          limit: 10,
+          offlineOnly: true,
+        );
+        expect(browseOffline.keys, ['en:local2', 'en:local1', 'ru:local4']);
+
+        // Record recents: missing key, local1, cloud1, ru:local4, local2.
+        await study.recordRecentPoem(
+          poemKey: 'en:missing',
+          poemId: 999,
+          title: 'Missing',
+          authorNames: 'Nobody',
+          language: 'en',
+          openedAt: DateTime.fromMillisecondsSinceEpoch(10, isUtc: true),
+        );
+        await study.recordRecentPoem(
+          poemKey: 'en:local1',
+          poemId: 1,
+          title: 'Alpha Local',
+          authorNames: 'Offline Poet',
+          language: 'en',
+          openedAt: DateTime.fromMillisecondsSinceEpoch(20, isUtc: true),
+        );
+        await study.recordRecentPoem(
+          poemKey: 'en:cloud1',
+          poemId: 3,
+          title: 'Gamma Cloud',
+          authorNames: 'Cloud Poet',
+          language: 'en',
+          openedAt: DateTime.fromMillisecondsSinceEpoch(30, isUtc: true),
+        );
+        await study.recordRecentPoem(
+          poemKey: 'ru:local4',
+          poemId: 4,
+          title: 'Delta Ru Local',
+          authorNames: 'Offline Poet',
+          language: 'ru',
+          openedAt: DateTime.fromMillisecondsSinceEpoch(40, isUtc: true),
+        );
+        await study.recordRecentPoem(
+          poemKey: 'en:local2',
+          poemId: 2,
+          title: 'Beta Local',
+          authorNames: 'Offline Poet',
+          language: 'en',
+          openedAt: DateTime.fromMillisecondsSinceEpoch(50, isUtc: true),
+        );
+
+        // Enroll en:local1 chunks (for recent chunk filter) and en:cloud1
+        // whole due (for offlineOnly skip).
+        await study.addPoemToStudy(
+          poemKey: 'en:local1',
+          poemBody: 'Sun shines bright\nMorning light',
+        );
+        await study.getOrCreateCard('en:cloud1');
+        await studyDb
+            .update(studyDb.studyCards)
+            .write(const StudyCardsCompanion(dueMillis: Value(0)));
+        await study.addPoemToStudy(
+          poemKey: 'en:local2',
+          poemBody: 'Moon glows soft\nNight aloft',
+        );
+
+        final cubit = SearchCubit(poetry, study: study);
+        addTearDown(cubit.close);
+
+        // Recent default order preserves recency (en:local2 before en:local1).
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.recent),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        var loaded = cubit.state as SearchLoaded;
+        expect(loaded.hasCloudPoems, isTrue);
+        expect(
+          loaded.poems.map((p) => p.poemKey).toList(),
+          ['en:local2', 'en:cloud1', 'en:local1'],
+        );
+
+        // Recent with non-default sort, source, author, length, offlineOnly.
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.recent,
+            source: PoemSourceFilter.library,
+            author: 'Offline Poet',
+            length: PoemLengthFilter.short,
+            sort: PoemSortOrder.titleAsc,
+            offlineOnly: true,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(
+          loaded.poems.map((p) => p.poemKey).toList(),
+          ['en:local1', 'en:local2'],
+        );
+
+        // Recent search with chunk match + non-recent chunk skipped.
+        await study.addPoemToStudy(
+          poemKey: 'en:not_recent',
+          poemBody: 'Sun appears here too',
+        );
+        cubit.load(
+          query: 'Sun',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(status: PoemStatusFilter.recent),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(loaded.poems.map((p) => p.poemKey), ['en:local1']);
+
+        // Recent with source=my skips library recent rows.
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.recent,
+            source: PoemSourceFilter.my,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(loaded.poems, isEmpty);
+
+        // Recent with wrong author skips unmatched rows.
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.recent,
+            author: 'Cloud Poet',
+            length: PoemLengthFilter.long,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(loaded.poems, isEmpty);
+
+        // Offline browse + sort + length + due chunk queue.
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(offlineOnly: true),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(
+          loaded.poems.map((p) => p.poemKey),
+          ['en:local2', 'en:local1', 'ru:local4'],
+        );
+
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            offlineOnly: true,
+            sort: PoemSortOrder.titleAsc,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(
+          loaded.poems.map((p) => p.poemKey),
+          ['en:local1', 'en:local2', 'ru:local4'],
+        );
+
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            offlineOnly: true,
+            length: PoemLengthFilter.short,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(
+          loaded.poems.map((p) => p.poemKey),
+          ['en:local2', 'en:local1', 'ru:local4'],
+        );
+
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.due,
+            offlineOnly: true,
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(
+          loaded.studyGroups.any((g) => g.poemKey == 'en:cloud1'),
+          isFalse,
+        );
+
+        // Recent with mismatched language filter inside active languages.
+        cubit.load(
+          query: '',
+          activeLanguages: const ['en', 'ru'],
+          filters: const PoemFilterState(
+            status: PoemStatusFilter.recent,
+            language: 'en',
+          ),
+          immediate: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        loaded = cubit.state as SearchLoaded;
+        expect(
+          loaded.poems.every((p) => p.language == 'en'),
+          isTrue,
+        );
+
+        // All downloaded -> hasUndownloadedPoems returns false.
+        await db.customStatement('DELETE FROM poems WHERE body_downloaded = 0');
+        expect(await poetry.hasUndownloadedPoems(const []), isFalse);
+        expect(await poetry.hasUndownloadedPoems(const ['en']), isFalse);
+      },
+    );
+
+    testWidgets(
+      'HomePage unified search feed expands >3 authors & passages, shows '
+      'empty Recent state, and toggles Offline chip + editor switch',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final studyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(() async {
+          await studyDb.close();
+          await db.close();
+        });
+
+        await db.batchInsertAuthors([
+          for (var i = 1; i <= 4; i++)
+            {'id': i, 'name': 'Common Poet $i', 'poem_count': 1},
+        ]);
+        await db.batchInsertPoems([
+          for (var i = 1; i <= 4; i++)
+            {
+              'id': i,
+              'title': 'Common Poem $i',
+              'author_names': 'Common Poet $i',
+              'body': 'Common verse line $i\nSecond line $i',
+              'year': '180$i',
+              'alt_titles': null,
+              'poemKey': 'en:common:$i',
+              'language': 'en',
+              'contentHash': '$i'.padLeft(64, '0'),
+              'body_downloaded': i == 4 ? 0 : 1,
+            },
+        ]);
+        await db.batchInsertPoemAuthors([
+          for (var i = 1; i <= 4; i++) {'poem_id': i, 'author_id': i},
+        ]);
+
+        final poetry = PoetryRepository(db, userPoemsDb: studyDb);
+        final study = StudyRepository(studyDb);
+        for (var i = 1; i <= 4; i++) {
+          await study.addPoemToStudy(
+            poemKey: 'en:common:$i',
+            poemBody: 'Common verse line $i\nSecond line $i',
+          );
+        }
+
+        final prefs = AppPreferencesCubit();
+        await prefs.load();
+
+        await tester.pumpWidget(
+          _wrap(
+            const HomePage(language: 'en', languages: ['en']),
+            poetry: poetry,
+            study: study,
+            prefs: prefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Empty Recent tab shows history empty state + Show all returns to All.
+        await tester.tap(
+          find.byKey(const ValueKey('filter-preset-builtin_recent')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('No recent poems yet'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('study-empty-import-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('home-empty-show-all')));
+        await tester.pumpAndSettle();
+
+        // Offline chip is visible because poem 4 is cloud-only; toggle it on.
+        final offlineChip = find.byKey(const ValueKey('filter-chip-offline'));
+        await tester.ensureVisible(offlineChip);
+        await tester.tap(offlineChip);
+        await tester.pumpAndSettle();
+
+        // Open preset editor via Save button and toggle Offline only switch.
+        final saveChip = find.byKey(const ValueKey('filter-chip-save'));
+        await tester.ensureVisible(saveChip);
+        await tester.tap(saveChip);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('save-preset-as-new')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-editor-name')),
+          'Local Only',
+        );
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        final offlineSwitch = find.byKey(
+          const ValueKey('preset-editor-offline'),
+        );
+        await tester.ensureVisible(offlineSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(offlineSwitch).value, isTrue);
+        await tester.tap(offlineSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(offlineSwitch).value, isFalse);
+        await tester.tap(offlineSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(offlineSwitch).value, isTrue);
+        await tester.tap(find.byKey(const ValueKey('preset-editor-save')));
+        await tester.pumpAndSettle();
+
+        // Verify summarizeFilterPreset includes Offline only.
+        final managerBtn = find.byKey(
+          const ValueKey('filter-presets-manage-button'),
+        );
+        await tester.tap(managerBtn);
+        await tester.pumpAndSettle();
+        final offlineSummary = find.textContaining('Offline only');
+        await tester.scrollUntilVisible(
+          offlineSummary,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(offlineSummary, findsOneWidget);
+        await tester.tap(find.byIcon(Icons.close).last);
+        await tester.pumpAndSettle();
+
+        // Turn offline filter back off so all 4 authors & 4 study groups match.
+        await tester.ensureVisible(offlineChip);
+        await tester.tap(offlineChip);
+        await tester.pumpAndSettle();
+
+        // Unified search feed shows >3 authors & >3 passages with Show all.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Common',
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('search-section-authors')),
+          findsOneWidget,
+        );
+        final showAllAuthors = find.byKey(
+          const ValueKey('search-section-authors-show-all'),
+        );
+        await tester.scrollUntilVisible(
+          showAllAuthors,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(showAllAuthors);
+        await tester.pumpAndSettle();
+
+        final showAllPassages = find.byKey(
+          const ValueKey('search-section-passages-show-all'),
+        );
+        await tester.scrollUntilVisible(
+          showAllPassages,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(showAllPassages);
+        await tester.pumpAndSettle();
+      },
+    );
   });
 }

@@ -2062,5 +2062,25 @@
     "filterPresetHiddenTag": "Hidden",
     "@filterPresetHiddenTag": {
         "description": "Tag marking a hidden filter preset in the manager dialog"
+    },
+    "filterStatusRecent": "Recent",
+    "@filterStatusRecent": {
+        "description": "Status filter and built-in preset label for recently opened poems"
+    },
+    "filterOffline": "Offline",
+    "@filterOffline": {
+        "description": "Toggle chip label in the filter bar for poems downloaded offline"
+    },
+    "filterOfflineOnly": "Offline only",
+    "@filterOfflineOnly": {
+        "description": "Preset editor switch label restricting results to offline-available poems"
+    },
+    "noRecentPoemsTitle": "No recent poems yet",
+    "@noRecentPoemsTitle": {
+        "description": "Empty state title when the Recent tab has no opened poems"
+    },
+    "noRecentPoemsHint": "Poems you open will appear here for quick access.",
+    "@noRecentPoemsHint": {
+        "description": "Empty state hint explaining how poems appear in the Recent tab"
     }
 }

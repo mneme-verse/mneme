@@ -1067,7 +1067,7 @@ void main() {
             findsNothing,
           );
 
-          // Switch to All -> no inline recent poems carousel.
+          // Switch to All -> no inline recent poems carousel or AppBar button.
           await tester.tap(
             find.byKey(const ValueKey('filter-preset-builtin_all')),
           );
@@ -1078,21 +1078,14 @@ void main() {
           );
           expect(
             find.byKey(const ValueKey('home-recent-button')),
-            findsOneWidget,
-          );
-          await tester.tap(find.byKey(const ValueKey('home-recent-button')));
-          await tester.pumpAndSettle();
-          expect(
-            find.byKey(const ValueKey('recent-poems-sheet')),
-            findsOneWidget,
-          );
-          expect(
-            find.byKey(const ValueKey('recent-poem-card-en:raven')),
-            findsOneWidget,
+            findsNothing,
           );
           await tester.tap(
-            find.byKey(const ValueKey('recent-poem-card-en:raven')),
+            find.byKey(const ValueKey('filter-preset-builtin_recent')),
           );
+          await tester.pumpAndSettle();
+          expect(find.text('The Raven'), findsOneWidget);
+          await tester.tap(find.text('The Raven'));
           await tester.pumpAndSettle();
           if (find.byType(ReaderPage).evaluate().isNotEmpty) {
             await tester.pageBack();
@@ -1169,8 +1162,12 @@ void main() {
             findsNothing,
           );
 
-          // Clear search and test quick revert on edited corpus poem.
+          // Clear search, switch to All, and test quick revert & delete.
           await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey('filter-preset-builtin_all')),
+          );
           await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(const ValueKey('poem-tile-menu-en:raven')),
@@ -1622,16 +1619,12 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Switch to All, open Recent poems sheet, & tap recent poem card.
+          // Switch to Recent tab & tap recent poem tile.
           await tester.tap(
-            find.byKey(const ValueKey('filter-preset-builtin_all')),
+            find.byKey(const ValueKey('filter-preset-builtin_recent')),
           );
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const ValueKey('home-recent-button')));
-          await tester.pumpAndSettle();
-          await tester.tap(
-            find.byKey(const ValueKey('recent-poem-card-en:s:1')),
-          );
+          await tester.tap(find.text('Short 1').first);
           await tester.pumpAndSettle();
 
           // Cancel revert on selected edited poem (checks warning body).
@@ -1657,7 +1650,11 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Select custom poem, edit/save, cancel delete, confirm delete.
+          // Switch back to All, select custom poem, edit/save, cancel/confirm.
+          await tester.tap(
+            find.byKey(const ValueKey('filter-preset-builtin_all')),
+          );
+          await tester.pumpAndSettle();
           await tester.tap(find.text('Desktop Custom').first);
           await tester.pumpAndSettle();
           await tester.tap(

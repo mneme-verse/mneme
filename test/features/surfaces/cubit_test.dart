@@ -395,6 +395,9 @@ void main() {
         when(
           () => mockRepo.isSemanticSearchReady(any()),
         ).thenReturn(false);
+        when(
+          () => mockRepo.hasUndownloadedPoems(any()),
+        ).thenAnswer((_) async => false);
         return SearchCubit(mockRepo, debounce: Duration.zero);
       },
       act: (cubit) => cubit.load(

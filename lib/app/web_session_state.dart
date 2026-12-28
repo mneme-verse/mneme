@@ -19,6 +19,7 @@ class HomeSessionState {
     this.sourceFilter,
     this.lengthFilter,
     this.sortOrder,
+    this.offlineOnly = false,
     this.activePresetId,
     this.selectedSearchPoemKey,
     this.selectedSearchChunkId,
@@ -42,6 +43,7 @@ class HomeSessionState {
       sourceFilter: _asNullableString(json['sourceFilter']),
       lengthFilter: _asNullableString(json['lengthFilter']),
       sortOrder: _asNullableString(json['sortOrder']),
+      offlineOnly: _asBool(json['offlineOnly']) ?? false,
       activePresetId: _asNullableString(json['activePresetId']),
       selectedSearchPoemKey: _asNullableString(json['selectedSearchPoemKey']),
       selectedSearchChunkId: _asInt(json['selectedSearchChunkId']),
@@ -67,6 +69,7 @@ class HomeSessionState {
   final String? sourceFilter;
   final String? lengthFilter;
   final String? sortOrder;
+  final bool offlineOnly;
   final String? activePresetId;
   final String? selectedSearchPoemKey;
   final int? selectedSearchChunkId;
@@ -87,6 +90,7 @@ class HomeSessionState {
     Object? sourceFilter = _sentinel,
     Object? lengthFilter = _sentinel,
     Object? sortOrder = _sentinel,
+    bool? offlineOnly,
     Object? activePresetId = _sentinel,
     Object? selectedSearchPoemKey = _sentinel,
     Object? selectedSearchChunkId = _sentinel,
@@ -119,6 +123,7 @@ class HomeSessionState {
       sortOrder: identical(sortOrder, _sentinel)
           ? this.sortOrder
           : sortOrder as String?,
+      offlineOnly: offlineOnly ?? this.offlineOnly,
       activePresetId: identical(activePresetId, _sentinel)
           ? this.activePresetId
           : activePresetId as String?,
@@ -155,6 +160,7 @@ class HomeSessionState {
     if (sourceFilter != null) 'sourceFilter': sourceFilter,
     if (lengthFilter != null) 'lengthFilter': lengthFilter,
     if (sortOrder != null) 'sortOrder': sortOrder,
+    if (offlineOnly) 'offlineOnly': true,
     if (activePresetId != null) 'activePresetId': activePresetId,
     'selectedSearchPoemKey': selectedSearchPoemKey,
     'selectedSearchChunkId': selectedSearchChunkId,
@@ -179,6 +185,7 @@ class HomeSessionState {
             other.sourceFilter == sourceFilter &&
             other.lengthFilter == lengthFilter &&
             other.sortOrder == sortOrder &&
+            other.offlineOnly == offlineOnly &&
             other.activePresetId == activePresetId &&
             other.selectedSearchPoemKey == selectedSearchPoemKey &&
             other.selectedSearchChunkId == selectedSearchChunkId &&
@@ -201,6 +208,7 @@ class HomeSessionState {
     sourceFilter,
     lengthFilter,
     sortOrder,
+    offlineOnly,
     activePresetId,
     selectedSearchPoemKey,
     selectedSearchChunkId,

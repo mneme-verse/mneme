@@ -183,7 +183,7 @@ void main() {
           iconKey: 'bookmark',
           filters: PoemFilterState(source: PoemSourceFilter.my),
         );
-        final renamedDue = kDefaultFilterPresets[1].copyWith(
+        final renamedDue = kDefaultFilterPresets[2].copyWith(
           customName: 'Review',
         );
         final merged = mergeStoredFilterPresets([
@@ -247,8 +247,8 @@ void main() {
         expect(prefsCubit.state.filterPresets.last, custom);
         expect(prefsCubit.state.startupPresetId, 'custom_1');
 
-        // Reorder custom_1 from index 5 to index 1 (post-removal semantics).
-        await prefsCubit.reorderFilterPresets(5, 1);
+        // Reorder custom_1 from index 6 to index 1 (post-removal semantics).
+        await prefsCubit.reorderFilterPresets(6, 1);
         expect(prefsCubit.state.filterPresets[1].id, 'custom_1');
 
         // Hiding a built-in keeps it in list with hidden: true; deleting custom

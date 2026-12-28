@@ -13,6 +13,7 @@ class GitHubFilterBar extends StatelessWidget {
     required this.onChanged,
     this.showAuthorFilter = true,
     this.showStudyStatuses = true,
+    this.showOfflineFilter = false,
     this.loadAuthors,
     this.studiedCountByAuthor = const <String, int>{},
     this.onSavePreset,
@@ -25,6 +26,7 @@ class GitHubFilterBar extends StatelessWidget {
   final ValueChanged<PoemFilterState> onChanged;
   final bool showAuthorFilter;
   final bool showStudyStatuses;
+  final bool showOfflineFilter;
   final Future<List<AuthorListItem>> Function()? loadAuthors;
   final Map<String, int> studiedCountByAuthor;
   final VoidCallback? onSavePreset;
@@ -85,6 +87,18 @@ class GitHubFilterBar extends StatelessWidget {
               active: sourceModified,
               onPressed: () => _pickSource(context),
             ),
+            if (showOfflineFilter || filters.offlineOnly) ...[
+              const SizedBox(width: 6),
+              _FilterToggleChip(
+                key: const ValueKey('filter-chip-offline'),
+                label: l10n.filterOffline,
+                icon: Icons.offline_pin_outlined,
+                active: filters.offlineOnly,
+                onPressed: () => onChanged(
+                  filters.copyWith(offlineOnly: !filters.offlineOnly),
+                ),
+              ),
+            ],
             if (activeLanguages.length > 1) ...[
               const SizedBox(width: 6),
               _FilterDropdownChip(
@@ -221,6 +235,11 @@ class GitHubFilterBar extends StatelessWidget {
         keySuffix: 'status-all',
       ),
       if (showStudyStatuses) ...[
+        (
+          value: PoemStatusFilter.recent,
+          label: l10n.filterStatusRecent,
+          keySuffix: 'status-recent',
+        ),
         (
           value: PoemStatusFilter.inStudy,
           label: l10n.filterStatusInStudy,
@@ -439,6 +458,7 @@ String filterStatusLabel(BuildContext context, PoemStatusFilter status) {
   final l10n = context.l10n;
   return switch (status) {
     PoemStatusFilter.all => l10n.filterStatusAll,
+    PoemStatusFilter.recent => l10n.filterStatusRecent,
     PoemStatusFilter.inStudy => l10n.filterStatusInStudy,
     PoemStatusFilter.notStarted => l10n.filterStatusNotStarted,
     PoemStatusFilter.due => l10n.studyTabDue,
@@ -528,6 +548,59 @@ class _FilterDropdownChip extends StatelessWidget {
           const SizedBox(width: 2),
           Icon(Icons.keyboard_arrow_down, size: 16, color: fg),
         ],
+      ),
+    );
+  }
+}
+
+class _FilterToggleChip extends StatelessWidget {
+  const _FilterToggleChip({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onPressed,
+    super.key,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = active ? scheme.primaryContainer : scheme.surface;
+    final fg = active ? scheme.onPrimaryContainer : scheme.onSurface;
+    final border = active ? scheme.primary : scheme.outlineVariant;
+
+    return Semantics(
+      toggled: active,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: bg,
+          foregroundColor: fg,
+          side: BorderSide(color: border),
+          shape: const StadiumBorder(),
+          minimumSize: const Size(0, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          visualDensity: VisualDensity.compact,
+        ),
+        onPressed: onPressed,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: fg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: fg,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -574,8 +574,6 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('search-tab-poems')));
-    await tester.pumpAndSettle();
     expect(find.text('Search everywhere'), findsOneWidget);
 
     final searchScrollable = find

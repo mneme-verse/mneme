@@ -21,12 +21,14 @@ class _SpyPoetryRepository extends PoetryRepository {
     List<String> activeLanguages, {
     bool includeLibrary = true,
     bool includeUser = true,
+    bool offlineOnly = false,
   }) {
     getPoemSortEntriesCalls++;
     return super.getPoemSortEntries(
       activeLanguages,
       includeLibrary: includeLibrary,
       includeUser: includeUser,
+      offlineOnly: offlineOnly,
     );
   }
 
@@ -37,6 +39,7 @@ class _SpyPoetryRepository extends PoetryRepository {
     bool includeLibrary = true,
     bool includeUser = true,
     Set<String> excludeKeys = const <String>{},
+    bool offlineOnly = false,
   }) {
     getDefaultBrowseKeysCalls++;
     return super.getDefaultBrowseKeys(
@@ -45,6 +48,7 @@ class _SpyPoetryRepository extends PoetryRepository {
       includeLibrary: includeLibrary,
       includeUser: includeUser,
       excludeKeys: excludeKeys,
+      offlineOnly: offlineOnly,
     );
   }
 
