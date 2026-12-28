@@ -23,13 +23,13 @@ Uri corpusReleaseBase(String tag) =>
 /// (`generateManifest`) and published by `tool/publish_data.dart` as release
 /// `data-v<version>`. At runtime [CorpusManifestClient] prefers `latest.json`
 /// when configured and falls back to this version when offline or unavailable.
-const corpusDataVersion = '1.0+14';
+const corpusDataVersion = '1.0+15';
 
 /// Highest corpus database schema version accepted by this app binary.
 /// Kept in sync with `corpusSchemaVersion` in `lib/db/database.dart`.
 const maxSupportedCorpusSchemaVersion = 7;
 
-/// Release tag for a corpus data version, e.g. `data-v1.0+14`. App releases
+/// Release tag for a corpus data version, e.g. `data-v1.0+15`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
 /// versioning.
 String corpusReleaseTagFor(String version) => 'data-v$version';
@@ -40,15 +40,15 @@ const corpusReleaseTag = 'data-v$corpusDataVersion';
 /// Fallback compressed pack sizes in bytes for [corpusDataVersion], used for
 /// upfront download estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCorpusPackBytes = {
-  'ru': 164688317,
-  'en': 259757573,
+  'ru': 164749845,
+  'en': 259859068,
 };
 
 /// Fallback compressed L0 catalog pack sizes in bytes for upfront Fast Start
 /// estimates before `manifest.json` loads or when offline.
 const Map<String, int> fallbackCatalogPackBytes = {
-  'ru': 11286838,
-  'en': 11137488,
+  'ru': 11366351,
+  'en': 11214257,
 };
 
 /// Fallback compressed pack size in bytes for languages not listed in
