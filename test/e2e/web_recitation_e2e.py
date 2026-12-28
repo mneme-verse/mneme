@@ -10,9 +10,9 @@ microphone:
   3. Main-screen free recitation (HomePage -> Recite) -> download/loading
      progress bar -> live microphone level meter -> real sherpa-onnx transcript &
      FTS5 lookup locating The Raven live -> Stop -> Saved.
-  4. Open poem -> In study -> Recite (cached model) -> Listening… &
-     feedback -> Stop -> Saved.
-  5. Review -> ChunkReviewPage -> Check by voice (cached model) -> Stop.
+  4. Open poem -> In study -> Search or recite -> Recite chip / RecitationPage
+     (cached model) -> Listening… & feedback -> Stop -> Saved.
+  5. Review -> ChunkReviewPage -> Search or recite (cached model) -> Stop.
   6. Long 24-line free recitation (HomePage -> Recite) across multiple
      32-token passages -> real sherpa-onnx transcript -> >= 80 correct words
      matched across stanzas -> Stop -> Saved.
@@ -940,7 +940,25 @@ def run_e2e(
             wait_for_text(page, "Over many a quaint", timeout_s=10)
             wait_for_text(page, "In study", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
-            click_semantic(page, "Recite", role="button", min_x=396)
+            click_semantic(page, "Search or recite", role="button", min_x=396)
+            # Wait for either the immediate Recite chip (click it) or
+            # auto-escalation straight into RecitationPage ("Reciting").
+            escalate_deadline = time.monotonic() + 30
+            while time.monotonic() < escalate_deadline:
+                labels_now = all_labels(page)
+                if any("Reciting" in s for s in labels_now):
+                    break
+                if any("Recite «The Raven»" in s for s in labels_now):
+                    try:
+                        click_semantic(
+                            page,
+                            "Recite «The Raven»",
+                            role="button",
+                            timeout_s=3,
+                        )
+                    except AssertionError:
+                        pass
+                page.wait_for_timeout(150)
             wait_for_text(page, "Reciting", timeout_s=10)
 
             saw_listening = False
@@ -1016,15 +1034,15 @@ def run_e2e(
                 "Could not find 'Practice all' button in Mistakes, Unlearned, or Due. "
                 f"Visible semantics: {all_labels(page)[:25]}"
             )
-            wait_for_text(page, "Check by voice", timeout_s=10)
+            wait_for_text(page, "Chunk 1 of", timeout_s=10)
             # Let the MaterialPageRoute push animation settle before clicking.
             page.wait_for_timeout(450)
-            click_semantic(page, "Check by voice", role="button")
+            click_semantic(page, "Search or recite", role="button")
             try:
                 wait_for_text(page, "Stop", timeout_s=10)
             except AssertionError:
-                if any("check by voice" in s.lower() for s in all_labels(page)):
-                    click_semantic(page, "Check by voice", role="button")
+                if any("search or recite" in s.lower() for s in all_labels(page)):
+                    click_semantic(page, "Search or recite", role="button")
                 wait_for_text(page, "Stop", timeout_s=20)
             page.wait_for_timeout(2500)
             click_semantic(page, "Stop", role="button")
