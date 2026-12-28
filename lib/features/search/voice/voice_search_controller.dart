@@ -55,17 +55,16 @@ class VoiceSearchController extends ChangeNotifier {
     this.driverFactory,
     this.onLanguagePersisted,
     this.silenceTimeout = defaultSilenceTimeout,
-    this.noSpeechTimeout = defaultNoSpeechTimeout,
     this.speechLevelThreshold = defaultSpeechLevelThreshold,
     this.modelNameResolver,
     this.allowEscalation = true,
   });
 
   /// Default silence window after speech that auto-stops voice search.
+  ///
+  /// Listening never auto-stops before any speech was heard: the dock stays
+  /// open until the user speaks, stops, or cancels.
   static const Duration defaultSilenceTimeout = Duration(milliseconds: 2800);
-
-  /// Default timeout before auto-stopping if no speech is detected at all.
-  static const Duration defaultNoSpeechTimeout = Duration(seconds: 12);
 
   /// Minimum normalized audio RMS level treated as active speech.
   static const double defaultSpeechLevelThreshold = 0.06;
@@ -82,7 +81,6 @@ class VoiceSearchController extends ChangeNotifier {
   final ValueChanged<RecitationHandoff> onEscalate;
   final ValueChanged<String>? onLanguagePersisted;
   final Duration silenceTimeout;
-  final Duration noSpeechTimeout;
   final double speechLevelThreshold;
   final String Function(String modelId)? modelNameResolver;
   final bool allowEscalation;
@@ -117,7 +115,6 @@ class VoiceSearchController extends ChangeNotifier {
   String? _activeDownloadId;
   Timer? _silenceTimer;
   Timer? _silenceTickTimer;
-  Timer? _noSpeechTimer;
   bool _heardSpeech = false;
   bool _suppressEscalation = false;
   bool _disposed = false;
@@ -364,7 +361,6 @@ class VoiceSearchController extends ChangeNotifier {
     onClearQuery();
     _prepareProgress = null;
     _phase = VoiceSearchPhase.listening;
-    _armNoSpeechTimer();
     _notify();
   }
 
@@ -607,8 +603,6 @@ class VoiceSearchController extends ChangeNotifier {
 
   void _onSpeechActivity() {
     _heardSpeech = true;
-    _noSpeechTimer?.cancel();
-    _noSpeechTimer = null;
     _silenceTimer?.cancel();
     _silenceTickTimer?.cancel();
     final totalMs = silenceTimeout.inMilliseconds;
@@ -630,23 +624,11 @@ class VoiceSearchController extends ChangeNotifier {
     });
   }
 
-  void _armNoSpeechTimer() {
-    _noSpeechTimer?.cancel();
-    _noSpeechTimer = Timer(noSpeechTimeout, () {
-      if (_disposed || _phase != VoiceSearchPhase.listening || _heardSpeech) {
-        return;
-      }
-      unawaited(stopAndKeepQuery());
-    });
-  }
-
   void _cancelTimers() {
     _silenceTimer?.cancel();
     _silenceTimer = null;
     _silenceTickTimer?.cancel();
     _silenceTickTimer = null;
-    _noSpeechTimer?.cancel();
-    _noSpeechTimer = null;
     silenceProgress.value = null;
   }
 
