@@ -762,6 +762,7 @@ jobs:
 
   publish:
     needs: [plan, build-lang]
+    if: always() && needs.plan.result == 'success' && needs.build-lang.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout
