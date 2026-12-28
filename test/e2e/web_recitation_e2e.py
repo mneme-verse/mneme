@@ -670,19 +670,20 @@ def complete_english_onboarding(page: Page) -> None:
     # en-US locale preselects English; click Continue directly.
     wait_for_text(page, "Continue (1)", timeout_s=10)
     click_semantic(page, "Continue (1)", role="button")
-    # Empty study queue smart-lands on Library; switch to Study for Due flow.
-    wait_for_text(page, "Library", timeout_s=30)
-    wait_for_text(page, "Status: All", timeout_s=30)
-    click_semantic(page, "Study")
-    wait_for_text(page, "Due", timeout_s=20)
+    # Empty study queue smart-lands on All; switch to Due preset for Due flow.
+    wait_for_text(page, "Manage filters", timeout_s=30)
+    wait_for_text(page, "Status", timeout_s=30)
+    click_semantic(page, "Due", exact=True)
+    wait_for_text(page, "Status: Due", timeout_s=20)
 
 
 def select_status(page: Page, status_name: str) -> None:
     """Opens the Status filter picker and selects the given status label."""
-    click_semantic(page, "Status:")
+    click_semantic(page, "Status", role="button")
     wait_for_text(page, "Not started", timeout_s=10)
-    click_semantic(page, status_name, exact=True)
-    wait_for_text(page, f"Status: {status_name}", timeout_s=10)
+    click_semantic(page, status_name, exact=True, min_x=396)
+    expected = "Status" if status_name == "All" else f"Status: {status_name}"
+    wait_for_text(page, expected, timeout_s=10)
 
 
 def run_e2e(
