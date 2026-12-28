@@ -16,6 +16,8 @@ import 'package:mneme/db/poem_first_line.dart';
 import 'package:mneme/db/poem_length.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/fts_database.dart'
+    show ftsModulePassagesFtsDdl, ftsModulePoemsFtsDdl;
 import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -1599,6 +1601,13 @@ class PoeTreeBuilder {
         await Future.wait(shardDbPaths.map(compressor));
 
         // 3. Build L2 standalone FTS database.
+        //
+        // Both FTS5 tables are contentless (`content=''`): the client only
+        // reads `rowid`, `bm25()`/`rank` and the passage token ranges, and
+        // phrase/column queries only need the positional index. Storing the
+        // indexed text again (poem bodies plus overlapping passage windows)
+        // used to make up ~2/3 of the pack. Only 2-character prefixes are
+        // indexed: 3+ character prefix scans are already fast without one.
         final ftsFile = File(path.join(dbDir.path, '$lang.fts.db'));
         if (ftsFile.existsSync()) ftsFile.deleteSync();
         final ftsDb = sqlite3.open(ftsFile.path);
@@ -1617,27 +1626,17 @@ class PoeTreeBuilder {
                 first_line TEXT
               )
             ''')
-            ..execute('''
-              CREATE VIRTUAL TABLE poems_fts USING fts5(
-                title, author_names, body, alt_titles, first_line,
-                prefix='2 3', tokenize='unicode61 remove_diacritics 2'
-              )
-            ''')
+            ..execute(ftsModulePoemsFtsDdl)
             ..execute('''
               CREATE TABLE poem_passages (
                 id INTEGER PRIMARY KEY,
                 poem_id INTEGER NOT NULL,
                 poem_key TEXT NOT NULL,
                 start_token INTEGER NOT NULL,
-                end_token INTEGER NOT NULL,
-                search_text TEXT NOT NULL
+                end_token INTEGER NOT NULL
               )
             ''')
-            ..execute('''
-              CREATE VIRTUAL TABLE passages_fts USING fts5(
-                search_text, content='poem_passages', content_rowid='id'
-              )
-            ''')
+            ..execute(ftsModulePassagesFtsDdl)
             ..execute('BEGIN');
 
           final insertIdx = ftsDb.prepare(
@@ -1678,8 +1677,11 @@ class PoeTreeBuilder {
 
           final insertPass = ftsDb.prepare(
             'INSERT INTO poem_passages '
-            '(id, poem_id, poem_key, start_token, end_token, search_text) '
-            'VALUES (?, ?, ?, ?, ?, ?)',
+            '(id, poem_id, poem_key, start_token, end_token) '
+            'VALUES (?, ?, ?, ?, ?)',
+          );
+          final insertPassFts = ftsDb.prepare(
+            'INSERT INTO passages_fts (rowid, search_text) VALUES (?, ?)',
           );
           for (final r in source.select(
             'SELECT id, poem_id, start_token, end_token, search_text '
@@ -1693,16 +1695,13 @@ class PoeTreeBuilder {
               poemKey,
               r['start_token'],
               r['end_token'],
-              r['search_text'],
             ]);
+            insertPassFts.execute([r['id'], r['search_text']]);
           }
           insertPass.close();
+          insertPassFts.close();
 
           ftsDb
-            ..execute(
-              'INSERT INTO passages_fts (rowid, search_text) '
-              'SELECT id, search_text FROM poem_passages',
-            )
             ..execute("INSERT INTO poems_fts(poems_fts) VALUES('optimize')")
             ..execute(
               "INSERT INTO passages_fts(passages_fts) VALUES('optimize')",
