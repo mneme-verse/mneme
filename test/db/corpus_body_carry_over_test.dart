@@ -158,4 +158,30 @@ void main() {
       0,
     );
   });
+
+  test('rolls back and returns 0 when copying fails midway', () async {
+    await _createCorpus(previousPath, [
+      _poem(1, 'en:1', hash: 'h1', body: 'Ocean waves', downloaded: true),
+    ]);
+    await _createCorpus(stagedPath, [_poem(1, 'en:1', hash: 'h1')]);
+    sqlite3.open(stagedPath)
+      ..execute(
+        'CREATE TRIGGER fail_update BEFORE UPDATE ON poems '
+        "BEGIN SELECT RAISE(ABORT, 'boom'); END",
+      )
+      ..close();
+
+    expect(
+      carryOverDownloadedBodies(
+        stagedPath: stagedPath,
+        previousPath: previousPath,
+      ),
+      0,
+    );
+    final db = sqlite3.open(stagedPath);
+    addTearDown(db.close);
+    final row = db.select('SELECT body, body_downloaded FROM poems').single;
+    expect(row['body'], '');
+    expect(row['body_downloaded'], 0);
+  });
 }

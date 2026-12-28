@@ -946,6 +946,34 @@ void main() {
     );
 
     testWidgets(
+      'purges leftover modules on offline corpus bump with nothing installed',
+      (tester) async {
+        final client = MockClient((_) async => http.Response('offline', 503));
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          selectedLanguagesPrefKey: ['en'],
+          'installed_corpus_version': '0.0+0',
+          installedCorpusVersionPrefKeyForLanguage('en'): '0.0+0',
+        });
+        final harness = _AppHarness();
+        final staleFts = File('${harness.corpusDir.path}/en.fts.db.gz')
+          ..writeAsStringSync('stale-fts');
+
+        await tester.pumpWidget(harness.build(client: client));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select Language'), findsOneWidget);
+        expect(staleFts.existsSync(), isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(installedCorpusVersionPrefKeyForLanguage('en')),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
       'opens home when installed version matches dynamically discovered latest',
       (tester) async {
         final client = MockClient((req) async {
