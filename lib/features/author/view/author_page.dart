@@ -12,6 +12,7 @@ import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
@@ -1057,6 +1058,10 @@ class _AuthorViewState extends State<AuthorView> {
               modelId: _resolveSpeechModelId(lang),
               confirmDownload: _confirmVoiceModelDownload,
             ),
+          ),
+          footerBuilder: (context, lang) => VoiceFtsIndexHint(
+            key: ValueKey('voice-fts-index-$lang'),
+            language: lang,
           ),
         ),
       ],

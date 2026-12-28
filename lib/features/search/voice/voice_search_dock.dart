@@ -31,10 +31,10 @@ class VoiceSearchDock extends StatelessWidget {
   final ValueChanged<String> onLanguageSelected;
   final TargetPlatform? platform;
 
-  /// Optional builder for a contextual hint shown at the bottom of the dock
-  /// (for example, a missing search index warning for the active
-  /// [VoiceSearchController.activeLanguage]). Returning `null` hides it.
-  final Widget? Function(BuildContext context, String? language)? footerBuilder;
+  /// Optional builder for a contextual hint shown at the bottom of the open
+  /// dock (for example, a missing search index warning for the active
+  /// [VoiceSearchController.activeLanguage]). The footer owns its spacing.
+  final Widget Function(BuildContext context, String language)? footerBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -77,9 +77,10 @@ class VoiceSearchDock extends StatelessWidget {
           onCancel: onCancel,
           onRetry: onRetry,
           onLanguageSelected: onLanguageSelected,
-          footer: controller.isOpen
-              ? footerBuilder?.call(context, controller.activeLanguage)
-              : null,
+          footer: switch ((controller.isOpen, controller.activeLanguage)) {
+            (true, final String lang) => footerBuilder?.call(context, lang),
+            _ => null,
+          },
         );
       },
     );
@@ -455,10 +456,7 @@ class _VoiceDockBody extends StatelessWidget {
                         ],
                       ),
                     ],
-                    if (footer case final footer?) ...[
-                      const SizedBox(height: 10),
-                      footer,
-                    ],
+                    ?footer,
                   ],
                 ),
               ),
