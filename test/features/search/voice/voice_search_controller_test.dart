@@ -228,7 +228,6 @@ void main() {
         onClearQuery: () {},
         onEscalate: handoffs.add,
         silenceTimeout: const Duration(milliseconds: 60),
-        noSpeechTimeout: const Duration(seconds: 5),
       );
       addTearDown(controller.dispose);
 
@@ -261,7 +260,6 @@ void main() {
         onClearQuery: () {},
         onEscalate: (_) {},
         silenceTimeout: const Duration(milliseconds: 80),
-        noSpeechTimeout: const Duration(seconds: 5),
       );
       addTearDown(controller.dispose);
 
@@ -815,8 +813,8 @@ void main() {
     );
 
     test(
-      'noSpeechTimeout stops listening, stopAndKeepQuery cancels active '
-      'download, and cancel(clearTranscript: true) clears query',
+      'keeps listening while nothing was said, stopAndKeepQuery cancels '
+      'active download, and cancel(clearTranscript: true) clears query',
       () async {
         var clears = 0;
         final driver = _FakeDriver();
@@ -826,7 +824,7 @@ void main() {
           onTranscriptChanged: (_) {},
           onClearQuery: () => clears++,
           onEscalate: (_) {},
-          noSpeechTimeout: const Duration(milliseconds: 50),
+          silenceTimeout: const Duration(milliseconds: 20),
         );
         addTearDown(controller.dispose);
 
@@ -837,8 +835,13 @@ void main() {
           notificationText: 'Listening…',
           permissionDeniedMessage: 'Denied',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 90));
-        expect(controller.phase, VoiceSearchPhase.idle);
+        // Silence before any speech never auto-stops: the dock stays open
+        // until the user speaks, stops, or cancels.
+        driver.onAudioLevel?.call(0.01);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(controller.phase, VoiceSearchPhase.listening);
+        expect(controller.silenceProgress.value, isNull);
+        expect(driver.stopCalls, 0);
 
         // cancel with clearTranscript: true clears query.
         final clearsBefore = clears;
