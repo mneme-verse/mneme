@@ -22,12 +22,15 @@ import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _MockResourceRepository extends Mock implements ResourceRepository {}
+
+class _MockCorpusManifestClient extends Mock implements CorpusManifestClient {}
 
 class _MockVoiceSearchController extends Mock
     implements VoiceSearchController {}
@@ -316,6 +319,159 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
       await tester.pumpAndSettle();
     });
+
+    testWidgets(
+      'voice dock warns about a missing full-text index even after the home '
+      'index card was dismissed and installs it in place',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.runAsync(prefsCubit.dismissSearchIndexPrompt);
+
+        final manifestClient = _MockCorpusManifestClient();
+        when(() => manifestClient.fetchManifest(retry: false)).thenAnswer(
+          (_) async => const CorpusManifest(
+            packs: {
+              'en': CorpusPackInfo(
+                language: 'en',
+                file: 'en.db.gz',
+                sha256: 'abc',
+                sizeBytes: 10 * 1024 * 1024,
+                version: '1.0+1',
+                modules: CorpusModulesInfo(
+                  fts: ResourceFileInfo(
+                    file: 'en.fts.db.gz',
+                    sha256: 'f1',
+                    sizeBytes: 8 * 1024 * 1024,
+                  ),
+                ),
+              ),
+            },
+          ),
+        );
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) =>
+              Uri.parse('https://cdn.test/${inv.positionalArguments.first}'),
+        );
+        when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
+
+        var ftsInstalled = false;
+        var failNextInstall = false;
+        Completer<File>? pendingInstall;
+        final ftsCallbacks = <String>[];
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenAnswer(
+          (inv) =>
+              inv.positionalArguments.first == 'en.fts.db.gz' && ftsInstalled,
+        );
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(
+          () => resources.installModule(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((inv) async {
+          if (failNextInstall) {
+            failNextInstall = false;
+            throw Exception('network failed');
+          }
+          final pending = pendingInstall = Completer<File>();
+          final file = await pending.future;
+          ftsInstalled = true;
+          return file;
+        });
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<CorpusManifestClient>.value(
+                value: manifestClient,
+              ),
+            ],
+            child: wrap(
+              HomePage(
+                language: 'en',
+                languages: const ['en'],
+                onFtsModuleChanged: (lang) async => ftsCallbacks.add(lang),
+                voiceDriverFactory: ({required language, modelId}) =>
+                    _FakeDriver(language: language),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('voice-search-fts-hint')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('voice-search-fts-hint')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'To recognize poems while you recite, download the full-text '
+            'search index.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Download (8 MB)'), findsOneWidget);
+
+        // A failed download shows the error inside the dock.
+        failNextInstall = true;
+        await tester.tap(
+          find.byKey(const ValueKey('voice-search-install-fts')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('voice-search-fts-hint')),
+            matching: find.text(
+              'Could not download search index. Try again later in Settings.',
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        // While downloading, the button is replaced by a progress bar.
+        await tester.tap(
+          find.byKey(const ValueKey('voice-search-install-fts')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('voice-search-fts-progress')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('voice-search-install-fts')),
+          findsNothing,
+        );
+
+        pendingInstall!.complete(File('/tmp/en.fts.db.gz'));
+        await tester.pumpAndSettle();
+        expect(ftsCallbacks, ['en']);
+        expect(
+          find.byKey(const ValueKey('voice-search-fts-hint')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+      },
+    );
 
     testWidgets(
       'missing speech model shows confirmation dialog; declining keeps dock '

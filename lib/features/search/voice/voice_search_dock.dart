@@ -20,6 +20,7 @@ class VoiceSearchDock extends StatelessWidget {
     required this.onRetry,
     required this.onLanguageSelected,
     this.platform,
+    this.footerBuilder,
     super.key,
   });
 
@@ -29,6 +30,11 @@ class VoiceSearchDock extends StatelessWidget {
   final VoidCallback onRetry;
   final ValueChanged<String> onLanguageSelected;
   final TargetPlatform? platform;
+
+  /// Optional builder for a contextual hint shown at the bottom of the dock
+  /// (for example, a missing search index warning for the active
+  /// [VoiceSearchController.activeLanguage]). Returning `null` hides it.
+  final Widget? Function(BuildContext context, String? language)? footerBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +77,9 @@ class VoiceSearchDock extends StatelessWidget {
           onCancel: onCancel,
           onRetry: onRetry,
           onLanguageSelected: onLanguageSelected,
+          footer: controller.isOpen
+              ? footerBuilder?.call(context, controller.activeLanguage)
+              : null,
         );
       },
     );
@@ -108,9 +117,12 @@ class VoiceDockPanel extends StatelessWidget {
     this.stopKey = const ValueKey('voice-search-stop'),
     this.openSettingsKey = const ValueKey('voice-search-open-settings'),
     this.retryKey = const ValueKey('voice-search-retry'),
+    this.footer,
     super.key,
   });
 
+  /// Optional contextual content shown at the bottom of the open dock.
+  final Widget? footer;
   final bool isOpen;
   final VoiceSearchPhase phase;
   final String statusLabel;
@@ -176,6 +188,7 @@ class VoiceDockPanel extends StatelessWidget {
               stopKey: stopKey,
               openSettingsKey: openSettingsKey,
               retryKey: retryKey,
+              footer: footer,
             )
           : const SizedBox.shrink(),
     );
@@ -211,8 +224,10 @@ class _VoiceDockBody extends StatelessWidget {
     required this.stopKey,
     required this.openSettingsKey,
     required this.retryKey,
+    required this.footer,
   });
 
+  final Widget? footer;
   final VoiceSearchPhase phase;
   final String statusLabel;
   final String transcript;
@@ -439,6 +454,10 @@ class _VoiceDockBody extends StatelessWidget {
                           ),
                         ],
                       ),
+                    ],
+                    if (footer case final footer?) ...[
+                      const SizedBox(height: 10),
+                      footer,
                     ],
                   ],
                 ),

@@ -808,12 +808,17 @@ class _HomeViewState extends State<HomeView> {
         _localSearchIndexPromptDismissed;
   }
 
-  void _maybeLoadIndexManifest() {
+  /// Loads the corpus manifest used by the search index prompts.
+  ///
+  /// The home index card is dismissible, so by default the manifest is not
+  /// fetched once it was dismissed. [force] bypasses that check for the voice
+  /// dock hint, which must warn about a missing full-text index regardless.
+  void _maybeLoadIndexManifest({bool force = false}) {
     if (_indexManifestAttempted || _indexManifest != null) return;
     final client = _maybeReadManifest();
     final resources = _maybeReadResources();
     if (client == null || resources == null) return;
-    if (_isSearchIndexPromptDismissed()) return;
+    if (!force && _isSearchIndexPromptDismissed()) return;
     _indexManifestAttempted = true;
     unawaited(
       client
@@ -933,6 +938,71 @@ class _HomeViewState extends State<HomeView> {
         ),
       ],
       afterInstalled: () async => widget.onFtsModuleChanged?.call(lang),
+    );
+  }
+
+  /// Non-dismissible hint in the voice dock: recognizing a poem while the
+  /// user recites relies on the full-text index, so warn while it is missing
+  /// for the active voice [lang] and offer to download it in place.
+  Widget? _buildVoiceFtsHint(BuildContext context, String? lang) {
+    final resources = _maybeReadResources();
+    final ftsInfo = _indexManifest?.packs[lang ?? '']?.modules?.fts;
+    if (lang == null || resources == null || ftsInfo == null) return null;
+    if (resources.isModulePresent(ftsInfo.file)) return null;
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final mb = (ftsInfo.sizeBytes / (1024 * 1024)).round().clamp(1, 9999);
+    final error = _indexInstallError;
+    return Padding(
+      key: const ValueKey('voice-search-fts-hint'),
+      padding: const EdgeInsets.only(right: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.manage_search, size: 18, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  l10n.voiceReciteNeedsFtsIndex,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_indexInstalling)
+            DownloadProgressBar(
+              key: const ValueKey('voice-search-fts-progress'),
+              label: l10n.installingSearchIndex,
+              receivedBytes: _indexReceivedBytes,
+              totalBytes: _indexTotalBytes,
+              onCancel: _cancelIndexInstall,
+              cancelKey: const ValueKey('voice-search-fts-cancel'),
+            )
+          else
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.tonal(
+                key: const ValueKey('voice-search-install-fts'),
+                onPressed: () => unawaited(_installFtsFromPrompt(lang)),
+                child: Text(l10n.voiceReciteDownloadFts(mb)),
+              ),
+            ),
+          if (error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              error,
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1111,6 +1181,7 @@ class _HomeViewState extends State<HomeView> {
     }
     final l10n = context.l10n;
     final lang = _resolveVoiceLanguage();
+    _maybeLoadIndexManifest(force: true);
     await voice.start(
       language: lang,
       availableLanguages: _activeLanguages,
@@ -2164,6 +2235,7 @@ class _HomeViewState extends State<HomeView> {
                   confirmDownload: _confirmVoiceModelDownload,
                 ),
               ),
+              footerBuilder: _buildVoiceFtsHint,
             ),
         ],
       ),

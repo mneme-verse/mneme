@@ -1771,6 +1771,19 @@
             }
         }
     },
+    "voiceReciteNeedsFtsIndex": "To recognize poems while you recite, download the full-text search index.",
+    "@voiceReciteNeedsFtsIndex": {
+        "description": "Hint in the voice search dock shown while the full-text search index for the active voice language is missing"
+    },
+    "voiceReciteDownloadFts": "Download ({mb} MB)",
+    "@voiceReciteDownloadFts": {
+        "description": "Button in the voice search dock to download the full-text search index, with size in MB",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
     "installSemanticWithSize": "Semantic ({mb} MB)",
     "@installSemanticWithSize": {
         "description": "Button label to install the semantic search index with size in MB",

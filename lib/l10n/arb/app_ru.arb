@@ -342,6 +342,8 @@
     "searchIndexPromptTitle": "Поиск по текстам стихов",
     "searchIndexPromptBody": "Скачайте офлайн-индексы, чтобы искать точные цитаты или по смыслу.",
     "installFtsWithSize": "Полнотекстовый ({mb} МБ)",
+    "voiceReciteNeedsFtsIndex": "Чтобы узнавать стихи по чтению наизусть, скачайте индекс полнотекстового поиска.",
+    "voiceReciteDownloadFts": "Скачать ({mb} МБ)",
     "installSemanticWithSize": "Смысловой ({mb} МБ)",
     "installingSearchIndex": "Скачивание индекса…",
     "searchIndexInstallFailed": "Не удалось скачать индекс. Попробуйте позже в настройках.",
