@@ -39,6 +39,35 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Flutter's Gradle plugin populates defaultConfig.ndk.abiFilters with
+        // all supported ABIs (armeabi-v7a, arm64-v8a, x86_64) even when
+        // --target-platform restricts Flutter's own build, pulling unused
+        // transitive .so files (e.g. libsqlite3.so) into single-ABI APKs.
+        // Narrow abiFilters to match -Ptarget-platform when splits and
+        // disable-abi-filtering are not enabled.
+        val splitPerAbi = project.findProperty("split-per-abi")?.toString()?.toBoolean() == true
+        val disableAbiFiltering =
+            project.findProperty("disable-abi-filtering")?.toString()?.toBoolean() == true
+        val targetPlatforms = project.findProperty("target-platform")?.toString()
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        if (!splitPerAbi && !disableAbiFiltering && targetPlatforms.isNotEmpty()) {
+            val platformToAbi = mapOf(
+                "android-arm" to "armeabi-v7a",
+                "android-arm64" to "arm64-v8a",
+                "android-x64" to "x86_64",
+            )
+            val requestedAbis = targetPlatforms.mapNotNull { platformToAbi[it] }
+            if (requestedAbis.isNotEmpty()) {
+                ndk {
+                    abiFilters.clear()
+                    abiFilters.addAll(requestedAbis)
+                }
+            }
+        }
     }
 
     signingConfigs {

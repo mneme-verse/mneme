@@ -311,6 +311,11 @@ jobs:
           for lib in libtranscribe.so libggml.so libggml-base.so libggml-cpu.so libuccharan.so; do
             grep -q "/$lib$" <<< "$apk_contents" || { echo "::error::APK is missing $lib"; exit 1; }
           done
+          unexpected_abis=$(awk '{print $NF}' <<< "$apk_contents" | grep -E '^lib/' | grep -v '^lib/arm64-v8a/' || true)
+          if [ -n "$unexpected_abis" ]; then
+            echo "::error::APK contains non-arm64 native libraries: $unexpected_abis"
+            exit 1
+          fi
           echo "APK native libraries verified."
           short_sha="${GITHUB_SHA::7}"
           if [ -n "${{ github.event.pull_request.number }}" ]; then
