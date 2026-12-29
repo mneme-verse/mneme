@@ -29,7 +29,7 @@ class MockPoetryRepository extends Mock implements PoetryRepository {
 void main() {
   late MockResourceRepository resources;
   late StreamController<ResourceState> statesController;
-  final defaultModel = speechModelForLanguage('en');
+  final defaultModel = speechModelForLanguage('fr');
   final russianModel = speechModelForLanguage('ru');
 
   setUpAll(() {
@@ -67,7 +67,8 @@ void main() {
       () async {
         final prefs = await SharedPreferences.getInstance();
         expect(resolveSelectedSpeechModelId(prefs, 'ru'), russianSpeechModelId);
-        expect(resolveSelectedSpeechModelId(prefs, 'en'), defaultSpeechModelId);
+        expect(resolveSelectedSpeechModelId(prefs, 'en'), russianSpeechModelId);
+        expect(resolveSelectedSpeechModelId(prefs, 'fr'), defaultSpeechModelId);
 
         await prefs.setString(selectedSpeechModelPrefKey, russianSpeechModelId);
         expect(resolveSelectedSpeechModelId(prefs, 'ru'), russianSpeechModelId);
@@ -117,7 +118,7 @@ void main() {
       await cubit.close();
     });
 
-    test('downloads model and companion VAD when not installed', () async {
+    test('downloads model without companion VAD when not installed', () async {
       when(() => resources.isModelPresent(defaultSpeechModelId))
           .thenReturn(true);
       when(() => resources.installSpeechModel(russianModel))
@@ -132,9 +133,10 @@ void main() {
             );
             return File('/tmp/$russianSpeechModelId');
           });
-      when(() => resources.installSpeechModel(sileroVadModel))
-          .thenAnswer((_) async => File('/tmp/$sileroVadModelId'));
 
+      SharedPreferences.setMockInitialValues({
+        selectedSpeechModelPrefKey: defaultSpeechModelId,
+      });
       final prefs = await SharedPreferences.getInstance();
       String? changedTo;
       final cubit = SettingsCubit(
@@ -150,20 +152,24 @@ void main() {
       expect(cubit.state.isDownloading, isFalse);
       expect(changedTo, russianSpeechModelId);
       verify(() => resources.installSpeechModel(russianModel)).called(1);
-      verify(() => resources.installSpeechModel(sileroVadModel)).called(1);
+      verifyNever(() => resources.installSpeechModel(sileroVadModel));
       await cubit.close();
     });
 
-    test('cancelDownload cancels active model and VAD', () async {
+    test('cancelDownload cancels active model', () async {
       final completer = Completer<File>();
       when(() => resources.installSpeechModel(russianModel))
           .thenAnswer((_) => completer.future);
 
+      SharedPreferences.setMockInitialValues({
+        selectedSpeechModelPrefKey: defaultSpeechModelId,
+      });
       final prefs = await SharedPreferences.getInstance();
       final cubit = SettingsCubit(
         language: 'en',
         resources: resources,
         prefs: prefs,
+        initialModelId: defaultSpeechModelId,
       );
 
       final future = cubit.selectModel(russianSpeechModelId);
@@ -171,7 +177,7 @@ void main() {
 
       cubit.cancelDownload();
       verify(() => resources.cancel(russianSpeechModelId)).called(1);
-      verify(() => resources.cancel(sileroVadModelId)).called(1);
+      verifyNever(() => resources.cancel(sileroVadModelId));
 
       completer.completeError(
         const InstallCanceledException(russianSpeechModelId),

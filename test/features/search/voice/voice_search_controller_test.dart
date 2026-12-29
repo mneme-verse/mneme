@@ -528,7 +528,7 @@ void main() {
         when(() => resources.cancel(any())).thenAnswer((_) {
           if (!installCompleter.isCompleted) {
             installCompleter.completeError(
-              const InstallCanceledException(defaultSpeechModelId),
+              const InstallCanceledException(russianSpeechModelId),
             );
           }
         });
@@ -555,7 +555,7 @@ void main() {
         await controller.cancel();
         await startFuture;
 
-        verify(() => resources.cancel(defaultSpeechModelId)).called(1);
+        verify(() => resources.cancel(russianSpeechModelId)).called(1);
         expect(controller.phase, VoiceSearchPhase.idle);
       },
     );
@@ -578,7 +578,7 @@ void main() {
         when(() => resources.cancel(any())).thenAnswer((_) {
           if (!installCompleter.isCompleted) {
             installCompleter.completeError(
-              const InstallCanceledException(defaultSpeechModelId),
+              const InstallCanceledException(russianSpeechModelId),
             );
           }
         });
@@ -604,7 +604,7 @@ void main() {
         stateController
           ..add(
             const ResourceState(
-              id: defaultSpeechModelId,
+              id: russianSpeechModelId,
               phase: ResourcePhase.downloading,
               receivedBytes: 1200,
               totalBytes: 5000,
@@ -620,7 +620,7 @@ void main() {
           )
           ..add(
             const ResourceState(
-              id: defaultSpeechModelId,
+              id: russianSpeechModelId,
               phase: ResourcePhase.failed,
               totalBytes: 5000,
             ),
@@ -634,7 +634,7 @@ void main() {
     );
 
     test(
-      'missingSpeechModelsForLanguage includes companion Silero VAD for ru '
+      'missingSpeechModelsForLanguage omits Silero VAD for streaming ru '
       'and resolveVoiceLanguage respects priority order',
       () {
         final resources = _MockResourceRepository();
@@ -646,7 +646,7 @@ void main() {
         );
         expect(
           missing.map((r) => r.id),
-          [russianSpeechModelId, sileroVadModelId],
+          [russianSpeechModelId],
         );
 
         expect(
@@ -716,7 +716,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         stateController.add(
           const ResourceState(
-            id: defaultSpeechModelId,
+            id: russianSpeechModelId,
             phase: ResourcePhase.downloading,
             receivedBytes: 1024,
             totalBytes: 2048,
@@ -1003,7 +1003,7 @@ void main() {
         when(() => dlRes.cancel(any())).thenAnswer((_) {
           if (!dlCompleter.isCompleted) {
             dlCompleter.completeError(
-              const InstallCanceledException(defaultSpeechModelId),
+              const InstallCanceledException(russianSpeechModelId),
             );
           }
         });
@@ -1024,7 +1024,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         disposingController.dispose();
         await dlFuture;
-        verify(() => dlRes.cancel(defaultSpeechModelId)).called(1);
+        verify(() => dlRes.cancel(russianSpeechModelId)).called(1);
       },
     );
 

@@ -1228,7 +1228,7 @@ void main() {
     );
 
     testWidgets(
-      'downloads missing speech model and VAD on demand before starting',
+      'downloads missing speech model on demand before starting',
       (tester) async {
         registerFallbackValue(lockedSpeechModels.first);
         final resources = _MockResourceRepository();
@@ -1275,7 +1275,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         await tester.pump();
 
-        verify(() => resources.installSpeechModel(any())).called(2);
+        verify(
+          () => resources.installSpeechModel(speechModelForLanguage('ru')),
+        ).called(1);
+        verifyNever(() => resources.installSpeechModel(sileroVadModel));
       },
     );
 

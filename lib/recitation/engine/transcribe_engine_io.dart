@@ -332,7 +332,11 @@ class TranscribeEngine {
   /// background, flushing any remaining speech on [finalize].
   void begin() {
     _requireLive();
-    final status = _bindings.streamBegin(_session);
+    final status = _bindings.streamBegin(
+      _session,
+      vocabulary: _vocabulary,
+      language: _language,
+    );
     if (status == TranscribeBindings.statusOk) {
       _buffered = false;
     } else if (status == TranscribeBindings.statusNotImplemented) {

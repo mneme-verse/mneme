@@ -530,7 +530,8 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
-        verify(() => resources.modelFile(defaultSpeechModelId)).called(1);
+        verify(() => resources.modelFile(speechModelIdForLanguage('en')))
+            .called(1);
 
         await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();

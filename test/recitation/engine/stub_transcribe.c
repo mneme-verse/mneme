@@ -151,15 +151,38 @@ const char *transcribe_full_text(const void *session) {
   return offline_text;
 }
 
-int transcribe_stream_begin(void *session, const void *run_params,
+static char last_stream_summary[160] = "";
+
+int transcribe_stream_begin(void *session, const stub_run_params *run_params,
                             const void *stream_params) {
-  (void)run_params;
   (void)stream_params;
   if (session == NULL) return 1;
   if (session == (void *)0x3) return 2;
+  last_stream_summary[0] = '\0';
+  if (run_params != NULL) {
+    if (run_params->struct_size < sizeof(stub_run_params)) return 2;
+    const char *lang = run_params->language != NULL ? run_params->language : "";
+    int count = (run_params->n_vocabulary > 0 && run_params->vocabulary != NULL &&
+                 run_params->vocabulary[0] != NULL)
+                    ? run_params->n_vocabulary
+                    : 0;
+    const char *first = count > 0 ? run_params->vocabulary[0] : "";
+    if (count > 0 && lang[0] != '\0') {
+      snprintf(last_stream_summary, sizeof(last_stream_summary),
+               "lang:%s:vocab:%d:%s", lang, count, first);
+    } else if (count > 0) {
+      snprintf(last_stream_summary, sizeof(last_stream_summary),
+               "vocab:%d:%s", count, first);
+    } else if (lang[0] != '\0') {
+      snprintf(last_stream_summary, sizeof(last_stream_summary),
+               "lang:%s", lang);
+    }
+  }
   revision_counter++;
   return 0;
 }
+
+const char *transcribe_last_stream_summary(void) { return last_stream_summary; }
 
 int transcribe_stream_feed(void *session, const float *pcm, int n_samples,
                            void *update) {

@@ -42,6 +42,7 @@ class RecitationPoemText extends StatefulWidget {
     required this.normalizedText,
     required this.feedback,
     this.hidePending = false,
+    this.deferTrailingError = false,
     this.revealUpToToken,
     this.frontierKey,
     this.transitionDuration = const Duration(milliseconds: 280),
@@ -59,6 +60,11 @@ class RecitationPoemText extends StatefulWidget {
   /// When true, unreached pending tokens outside the spoken/peeked span are
   /// masked so recitation stays closed-book.
   final bool hidePending;
+
+  /// When true (during live streaming), treats a trailing substituted word as
+  /// pending until either the next word arrives or recognition finishes, so
+  /// partially decoded words like `не` → `нежно` do not flash as errors.
+  final bool deferTrailingError;
 
   /// Optional exclusive token index revealed by user peeks when [hidePending]
   /// is true.
@@ -99,13 +105,22 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final feedbackByToken = <int, WordFeedback>{
       for (final item in widget.feedback) item.tokenIndex: item,
     };
-    int? firstRecited;
-    int? lastRecited;
-    for (final item in widget.feedback) {
-      if (item.verdict == WordVerdict.pending) continue;
-      firstRecited ??= item.tokenIndex;
-      lastRecited = item.tokenIndex;
+    final nonPending = <int>[
+      for (final item in widget.feedback)
+        if (item.verdict != WordVerdict.pending) item.tokenIndex,
+    ];
+    if (widget.deferTrailingError && nonPending.isNotEmpty) {
+      final trailingIndex = nonPending.last;
+      final trailing = feedbackByToken[trailingIndex];
+      if (trailing != null &&
+          trailing.verdict == WordVerdict.wrong &&
+          trailing.heard != null) {
+        feedbackByToken.remove(trailingIndex);
+        nonPending.removeLast();
+      }
     }
+    final firstRecited = nonPending.isEmpty ? null : nonPending.first;
+    final lastRecited = nonPending.isEmpty ? null : nonPending.last;
     final spokenFrontier = lastRecited == null ? 0 : lastRecited + 1;
     final effectiveFrontier =
         widget.revealUpToToken != null &&

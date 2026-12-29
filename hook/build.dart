@@ -52,14 +52,26 @@ Future<void> _buildTranscribeCpp(
     );
     return;
   }
+  final cmakeWrapperDir = input.packageRoot.resolve('tool/cmake/');
+  final patchesDir = Directory.fromUri(cmakeWrapperDir.resolve('patches/'));
+  final patchDeps = patchesDir.existsSync()
+      ? patchesDir
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.patch'))
+            .map((f) => f.uri)
+      : const <Uri>[];
   output.dependencies.addAll([
     cmakeLists,
     sourceDir.resolve('include/transcribe.h'),
+    cmakeWrapperDir.resolve('CMakeLists.txt'),
+    ...patchDeps,
   ]);
   final builder = CMakeBuilder.create(
     name: 'transcribe',
-    sourceDir: sourceDir,
-    defines: const {
+    sourceDir: cmakeWrapperDir,
+    defines: {
+      'TRANSCRIBE_SOURCE_DIR': Directory.fromUri(sourceDir).path,
       'CMAKE_BUILD_TYPE': 'Release',
       'TRANSCRIBE_BUILD_SHARED': 'ON',
       'TRANSCRIBE_BUILD_TESTS': 'OFF',

@@ -551,16 +551,16 @@ void main() {
         expect(cubit.state.languages, ['ru', 'en']);
 
         // Switch secondary language model when already installed.
-        await cubit.selectModel(russianSpeechModelId, language: 'en');
-        expect(cubit.state.selectedIdFor('en'), russianSpeechModelId);
+        await cubit.selectModel(defaultSpeechModelId, language: 'en');
+        expect(cubit.state.selectedIdFor('en'), defaultSpeechModelId);
 
         // Switch secondary language model when download is required.
-        when(() => resources.isModelPresent(defaultSpeechModelId))
+        when(() => resources.isModelPresent(russianSpeechModelId))
             .thenReturn(false);
         when(() => resources.installSpeechModel(any()))
             .thenAnswer((_) async => File('/tmp/fake'));
-        await cubit.selectModel(defaultSpeechModelId, language: 'en');
-        expect(cubit.state.selectedIdFor('en'), defaultSpeechModelId);
+        await cubit.selectModel(russianSpeechModelId, language: 'en');
+        expect(cubit.state.selectedIdFor('en'), russianSpeechModelId);
         await cubit.close();
       },
     );
@@ -1617,7 +1617,7 @@ void main() {
             isModel: any(named: 'isModel'),
           ),
         ).thenReturn(false);
-        when(() => harness.resources.isModelPresent(russianSpeechModelId))
+        when(() => harness.resources.isModelPresent(defaultSpeechModelId))
             .thenReturn(false);
 
         await tester.pumpWidget(harness.build());

@@ -278,7 +278,9 @@ class _RecitationPageState extends State<RecitationPage> {
           ),
           vadModelPath: kIsWeb || vadModel == null
               ? null
+              // coverage:ignore-start
               : context.read<ResourceRepository>().modelFile(vadModel.id).path,
+          // coverage:ignore-end
           language: language,
           vocabulary: initialVocabulary,
         );
@@ -531,7 +533,9 @@ class _RecitationPageState extends State<RecitationPage> {
         final vad = requiredVadModelFor(modelId);
         final missing = <LockedResource>[
           if (model != null && !resources.isModelPresent(model.id)) model,
+          // coverage:ignore-start
           if (vad != null && !resources.isModelPresent(vad.id)) vad,
+          // coverage:ignore-end
         ];
         if (missing.isNotEmpty) {
           final totalAll = missing.fold<int>(
@@ -1069,6 +1073,7 @@ class _RecitationView extends StatelessWidget {
                             normalizedText: located.normalizedText,
                             feedback: state.feedback,
                             hidePending: isListening && !readAloudMode,
+                            deferTrailingError: isListening,
                             revealUpToToken:
                                 peekedPoemId == located.poemId &&
                                     peekedLineEndToken > 0

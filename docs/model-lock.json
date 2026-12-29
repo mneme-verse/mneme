@@ -16,7 +16,7 @@
       "format": "gguf",
       "quantization": "Q8_0",
       "languages": ["ru", "en"],
-      "streaming": false,
+      "streaming": true,
       "license": {
         "name": "MIT",
         "url": "https://huggingface.co/ai-sage/GigaAM-v4",
@@ -30,8 +30,8 @@
       },
       "notes": [
         "Upstream port reports 4.36% FLEURS Russian WER and 4.92% FLEURS English WER with punctuation and capitalization.",
-        "No native streaming; recordings of any length work via offline transcribe_run (windowed internally in transcribe.cpp).",
-        "Default speech model for Russian (ru)."
+        "Native stateful cache-aware Zapformer streaming enabled via tool/cmake/patches/01-gigaam-v4-streaming-pr313.patch and 02-gigaam-v4-legacy-gguf-streaming.patch (default 320 ms future context; 160/640 ms selectable via TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS) until PR #313 and updated GGUFs land upstream.",
+        "Default speech model for Russian (ru) and English (en)."
       ]
     },
     {

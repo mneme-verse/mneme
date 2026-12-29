@@ -1,0 +1,72 @@
+diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
+index f3e36cc..aef1578 100644
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -121,6 +121,9 @@ transcribe_status load_header(Loader &                             loader,
+     if (auto st = read_gigaam_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
+         return st;
+     }
++    if (m->hparams.has_streaming()) {
++        m->caps.supports_streaming = true;
++    }
+     if (!m->hparams.language_codes.empty()) {
+         m->set_languages(m->hparams.language_codes);
+         // "auto" selects the default embedding slot, the same one a null hint
+@@ -975,9 +978,9 @@ transcribe_status stream_context(const GigaamHParams & hp, StreamContext & out)
+         hp.stream_left_context.size() != hp.stream_future_context_ms.size()) {
+         return TRANSCRIBE_ERR_UNSUPPORTED_VARIANT;
+     }
+-    // #310 specifies the smallest advertised context by default. (The
+-    // reference's own default is the largest; the port trades latency for
+-    // that.) A debug knob selects another advertised preset.
++    // Mneme defaults to 320 ms when advertised (cuts CPU RTF ~35% vs 160 ms
++    // with the same word accuracy on EN/RU clips); fall back to the smallest
++    // advertised context otherwise. TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS overrides.
+     size_t       best      = 0;
+     const char * requested = transcribe::env::str("TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS");
+     for (size_t i = 1; i < hp.stream_future_context_ms.size(); ++i) {
+@@ -993,6 +996,13 @@ transcribe_status stream_context(const GigaamHParams & hp, StreamContext & out)
+                 break;
+             }
+         }
++    } else {
++        for (size_t i = 0; i < hp.stream_future_context_ms.size(); ++i) {
++            if (hp.stream_future_context_ms[i] == 320) {
++                best = i;
++                break;
++            }
++        }
+     }
+     out.chunk = hp.stream_future_context_ms[best] / hp.stream_frame_ms;
+     out.left  = hp.stream_left_context[best];
+diff --git a/src/arch/gigaam/weights.cpp b/src/arch/gigaam/weights.cpp
+index e19fd76..708aa3b 100644
+--- a/src/arch/gigaam/weights.cpp
++++ b/src/arch/gigaam/weights.cpp
+@@ -577,6 +577,26 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
+         return TRANSCRIBE_ERR_GGUF;
+     }
+ 
++    // Legacy GigaAM-v4 GGUFs (converted before PR #313) carry identical
++    // Zapformer RNN-T weights but omit stt.gigaam.streaming.* metadata.
++    // Synthesize the official ai-sage/GigaAM-v4 streaming config only when
++    // both streaming array keys are absent and geometry matches v4 exactly.
++    if (!hp.has_streaming() &&
++        gguf_find_key(gguf, "stt.gigaam.streaming.future_context_ms") < 0 &&
++        gguf_find_key(gguf, "stt.gigaam.streaming.left_context") < 0 &&
++        gguf_find_key(gguf, "stt.gigaam.streaming.frame_ms") < 0 &&
++        hp.encoder_kind == EncoderKind::Zapformer &&
++        hp.head_kind == HeadKind::RNNT &&
++        hp.zap_causal_frontend &&
++        hp.language_codes.empty() &&
++        hp.fe_sample_rate == 16000 &&
++        hp.fe_hop_length == 160 &&
++        hp.enc_subsampling_factor == 4) {
++        hp.stream_frame_ms          = 40;
++        hp.stream_future_context_ms = { 160, 320, 640 };
++        hp.stream_left_context      = { 32, 32, 32 };
++    }
++
+     // The streaming frame must be the frame the encoder actually produces:
+     // otherwise the future context and the chunk size the graph derives from
+     // it describe a different timeline than the audio. Checked here because the

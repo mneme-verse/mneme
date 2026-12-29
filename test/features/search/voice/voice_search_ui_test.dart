@@ -489,7 +489,7 @@ void main() {
         when(() => resources.cancel(any())).thenAnswer((_) {
           if (!installCompleter.isCompleted) {
             installCompleter.completeError(
-              const InstallCanceledException(defaultSpeechModelId),
+              const InstallCanceledException(russianSpeechModelId),
             );
           }
         });
@@ -508,7 +508,7 @@ void main() {
           find.byKey(const ValueKey('voice-download-confirm-dialog')),
           findsOneWidget,
         );
-        expect(find.textContaining('Nemotron 3.5'), findsOneWidget);
+        expect(find.textContaining('GigaAM'), findsOneWidget);
         expect(find.textContaining('MB'), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('voice-download-cancel')));

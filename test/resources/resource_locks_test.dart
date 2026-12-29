@@ -35,7 +35,7 @@ void main() {
     final russianJson = lockedById[russianSpeechModelId];
     expect(russianJson, isNotNull);
     expect(russianJson!['role'], 'russian-default');
-    expect(russianJson['streaming'], isFalse);
+    expect(russianJson['streaming'], isTrue);
 
     expect(
       speechModelLicenseFiles.keys.toSet(),
@@ -53,16 +53,17 @@ void main() {
   });
 
   test(
-    'selects GigaAM-v4 for Russian and default streaming model otherwise',
+    'selects GigaAM-v4 for Russian and English and default model otherwise',
     () {
       expect(speechModelIdForLanguage('ru'), russianSpeechModelId);
       expect(speechModelForLanguage('ru').id, 'gigaam-v4-e2e-rnnt-q8_0');
-      expect(speechModelIdForLanguage('en'), defaultSpeechModelId);
+      expect(speechModelIdForLanguage('en'), russianSpeechModelId);
+      expect(speechModelForLanguage('en').id, 'gigaam-v4-e2e-rnnt-q8_0');
+      expect(speechModelIdForLanguage('fr'), defaultSpeechModelId);
       expect(
-        speechModelForLanguage('en').id,
+        speechModelForLanguage('fr').id,
         'nemotron-3.5-asr-streaming-0.6b-q8_0',
       );
-      expect(speechModelForLanguage('fr').id, defaultSpeechModelId);
     },
   );
 
@@ -78,7 +79,7 @@ void main() {
   });
 
   test('lists bilingual GigaAM v4 and Nemotron for supported languages', () {
-    expect(requiredVadModelFor(russianSpeechModelId), sileroVadModel);
+    expect(requiredVadModelFor(russianSpeechModelId), isNull);
     expect(requiredVadModelFor(defaultSpeechModelId), isNull);
 
     expect(
@@ -87,7 +88,7 @@ void main() {
     );
     expect(
       availableSpeechModelsForLanguage('en').map((m) => m.id),
-      [defaultSpeechModelId, russianSpeechModelId],
+      [russianSpeechModelId, defaultSpeechModelId],
     );
     expect(
       availableSpeechModelsForLanguage('uk').map((m) => m.id),

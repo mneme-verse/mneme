@@ -104,6 +104,15 @@ void main(List<String> args) {
       defaultsTo: true,
       help: 'Enable ContextGraph',
     )
+    ..addFlag(
+      'stream',
+      help: 'Use native streaming API (streamBegin/Feed/Finalize)',
+    )
+    ..addOption(
+      'chunk-ms',
+      defaultsTo: '100',
+      help: 'PCM feed chunk size in milliseconds for --stream mode',
+    )
     ..addFlag('print-text', help: 'Print full decoded transcript');
 
   final opts = parser.parse(args);
@@ -118,6 +127,8 @@ void main(List<String> args) {
   final skipSegments = int.parse(opts['skip-segments'] as String);
   final maxSegments = int.parse(opts['max-segments'] as String);
   final useBias = opts['bias'] as bool;
+  final useStream = opts['stream'] as bool;
+  final chunkMs = int.parse(opts['chunk-ms'] as String);
   final printText = opts['print-text'] as bool;
 
   final bindings = TranscribeBindings.fromLibrary(
@@ -126,7 +137,7 @@ void main(List<String> args) {
   final pcm = _readWavFloat32(wavPath);
   final audioSec = pcm.length / 16000.0;
 
-  var segments = (vadPath != null && vadPath.isNotEmpty)
+  var segments = (!useStream && vadPath != null && vadPath.isNotEmpty)
       ? _segmentWithVad(bindings, vadPath, pcm)
       : <Float32List>[pcm];
   if (skipSegments > 0 && skipSegments < segments.length) {
@@ -149,28 +160,87 @@ void main(List<String> args) {
     exit(1);
   }
 
+  (String, int, int, int?) runStream(Float32List input, List<String> vocab) {
+    final chunkSamples = (16000 * chunkMs ~/ 1000).clamp(1, input.length);
+    final sw = Stopwatch()..start();
+    final beginSt = bindings.streamBegin(
+      session,
+      vocabulary: vocab,
+      language: language,
+    );
+    if (beginSt != TranscribeBindings.statusOk) {
+      throw StateError(
+        'transcribe_stream_begin failed: ${bindings.statusString(beginSt)}',
+      );
+    }
+    var lastText = '';
+    var partialUpdates = 0;
+    int? ttftMs;
+    for (var offset = 0; offset < input.length; offset += chunkSamples) {
+      final end = (offset + chunkSamples).clamp(0, input.length);
+      final slice = Float32List.sublistView(input, offset, end);
+      final feedSt = bindings.streamFeed(session, slice);
+      if (feedSt != TranscribeBindings.statusOk) {
+        throw StateError(
+          'transcribe_stream_feed failed: ${bindings.statusString(feedSt)}',
+        );
+      }
+      final current = bindings.streamText(session).trim();
+      if (current.isNotEmpty && current != lastText) {
+        lastText = current;
+        partialUpdates++;
+        ttftMs ??= sw.elapsedMilliseconds;
+      }
+    }
+    final finSt = bindings.streamFinalize(session);
+    if (finSt != TranscribeBindings.statusOk) {
+      throw StateError(
+        'transcribe_stream_finalize failed: ${bindings.statusString(finSt)}',
+      );
+    }
+    final finalText = bindings.streamText(session).trim();
+    sw.stop();
+    return (finalText, sw.elapsedMilliseconds, partialUpdates, ttftMs);
+  }
+
   try {
     final normalizedRef = normalizeRecitationText(refText);
     final refVocab = useBias
         ? extractVocabularyFromNormalized(normalizedRef)
         : const <String>[];
-    final sw = Stopwatch()..start();
-    final parts = <String>[];
-    for (final seg in segments) {
-      final st = bindings.run(
-        session,
-        seg,
-        vocabulary: refVocab,
-        language: language,
-      );
-      if (st != TranscribeBindings.statusOk) {
-        throw StateError('transcribe_run failed: ${bindings.statusString(st)}');
+    String transcript;
+    int elapsedMs;
+    var streamInfo = '';
+    if (useStream) {
+      final (text, ms, updates, ttftMs) = runStream(pcm, refVocab);
+      transcript = text;
+      elapsedMs = ms;
+      streamInfo =
+          ' mode=stream chunk=${chunkMs}ms partials=$updates '
+          'ttft=${ttftMs ?? -1}ms';
+    } else {
+      final sw = Stopwatch()..start();
+      final parts = <String>[];
+      for (final seg in segments) {
+        final st = bindings.run(
+          session,
+          seg,
+          vocabulary: refVocab,
+          language: language,
+        );
+        if (st != TranscribeBindings.statusOk) {
+          throw StateError(
+            'transcribe_run failed: ${bindings.statusString(st)}',
+          );
+        }
+        final t = bindings.fullText(session).trim();
+        if (t.isNotEmpty) parts.add(t);
       }
-      final t = bindings.fullText(session).trim();
-      if (t.isNotEmpty) parts.add(t);
+      sw.stop();
+      transcript = parts.join(' ');
+      elapsedMs = sw.elapsedMilliseconds;
+      streamInfo = ' mode=offline';
     }
-    sw.stop();
-    final transcript = parts.join(' ');
     final hypKeys = normalizeRecitationText(
       transcript,
     ).tokens.map((t) => t.key).toList();
@@ -182,12 +252,13 @@ void main(List<String> args) {
     final wrong = alignment.words
         .where((w) => w.verdict == WordVerdict.wrong)
         .length;
-    final rtf = segSec > 0 ? (sw.elapsedMilliseconds / 1000.0) / segSec : 0.0;
+    final rtf = segSec > 0 ? (elapsedMs / 1000.0) / segSec : 0.0;
 
     print(
       'segments=${segments.length} audio=${audioSec.toStringAsFixed(1)}s '
-      'speech=${segSec.toStringAsFixed(1)}s time=${sw.elapsedMilliseconds}ms '
-      'RTF=${rtf.toStringAsFixed(3)} bias=$useBias vocab=${refVocab.length} '
+      'speech=${segSec.toStringAsFixed(1)}s time=${elapsedMs}ms '
+      'RTF=${rtf.toStringAsFixed(3)}$streamInfo '
+      'bias=$useBias vocab=${refVocab.length} '
       'matched=${alignment.matchedWords}/${expKeys.length} wrong=$wrong '
       'extra=${alignment.extraWords}',
     );
@@ -208,23 +279,28 @@ void main(List<String> args) {
       final pertText = File(perturbedPath).readAsStringSync().trim();
       final normPert = normalizeRecitationText(pertText);
       final pertVocab = extractVocabularyFromNormalized(normPert);
-      final pertParts = <String>[];
-      for (final seg in segments) {
-        final st = bindings.run(
-          session,
-          seg,
-          vocabulary: pertVocab,
-          language: language,
-        );
-        if (st != TranscribeBindings.statusOk) {
-          throw StateError(
-            'transcribe_run failed: ${bindings.statusString(st)}',
+      String pertTranscript;
+      if (useStream) {
+        pertTranscript = runStream(pcm, pertVocab).$1;
+      } else {
+        final pertParts = <String>[];
+        for (final seg in segments) {
+          final st = bindings.run(
+            session,
+            seg,
+            vocabulary: pertVocab,
+            language: language,
           );
+          if (st != TranscribeBindings.statusOk) {
+            throw StateError(
+              'transcribe_run failed: ${bindings.statusString(st)}',
+            );
+          }
+          final t = bindings.fullText(session).trim();
+          if (t.isNotEmpty) pertParts.add(t);
         }
-        final t = bindings.fullText(session).trim();
-        if (t.isNotEmpty) pertParts.add(t);
+        pertTranscript = pertParts.join(' ');
       }
-      final pertTranscript = pertParts.join(' ');
       final pertHypKeys = normalizeRecitationText(
         pertTranscript,
       ).tokens.map((t) => t.key).toList();

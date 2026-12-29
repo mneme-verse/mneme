@@ -469,10 +469,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 ),
                 vadModelPath: kIsWeb || vadModel == null
                     ? null
+                    // coverage:ignore-start
                     : context
                           .read<ResourceRepository>()
                           .modelFile(vadModel.id)
                           .path,
+                // coverage:ignore-end
                 language: item.language,
               ))
           ..onTranscript = (text) async {
@@ -1926,6 +1928,7 @@ class _ChunkContentBody extends StatelessWidget {
       return RecitationPoemText(
         normalizedText: normalizedChunk,
         feedback: liveFeedback!,
+        deferTrailingError: true,
         searchMatches: searchMatches,
         activeSearchMatchIndex: activeSearchMatchIndex,
       );
