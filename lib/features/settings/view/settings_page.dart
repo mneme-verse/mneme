@@ -9,13 +9,17 @@ import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
+import 'package:mneme/app/widgets/language_resource_tree.dart';
 import 'package:mneme/app/widgets/theme_style_picker.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
@@ -112,6 +116,7 @@ class SettingsPage extends StatelessWidget {
           poetry: _maybeRead<PoetryRepository>(context),
           semanticSearch: _maybeRead<SemanticSearchService>(context),
           onFtsModuleChanged: onFtsModuleChanged,
+          downloadManager: _maybeRead<DownloadManagerCubit>(context),
           isWeb: isWeb,
         );
         unawaited(cubit.load());
@@ -543,14 +548,28 @@ class _SettingsViewState extends State<SettingsView> {
     // 3. Library & offline data
     final offlineTitle = l10n.settingsSectionOfflineData;
     final offlineItems = <Widget>[];
-    if (widget.onToggleLanguage != null &&
-        _matchesSearch([
-          offlineTitle,
-          l10n.corpusLanguages,
-          l10n.corpusLanguagesHint,
-          l10n.languageEnglish,
-          l10n.languageRussian,
-        ])) {
+    final dlManager = maybeReadDownloadManager(context);
+    final dlState = dlManager?.state;
+    final embInfo = state.manifest?.embeddingModel;
+    final showOfflineHeader = _matchesSearch([
+      offlineTitle,
+      l10n.corpusLanguages,
+      l10n.corpusLanguagesHint,
+      l10n.languageEnglish,
+      l10n.languageRussian,
+      l10n.offlineSearchAndModules,
+      l10n.ftsSearchDesc,
+      l10n.semanticSearchDesc,
+    ]);
+    final hasOfflineModuleData =
+        state.ftsInstalledByLanguage.values.any((v) => v) ||
+        state.vectorsInstalledByLanguage.values.any((v) => v) ||
+        state.activeModules.isNotEmpty ||
+        state.moduleErrors.isNotEmpty;
+    if (showOfflineHeader &&
+        (widget.onToggleLanguage != null ||
+            state.manifest != null ||
+            hasOfflineModuleData)) {
       offlineItems.add(
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
@@ -581,49 +600,158 @@ class _SettingsViewState extends State<SettingsView> {
         final label = lang == 'ru'
             ? l10n.languageRussian
             : l10n.languageEnglish;
-        if (isInstalled) {
-          offlineItems.add(
-            CheckboxListTile(
-              key: ValueKey('settings-lang-$lang'),
-              value: isActive,
-              onChanged: state.installingLanguage != null
-                  ? null
-                  : (checked) => unawaited(
-                      _toggleLanguage(context, state, lang, checked ?? false),
-                    ),
-              title: Text(label),
-            ),
-          );
-        } else {
-          final pack = state.manifest?.packs[lang];
-          final hasCatalog = pack == null || pack.modules?.catalog != null;
-          final sizeBytes = hasCatalog
-              ? (pack?.modules?.catalog?.sizeBytes ??
-                    fallbackCatalogPackBytes[lang] ??
-                    defaultFallbackCorpusPackBytes)
-              : pack.sizeBytes;
-          offlineItems.add(
-            _LanguageInstallRow(
-              key: ValueKey('settings-lang-$lang'),
-              language: lang,
-              title: label,
-              description: hasCatalog
-                  ? l10n.languageCatalogOnlyDesc
-                  : l10n.languageFullCorpusDesc,
-              sizeBytes: sizeBytes,
-              isInstalling: state.installingLanguage == lang,
-              isBusy: state.installingLanguage != null,
-              receivedBytes: state.languageReceivedBytes,
-              totalBytes: state.languageTotalBytes,
-              downloadingLabel: hasCatalog
-                  ? l10n.downloadingLanguageCatalog(label)
-                  : l10n.downloadingLanguagePack(label),
-              onInstall: () =>
-                  unawaited(_toggleLanguage(context, state, lang, true)),
-              onCancel: cubit.cancelLanguageInstall,
-            ),
-          );
+        final pack = state.manifest?.packs[lang];
+        final catalogBytes =
+            pack?.modules?.catalog?.sizeBytes ??
+            fallbackCatalogPackBytes[lang] ??
+            defaultFallbackCorpusPackBytes;
+        final catalogTask = dlState?.taskFor(
+          DownloadManagerCubit.catalogTaskId(lang),
+        );
+        final isLegacyFull = cubit.hasLegacyFullCorpus(lang);
+        final modules = <ManagedModuleRowData>[];
+
+        if (isInstalled && isActive) {
+          final ftsInfo = pack?.modules?.fts;
+          final ftsInstalled = state.ftsInstalledByLanguage[lang] ?? false;
+          if (ftsInfo != null || ftsInstalled || isLegacyFull) {
+            final candidates = [
+              ?ftsInfo?.file,
+              ...ftsPackCandidates(lang),
+            ];
+            final ftsId = candidates.firstWhere(
+              (id) =>
+                  state.activeModules.containsKey(id) ||
+                  state.moduleErrors.containsKey(id),
+              orElse: () => ftsInfo?.file ?? '$lang.fts.db.gz',
+            );
+            final task =
+                dlState?.taskFor(DownloadManagerCubit.ftsTaskId(lang)) ??
+                dlState?.taskFor(ftsId);
+            final progress = state.activeModules[ftsId];
+            final err = task?.isFailed == true
+                ? task!.error
+                : state.moduleErrors[ftsId];
+            modules.add(
+              ManagedModuleRowData(
+                key: ValueKey('settings-module-fts-$lang'),
+                title: l10n.ftsIndexTitle(label),
+                description: l10n.ftsSearchDesc,
+                sizeBytes: ftsInfo?.sizeBytes ?? fallbackFtsPackBytes[lang],
+                isInstalled: ftsInstalled,
+                includedInCorpus: isLegacyFull && !ftsInstalled,
+                isDownloading:
+                    task?.isDownloading ??
+                    (progress != null && task?.isQueued != true),
+                isQueued: task?.isQueued ?? false,
+                isBusy: task?.isActive ?? progress != null,
+                receivedBytes:
+                    task?.receivedBytes ?? progress?.receivedBytes ?? 0,
+                totalBytes: task?.totalBytes ?? progress?.totalBytes ?? 0,
+                error: err,
+                onInstall: ftsInfo == null
+                    ? null
+                    : () => unawaited(cubit.installFtsModule(lang)),
+                onRemove: () => unawaited(cubit.removeFtsModule(lang)),
+                onCancel: () => cubit.cancelModuleDownload(ftsId),
+                onRetry: ftsInfo == null
+                    ? null
+                    : () => unawaited(cubit.installFtsModule(lang)),
+                cancelKey: ValueKey('settings-module-cancel-fts-$lang'),
+                retryKey: ValueKey('settings-module-retry-fts-$lang'),
+              ),
+            );
+          }
+
+          final vecInfo = pack?.modules?.vectors;
+          final vecInstalled = state.vectorsInstalledByLanguage[lang] ?? false;
+          final semanticInstalled =
+              state.embeddingModelInstalled && vecInstalled;
+          final canInstallSemantic =
+              vecInfo != null &&
+              (embInfo != null || state.embeddingModelInstalled);
+          if (canInstallSemantic || vecInstalled || semanticInstalled) {
+            final semKey = DownloadManagerCubit.semanticTaskId(lang);
+            final task = dlState?.taskFor(semKey);
+            final progress = state.activeModules[semKey];
+            final err = task?.isFailed == true
+                ? task!.error
+                : state.moduleErrors[semKey];
+            final sizeBytes =
+                (!semanticInstalled &&
+                    !state.embeddingModelInstalled &&
+                    vecInfo != null &&
+                    embInfo != null)
+                ? vecInfo.sizeBytes + embInfo.sizeBytes
+                : vecInfo?.sizeBytes;
+            modules.add(
+              ManagedModuleRowData(
+                key: ValueKey('settings-module-semantic-$lang'),
+                title: l10n.semanticSearchTitle(label),
+                description: l10n.semanticSearchDesc,
+                sizeBytes: sizeBytes,
+                isInstalled: semanticInstalled,
+                isDownloading:
+                    task?.isDownloading ??
+                    (progress != null && task?.isQueued != true),
+                isQueued: task?.isQueued ?? false,
+                isBusy: task?.isActive ?? progress != null,
+                receivedBytes:
+                    task?.receivedBytes ?? progress?.receivedBytes ?? 0,
+                totalBytes: task?.totalBytes ?? progress?.totalBytes ?? 0,
+                error: err,
+                onInstall: canInstallSemantic
+                    ? () => unawaited(cubit.installSemanticSearch(lang))
+                    : null,
+                onRemove: () => unawaited(cubit.removeSemanticSearch(lang)),
+                onCancel: () => cubit.cancelModuleDownload(semKey),
+                onRetry: canInstallSemantic
+                    ? () => unawaited(cubit.installSemanticSearch(lang))
+                    : null,
+                cancelKey: ValueKey('settings-module-cancel-semantic-$lang'),
+                retryKey: ValueKey('settings-module-retry-semantic-$lang'),
+              ),
+            );
+          }
         }
+
+        offlineItems.add(
+          LanguageResourceTreeCard.management(
+            key: ValueKey('settings-lang-$lang'),
+            language: lang,
+            label: label,
+            isInstalled: isInstalled,
+            isActive: isActive,
+            catalogBytes: catalogBytes,
+            isCatalogBusy:
+                catalogTask?.isActive ?? (state.installingLanguage == lang),
+            isCatalogDownloading:
+                catalogTask?.isDownloading ??
+                (state.installingLanguage == lang),
+            isCatalogQueued: catalogTask?.isQueued ?? false,
+            catalogReceivedBytes:
+                catalogTask?.receivedBytes ?? state.languageReceivedBytes,
+            catalogTotalBytes:
+                catalogTask?.totalBytes ?? state.languageTotalBytes,
+            catalogError: catalogTask?.isFailed == true
+                ? catalogTask!.error
+                : null,
+            onInstallCatalog: widget.onToggleLanguage == null
+                ? null
+                : () => unawaited(_toggleLanguage(context, state, lang, true)),
+            onCancelCatalog: cubit.cancelLanguageInstall,
+            onRetryCatalog: widget.onToggleLanguage == null
+                ? null
+                : () => unawaited(_toggleLanguage(context, state, lang, true)),
+            onToggleActive: widget.onToggleLanguage == null
+                ? null
+                : (checked) =>
+                      unawaited(_toggleLanguage(context, state, lang, checked)),
+            managedModules: modules,
+            poemStats: state.poemDownloadStats[lang],
+            hasLegacyFullCorpus: isLegacyFull,
+          ),
+        );
       }
     }
 
@@ -696,16 +824,9 @@ class _SettingsViewState extends State<SettingsView> {
       );
     }
 
-    final moduleRows = _buildOfflineModuleRows(
-      l10n: l10n,
-      cubit: cubit,
-      state: state,
-      activeLanguages: activeLanguages,
-      sectionTitle: offlineTitle,
-      matchesSearch: _matchesSearch,
-    );
     final showModuleError =
         state.moduleError != null &&
+        dlManager == null &&
         _matchesSearch([offlineTitle, l10n.offlineSearchAndModules]);
     if (showModuleError) {
       offlineItems.add(
@@ -719,7 +840,6 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       );
     }
-    offlineItems.addAll(moduleRows);
 
     if (offlineItems.isNotEmpty) {
       sections.addAll([
@@ -760,6 +880,7 @@ class _SettingsViewState extends State<SettingsView> {
               option: option,
               selectedModelId: state.selectedIdFor(lang),
               isWeb: state.isWeb,
+              platform: widget.platform,
               downloadingModelId: state.downloadingModelId,
               isDownloadingForThisLanguage:
                   state.downloadingLanguage == null ||
@@ -825,6 +946,12 @@ class _SettingsViewState extends State<SettingsView> {
               key: const ValueKey('settings-speech-error'),
               title: l10n.speechModelDownloadFailed,
               error: state.error!,
+              onRetry: cubit.lastFailedSpeechModelId == null
+                  ? null
+                  : () => unawaited(
+                      cubit.selectModel(cubit.lastFailedSpeechModelId!),
+                    ),
+              retryKey: const ValueKey('settings-speech-retry'),
             ),
           ),
       ];
@@ -965,7 +1092,10 @@ class _SettingsViewState extends State<SettingsView> {
     final prefsCubit = _maybeReadPrefs(context);
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.settings)),
+      appBar: AppBar(
+        title: Text(l10n.settings),
+        actions: const [DownloadsActionButton()],
+      ),
       body: BlocConsumer<SettingsCubit, SettingsState>(
         listener: (context, state) {
           final isBusy =
@@ -1024,145 +1154,6 @@ class _SettingsSectionHeader extends StatelessWidget {
   }
 }
 
-List<Widget> _buildOfflineModuleRows({
-  required AppLocalizations l10n,
-  required SettingsCubit cubit,
-  required SettingsState state,
-  required List<String> activeLanguages,
-  required String sectionTitle,
-  required bool Function(Iterable<String> terms) matchesSearch,
-}) {
-  String langLabel(String lang) =>
-      lang == 'ru' ? l10n.languageRussian : l10n.languageEnglish;
-
-  final manifest = state.manifest;
-  final partialLanguages = [
-    for (final lang in activeLanguages)
-      if ((state.poemDownloadStats[lang]?.total ?? 0) > 0 &&
-          (state.poemDownloadStats[lang]?.downloaded ?? 0) <
-              (state.poemDownloadStats[lang]?.total ?? 0))
-        lang,
-  ];
-  final hasAnyInstalled =
-      state.embeddingModelInstalled ||
-      state.ftsInstalledByLanguage.values.any((v) => v) ||
-      state.vectorsInstalledByLanguage.values.any((v) => v);
-  if (manifest == null && partialLanguages.isEmpty && !hasAnyInstalled) {
-    return const [];
-  }
-
-  final rows = <Widget>[];
-  for (final lang in partialLanguages) {
-    final label = langLabel(lang);
-    final stats = state.poemDownloadStats[lang]!;
-    final title = l10n.poemTextsOfflineStatus(label);
-    if (matchesSearch([
-      sectionTitle,
-      l10n.offlineSearchAndModules,
-      title,
-      label,
-    ])) {
-      rows.add(
-        ListTile(
-          key: ValueKey('settings-offline-poems-$lang'),
-          leading: const Icon(Icons.menu_book_outlined),
-          title: Text(title),
-          subtitle: Text(
-            l10n.offlineAvailableCount(stats.downloaded, stats.total),
-          ),
-        ),
-      );
-    }
-  }
-
-  final embInfo = manifest?.embeddingModel;
-  for (final lang in activeLanguages) {
-    final label = langLabel(lang);
-    final modules = manifest?.packs[lang]?.modules;
-    final vecInfo = modules?.vectors;
-    final vecInstalled = state.vectorsInstalledByLanguage[lang] ?? false;
-    final semanticInstalled = state.embeddingModelInstalled && vecInstalled;
-    final canInstallSemantic =
-        vecInfo != null && (embInfo != null || state.embeddingModelInstalled);
-    if (canInstallSemantic || vecInstalled || semanticInstalled) {
-      final title = l10n.semanticSearchTitle(label);
-      if (matchesSearch([
-        sectionTitle,
-        l10n.offlineSearchAndModules,
-        title,
-        l10n.semanticSearchDesc,
-        label,
-      ])) {
-        final sizeBytes =
-            (!semanticInstalled &&
-                !state.embeddingModelInstalled &&
-                vecInfo != null &&
-                embInfo != null)
-            ? vecInfo.sizeBytes + embInfo.sizeBytes
-            : vecInfo?.sizeBytes;
-        final moduleKey = 'semantic:$lang';
-        final progress = state.activeModules[moduleKey];
-        rows.add(
-          _ModuleRow(
-            key: ValueKey('settings-module-semantic-$lang'),
-            title: title,
-            description: l10n.semanticSearchDesc,
-            sizeBytes: sizeBytes,
-            isInstalled: semanticInstalled,
-            isDownloading: progress != null,
-            isBusy: progress != null,
-            receivedBytes: progress?.receivedBytes ?? 0,
-            totalBytes: progress?.totalBytes ?? 0,
-            onInstall: canInstallSemantic
-                ? () => unawaited(cubit.installSemanticSearch(lang))
-                : null,
-            onRemove: () => unawaited(cubit.removeSemanticSearch(lang)),
-            onCancel: () => cubit.cancelModuleDownload(moduleKey),
-            cancelKey: ValueKey('settings-module-cancel-semantic-$lang'),
-          ),
-        );
-      }
-    }
-
-    final ftsInfo = modules?.fts;
-    final ftsInstalled = state.ftsInstalledByLanguage[lang] ?? false;
-    if (ftsInfo != null || ftsInstalled) {
-      final title = l10n.ftsIndexTitle(label);
-      if (matchesSearch([
-        sectionTitle,
-        l10n.offlineSearchAndModules,
-        title,
-        l10n.ftsSearchDesc,
-        label,
-      ])) {
-        final id = ftsInfo?.file ?? '$lang.fts.db.zst';
-        final progress = state.activeModules[id];
-        rows.add(
-          _ModuleRow(
-            key: ValueKey('settings-module-fts-$lang'),
-            title: title,
-            description: l10n.ftsSearchDesc,
-            sizeBytes: ftsInfo?.sizeBytes,
-            isInstalled: ftsInstalled,
-            isDownloading: progress != null,
-            isBusy: progress != null,
-            receivedBytes: progress?.receivedBytes ?? 0,
-            totalBytes: progress?.totalBytes ?? 0,
-            onInstall: ftsInfo == null
-                ? null
-                : () => unawaited(cubit.installFtsModule(lang)),
-            onRemove: () => unawaited(cubit.removeFtsModule(lang)),
-            onCancel: () => cubit.cancelModuleDownload(id),
-            cancelKey: ValueKey('settings-module-cancel-fts-$lang'),
-          ),
-        );
-      }
-    }
-  }
-
-  return rows;
-}
-
 class _ModelOptionTile extends StatelessWidget {
   const _ModelOptionTile({
     required this.option,
@@ -1174,12 +1165,14 @@ class _ModelOptionTile extends StatelessWidget {
     required this.totalBytes,
     required this.onSelect,
     required this.onCancel,
+    this.platform,
     this.onDelete,
   });
 
   final SpeechModelOption option;
   final String selectedModelId;
   final bool isWeb;
+  final TargetPlatform? platform;
   final String? downloadingModelId;
   final bool isDownloadingForThisLanguage;
   final int receivedBytes;
@@ -1200,6 +1193,13 @@ class _ModelOptionTile extends StatelessWidget {
     final isAnyDownloading = downloadingModelId != null;
     final title = SettingsView._modelTitle(l10n, id, isWeb: isWeb);
     final desc = SettingsView._modelDescription(l10n, id, isWeb: isWeb);
+    final vad = requiredVadModelFor(id);
+    final modelBytes = option.resource.sizeBytes + (vad?.sizeBytes ?? 0);
+    final showWifiHint =
+        !isWeb &&
+        !option.isInstalled &&
+        isMobilePlatform(isWeb: isWeb, platform: platform) &&
+        roundedDownloadMb(modelBytes) >= 200;
     final statusLabel = isWeb
         ? l10n.speechModelWebReady
         : (isThisDownloading
@@ -1239,14 +1239,30 @@ class _ModelOptionTile extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(desc, style: theme.textTheme.bodySmall),
                         ],
+                        if (showWifiHint) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            l10n.wifiRecommended,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Chip(
-                    label: Text(statusLabel),
-                    visualDensity: VisualDensity.compact,
-                  ),
+                  if (!isWeb && !option.isInstalled && !isThisDownloading)
+                    FilledButton.tonal(
+                      onPressed: isAnyDownloading ? null : onSelect,
+                      child: Text(l10n.downloadAction),
+                    )
+                  else
+                    Chip(
+                      label: Text(statusLabel),
+                      visualDensity: VisualDensity.compact,
+                    ),
                   if (onDelete != null)
                     IconButton(
                       key: ValueKey('speech-model-delete-$id'),
@@ -1262,6 +1278,7 @@ class _ModelOptionTile extends StatelessWidget {
                   label: l10n.speechModelDownloading,
                   receivedBytes: receivedBytes,
                   totalBytes: totalBytes,
+                  compact: true,
                   onCancel: onCancel,
                 ),
               ],
@@ -1273,189 +1290,19 @@ class _ModelOptionTile extends StatelessWidget {
   }
 }
 
-class _ModuleRow extends StatelessWidget {
-  const _ModuleRow({
-    required this.title,
-    required this.description,
-    required this.sizeBytes,
-    required this.isInstalled,
-    required this.isDownloading,
-    required this.isBusy,
-    required this.receivedBytes,
-    required this.totalBytes,
-    required this.onInstall,
-    required this.onRemove,
-    required this.onCancel,
-    required this.cancelKey,
-    super.key,
-  });
-
-  final String title;
-  final String description;
-  final int? sizeBytes;
-  final bool isInstalled;
-  final bool isDownloading;
-  final bool isBusy;
-  final int receivedBytes;
-  final int totalBytes;
-  final VoidCallback? onInstall;
-  final VoidCallback onRemove;
-  final VoidCallback onCancel;
-  final Key cancelKey;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    final mbLabel = sizeBytes == null
-        ? null
-        : l10n.sizeMegabytes((sizeBytes! / (1024 * 1024)).toStringAsFixed(1));
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: theme.textTheme.titleSmall),
-                    const SizedBox(height: 2),
-                    Text(description, style: theme.textTheme.bodySmall),
-                    const SizedBox(height: 2),
-                    Text(
-                      mbLabel ?? l10n.moduleInstalled,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (isInstalled)
-                TextButton(
-                  onPressed: isBusy ? null : onRemove,
-                  child: Text(l10n.removeModule),
-                )
-              else
-                FilledButton.tonal(
-                  onPressed: isBusy ? null : onInstall,
-                  child: Text(l10n.installModule),
-                ),
-            ],
-          ),
-          if (isDownloading) ...[
-            const SizedBox(height: 10),
-            DownloadProgressBar(
-              receivedBytes: receivedBytes,
-              totalBytes: totalBytes,
-              onCancel: onCancel,
-              cancelKey: cancelKey,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _LanguageInstallRow extends StatelessWidget {
-  const _LanguageInstallRow({
-    required this.language,
-    required this.title,
-    required this.description,
-    required this.sizeBytes,
-    required this.isInstalling,
-    required this.isBusy,
-    required this.receivedBytes,
-    required this.totalBytes,
-    required this.downloadingLabel,
-    required this.onInstall,
-    required this.onCancel,
-    super.key,
-  });
-
-  final String language;
-  final String title;
-  final String description;
-  final int sizeBytes;
-  final bool isInstalling;
-  final bool isBusy;
-  final int receivedBytes;
-  final int totalBytes;
-  final String downloadingLabel;
-  final VoidCallback onInstall;
-  final VoidCallback onCancel;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    final mbLabel = l10n.sizeMegabytes(
-      (sizeBytes / (1024 * 1024)).toStringAsFixed(1),
-    );
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: theme.textTheme.titleSmall),
-                    const SizedBox(height: 2),
-                    Text(description, style: theme.textTheme.bodySmall),
-                    const SizedBox(height: 2),
-                    Text(
-                      mbLabel,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.tonal(
-                key: ValueKey('settings-lang-install-$language'),
-                onPressed: isBusy ? null : onInstall,
-                child: Text(l10n.installModule),
-              ),
-            ],
-          ),
-          if (isInstalling) ...[
-            const SizedBox(height: 10),
-            DownloadProgressBar(
-              label: downloadingLabel,
-              receivedBytes: receivedBytes,
-              totalBytes: totalBytes,
-              onCancel: onCancel,
-              cancelKey: ValueKey('settings-lang-cancel-$language'),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
 class _DownloadErrorCard extends StatelessWidget {
   const _DownloadErrorCard({
     required this.title,
     required this.error,
+    this.onRetry,
+    this.retryKey,
     super.key,
   });
 
   final String title;
   final Object error;
+  final VoidCallback? onRetry;
+  final Key? retryKey;
 
   @override
   Widget build(BuildContext context) {
@@ -1492,6 +1339,20 @@ class _DownloadErrorCard extends StatelessWidget {
                       color: scheme.onErrorContainer,
                     ),
                   ),
+                  if (onRetry != null) ...[
+                    const SizedBox(height: 6),
+                    TextButton.icon(
+                      key: retryKey,
+                      style: TextButton.styleFrom(
+                        foregroundColor: scheme.onErrorContainer,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: onRetry,
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(l10n.retry),
+                    ),
+                  ],
                 ],
               ),
             ),

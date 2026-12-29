@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/app/widgets/resizable_two_pane.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
@@ -259,7 +260,10 @@ class StudyView extends StatelessWidget {
     if (embedded) return content;
 
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n.review)),
+      appBar: AppBar(
+        title: Text(context.l10n.review),
+        actions: const [DownloadsActionButton()],
+      ),
       body: content,
     );
   }

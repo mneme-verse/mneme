@@ -10,6 +10,8 @@ import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/author_links.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/app/widgets/theme_style_picker.dart';
 import 'package:mneme/db/database.dart';
@@ -270,6 +272,7 @@ class _ReaderViewState extends State<ReaderView> {
     _voice = VoiceSearchController(
       poetryRepository: poetry,
       resources: _maybeRead<ResourceRepository>(context),
+      downloadManager: maybeReadDownloadManager(context),
       phonemizer: maybeReadPhonemizer(context),
       autoDownloadGuard: _maybeRead<AutoDownloadGuard>(context),
       driverFactory: widget.voiceDriverFactory,
@@ -916,6 +919,7 @@ class _ReaderViewState extends State<ReaderView> {
             onPractice: loaded == null
                 ? null
                 : () => _practice(context, loaded),
+            onRetry: () => unawaited(context.read<ReaderCubit>().retry()),
             onAuthorTap: onAuthorTap,
           ),
         );
@@ -994,6 +998,7 @@ class _ReaderViewState extends State<ReaderView> {
           content = Scaffold(
             appBar: AppBar(
               actions: [
+                const DownloadsActionButton(),
                 ?typographyButton,
                 if (showOverflow)
                   _buildOverflowMenu(context, loaded, hasStudy: hasStudy),
@@ -1383,6 +1388,7 @@ class _ReaderBody extends StatelessWidget {
     required this.activeMatchIndex,
     required this.onAddToStudy,
     required this.onPractice,
+    required this.onRetry,
     this.onAuthorTap,
   });
 
@@ -1394,6 +1400,7 @@ class _ReaderBody extends StatelessWidget {
   final int activeMatchIndex;
   final VoidCallback onAddToStudy;
   final VoidCallback? onPractice;
+  final VoidCallback onRetry;
   final ValueChanged<String>? onAuthorTap;
 
   @override
@@ -1435,24 +1442,10 @@ class _ReaderBody extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 20),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        l10n.downloadingPoemText,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
+                DownloadProgressBar(
+                  key: const ValueKey('reader-downloading-progress'),
+                  label: l10n.downloadingPoemText,
+                  compact: true,
                 ),
               ],
             ),
@@ -1461,9 +1454,26 @@ class _ReaderBody extends StatelessWidget {
       ),
       ReaderMissing() => Center(child: Text(l10n.poemNotFound)),
       ReaderError(:final message) => Center(
-        child: Text(
-          formatKnownDownloadError(l10n, message) ?? message,
-          textAlign: TextAlign.center,
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.error_outline, size: 36, color: scheme.error),
+              const SizedBox(height: 12),
+              Text(
+                formatKnownDownloadError(l10n, message) ?? message,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                key: const ValueKey('reader-retry-button'),
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh),
+                label: Text(l10n.retry),
+              ),
+            ],
+          ),
         ),
       ),
       ReaderLoaded(

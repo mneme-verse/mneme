@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
@@ -632,7 +633,7 @@ void main() {
       );
 
       // Attempt to disable the last remaining language -> SnackBar guard.
-      await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-check-ru')));
       await tester.pumpAndSettle();
       expect(find.byType(SnackBar), findsOneWidget);
       ScaffoldMessenger.of(
@@ -646,13 +647,9 @@ void main() {
         find.byKey(const ValueKey('settings-lang-install-en')),
         findsOneWidget,
       );
-      expect(
-        find.text('Catalog index only · poem texts download on demand'),
-        findsOneWidget,
-      );
       final enBytes = fallbackCatalogPackBytes['en']!;
-      final expectedEnMb = '${(enBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-      expect(find.text(expectedEnMb), findsOneWidget);
+      final expectedEnMb = formatDownloadSizeMb(enBytes);
+      expect(find.text('Not downloaded · $expectedEnMb MB'), findsOneWidget);
 
       // Tap Install with pending Completer -> indeterminate -> determinate ->
       // cancel without error SnackBar.
@@ -682,25 +679,25 @@ void main() {
       expect(find.byType(LinearProgressIndicator), findsNothing);
       expect(find.byType(SnackBar), findsNothing);
 
-      // Install English successfully -> turns into checked CheckboxListTile.
+      // Install English successfully -> turns into checked Checkbox.
       await tester.tap(find.byKey(const ValueKey('settings-lang-install-en')));
       await tester.pumpAndSettle();
       expect(toggled, [('en', true)]);
       expect(
         tester
-            .widget<CheckboxListTile>(
-              find.byKey(const ValueKey('settings-lang-en')),
+            .widget<Checkbox>(
+              find.byKey(const ValueKey('settings-lang-check-en')),
             )
             .value,
         isTrue,
       );
 
       // Disable Russian while both active, re-enable, then disable English.
-      await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-check-ru')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-check-ru')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-lang-en')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-check-en')));
       await tester.pumpAndSettle();
       expect(toggled, [
         ('en', true),
@@ -711,7 +708,7 @@ void main() {
 
       // Error path when re-enabling English throws.
       shouldThrow = true;
-      await tester.tap(find.byKey(const ValueKey('settings-lang-en')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-check-en')));
       await tester.pumpAndSettle();
       expect(
         find.text(
@@ -764,9 +761,14 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Full offline corpus'), findsOneWidget);
-      expect(find.text('10.0 MB'), findsOneWidget);
-      expect(find.text('Downloading English pack…'), findsOneWidget);
+      expect(
+        find.text(
+          'Not downloaded · '
+          '${formatDownloadSizeMb(fallbackCatalogPackBytes['en']!)} MB',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Downloading English catalog…'), findsOneWidget);
 
       // Schema v3 manifest with catalog shows exact catalog sizeBytes.
       v2Cubit.forceState(
@@ -794,11 +796,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('7.0 MB'), findsOneWidget);
-      expect(
-        find.text('Catalog index only · poem texts download on demand'),
-        findsOneWidget,
-      );
+      expect(find.text('Not downloaded · 7.0 MB'), findsOneWidget);
 
       // Schema v2 toggleLanguage uses pack.sizeBytes when catalog is absent.
       when(() => resources.isLanguageInstalled('en')).thenReturn(false);
@@ -845,7 +843,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-lang-ru')));
+      await tester.tap(find.byKey(const ValueKey('settings-lang-check-ru')));
       await tester.pumpAndSettle();
       expect(find.byType(SnackBar), findsOneWidget);
     });

@@ -10,6 +10,7 @@ import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -49,6 +50,7 @@ class VoiceSearchController extends ChangeNotifier {
     required this.onClearQuery,
     required this.onEscalate,
     this.resources,
+    this.downloadManager,
     this.phonemizer,
     this.autoDownloadGuard,
     this.onCellularAutoDownloadBlocked,
@@ -71,6 +73,7 @@ class VoiceSearchController extends ChangeNotifier {
 
   final PoetryRepository _poetryRepository;
   final ResourceRepository? resources;
+  final DownloadManagerCubit? downloadManager;
   final Phonemizer? phonemizer;
   final AutoDownloadGuard? autoDownloadGuard;
   final void Function(VoidCallback onAllowAlways)?
@@ -112,7 +115,9 @@ class VoiceSearchController extends ChangeNotifier {
   RecitationCubit? _cubit;
   StreamSubscription<RecitationState>? _cubitSub;
   StreamSubscription<ResourceState>? _downloadSub;
+  StreamSubscription<DownloadManagerState>? _managerSub;
   String? _activeDownloadId;
+  String? _activeDownloadTaskId;
   Timer? _silenceTimer;
   Timer? _silenceTickTimer;
   bool _heardSpeech = false;
@@ -226,56 +231,105 @@ class VoiceSearchController extends ChangeNotifier {
         0,
         (sum, item) => sum + item.sizeBytes,
       );
-      var completedBytes = 0;
-      _activeDownloadId = missing.first.id;
-      _phase = VoiceSearchPhase.downloading;
-      _prepareProgress = TranscribePrepareProgress(
-        stage: TranscribePrepareStage.downloading,
-        totalBytes: totalAll,
-      );
-      _notify();
-
-      _downloadSub = repo.states.listen((update) {
-        if (_disposed ||
-            epoch != _sessionEpoch ||
-            update.id != _activeDownloadId ||
-            update.phase != ResourcePhase.downloading) {
-          return;
-        }
+      final manager = downloadManager;
+      final resolvedId = modelId ?? speechModelIdForLanguage(language);
+      if (manager != null) {
+        final taskId = DownloadManagerCubit.speechModelTaskId(resolvedId);
+        _activeDownloadTaskId = taskId;
+        manager.setForegroundWaiting(taskId, waiting: true);
+        _phase = VoiceSearchPhase.downloading;
         _prepareProgress = TranscribePrepareProgress(
           stage: TranscribePrepareStage.downloading,
-          receivedBytes: completedBytes + update.receivedBytes,
           totalBytes: totalAll,
         );
         _notify();
-      });
 
-      try {
-        for (final resource in missing) {
+        _managerSub = manager.stream.listen((dlState) {
           if (_disposed || epoch != _sessionEpoch) return;
-          _activeDownloadId = resource.id;
-          await repo.installSpeechModel(resource);
-          completedBytes += resource.sizeBytes;
+          final task = dlState.taskFor(taskId);
+          if (task == null || !task.isActive) return;
+          _prepareProgress = TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+            receivedBytes: task.receivedBytes,
+            totalBytes: task.totalBytes > 0 ? task.totalBytes : totalAll,
+          );
+          _notify();
+        });
+
+        final ok = await manager.enqueueSpeechModel(
+          language: language,
+          modelId: resolvedId,
+          priority: DownloadPriority.urgent,
+        );
+        manager.setForegroundWaiting(taskId, waiting: false);
+        await _managerSub?.cancel();
+        _managerSub = null;
+        if (_disposed || epoch != _sessionEpoch) return;
+        _activeDownloadTaskId = null;
+        if (!ok) {
+          final failedTask = manager.state.taskFor(taskId);
+          if (failedTask != null && failedTask.isFailed) {
+            _setError(
+              '${failedTask.error}',
+              downloadError: failedTask.error,
+            );
+          } else {
+            _resetToIdle();
+          }
+          return;
         }
-      } on InstallCanceledException {
-        if (_disposed || epoch != _sessionEpoch) return;
+      } else {
+        var completedBytes = 0;
+        _activeDownloadId = missing.first.id;
+        _phase = VoiceSearchPhase.downloading;
+        _prepareProgress = TranscribePrepareProgress(
+          stage: TranscribePrepareStage.downloading,
+          totalBytes: totalAll,
+        );
+        _notify();
+
+        _downloadSub = repo.states.listen((update) {
+          if (_disposed ||
+              epoch != _sessionEpoch ||
+              update.id != _activeDownloadId ||
+              update.phase != ResourcePhase.downloading) {
+            return;
+          }
+          _prepareProgress = TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+            receivedBytes: completedBytes + update.receivedBytes,
+            totalBytes: totalAll,
+          );
+          _notify();
+        });
+
+        try {
+          for (final resource in missing) {
+            if (_disposed || epoch != _sessionEpoch) return;
+            _activeDownloadId = resource.id;
+            await repo.installSpeechModel(resource);
+            completedBytes += resource.sizeBytes;
+          }
+        } on InstallCanceledException {
+          if (_disposed || epoch != _sessionEpoch) return;
+          _activeDownloadId = null;
+          await _downloadSub?.cancel();
+          _downloadSub = null;
+          _resetToIdle();
+          return;
+        } on Object catch (error) {
+          if (_disposed || epoch != _sessionEpoch) return;
+          _activeDownloadId = null;
+          await _downloadSub?.cancel();
+          _downloadSub = null;
+          _setError('$error', downloadError: error);
+          return;
+        }
         _activeDownloadId = null;
         await _downloadSub?.cancel();
         _downloadSub = null;
-        _resetToIdle();
-        return;
-      } on Object catch (error) {
         if (_disposed || epoch != _sessionEpoch) return;
-        _activeDownloadId = null;
-        await _downloadSub?.cancel();
-        _downloadSub = null;
-        _setError('$error', downloadError: error);
-        return;
       }
-      _activeDownloadId = null;
-      await _downloadSub?.cancel();
-      _downloadSub = null;
-      if (_disposed || epoch != _sessionEpoch) return;
     }
 
     _phase = VoiceSearchPhase.preparing;
@@ -420,14 +474,36 @@ class VoiceSearchController extends ChangeNotifier {
     _performHandoff();
   }
 
+  /// Detaches the dock from any in-flight managed download without cancelling
+  /// the background transfer.
+  Future<void> detachDownload() async {
+    if (_disposed || _phase != VoiceSearchPhase.downloading) return;
+    _sessionEpoch++;
+    _cancelTimers();
+    final taskId = _activeDownloadTaskId;
+    _activeDownloadTaskId = null;
+    if (taskId != null) {
+      downloadManager?.setForegroundWaiting(taskId, waiting: false);
+    }
+    final mSub = _managerSub;
+    _managerSub = null;
+    _resetToIdle();
+    await mSub?.cancel();
+  }
+
   /// Stops voice search, finalizes the last transcript into the search bar
-  /// without escalating, and closes the dock.
+  /// without escalating, and closes the dock. When backed by
+  /// [downloadManager], an active model download keeps running in background.
   Future<void> stopAndKeepQuery() async {
     if (_disposed || _phase == VoiceSearchPhase.idle) return;
     _suppressEscalation = true;
     _cancelTimers();
     if (_phase == VoiceSearchPhase.downloading) {
-      await cancel();
+      if (downloadManager != null) {
+        await detachDownload();
+      } else {
+        await cancel();
+      }
       return;
     }
     final epoch = _sessionEpoch;
@@ -475,16 +551,24 @@ class VoiceSearchController extends ChangeNotifier {
     _cancelTimers();
     final downloadId = _activeDownloadId;
     _activeDownloadId = null;
+    final taskId = _activeDownloadTaskId;
+    _activeDownloadTaskId = null;
     final sub = _downloadSub;
     _downloadSub = null;
+    final mSub = _managerSub;
+    _managerSub = null;
     if (clearTranscript) {
       _transcript = '';
       onClearQuery();
     }
     _resetToIdle();
-    if (downloadId != null) {
+    if (taskId != null) {
+      downloadManager?.setForegroundWaiting(taskId, waiting: false);
+      downloadManager?.cancelTask(taskId);
+    } else if (downloadId != null) {
       resources?.cancel(downloadId);
     }
+    await mSub?.cancel();
     await sub?.cancel();
     await _teardownOwnedSession();
   }
@@ -714,6 +798,13 @@ class VoiceSearchController extends ChangeNotifier {
     _disposed = true;
     _sessionEpoch++;
     _cancelTimers();
+    final taskId = _activeDownloadTaskId;
+    _activeDownloadTaskId = null;
+    if (taskId != null) {
+      downloadManager?.setForegroundWaiting(taskId, waiting: false);
+    }
+    unawaited(_managerSub?.cancel());
+    _managerSub = null;
     final downloadId = _activeDownloadId;
     _activeDownloadId = null;
     if (downloadId != null) {

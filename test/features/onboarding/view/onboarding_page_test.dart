@@ -4,10 +4,13 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/language_resource_tree.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -71,6 +74,38 @@ void main() {
       await tester.ensureVisible(continueBtn);
       await tester.tap(continueBtn);
       verify(() => onboardingCubit.installLanguages(['ru'])).called(1);
+    });
+
+    testWidgets('continue button skips corpus when no language is selected', (
+      tester,
+    ) async {
+      when(() => onboardingCubit.skipCorpusDownload()).thenAnswer((_) async {});
+      whenListen(
+        onboardingCubit,
+        Stream.value(
+          const OnboardingState.languageSelection(
+            selectedLanguages: <String>[],
+            selections: <String, LanguageDownloadSelection>{
+              'ru': LanguageDownloadSelection(),
+              'en': LanguageDownloadSelection(),
+            },
+          ),
+        ),
+        initialState: const OnboardingState.languageSelection(
+          selectedLanguages: <String>[],
+          selections: <String, LanguageDownloadSelection>{
+            'ru': LanguageDownloadSelection(),
+            'en': LanguageDownloadSelection(),
+          },
+        ),
+      );
+      await tester.pumpWidget(buildSubject());
+      final continueBtn = find.byKey(
+        const ValueKey('onboarding-continue-button'),
+      );
+      await tester.ensureVisible(continueBtn);
+      await tester.tap(continueBtn);
+      verify(() => onboardingCubit.skipCorpusDownload()).called(1);
     });
 
     testWidgets('shows progress and cancel while installing', (tester) async {
@@ -202,27 +237,60 @@ void main() {
       );
       const ruCardKey = ValueKey('onboarding-lang-ru');
       const enCardKey = ValueKey('onboarding-lang-en');
-      final ruMb = (fallbackCorpusPackBytes['ru']! / (1024 * 1024)).round();
-      final enMb = (fallbackCorpusPackBytes['en']! / (1024 * 1024)).round();
+      final ruCatBytes = fallbackCatalogPackBytes['ru']!;
+      final enCatBytes = fallbackCatalogPackBytes['en']!;
+      const ruEmbBytes = fallbackEmbeddingModelBytes;
+      final ruSelectedEst = estimateLanguageSelectionBytes(
+        selections: {
+          'ru': const LanguageDownloadSelection(enabled: true),
+          'en': const LanguageDownloadSelection(),
+        },
+        isWeb: true,
+      );
       expect(
         find.descendant(
           of: find.byKey(ruCardKey),
-          matching: find.text('Corpus ~$ruMb MB'),
+          matching: find.text(
+            'Catalog ~${roundedDownloadMb(ruCatBytes)} MB',
+          ),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
           of: find.byKey(enCardKey),
-          matching: find.text('Corpus ~$enMb MB'),
+          matching: find.text(
+            'Catalog ~${roundedDownloadMb(enCatBytes)} MB',
+          ),
         ),
         findsOneWidget,
       );
-      expect(find.text('Estimated download: ~$ruMb MB'), findsOneWidget);
+      expect(
+        find.text(
+          'Catalog (~${ruSelectedEst.immediateMb} MB) downloads now',
+        ),
+        findsOneWidget,
+      );
 
+      const liveSelections = {
+        'ru': LanguageDownloadSelection(enabled: true, fts: true),
+        'en': LanguageDownloadSelection(enabled: true, semantic: true),
+      };
       const liveState = OnboardingState.languageSelection(
         selectedLanguages: ['ru', 'en'],
-        corpusPackBytes: {'ru': 120 * 1024 * 1024, 'en': 160 * 1024 * 1024},
+        selections: liveSelections,
+        catalogPackBytes: {'ru': 12 * 1024 * 1024, 'en': 16 * 1024 * 1024},
+        ftsPackBytes: {'ru': 8 * 1024 * 1024},
+        vectorPackBytes: {'en': 10 * 1024 * 1024},
+        embeddingModelBytes: 20 * 1024 * 1024,
+      );
+      final liveEst = estimateLanguageSelectionBytes(
+        selections: liveSelections,
+        catalogPackBytes: liveState.catalogPackBytes,
+        ftsPackBytes: liveState.ftsPackBytes,
+        vectorPackBytes: liveState.vectorPackBytes,
+        embeddingModelBytes: liveState.embeddingModelBytes,
+        isWeb: true,
       );
       final liveCubit = MockOnboardingCubit();
       whenListen(
@@ -241,28 +309,36 @@ void main() {
         ),
       );
       await tester.pump();
+      expect(ruEmbBytes, greaterThan(0));
       expect(
         find.descendant(
           of: find.byKey(ruCardKey),
-          matching: find.text('Corpus ~120 MB'),
+          matching: find.textContaining('Catalog ~12 MB · +8 MB in background'),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
           of: find.byKey(enCardKey),
-          matching: find.text('Corpus ~160 MB'),
+          matching: find.textContaining(
+            'Catalog ~16 MB · +10 MB in background',
+          ),
         ),
         findsOneWidget,
       );
-      expect(find.text('Estimated download: ~280 MB'), findsOneWidget);
+      expect(
+        find.text(
+          'Catalog (~${liveEst.immediateMb} MB) downloads now; '
+          '~${liveEst.backgroundMb} MB more in background',
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets(
       'hides Fast Start switch when no monolithic full pack is available',
       (tester) async {
         const catalogOnlyState = OnboardingState.languageSelection(
-          fastStart: true,
           fullPackAvailable: false,
           catalogPackBytes: {'ru': 9 * 1024 * 1024},
         );

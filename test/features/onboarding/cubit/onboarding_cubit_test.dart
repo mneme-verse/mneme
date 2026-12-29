@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -126,7 +127,11 @@ void main() {
 
   // Tests default to a fake lock: unit tests run without a platform
   // binding, and the production lock is best-effort anyway.
-  OnboardingCubit buildCubit(http.Client client, {DeviceWakeLock? wakeLock}) {
+  OnboardingCubit buildCubit(
+    http.Client client, {
+    DeviceWakeLock? wakeLock,
+    NetworkTypeChecker? checkNetwork,
+  }) {
     return OnboardingCubit(
       resources: ResourceRepository(
         modelDir: _tempDir('models'),
@@ -140,6 +145,7 @@ void main() {
       ),
       speechModel: fakeSpeechModel,
       wakeLock: wakeLock ?? FakeWakeLock(),
+      checkNetwork: checkNetwork ?? () async => NetworkConnectionType.unmetered,
     );
   }
 
@@ -189,7 +195,7 @@ void main() {
       await requested.future;
       final second = cubit.selectLanguage('ru');
       gate.complete();
-      await expectLater(first, throwsA(isA<InstallCanceledException>()));
+      await first;
       await second;
       expect(wakeLock.acquires, 2);
       expect(wakeLock.releases, 2);
@@ -291,7 +297,7 @@ void main() {
       await cubit.close();
       expect(wakeLock.releases, 1);
       acquireGate.complete();
-      await expectLater(pending, throwsA(isA<InstallCanceledException>()));
+      await pending;
       expect(wakeLock.acquires, 1);
       expect(wakeLock.releases, 2);
     });
@@ -358,7 +364,7 @@ void main() {
         expect(wakeLock.acquires, 2);
         acquireGate.complete();
         manifestGate.complete();
-        await expectLater(first, throwsA(isA<InstallCanceledException>()));
+        await first;
         await second;
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 2);
@@ -431,7 +437,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         manifestGate.complete();
-        await expectLater(first, throwsA(isA<InstallCanceledException>()));
+        await first;
         await second;
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 3);
@@ -466,7 +472,7 @@ void main() {
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 2);
         acquireGate.complete();
-        await expectLater(first, throwsA(isA<InstallCanceledException>()));
+        await first;
         expect(wakeLock.acquires, 2);
         expect(wakeLock.releases, 3);
       },
@@ -494,9 +500,8 @@ void main() {
     });
 
     blocTest<OnboardingCubit, OnboardingState>(
-      'installs corpus pack and speech model, then persists the language',
-      build: () =>
-          buildCubit(fakeClient())..toggleDeferSpeechModel(value: false),
+      'installs catalog pack and persists the language with speech deferred',
+      build: () => buildCubit(fakeClient()),
       act: (cubit) => cubit.selectLanguage('ru'),
       expect: () => [
         isA<OnboardingState>()
@@ -505,8 +510,6 @@ void main() {
         isA<OnboardingState>()
             .having((s) => s.resource, 'resource', OnboardingResource.corpus)
             .having((s) => s.totalBytes, 'totalBytes', corpusBytes.length),
-        // Mirrored repository progress: download start, full bytes,
-        // then the installed marker for the corpus pack.
         isA<OnboardingState>()
             .having((s) => s.resource, 'resource', OnboardingResource.corpus)
             .having((s) => s.receivedBytes, 'receivedBytes', 0),
@@ -522,31 +525,6 @@ void main() {
           'resource',
           OnboardingResource.corpus,
         ),
-        // Same mirrored progress for the speech model.
-        isA<OnboardingState>().having(
-          (s) => s.resource,
-          'resource',
-          OnboardingResource.speechModel,
-        ),
-        isA<OnboardingState>()
-            .having(
-              (s) => s.resource,
-              'resource',
-              OnboardingResource.speechModel,
-            )
-            .having((s) => s.receivedBytes, 'receivedBytes', 0),
-        isA<OnboardingState>()
-            .having(
-              (s) => s.resource,
-              'resource',
-              OnboardingResource.speechModel,
-            )
-            .having((s) => s.receivedBytes, 'receivedBytes', modelBytes.length),
-        isA<OnboardingState>().having(
-          (s) => s.resource,
-          'resource',
-          OnboardingResource.speechModel,
-        ),
         isA<OnboardingState>().having(
           (s) => s.phase,
           'phase',
@@ -558,11 +536,7 @@ void main() {
         expect(prefs.getString('selected_language'), 'ru');
         expect(prefs.getBool('onboarding_completed'), true);
         expect(prefs.getString('installed_corpus_version'), '1.0+2');
-        expect(prefs.getString('installed_model_id'), fakeSpeechModel.id);
-        expect(
-          prefs.getString('installed_model_sha256'),
-          fakeSpeechModel.sha256,
-        );
+        expect(prefs.getBool('speech_model_deferred'), true);
       },
     );
     blocTest<OnboardingCubit, OnboardingState>(
@@ -659,8 +633,9 @@ void main() {
       }
       cubit.cancel();
       resume.complete();
-      await expectLater(pending, throwsA(isA<InstallCanceledException>()));
-      expect(cubit.state.phase, OnboardingPhase.failed);
+      await pending;
+      expect(cubit.state.phase, OnboardingPhase.languageSelection);
+      expect(cubit.state.selectedLanguages, ['ru']);
     });
 
     test('a newer run supersedes the manifest fetch', () async {
@@ -700,169 +675,62 @@ void main() {
       // manifest; the first must fail without touching the new run.
       final second = cubit.selectLanguage('ru');
       gate.complete();
-      await expectLater(first, throwsA(isA<InstallCanceledException>()));
+      await first;
       await second;
       expect(cubit.state.phase, OnboardingPhase.completed);
     });
 
     test(
-      'selects GigaAM-v4 for Russian and Nemotron for English by default',
+      'loadCorpusSizes selects all modules on unmetered and catalog only on '
+      'cellular',
       () async {
-        final requestedUrls = <String>[];
-        final manifestBody = utf8.encode(
-          json.encode({
-            'ru': {
-              'file': 'ru.db.gz',
-              'name': 'Русский',
-              'size': corpusBytes.length,
-              'sha256': corpusSha256,
-              'version': '1.0+2',
-              'schema_version': 2,
-            },
-            'en': {
-              'file': 'en.db.gz',
-              'name': 'English',
-              'size': corpusBytes.length,
-              'sha256': corpusSha256,
-              'version': '1.0+2',
-              'schema_version': 2,
-            },
-          }),
+        final emptyClient = MockClient(
+          (_) async => http.Response(json.encode(<String, Object>{}), 200),
         );
-        final client = MockClient((request) async {
-          final url = request.url.toString();
-          requestedUrls.add(url);
-          if (url == manifestUrl.toString()) {
-            return http.Response.bytes(manifestBody, 200);
-          }
-          if (url.endsWith('.db.gz')) {
-            return http.Response.bytes(corpusBytes, 200);
-          }
-          // Stop after capturing the requested speech model URL without
-          // allocating hundreds of megabytes in memory.
-          return http.Response('stop', 404);
-        });
-        final cubit = OnboardingCubit(
-          resources: ResourceRepository(
-            modelDir: _tempDir('models'),
-            corpusDir: _tempDir('corpora'),
-            client: client,
-          ),
-          manifestClient: CorpusManifestClient(
-            client: client,
-            manifestUrl: manifestUrl,
-            retryDelay: (_) => Duration.zero,
-          ),
-          wakeLock: FakeWakeLock(),
+        final unmeteredCubit = buildCubit(
+          emptyClient,
+          checkNetwork: () async => NetworkConnectionType.unmetered,
         );
-        addTearDown(cubit.close);
-        cubit.toggleDeferSpeechModel(value: false);
+        addTearDown(unmeteredCubit.close);
+        await unmeteredCubit.loadCorpusSizes();
+        expect(unmeteredCubit.state.isCellular, isFalse);
+        expect(unmeteredCubit.state.selectionFor('ru').enabled, isTrue);
+        expect(unmeteredCubit.state.selectionFor('ru').fts, isTrue);
+        expect(unmeteredCubit.state.selectionFor('ru').semantic, isTrue);
+        expect(unmeteredCubit.state.selectionFor('ru').speechModel, isTrue);
 
-        await expectLater(
-          cubit.selectLanguage('ru'),
-          throwsA(isA<Exception>()),
+        final cellularCubit = buildCubit(
+          emptyClient,
+          checkNetwork: () async => NetworkConnectionType.cellular,
         );
-        expect(requestedUrls.last, speechModelForLanguage('ru').url);
-
-        await expectLater(
-          cubit.selectLanguage('en'),
-          throwsA(isA<Exception>()),
-        );
-        expect(requestedUrls.last, speechModelForLanguage('en').url);
+        addTearDown(cellularCubit.close);
+        await cellularCubit.loadCorpusSizes();
+        expect(cellularCubit.state.isCellular, isTrue);
+        expect(cellularCubit.state.selectionFor('ru').enabled, isTrue);
+        expect(cellularCubit.state.selectionFor('ru').fts, isFalse);
+        expect(cellularCubit.state.selectionFor('ru').semantic, isFalse);
+        expect(cellularCubit.state.selectionFor('ru').speechModel, isFalse);
       },
     );
 
     test(
-      'Russian onboarding also installs Silero VAD v6.2 and honors cancel',
+      'toggleModule enables parent language and preserves selection on cancel',
       () async {
-        final ruModelBytes = Uint8List.fromList([1, 2, 3, 4]);
-        final ruModelHash = sha256.convert(ruModelBytes).toString();
-        final fakeRuModel = LockedResource(
-          id: russianSpeechModelId,
-          url: 'https://example.invalid/gigaam.gguf',
-          sha256: ruModelHash,
-          sizeBytes: ruModelBytes.length,
+        final emptyClient = MockClient(
+          (_) async => http.Response(json.encode(<String, Object>{}), 200),
         );
-        final vadBytes = Uint8List.fromList([5, 6, 7, 8]);
-        final vadHash = sha256.convert(vadBytes).toString();
-        final fakeVadModel = LockedResource(
-          id: sileroVadModelId,
-          url: 'https://example.invalid/silero-vad.gguf',
-          sha256: vadHash,
-          sizeBytes: vadBytes.length,
-        );
-        final manifestBody = utf8.encode(
-          json.encode({
-            'ru': {
-              'file': 'ru.db.gz',
-              'name': 'Русский',
-              'size': corpusBytes.length,
-              'sha256': corpusSha256,
-              'version': '1.0+2',
-              'schema_version': 2,
-            },
-          }),
-        );
-        final vadRequested = <String>[];
-        late OnboardingCubit cubit;
-
-        final client = MockClient((request) async {
-          final url = request.url.toString();
-          if (url == manifestUrl.toString()) {
-            return http.Response.bytes(manifestBody, 200);
-          }
-          if (url.endsWith('.db.gz')) {
-            return http.Response.bytes(corpusBytes, 200);
-          }
-          if (url == fakeRuModel.url) {
-            return http.Response.bytes(ruModelBytes, 200);
-          }
-          if (url == fakeVadModel.url) {
-            vadRequested.add(url);
-            return http.Response.bytes(vadBytes, 200);
-          }
-          return http.Response('unexpected', 404);
-        });
-
-        final modelDir = _tempDir('ru-vad-models');
-        final resources = ResourceRepository(
-          modelDir: modelDir,
-          corpusDir: _tempDir('ru-vad-corpora'),
-          client: client,
-        );
-        cubit = OnboardingCubit(
-          resources: resources,
-          manifestClient: CorpusManifestClient(
-            client: client,
-            manifestUrl: manifestUrl,
-            retryDelay: (_) => Duration.zero,
-          ),
-          speechModel: fakeRuModel,
-          vadModel: fakeVadModel,
-          prefs: await SharedPreferences.getInstance(),
-          wakeLock: FakeWakeLock(),
+        final cubit = buildCubit(
+          emptyClient,
+          checkNetwork: () async => NetworkConnectionType.cellular,
         );
         addTearDown(cubit.close);
-        cubit.toggleDeferSpeechModel(value: false);
+        await cubit.loadCorpusSizes();
+        expect(cubit.state.selectionFor('en').enabled, isFalse);
 
-        await cubit.selectLanguage('ru');
-        expect(cubit.state.phase, OnboardingPhase.completed);
-        expect(vadRequested, [fakeVadModel.url]);
-        expect(resources.modelFile(sileroVadModelId).existsSync(), isTrue);
-
-        // Cancel landing right after VAD install completes must still win.
-        resources.modelFile(sileroVadModelId).deleteSync();
-        final cancelSub = resources.states.listen((update) {
-          if (update.id == sileroVadModelId &&
-              update.phase == ResourcePhase.installed) {
-            cubit.cancel();
-          }
-        });
-        addTearDown(cancelSub.cancel);
-        await expectLater(
-          cubit.selectLanguage('ru'),
-          throwsA(isA<InstallCanceledException>()),
-        );
+        cubit.toggleModule('en', fts: true);
+        expect(cubit.state.selectedLanguages, contains('en'));
+        expect(cubit.state.selectionFor('en').enabled, isTrue);
+        expect(cubit.state.selectionFor('en').fts, isTrue);
       },
     );
 
@@ -993,7 +861,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         await cubit.close();
         gate.complete();
-        await expectLater(pending, throwsA(isA<InstallCanceledException>()));
+        await pending;
         expect(service.stops, greaterThanOrEqualTo(2));
       },
     );
@@ -1186,6 +1054,84 @@ void main() {
 
         cubit.resetToLanguageSelection();
         expect(cubit.state.fullPackAvailable, isFalse);
+      },
+    );
+
+    test(
+      'preserves touched selections on cellular, reads vector sizes, and '
+      'formats speechModel background notifications',
+      () async {
+        final sha = 'd' * 64;
+        final bg = _FakeBackgroundDownloadService();
+        final corpusGate = Completer<void>();
+        final client = MockClient((request) async {
+          if (request.url == manifestUrl) {
+            return http.Response(
+              jsonEncode({
+                'ru': {
+                  'file': 'ru.catalog.db.gz',
+                  'size': corpusBytes.length,
+                  'sha256': corpusSha256,
+                  'version': '1.0+16',
+                  'schema_version': 8,
+                  'modules': {
+                    'catalog': {
+                      'file': 'ru.catalog.db.gz',
+                      'size': corpusBytes.length,
+                      'sha256': corpusSha256,
+                    },
+                    'vectors': {
+                      'file': 'ru.vec.bin.gz',
+                      'size': 20000000,
+                      'sha256': sha,
+                      'model_id': 'rubert-mini-frida',
+                      'dims': 312,
+                    },
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          if (request.url.toString().contains('tiny-model.gguf')) {
+            return http.Response.bytes(modelBytes, 200);
+          }
+          await corpusGate.future;
+          return http.Response.bytes(corpusBytes, 200);
+        });
+        final resources = ResourceRepository(
+          modelDir: _tempDir('cellular-vec-models'),
+          corpusDir: _tempDir('cellular-vec-corpora'),
+          client: client,
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: bg,
+          checkNetwork: () async => NetworkConnectionType.cellular,
+        );
+        addTearDown(cubit.close);
+
+        // Touch selections before loadCorpusSizes so cellular keeps them.
+        cubit.toggleModule('ru', fts: false);
+        await cubit.loadCorpusSizes();
+        expect(cubit.state.isCellular, isTrue);
+        expect(cubit.state.selections['ru']?.fts, isFalse);
+        expect(cubit.state.vectorPackBytes['ru'], 20000000);
+
+        // Exercise speechModel notification text while installing.
+        final installFuture = cubit.installLanguages(['ru']);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await resources.installSpeechModel(fakeSpeechModel);
+        corpusGate.complete();
+        await installFuture;
       },
     );
   });

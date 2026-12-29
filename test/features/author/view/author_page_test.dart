@@ -810,7 +810,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Download failed. Check your connection and try again.'),
+        find.text(
+          'No internet connection. Check your connection and try again.',
+        ),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);

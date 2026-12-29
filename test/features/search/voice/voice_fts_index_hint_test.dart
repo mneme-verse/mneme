@@ -39,7 +39,7 @@ const Key _install = ValueKey('voice-search-install-fts');
 const Key _progress = ValueKey('voice-search-fts-progress');
 const Key _cancel = ValueKey('voice-search-fts-cancel');
 const _failedText =
-    'Could not download search index. Try again later in Settings.';
+    'No internet connection. Check your connection and try again.';
 
 void main() {
   late _MockResourceRepository resources;

@@ -2,9 +2,13 @@ import 'dart:async';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
 /// Reloads the full-text search database of a language after its FTS module
@@ -17,13 +21,13 @@ class FtsModuleReloader {
   final Future<void> Function(String language) reload;
 }
 
-/// Non-dismissible hint for the voice search dock.
+/// Non-dismissible hint for the voice search dock and free recitation screen.
 ///
 /// Recognizing a poem while the user recites relies on the full-text search
-/// index, so while the FTS module for [language] is missing this shows a
-/// warning with an in-place download button (with progress, cancel, and error
-/// state). Renders nothing once the module is installed or when the manifest
-/// or resources are unavailable.
+/// index, so while the FTS module for [language] is missing (and no legacy
+/// monolithic `<lang>.db.gz` corpus is installed) this shows a warning with an
+/// in-place download button (with live progress via [DownloadManagerCubit],
+/// cancel, formatted error, and retry).
 class VoiceFtsIndexHint extends StatefulWidget {
   /// Creates a hint for [language].
   const VoiceFtsIndexHint({
@@ -47,7 +51,7 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
   CorpusManifest? _manifest;
   bool _installing = false;
   bool _canceled = false;
-  bool _failed = false;
+  Object? _error;
   int _receivedBytes = 0;
   int _totalBytes = 0;
   StreamSubscription<ResourceState>? _progressSub;
@@ -85,6 +89,14 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
   }
 
   Future<void> _install(ResourceFileInfo info) async {
+    final manager = maybeReadDownloadManager(context);
+    if (manager != null) {
+      await manager.enqueueFts(
+        widget.language,
+        priority: DownloadPriority.urgent,
+      );
+      return;
+    }
     final resources = context.read<ResourceRepository>();
     final client = context.read<CorpusManifestClient>();
     final onInstalled =
@@ -92,7 +104,7 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     _canceled = false;
     setState(() {
       _installing = true;
-      _failed = false;
+      _error = null;
       _receivedBytes = 0;
       _totalBytes = info.sizeBytes;
     });
@@ -103,7 +115,7 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
         .listen((s) {
           if (mounted) setState(() => _receivedBytes = s.receivedBytes);
         });
-    var failed = false;
+    Object? failure;
     try {
       await resources.installModule(
         info.file,
@@ -115,8 +127,8 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
       if (!_canceled) await onInstalled?.call(widget.language);
     } on InstallCanceledException {
       // Canceled by the user: return to the download button silently.
-    } on Object {
-      failed = !_canceled;
+    } on Object catch (error) {
+      if (!_canceled) failure = error;
     } finally {
       unawaited(_progressSub?.cancel());
       _progressSub = null;
@@ -124,11 +136,16 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     if (!mounted) return;
     setState(() {
       _installing = false;
-      _failed = failed;
+      _error = failure;
     });
   }
 
   void _cancel(ResourceFileInfo info) {
+    final manager = maybeReadDownloadManager(context);
+    if (manager != null) {
+      manager.cancelTask(DownloadManagerCubit.ftsTaskId(widget.language));
+      return;
+    }
     _canceled = true;
     context.read<ResourceRepository>().cancel(info.file);
   }
@@ -138,11 +155,56 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     final info = _ftsInfo;
     final resources = _maybeRead<ResourceRepository>();
     if (info == null || resources == null) return const SizedBox.shrink();
-    if (resources.isModulePresent(info.file)) return const SizedBox.shrink();
+    if (resources.isModulePresent(info.file) ||
+        fullPackCandidates(widget.language).any(resources.isModulePresent)) {
+      return const SizedBox.shrink();
+    }
+
+    final manager = maybeReadDownloadManager(context);
+    if (manager == null) {
+      return _buildContent(
+        context,
+        info: info,
+        isInstalling: _installing,
+        isQueued: false,
+        receivedBytes: _receivedBytes,
+        totalBytes: _totalBytes,
+        error: _error,
+      );
+    }
+
+    return BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
+      bloc: manager,
+      builder: (context, dlState) {
+        final task = dlState.taskFor(
+          DownloadManagerCubit.ftsTaskId(widget.language),
+        );
+        return _buildContent(
+          context,
+          info: info,
+          isInstalling: task?.isActive ?? false,
+          isQueued: task?.isQueued ?? false,
+          receivedBytes: task?.receivedBytes ?? 0,
+          totalBytes: task?.totalBytes ?? info.sizeBytes,
+          error: task?.isFailed == true ? task!.error : null,
+        );
+      },
+    );
+  }
+
+  Widget _buildContent(
+    BuildContext context, {
+    required ResourceFileInfo info,
+    required bool isInstalling,
+    required bool isQueued,
+    required int receivedBytes,
+    required int totalBytes,
+    required Object? error,
+  }) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final mb = (info.sizeBytes / (1024 * 1024)).round().clamp(1, 9999);
+    final mb = roundedDownloadMb(info.sizeBytes);
     return Padding(
       key: const ValueKey('voice-search-fts-hint'),
       padding: const EdgeInsets.only(top: 10, right: 8),
@@ -165,12 +227,14 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
             ],
           ),
           const SizedBox(height: 8),
-          if (_installing)
+          if (isInstalling)
             DownloadProgressBar(
               key: const ValueKey('voice-search-fts-progress'),
               label: l10n.installingSearchIndex,
-              receivedBytes: _receivedBytes,
-              totalBytes: _totalBytes,
+              receivedBytes: receivedBytes,
+              totalBytes: totalBytes,
+              isQueued: isQueued,
+              compact: true,
               onCancel: () => _cancel(info),
               cancelKey: const ValueKey('voice-search-fts-cancel'),
             )
@@ -180,13 +244,15 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
               child: FilledButton.tonal(
                 key: const ValueKey('voice-search-install-fts'),
                 onPressed: () => unawaited(_install(info)),
-                child: Text(l10n.voiceReciteDownloadFts(mb)),
+                child: Text(
+                  error != null ? l10n.retry : l10n.voiceReciteDownloadFts(mb),
+                ),
               ),
             ),
-          if (_failed) ...[
+          if (error != null) ...[
             const SizedBox(height: 8),
             Text(
-              l10n.searchIndexInstallFailed,
+              formatDownloadError(l10n, error),
               style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
           ],

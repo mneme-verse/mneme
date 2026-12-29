@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/app/widgets/resizable_two_pane.dart';
 import 'package:mneme/db/database.dart';
@@ -45,6 +47,7 @@ import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
 
@@ -245,7 +248,9 @@ class _HomeViewState extends State<HomeView> {
   int _indexTotalBytes = 0;
   List<String> _indexActiveResourceIds = const <String>[];
   StreamSubscription<ResourceState>? _indexProgressSub;
-  String? _indexInstallError;
+  Object? _indexInstallError;
+  String? _indexLastKind;
+  String? _indexLastLang;
 
   static const PoemFilterState _defaultFilters = PoemFilterState();
   late PoemFilterState _filters;
@@ -538,6 +543,7 @@ class _HomeViewState extends State<HomeView> {
 
   void _applyPreset(PoemFilterPreset preset) {
     _stopVoiceIfOpen();
+    _autoLandedSection = true;
     final nextFilters = preset.filters.sanitizeLanguages(_activeLanguages);
     setState(() {
       _filters = nextFilters;
@@ -833,6 +839,26 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _cancelIndexInstall() {
+    final manager = maybeReadDownloadManager(context);
+    if (manager != null) {
+      final lang =
+          _indexLastLang ??
+          resolveSearchPromptLanguage(
+            activeLanguages: _activeLanguages,
+            queryText: _query,
+            languageFilter: _filters.language,
+            localeLanguageCode: Localizations.localeOf(context).languageCode,
+          );
+      final ftsId = DownloadManagerCubit.ftsTaskId(lang);
+      final semId = DownloadManagerCubit.semanticTaskId(lang);
+      if (manager.state.taskFor(ftsId)?.isActive ?? false) {
+        manager.cancelTask(ftsId);
+      }
+      if (manager.state.taskFor(semId)?.isActive ?? false) {
+        manager.cancelTask(semId);
+      }
+      return;
+    }
     final resources = _maybeReadResources();
     if (resources == null) return;
     _indexInstallCanceled = true;
@@ -909,13 +935,13 @@ class _HomeViewState extends State<HomeView> {
           _indexInstallError = null;
         });
       }
-    } on Object {
+    } on Object catch (error) {
       if (mounted) {
         setState(() {
           _indexInstalling = false;
           _indexReceivedBytes = 0;
           _indexTotalBytes = 0;
-          _indexInstallError = context.l10n.searchIndexInstallFailed;
+          _indexInstallError = error;
         });
       }
     } finally {
@@ -926,6 +952,14 @@ class _HomeViewState extends State<HomeView> {
   }
 
   Future<void> _installFtsFromPrompt(String lang) async {
+    _indexLastKind = 'fts';
+    _indexLastLang = lang;
+    final manager = maybeReadDownloadManager(context);
+    if (manager != null) {
+      final ok = await manager.enqueueFts(lang);
+      if (ok && mounted) _load(immediate: true);
+      return;
+    }
     final info = _indexManifest?.packs[lang]?.modules?.fts;
     if (info == null) return;
     await _installIndexBatch(
@@ -947,6 +981,14 @@ class _HomeViewState extends State<HomeView> {
   }
 
   Future<void> _installSemanticFromPrompt(String lang) async {
+    _indexLastKind = 'semantic';
+    _indexLastLang = lang;
+    final manager = maybeReadDownloadManager(context);
+    if (manager != null) {
+      final ok = await manager.enqueueSemantic(lang);
+      if (ok && mounted) _load(immediate: true);
+      return;
+    }
     final resources = _maybeReadResources();
     final manifest = _indexManifest;
     final embInfo = manifest?.embeddingModel;
@@ -1246,6 +1288,7 @@ class _HomeViewState extends State<HomeView> {
       _voice = VoiceSearchController(
         poetryRepository: poetry,
         resources: _maybeReadResources(),
+        downloadManager: maybeReadDownloadManager(context),
         phonemizer: maybeReadPhonemizer(context),
         autoDownloadGuard: guard,
         onCellularAutoDownloadBlocked: (onAllowAlways) {
@@ -1945,6 +1988,7 @@ class _HomeViewState extends State<HomeView> {
               ],
             ),
             actions: [
+              const DownloadsActionButton(),
               IconButton(
                 key: const ValueKey('home-import-button'),
                 tooltip: l10n.importWork,
@@ -2051,6 +2095,7 @@ class _HomeViewState extends State<HomeView> {
                 ),
               ),
             ],
+            const DownloadsActionButton(),
             IconButton(
               key: const ValueKey('home-import-button'),
               tooltip: l10n.importWork,
@@ -2354,7 +2399,11 @@ class _HomeViewState extends State<HomeView> {
     final vecInfo = pack?.modules?.vectors;
     final embInfo = manifest.embeddingModel;
     final embId = embInfo?.file ?? defaultEmbeddingModelId;
+    final hasLegacyFull = fullPackCandidates(lang).any(
+      resources.isModulePresent,
+    );
     final ftsMissing =
+        !hasLegacyFull &&
         ftsInfo != null &&
         !ftsPackCandidates(lang).any(resources.isModulePresent);
     final embMissing = !resources.isModulePresent(embId, isModel: true);
@@ -2365,20 +2414,44 @@ class _HomeViewState extends State<HomeView> {
         (embMissing || vecMissing);
     if (!ftsMissing && !semanticMissing) return const SizedBox.shrink();
 
-    Widget buildCard() {
+    Widget buildCard(DownloadManagerState? dlState) {
       final l10n = context.l10n;
       final theme = Theme.of(context);
       final scheme = theme.colorScheme;
+      final ftsTask = dlState?.taskFor(DownloadManagerCubit.ftsTaskId(lang));
+      final semTask = dlState?.taskFor(
+        DownloadManagerCubit.semanticTaskId(lang),
+      );
+      final activeTask = (ftsTask?.isActive ?? false)
+          ? ftsTask
+          : ((semTask?.isActive ?? false) ? semTask : null);
+      final failedTask = (ftsTask?.isFailed ?? false)
+          ? ftsTask
+          : ((semTask?.isFailed ?? false) ? semTask : null);
+      final isInstalling = activeTask != null || _indexInstalling;
+      final receivedBytes = activeTask?.receivedBytes ?? _indexReceivedBytes;
+      final totalBytes = activeTask?.totalBytes ?? _indexTotalBytes;
+      final errorObj = failedTask?.error ?? _indexInstallError;
+      final retryAction = failedTask != null
+          ? () {
+              final manager = maybeReadDownloadManager(context);
+              if (manager != null) {
+                unawaited(manager.retryTask(failedTask.id));
+              }
+            }
+          : (_indexLastKind == 'semantic'
+                ? () => unawaited(_installSemanticFromPrompt(lang))
+                : () => unawaited(_installFtsFromPrompt(lang)));
       final bodyText = ftsMissing && semanticMissing
           ? l10n.searchIndexPromptBody
           : (ftsMissing ? l10n.ftsSearchDesc : l10n.semanticSearchDesc);
       final ftsMb = ftsInfo == null
           ? 0
-          : (ftsInfo.sizeBytes / (1024 * 1024)).round().clamp(1, 9999);
+          : roundedDownloadMb(ftsInfo.sizeBytes).clamp(1, 9999);
       final semBytes =
           (embMissing ? (embInfo?.sizeBytes ?? 0) : 0) +
           (embMissing || vecMissing ? (vecInfo?.sizeBytes ?? 0) : 0);
-      final semMb = (semBytes / (1024 * 1024)).round().clamp(1, 9999);
+      final semMb = roundedDownloadMb(semBytes).clamp(1, 9999);
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
         child: Card(
@@ -2422,12 +2495,13 @@ class _HomeViewState extends State<HomeView> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                if (_indexInstalling)
+                if (isInstalling)
                   DownloadProgressBar(
                     key: const ValueKey('search-index-install-progress'),
                     label: l10n.installingSearchIndex,
-                    receivedBytes: _indexReceivedBytes,
-                    totalBytes: _indexTotalBytes,
+                    receivedBytes: receivedBytes,
+                    totalBytes: totalBytes,
+                    isQueued: activeTask?.isQueued ?? false,
                     onCancel: _cancelIndexInstall,
                     cancelKey: const ValueKey('search-index-install-cancel'),
                   )
@@ -2452,13 +2526,25 @@ class _HomeViewState extends State<HomeView> {
                         ),
                     ],
                   ),
-                if (_indexInstallError != null) ...[
+                if (errorObj != null && !isInstalling) ...[
                   const SizedBox(height: 8),
-                  Text(
-                    _indexInstallError!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.error,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          formatDownloadError(l10n, errorObj),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey('search-index-install-retry'),
+                        onPressed: retryAction,
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: Text(l10n.retry),
+                      ),
+                    ],
                   ),
                 ],
               ],
@@ -2468,15 +2554,24 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
+    Widget wrapWithManager() {
+      final manager = maybeReadDownloadManager(context);
+      if (manager == null) return buildCard(null);
+      return BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
+        bloc: manager,
+        builder: (context, dlState) => buildCard(dlState),
+      );
+    }
+
     if (_maybeReadPrefs() == null) {
       return _localSearchIndexPromptDismissed
           ? const SizedBox.shrink()
-          : buildCard();
+          : wrapWithManager();
     }
     return BlocSelector<AppPreferencesCubit, AppPreferencesState, bool>(
       selector: (state) => state.searchIndexPromptDismissed,
       builder: (context, dismissed) =>
-          dismissed ? const SizedBox.shrink() : buildCard(),
+          dismissed ? const SizedBox.shrink() : wrapWithManager(),
     );
   }
 

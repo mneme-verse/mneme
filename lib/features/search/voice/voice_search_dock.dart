@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart' show SemanticsRole;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/download_error_formatter.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -283,8 +284,7 @@ class _VoiceDockBody extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (phase == VoiceSearchPhase.downloading ||
-                  phase == VoiceSearchPhase.preparing)
+              if (phase == VoiceSearchPhase.preparing)
                 LinearProgressIndicator(
                   key: prepareProgressKey,
                   value: progress?.fraction,
@@ -357,7 +357,16 @@ class _VoiceDockBody extends StatelessWidget {
                         ],
                       ),
                     ],
-                    if (phase == VoiceSearchPhase.listening) ...[
+                    if (phase == VoiceSearchPhase.downloading) ...[
+                      const SizedBox(height: 8),
+                      DownloadProgressBar(
+                        key: prepareProgressKey,
+                        receivedBytes: progress?.receivedBytes ?? 0,
+                        totalBytes: progress?.totalBytes ?? 0,
+                        compact: true,
+                        onCancel: onCancel,
+                      ),
+                    ] else if (phase == VoiceSearchPhase.listening) ...[
                       if (transcript.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Text(
