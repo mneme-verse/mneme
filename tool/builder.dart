@@ -1433,7 +1433,9 @@ class PoeTreeBuilder {
         for (final existing in dbDir.listSync().whereType<File>()) {
           final name = path.basename(existing.path);
           if (name.startsWith(shardPrefix) &&
-              (name.endsWith('.db') || name.endsWith('.db.gz'))) {
+              (name.endsWith('.db') ||
+                  name.endsWith('.db.gz') ||
+                  name.endsWith('.db.zst'))) {
             existing.deleteSync();
           }
         }
