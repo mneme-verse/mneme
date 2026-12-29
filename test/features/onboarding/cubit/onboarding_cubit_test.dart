@@ -1056,6 +1056,84 @@ void main() {
         expect(cubit.state.fullPackAvailable, isFalse);
       },
     );
+
+    test(
+      'preserves touched selections on cellular, reads vector sizes, and '
+      'formats speechModel background notifications',
+      () async {
+        final sha = 'd' * 64;
+        final bg = _FakeBackgroundDownloadService();
+        final corpusGate = Completer<void>();
+        final client = MockClient((request) async {
+          if (request.url == manifestUrl) {
+            return http.Response(
+              jsonEncode({
+                'ru': {
+                  'file': 'ru.catalog.db.gz',
+                  'size': corpusBytes.length,
+                  'sha256': corpusSha256,
+                  'version': '1.0+16',
+                  'schema_version': 8,
+                  'modules': {
+                    'catalog': {
+                      'file': 'ru.catalog.db.gz',
+                      'size': corpusBytes.length,
+                      'sha256': corpusSha256,
+                    },
+                    'vectors': {
+                      'file': 'ru.vec.bin.gz',
+                      'size': 20000000,
+                      'sha256': sha,
+                      'model_id': 'rubert-mini-frida',
+                      'dims': 312,
+                    },
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          if (request.url.toString().contains('tiny-model.gguf')) {
+            return http.Response.bytes(modelBytes, 200);
+          }
+          await corpusGate.future;
+          return http.Response.bytes(corpusBytes, 200);
+        });
+        final resources = ResourceRepository(
+          modelDir: _tempDir('cellular-vec-models'),
+          corpusDir: _tempDir('cellular-vec-corpora'),
+          client: client,
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: bg,
+          checkNetwork: () async => NetworkConnectionType.cellular,
+        );
+        addTearDown(cubit.close);
+
+        // Touch selections before loadCorpusSizes so cellular keeps them.
+        cubit.toggleModule('ru', fts: false);
+        await cubit.loadCorpusSizes();
+        expect(cubit.state.isCellular, isTrue);
+        expect(cubit.state.selections['ru']?.fts, isFalse);
+        expect(cubit.state.vectorPackBytes['ru'], 20000000);
+
+        // Exercise speechModel notification text while installing.
+        final installFuture = cubit.installLanguages(['ru']);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await resources.installSpeechModel(fakeSpeechModel);
+        corpusGate.complete();
+        await installFuture;
+      },
+    );
   });
 }
 

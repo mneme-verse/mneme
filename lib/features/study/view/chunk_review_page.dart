@@ -597,45 +597,6 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       _downloadManager = manager;
       _activeDownloadTaskId = taskId;
       manager.setForegroundWaiting(taskId, waiting: true);
-      final done = Completer<bool>();
-      var settled = false;
-      void handleTask(DownloadTask? task) {
-        if (settled) return;
-        if (task == null) {
-          settled = true;
-          if (!done.isCompleted) done.complete(false);
-          return;
-        }
-        if (task.isFailed) {
-          settled = true;
-          if (mounted && epoch == _voiceSessionEpoch) {
-            setState(() {
-              _voiceDownloadError = task.error;
-              _voiceError = formatDownloadError(context.l10n, task.error);
-              _prepareProgress = null;
-            });
-            _syncSessionBusy();
-          }
-          if (!done.isCompleted) done.complete(false);
-          return;
-        }
-        if (task.status == DownloadTaskStatus.completed) {
-          settled = true;
-          if (!done.isCompleted) done.complete(true);
-          return;
-        }
-        if (mounted && epoch == _voiceSessionEpoch) {
-          setState(() {
-            _prepareProgress = TranscribePrepareProgress(
-              stage: TranscribePrepareStage.downloading,
-              receivedBytes: task.receivedBytes,
-              totalBytes: task.totalBytes > 0 ? task.totalBytes : totalAll,
-            );
-          });
-          _syncSessionBusy();
-        }
-      }
-
       setState(() {
         _voiceError = null;
         _voiceDownloadError = null;
@@ -652,42 +613,39 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       );
       unawaited(_managerDownloadSub?.cancel());
       _managerDownloadSub = manager.stream.listen((s) {
-        if (!mounted || epoch != _voiceSessionEpoch) {
-          if (!done.isCompleted) done.complete(false);
-          return;
-        }
-        handleTask(s.taskFor(taskId));
+        if (!mounted || epoch != _voiceSessionEpoch) return;
+        final task = s.taskFor(taskId);
+        if (task == null || !task.isActive) return;
+        setState(() {
+          _prepareProgress = TranscribePrepareProgress(
+            stage: TranscribePrepareStage.downloading,
+            receivedBytes: task.receivedBytes,
+            totalBytes: task.totalBytes > 0 ? task.totalBytes : totalAll,
+          );
+        });
+        _syncSessionBusy();
       });
-      unawaited(
-        future.then((succeeded) {
-          if (!settled) {
-            settled = true;
-            if (!succeeded && mounted && epoch == _voiceSessionEpoch) {
-              final current = manager.state.taskFor(taskId);
-              if (current != null && current.isFailed) {
-                setState(() {
-                  _voiceDownloadError = current.error;
-                  _voiceError = formatDownloadError(
-                    context.l10n,
-                    current.error,
-                  );
-                  _prepareProgress = null;
-                });
-                _syncSessionBusy();
-              } else {
-                setState(() => _prepareProgress = null);
-                _syncSessionBusy();
-              }
-            }
-            if (!done.isCompleted) done.complete(succeeded);
-          }
-        }),
-      );
       try {
-        final ok = await done.future;
-        return ok && mounted && epoch == _voiceSessionEpoch;
+        final succeeded = await future;
+        if (!mounted || epoch != _voiceSessionEpoch) return false;
+        if (!succeeded) {
+          final current = manager.state.taskFor(taskId);
+          if (current != null && current.isFailed) {
+            setState(() {
+              _voiceDownloadError = current.error;
+              _voiceError = formatDownloadError(context.l10n, current.error);
+              _prepareProgress = null;
+            });
+            _syncSessionBusy();
+          } else {
+            setState(() => _prepareProgress = null);
+            _syncSessionBusy();
+          }
+          return false;
+        }
+        return true;
       } finally {
-        await _managerDownloadSub?.cancel();
+        unawaited(_managerDownloadSub?.cancel());
         _managerDownloadSub = null;
         if (_activeDownloadTaskId == taskId) {
           _activeDownloadTaskId = null;

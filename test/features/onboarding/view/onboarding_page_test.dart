@@ -76,6 +76,38 @@ void main() {
       verify(() => onboardingCubit.installLanguages(['ru'])).called(1);
     });
 
+    testWidgets('continue button skips corpus when no language is selected', (
+      tester,
+    ) async {
+      when(() => onboardingCubit.skipCorpusDownload()).thenAnswer((_) async {});
+      whenListen(
+        onboardingCubit,
+        Stream.value(
+          const OnboardingState.languageSelection(
+            selectedLanguages: <String>[],
+            selections: <String, LanguageDownloadSelection>{
+              'ru': LanguageDownloadSelection(),
+              'en': LanguageDownloadSelection(),
+            },
+          ),
+        ),
+        initialState: const OnboardingState.languageSelection(
+          selectedLanguages: <String>[],
+          selections: <String, LanguageDownloadSelection>{
+            'ru': LanguageDownloadSelection(),
+            'en': LanguageDownloadSelection(),
+          },
+        ),
+      );
+      await tester.pumpWidget(buildSubject());
+      final continueBtn = find.byKey(
+        const ValueKey('onboarding-continue-button'),
+      );
+      await tester.ensureVisible(continueBtn);
+      await tester.tap(continueBtn);
+      verify(() => onboardingCubit.skipCorpusDownload()).called(1);
+    });
+
     testWidgets('shows progress and cancel while installing', (tester) async {
       whenListen(
         onboardingCubit,

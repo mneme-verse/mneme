@@ -130,6 +130,23 @@ void main() {
       expect(find.text('50%'), findsOneWidget);
       expect(find.text('Cancel'), findsOneWidget);
     });
+
+    testWidgets('renders queued state when isQueued without detailText', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrapApp(
+          const Scaffold(
+            body: DownloadProgressBar(label: 'Queued item', isQueued: true),
+          ),
+        ),
+      );
+      final bar = tester.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator),
+      );
+      expect(bar.value, 0.0);
+      expect(find.text('Queued'), findsOneWidget);
+    });
   });
 
   group('HomePage search index DownloadProgressBar & cancel', () {

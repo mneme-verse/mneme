@@ -17,6 +17,7 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/recitation/cross_script_phonetics.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -329,6 +330,29 @@ void main() {
     );
 
     testWidgets(
+      'stays past onboarding on web relaunch without speech gate file',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'en',
+          'selected_languages': ['en'],
+          'installed_corpus_version': corpusDataVersion,
+          'speech_model_deferred': true,
+        });
+        final harness = _AppHarness();
+        File('${harness.corpusDir.path}/en.db.gz').writeAsStringSync('gate');
+
+        await tester.pumpWidget(
+          harness.build(speechModel: webSpeechModelResource),
+        );
+        await tester.pumpAndSettle();
+
+        expect(harness.openedLanguages, ['en']);
+        expect(find.text('Select Language'), findsNothing);
+      },
+    );
+
+    testWidgets(
       'web onboarding opens with language default model instead of gate id',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
@@ -390,6 +414,67 @@ void main() {
         expect(home.speechModelId, speechModelIdForLanguage('en'));
       },
     );
+
+    testWidgets('shows SnackBar when a background download completes', (
+      tester,
+    ) async {
+      final ftsBytes = Uint8List.fromList(List<int>.generate(64, (i) => i));
+      final ftsSha = sha256.convert(ftsBytes).toString();
+      SharedPreferences.setMockInitialValues({
+        'onboarding_completed': true,
+        'selected_language': 'ru',
+        'selected_languages': ['ru'],
+        'installed_corpus_version': corpusDataVersion,
+        'installed_corpus_version_ru': corpusDataVersion,
+        'speech_model_deferred': true,
+      });
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.endsWith('manifest.json')) {
+          return http.Response(
+            jsonEncode({
+              'ru': {
+                'file': 'ru.db.gz',
+                'sha256': ftsSha,
+                'size': 64,
+                'version': corpusDataVersion,
+                'schema_version': 8,
+                'modules': {
+                  'fts': {
+                    'file': 'ru.fts.db.gz',
+                    'sha256': ftsSha,
+                    'size': ftsBytes.length,
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        if (url.endsWith('ru.fts.db.gz')) {
+          return http.Response.bytes(ftsBytes, 200);
+        }
+        return http.Response('not found', 404);
+      });
+      final harness = _AppHarness()..installGateFiles(language: 'ru');
+      final resources = ResourceRepository(
+        modelDir: harness.modelDir,
+        corpusDir: harness.corpusDir,
+        client: client,
+      );
+      await tester.pumpWidget(
+        harness.buildWithResources(resources: resources, client: client),
+      );
+      await tester.pumpAndSettle();
+
+      final homeCtx = tester.element(find.byType(HomePage));
+      final manager = homeCtx.read<DownloadManagerCubit>();
+      final ok = await tester.runAsync(() => manager.enqueueFts('ru'));
+      expect(ok, isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(SnackBar), findsOneWidget);
+    });
     testWidgets('opens default study connection when no opener is supplied', (
       tester,
     ) async {

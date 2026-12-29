@@ -561,7 +561,6 @@ class _RecitationPageState extends State<RecitationPage> {
     var downloadFailed = false;
     var downloadCanceled = false;
     StreamSubscription<ResourceState>? downloadSub;
-    StreamSubscription<DownloadManagerState>? managerSub;
     try {
       if (widget.driver == null && !kIsWeb) {
         final resources = context.read<ResourceRepository>();
@@ -605,41 +604,6 @@ class _RecitationPageState extends State<RecitationPage> {
             _downloadManager = manager;
             _activeDownloadTaskId = taskId;
             manager.setForegroundWaiting(taskId, waiting: true);
-            final done = Completer<void>();
-            var settled = false;
-            void handleTask(DownloadTask? task) {
-              if (settled) return;
-              if (task == null) {
-                settled = true;
-                downloadCanceled = true;
-                if (!done.isCompleted) done.complete();
-                return;
-              }
-              if (task.isFailed) {
-                settled = true;
-                downloadFailed = true;
-                startError = formatDownloadError(l10n, task.error);
-                if (!done.isCompleted) done.complete();
-                return;
-              }
-              if (task.status == DownloadTaskStatus.completed) {
-                settled = true;
-                if (!done.isCompleted) done.complete();
-                return;
-              }
-              if (mounted && identical(driver, _driver)) {
-                setState(() {
-                  _prepareProgress = TranscribePrepareProgress(
-                    stage: TranscribePrepareStage.downloading,
-                    receivedBytes: task.receivedBytes,
-                    totalBytes: task.totalBytes > 0
-                        ? task.totalBytes
-                        : totalAll,
-                  );
-                });
-              }
-            }
-
             final future = manager.enqueueSpeechModel(
               language: _activeLanguage ?? '',
               modelId: modelId,
@@ -657,31 +621,31 @@ class _RecitationPageState extends State<RecitationPage> {
                 );
               });
             }
-            managerSub = manager.stream.listen(
-              (s) => handleTask(s.taskFor(taskId)),
-            );
-            unawaited(
-              future.then((succeeded) {
-                if (!settled) {
-                  settled = true;
-                  if (!succeeded) {
-                    final current = manager.state.taskFor(taskId);
-                    if (current != null && current.isFailed) {
-                      downloadFailed = true;
-                      startError = formatDownloadError(l10n, current.error);
-                    } else {
-                      downloadCanceled = true;
-                    }
-                  }
-                  if (!done.isCompleted) done.complete();
-                }
-              }),
-            );
+            final managerSub = manager.stream.listen((s) {
+              if (!mounted || !identical(driver, _driver)) return;
+              final task = s.taskFor(taskId);
+              if (task == null || !task.isActive) return;
+              setState(() {
+                _prepareProgress = TranscribePrepareProgress(
+                  stage: TranscribePrepareStage.downloading,
+                  receivedBytes: task.receivedBytes,
+                  totalBytes: task.totalBytes > 0 ? task.totalBytes : totalAll,
+                );
+              });
+            });
             try {
-              await done.future;
+              final succeeded = await future;
+              if (!succeeded) {
+                final current = manager.state.taskFor(taskId);
+                if (current != null && current.isFailed) {
+                  downloadFailed = true;
+                  startError = formatDownloadError(l10n, current.error);
+                } else {
+                  downloadCanceled = true;
+                }
+              }
             } finally {
-              await managerSub.cancel();
-              managerSub = null;
+              unawaited(managerSub.cancel());
               if (_activeDownloadTaskId == taskId) {
                 _activeDownloadTaskId = null;
                 manager.setForegroundWaiting(taskId, waiting: false);
@@ -759,7 +723,6 @@ class _RecitationPageState extends State<RecitationPage> {
       startError = '$e';
     } finally {
       await downloadSub?.cancel();
-      await managerSub?.cancel();
     }
     if (!mounted || !identical(driver, _driver)) return;
     _starting = false;

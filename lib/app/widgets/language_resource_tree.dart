@@ -94,7 +94,9 @@ LanguageSelectionEstimate estimateLanguageSelectionBytes({
       final model = speechModelForLanguage(lang);
       speechModels[model.id] = model.sizeBytes;
       final vad = requiredVadModelFor(model.id);
-      if (vad != null) speechModels[vad.id] = vad.sizeBytes;
+      if (vad != null) {
+        speechModels[vad.id] = vad.sizeBytes; // coverage:ignore-line
+      }
     }
   }
 

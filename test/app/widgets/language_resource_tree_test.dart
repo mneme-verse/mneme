@@ -63,6 +63,7 @@ void main() {
       'speech on Web',
       (tester) async {
         bool? toggledFts;
+        bool? toggledSemantic;
         bool? toggledLang;
         await tester.pumpWidget(
           _wrap(
@@ -75,8 +76,10 @@ void main() {
                 speechModel: true,
               ),
               onToggleLanguage: (v) => toggledLang = v,
-              onToggleModule: ({fts, semantic, speechModel}) =>
-                  toggledFts = fts,
+              onToggleModule: ({fts, semantic, speechModel}) {
+                if (fts != null) toggledFts = fts;
+                if (semantic != null) toggledSemantic = semantic;
+              },
               catalogBytes: 11 * 1024 * 1024,
               ftsBytes: 73 * 1024 * 1024,
               semanticBytes: 48 * 1024 * 1024,
@@ -89,6 +92,10 @@ void main() {
         final checkbox = tester.widget<Checkbox>(find.byType(Checkbox).first);
         expect(checkbox.tristate, isTrue);
         expect(checkbox.value, isNull);
+
+        await tester.tap(find.byType(Checkbox).first);
+        expect(toggledLang, isFalse);
+        toggledLang = null;
 
         await tester.tap(find.byKey(const ValueKey('onboarding-expand-ru')));
         await tester.pumpAndSettle();
@@ -105,15 +112,22 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('onboarding-mod-ru-fts')));
         expect(toggledFts, isFalse);
 
+        await tester.tap(
+          find.byKey(const ValueKey('onboarding-mod-ru-semantic')),
+        );
+        expect(toggledSemantic, isTrue);
+
         await tester.tap(find.text('Русский'));
         expect(toggledLang, isFalse);
       },
     );
 
     testWidgets(
-      'management mode shows included-in-corpus badge and inline retry',
+      'management mode shows included-in-corpus badge, header expand, and '
+      'inline catalog/module retry',
       (tester) async {
         var retried = false;
+        var retriedCatalog = false;
         await tester.pumpWidget(
           _wrap(
             LanguageResourceTreeCard.management(
@@ -124,6 +138,8 @@ void main() {
               initiallyExpanded: true,
               hasLegacyFullCorpus: true,
               catalogBytes: 11 * 1024 * 1024,
+              catalogError: const SocketException('catalog failed'),
+              onRetryCatalog: () => retriedCatalog = true,
               managedModules: [
                 const ManagedModuleRowData(
                   key: ValueKey('mod-fts'),
@@ -160,6 +176,15 @@ void main() {
         expect(find.byKey(const ValueKey('retry-sem')), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('retry-sem')));
         expect(retried, isTrue);
+
+        // Catalog inline error retry button.
+        await tester.tap(find.text('Retry').first);
+        expect(retriedCatalog, isTrue);
+
+        // Tapping header label toggles expansion.
+        await tester.tap(find.text('Русский'));
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.expand_more), findsOneWidget);
       },
     );
   });

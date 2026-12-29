@@ -654,26 +654,13 @@ class _AuthorViewState extends State<AuthorView> {
       _authorTaskId = taskId;
       void syncFromTask(DownloadTask? task) {
         if (!mounted || activeEpoch != _autoDownloadEpoch) return;
-        if (task == null) {
-          setState(() {
-            _downloading = false;
-            _downloadQueued = false;
-          });
-          return;
-        }
-        if (task.isActive) {
-          setState(() {
-            _downloading = true;
-            _downloadQueued = task.isQueued;
-            _downloadDone = task.completedCount;
-            _downloadTotal = task.totalCount;
-          });
-        } else if (task.isFailed) {
-          setState(() {
-            _downloading = false;
-            _downloadQueued = false;
-          });
-        }
+        if (task == null || !task.isActive) return;
+        setState(() {
+          _downloading = true;
+          _downloadQueued = task.isQueued;
+          _downloadDone = task.completedCount;
+          _downloadTotal = task.totalCount;
+        });
       }
 
       setState(() {

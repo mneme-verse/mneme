@@ -218,5 +218,100 @@ void main() {
 
       expect(f.manager.state.hasFailedDownloads, isFalse);
     });
+
+    testWidgets('dismiss button removes a single failed task', (tester) async {
+      final f = _createFixture();
+      when(
+        () => f.resources.installModule(
+          any(),
+          any(),
+          any(),
+          sizeBytes: any(named: 'sizeBytes'),
+          isModel: any(named: 'isModel'),
+          fallbackUrl: any(named: 'fallbackUrl'),
+        ),
+      ).thenThrow(const SocketException('offline'));
+
+      await tester.pumpWidget(_wrapApp(f.manager));
+      await tester.runAsync(() => f.manager.enqueueFts('ru'));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('global-downloads-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('download-dismiss-ru.fts.db.gz')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(f.manager.state.hasFailedDownloads, isFalse);
+    });
+
+    testWidgets(
+      'renders authorPoems progress, speechModel title, and handles missing '
+      'manager',
+      (tester) async {
+        final f = _createFixture();
+        f.manager.emit(
+          DownloadManagerState(
+            tasks: {
+              'author:ru:Pushkin': DownloadTask(
+                id: 'author:ru:Pushkin',
+                kind: DownloadTaskKind.authorPoems,
+                language: 'ru',
+                authorName: 'Pushkin',
+                status: DownloadTaskStatus.downloading,
+                priority: DownloadPriority.authorPoems,
+                completedCount: 2,
+                totalCount: 5,
+                createdAt: DateTime(2026),
+              ),
+              'speech:sherpa-onnx-giga-am-v4-ru': DownloadTask(
+                id: 'speech:sherpa-onnx-giga-am-v4-ru',
+                kind: DownloadTaskKind.speechModel,
+                language: 'ru',
+                modelId: 'sherpa-onnx-giga-am-v4-ru',
+                status: DownloadTaskStatus.queued,
+                priority: DownloadPriority.speechModel,
+                createdAt: DateTime(2026, 1, 2),
+              ),
+              'en.fts.db.gz': DownloadTask(
+                id: 'en.fts.db.gz',
+                kind: DownloadTaskKind.fts,
+                language: 'en',
+                status: DownloadTaskStatus.queued,
+                priority: DownloadPriority.fts,
+                createdAt: DateTime(2026, 1, 3),
+              ),
+            },
+          ),
+        );
+
+        await tester.pumpWidget(_wrapApp(f.manager));
+        await tester.tap(find.byKey(const ValueKey('global-downloads-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.textContaining('Pushkin'), findsOneWidget);
+        expect(find.textContaining('2'), findsWidgets);
+        expect(find.textContaining('40%'), findsOneWidget);
+        expect(find.textContaining('Speech model'), findsOneWidget);
+
+        // showDownloadsSheet without a DownloadManagerCubit is a no-op.
+        BuildContext? bareContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Builder(
+              builder: (ctx) {
+                bareContext = ctx;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await showDownloadsSheet(bareContext!);
+      },
+    );
   });
 }

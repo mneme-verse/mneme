@@ -126,8 +126,8 @@ class _AppState extends State<App> {
   String _mode = _loading;
   StudyDatabase? _studyDatabase;
   List<String> _languages = const <String>[];
-  late String _language;
-  late String _speechModelId;
+  String _language = 'ru';
+  String _speechModelId = '';
 
   @override
   void initState() {
@@ -395,7 +395,7 @@ class _AppState extends State<App> {
 
     final isWebSpeechGate = widget.speechModel?.id == webSpeechModelResource.id;
     final speechDeferred =
-        !isWebSpeechGate && (prefs.getBool('speech_model_deferred') ?? false);
+        isWebSpeechGate || (prefs.getBool('speech_model_deferred') ?? false);
     final validLanguages = <String>[];
     final modelsByLanguage = <String, String>{};
     var intact = completed && storedLanguages.isNotEmpty;
@@ -418,8 +418,7 @@ class _AppState extends State<App> {
             versionOk;
         if (langIntact) {
           validLanguages.add(lang);
-          modelsByLanguage[lang] =
-              isWebSpeechGate || speechDeferred || storedLanguages.length > 1
+          modelsByLanguage[lang] = speechDeferred || storedLanguages.length > 1
               ? resolveSelectedSpeechModelId(prefs, lang)
               : model!.id;
         }
@@ -565,11 +564,6 @@ class _AppState extends State<App> {
 
   void _onSpeechModelChanged(String modelId, {String? language}) {
     if (!mounted) return;
-    if (_mode == _loading || _mode == _onboarding) {
-      final targetLang = language ?? 'ru';
-      _selectedSpeechModel.setForLanguage(targetLang, modelId);
-      return;
-    }
     final targetLang = language ?? _language;
     setState(() {
       if (targetLang == _language) {
