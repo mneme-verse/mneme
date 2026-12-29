@@ -14,8 +14,6 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PIL import Image
-
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, BrowserContext, Page
 
@@ -27,6 +25,28 @@ DESKTOP_VIEWPORT = {"width": 1280, "height": 800}
 DESKTOP_TARGET_SIZE = (1600, 1000)
 MOBILE_VIEWPORT = {"width": 390, "height": 844}
 MOBILE_TARGET_SIZE = (780, 1688)
+
+STATUS_TOOLTIP_PREFIXES = (
+    "not downloaded",
+    "не скачано",
+    "in study",
+    "на изучении",
+    "my",
+    "моё",
+)
+NOT_DOWNLOADED_LABELS = (
+    "not downloaded",
+    "не скачано",
+)
+
+
+def extract_poem_title_line(label: str) -> str:
+    """Return the poem title line, skipping leading status icon tooltips."""
+    lines = [line.strip() for line in label.splitlines() if line.strip()]
+    while len(lines) > 1 and lines[0].lower() in STATUS_TOOLTIP_PREFIXES:
+        lines.pop(0)
+    return lines[0] if lines else ""
+
 
 LANG_CONFIG = {
     "en": {
@@ -40,6 +60,16 @@ LANG_CONFIG = {
         "left_pane_after_open": "Edgar Allan Poe",
         "poem_title_candidates": ["The Raven"],
         "verse_markers": ["Once upon a midnight dreary", "midnight dreary"],
+        "poem_attempts": [
+            ("The Raven", ["The Raven"], ["midnight dreary", "Once upon"]),
+            ("midnight dreary", ["The Raven"], ["midnight dreary", "Once upon"]),
+            ("Annabel Lee", ["Annabel Lee"], ["Annabel Lee", "kingdom by the sea"]),
+            (
+                "Edgar Allan Poe",
+                ["The Raven", "Annabel Lee", "Eldorado"],
+                ["midnight dreary", "Annabel Lee", "Eldorado", "shadow"],
+            ),
+        ],
         "add_to_study_label": "Add to study",
         "practice_label": "Practice",
         "study_mode_markers": ["Again", "Good", "Easy", "Hard", "Reveal"],
@@ -52,26 +82,49 @@ LANG_CONFIG = {
         "reset_label": "Сбросить",
         "search_everywhere": "Искать везде",
         "search_queries": [
+            "Зимнее утро",
             "Всё бытие и сущее согласно",
             "Ночь, улица, фонарь, аптека",
-            "Зимнее утро",
             "Я помню чудное мгновенье",
         ],
         "left_pane_after_open": "Александр Блок",
         "left_pane_fallback_author": "Александр Пушкин",
         "poem_title_candidates": [
+            "Зимнее утро",
             "Всё бытие и сущее согласно",
             "Все бытие и сущее согласно",
             "Ночь, улица, фонарь, аптека",
-            "Зимнее утро",
             "Я помню чудное мгновенье",
         ],
         "verse_markers": [
+            "Мороз и солнце",
             "бытие и сущее",
             "непрестанной тишине",
             "улица, фонарь, аптека",
-            "Мороз и солнце",
             "чудное мгновенье",
+        ],
+        "poem_attempts": [
+            ("Зимнее утро", ["Зимнее утро"], ["Мороз и солнце"]),
+            (
+                "Всё бытие и сущее согласно",
+                ["Всё бытие и сущее согласно", "Все бытие и сущее согласно"],
+                ["бытие и сущее", "непрестанной тишине"],
+            ),
+            (
+                "великой, непрестанной тишине",
+                ["Всё бытие и сущее согласно", "Все бытие и сущее согласно"],
+                ["бытие и сущее", "непрестанной тишине"],
+            ),
+            (
+                "Ночь, улица, фонарь, аптека",
+                ["Ночь, улица, фонарь, аптека"],
+                ["фонарь, аптека", "бессмысленный и тусклый"],
+            ),
+            (
+                "Я помню чудное мгновенье",
+                ["Я помню чудное мгновенье"],
+                ["чудное мгновенье"],
+            ),
         ],
         "add_to_study_label": "Изучать",
         "practice_label": "Повторять",
@@ -232,9 +285,9 @@ def count_left_pane_rows(page: Page) -> int:
                     r.left < 396 &&
                     r.top >= 210 &&
                     r.top < 730 &&
-                    r.height >= 20 &&
+                    r.height >= 40 &&
                     r.height <= 160 &&
-                    r.width >= 100
+                    r.width >= 260
                 );
             }).length;
         }"""
@@ -255,17 +308,17 @@ def wait_for_left_pane_rows(page: Page, *, min_rows: int = 2, timeout_s: float =
 
 
 def wait_for_clean_ui(page: Page, timeout_s: float = 60.0) -> None:
-    """Waits for top-bar download progress rings and bottom snackbars to clear."""
+    """Waits for loading spinners, download progress rings, and snackbars to clear."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        has_topbar_progress = page.evaluate(
+        has_progress = page.evaluate(
             """() => Array.from(document.querySelectorAll('flt-semantics[role="progressbar"]'))
                 .some(e => {
                     const r = e.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0 && r.top < 64;
+                    return r.width > 0 && r.height > 0;
                 })"""
         )
-        if not has_topbar_progress:
+        if not has_progress:
             break
         page.wait_for_timeout(500)
 
@@ -288,8 +341,28 @@ def wait_for_clean_ui(page: Page, timeout_s: float = 60.0) -> None:
 
 
 def type_in_search(page: Page, query: str) -> None:
-    # Click left area of the desktop SearchBar, safely clear of Clear & Mic buttons.
-    page.mouse.click(180, 93)
+    hit = page.evaluate(
+        """() => {
+            const els = Array.from(document.querySelectorAll('input, flt-semantics[role="textbox"]'));
+            for (const el of els) {
+                const role = el.getAttribute('role') || '';
+                if (role === 'slider') continue;
+                const r = el.getBoundingClientRect();
+                if (r.left < 396 && r.width >= 100 && r.height > 0) {
+                    return {
+                        x: r.left + Math.min(160, r.width * 0.45),
+                        y: r.top + r.height / 2,
+                    };
+                }
+            }
+            return null;
+        }"""
+    )
+    if hit:
+        page.mouse.click(hit["x"], hit["y"])
+    else:
+        # Fallback to left area of the desktop SearchBar, clear of Clear & Mic buttons.
+        page.mouse.click(180, 93)
     page.wait_for_timeout(200)
     page.keyboard.press("Control+a")
     page.keyboard.press("Backspace")
@@ -306,9 +379,18 @@ def wait_and_click_left_row(
 ) -> str | None:
     deadline = time.monotonic() + timeout_s
     low_candidates = [c.lower() for c in title_candidates]
+    tooltip_prefixes = list(STATUS_TOOLTIP_PREFIXES)
     while time.monotonic() < deadline:
         hit = page.evaluate(
-            """(candidates) => {
+            """([candidates, statusPrefixes]) => {
+                const prefixSet = new Set(statusPrefixes);
+                const extractTitle = (raw) => {
+                    const lines = raw.split('\\n').map(s => s.trim()).filter(Boolean);
+                    while (lines.length > 1 && prefixSet.has(lines[0].toLowerCase())) {
+                        lines.shift();
+                    }
+                    return lines[0] || '';
+                };
                 const els = Array.from(document.querySelectorAll('flt-semantics'));
                 const rows = els.filter(e => {
                     const r = e.getBoundingClientRect();
@@ -330,10 +412,10 @@ def wait_and_click_left_row(
                         return s.includes(c);
                     });
                     if (!matched.length) continue;
-                    // Prefer rows where the first line starts with/equals candidate.
+                    // Prefer rows where the poem title line (after any status tooltip) starts with/equals candidate.
                     matched.sort((a, b) => {
-                        const sa = (a.getAttribute('aria-label') || a.textContent || '').trim().toLowerCase().split('\\n')[0];
-                        const sb = (b.getAttribute('aria-label') || b.textContent || '').trim().toLowerCase().split('\\n')[0];
+                        const sa = extractTitle((a.getAttribute('aria-label') || a.textContent || '').trim()).toLowerCase();
+                        const sb = extractTitle((b.getAttribute('aria-label') || b.textContent || '').trim()).toLowerCase();
                         const exactA = sa === c ? 0 : (sa.startsWith(c) ? 1 : 2);
                         const exactB = sb === c ? 0 : (sb.startsWith(c) ? 1 : 2);
                         if (exactA !== exactB) return exactA - exactB;
@@ -343,7 +425,7 @@ def wait_and_click_left_row(
                     const r = el.getBoundingClientRect();
                     best = {
                         candidate: c,
-                        label: (el.getAttribute('aria-label') || el.textContent || '').trim().split('\\n')[0],
+                        label: extractTitle((el.getAttribute('aria-label') || el.textContent || '').trim()),
                         // Upper poem-title band avoids nested author button near row bottom.
                         x: Math.min(r.left + 140, r.right - 20),
                         y: r.top + 22,
@@ -352,7 +434,7 @@ def wait_and_click_left_row(
                 }
                 return best;
             }""",
-            low_candidates,
+            [low_candidates, tooltip_prefixes],
         )
         if hit:
             print(f"  Clicking row {hit['label']!r} at ({hit['x']:.0f}, {hit['y']:.0f})")
@@ -360,6 +442,68 @@ def wait_and_click_left_row(
             return hit["label"]
         page.wait_for_timeout(400)
     return None
+
+
+def wait_for_row_downloaded(
+    page: Page,
+    poem_title: str,
+    *,
+    timeout_s: float = 15.0,
+) -> bool:
+    """Wait until the opened poem's left-pane row icon switches off cloud."""
+    deadline = time.monotonic() + timeout_s
+    title_low = poem_title.strip().lower()
+    tooltip_prefixes = list(STATUS_TOOLTIP_PREFIXES)
+    not_downloaded = list(NOT_DOWNLOADED_LABELS)
+    while time.monotonic() < deadline:
+        downloaded = page.evaluate(
+            """([targetLow, statusPrefixes, notDownloadedLabels]) => {
+                const prefixSet = new Set(statusPrefixes);
+                const cloudSet = new Set(notDownloadedLabels);
+                const extractTitle = (raw) => {
+                    const lines = raw.split('\\n').map(s => s.trim()).filter(Boolean);
+                    while (lines.length > 1 && prefixSet.has(lines[0].toLowerCase())) {
+                        lines.shift();
+                    }
+                    return lines[0] || '';
+                };
+                const rows = Array.from(document.querySelectorAll('flt-semantics')).filter(e => {
+                    const r = e.getBoundingClientRect();
+                    const label = (e.getAttribute('aria-label') || e.textContent || '').trim();
+                    return (
+                        label.length > 0 &&
+                        r.left < 396 &&
+                        r.top >= 205 &&
+                        r.top < 760 &&
+                        r.height >= 36 &&
+                        r.height <= 160 &&
+                        r.width >= 180
+                    );
+                });
+                const matched = rows.filter(e => {
+                    const raw = (e.getAttribute('aria-label') || e.textContent || '').trim();
+                    return extractTitle(raw).toLowerCase().includes(targetLow);
+                });
+                if (!matched.length) return false;
+                matched.sort((a, b) => {
+                    const sa = extractTitle((a.getAttribute('aria-label') || a.textContent || '').trim()).toLowerCase();
+                    const sb = extractTitle((b.getAttribute('aria-label') || b.textContent || '').trim()).toLowerCase();
+                    const exactA = sa === targetLow ? 0 : (sa.startsWith(targetLow) ? 1 : 2);
+                    const exactB = sb === targetLow ? 0 : (sb.startsWith(targetLow) ? 1 : 2);
+                    if (exactA !== exactB) return exactA - exactB;
+                    return a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+                });
+                const raw = (matched[0].getAttribute('aria-label') || matched[0].textContent || '').trim();
+                const firstLine = (raw.split('\\n').map(s => s.trim()).filter(Boolean)[0] || '').toLowerCase();
+                return !cloudSet.has(firstLine);
+            }""",
+            [title_low, tooltip_prefixes, not_downloaded],
+        )
+        if downloaded:
+            return True
+        page.wait_for_timeout(400)
+    print(f"  Warning: row for {poem_title!r} still reports not downloaded after {timeout_s:.0f}s")
+    return False
 
 
 def save_webp(
@@ -370,6 +514,8 @@ def save_webp(
     quality: int = 88,
     preview_dir: Path | None = None,
 ) -> int:
+    from PIL import Image
+
     hide_version_switcher(page)
     page.wait_for_timeout(1000)
     png_bytes = page.screenshot(type="png")
@@ -440,7 +586,7 @@ def complete_onboarding(page: Page, lang: str) -> None:
         wait_for_left_pane_rows(page, min_rows=2, timeout_s=45)
 
 
-def open_poem(page: Page, lang: str) -> str:
+def open_poem(page: Page, lang: str) -> tuple[str, list[str]]:
     cfg = LANG_CONFIG[lang]
     # Wait for catalog/FTS downloads before searching so title queries match reliably.
     wait_for_clean_ui(page, timeout_s=60)
@@ -453,7 +599,7 @@ def open_poem(page: Page, lang: str) -> str:
         if try_click_semantic(page, cfg["search_everywhere"], role="button", max_x=520, timeout_s=2):
             print(f"[{lang}] Clicked {cfg['search_everywhere']!r}")
             page.wait_for_timeout(1500)
-        clicked = wait_and_click_left_row(page, title_candidates, timeout_s=15)
+        clicked = wait_and_click_left_row(page, title_candidates, timeout_s=45)
         if clicked:
             try:
                 hit = wait_for_any_text(page, verse_markers, min_x=400, timeout_s=35)
@@ -463,54 +609,47 @@ def open_poem(page: Page, lang: str) -> str:
                 print(f"[{lang}] Clicked {clicked!r} but right-pane verses did not match {verse_markers!r}")
         return None
 
+    for query, titles, verses in cfg["poem_attempts"]:
+        opened = _search_and_open(query, titles, verses)
+        if opened:
+            if count_left_pane_rows(page) < 3:
+                author_q = (
+                    cfg["left_pane_fallback_author"]
+                    if lang == "ru" and any(w in opened.lower() for w in ("зимнее", "чудное"))
+                    else cfg["left_pane_after_open"]
+                )
+                print(f"[{lang}] Expanding left-pane results with author query {author_q!r}...")
+                type_in_search(page, author_q)
+                wait_for_clean_ui(page, timeout_s=20)
+                page.wait_for_timeout(1500)
+                if has_any_text(page, verses, min_x=400) is None:
+                    print(f"[{lang}] Right pane cleared after author query; retrying {query!r}...")
+                    reopened = _search_and_open(query, titles, verses)
+                    if not reopened:
+                        continue
+                    opened = reopened
+            return opened, verses
+
     if lang == "en":
-        attempts = [
-            ("midnight dreary", ["The Raven"], ["midnight dreary", "Once upon"]),
-            ("The Raven", ["The Raven"], ["midnight dreary", "Once upon"]),
-            ("Annabel Lee", ["Annabel Lee"], ["Annabel Lee", "kingdom by the sea"]),
-            ("Edgar Allan Poe", ["The Raven", "Annabel Lee", "Eldorado"], ["midnight dreary", "Annabel Lee", "Eldorado", "shadow"]),
-        ]
-        for query, titles, verses in attempts:
-            opened = _search_and_open(query, titles, verses)
-            if opened:
-                if count_left_pane_rows(page) < 3:
-                    type_in_search(page, "Edgar Allan Poe")
-                    page.wait_for_timeout(1500)
-                return opened
-        # Fallback: click Edgar Allan Poe author row and pick The Raven / first Poe poem.
+        fallback_verses = ["midnight dreary", "Annabel Lee", "Eldorado", "Beloved"]
         type_in_search(page, "Edgar Allan Poe")
         page.wait_for_timeout(1800)
         if wait_and_click_left_row(page, ["poems"], timeout_s=5):
             page.wait_for_timeout(1500)
             opened = wait_and_click_left_row(page, ["The Raven", "Annabel Lee", "Eldorado", "TO F"], timeout_s=10)
             if opened:
-                wait_for_any_text(page, ["midnight dreary", "Annabel Lee", "Eldorado", "Beloved"], min_x=400, timeout_s=35)
-                return opened
+                wait_for_any_text(page, fallback_verses, min_x=400, timeout_s=35)
+                return opened, fallback_verses
     else:
-        attempts = [
-            ("Всё бытие и сущее согласно", ["Всё бытие и сущее согласно", "Все бытие и сущее согласно"], ["бытие и сущее", "непрестанной тишине"]),
-            ("великой, непрестанной тишине", ["Всё бытие и сущее согласно", "Все бытие и сущее согласно"], ["бытие и сущее", "непрестанной тишине"]),
-            ("Ночь, улица, фонарь, аптека", ["Ночь, улица, фонарь, аптека"], ["фонарь, аптека", "бессмысленный и тусклый"]),
-            ("Зимнее утро", ["Зимнее утро"], ["Мороз и солнце"]),
-            ("Я помню чудное мгновенье", ["Я помню чудное мгновенье"], ["чудное мгновенье"]),
-        ]
-        for query, titles, verses in attempts:
-            opened = _search_and_open(query, titles, verses)
-            if opened:
-                if count_left_pane_rows(page) < 3:
-                    author_q = cfg["left_pane_fallback_author"] if any(w in opened.lower() for w in ("зимнее", "чудное")) else cfg["left_pane_after_open"]
-                    type_in_search(page, author_q)
-                    page.wait_for_timeout(1500)
-                return opened
-        # Fallback: open Александр Блок author row.
+        fallback_verses = ["фонарь, аптека", "бытие и сущее", "Незнакомка", "фонари"]
         type_in_search(page, "Александр Блок")
         page.wait_for_timeout(1800)
         if wait_and_click_left_row(page, ["стих", "poems", "Блок"], timeout_s=5):
             page.wait_for_timeout(1500)
             opened = wait_and_click_left_row(page, ["Ночь, улица", "Всё бытие", "Незнакомка"], timeout_s=10)
             if opened:
-                page.wait_for_timeout(3000)
-                return opened
+                wait_for_any_text(page, fallback_verses, min_x=400, timeout_s=35)
+                return opened, fallback_verses
 
     sample = [
         n["label"] or n["text"]
@@ -526,7 +665,7 @@ def capture_language(
     out_dir: Path,
     lang: str,
     *,
-    capture_study_mobile: bool,
+    mobile_mode: str,
     preview_dir: Path | None,
 ) -> str:
     context = make_context(browser, lang)
@@ -536,10 +675,21 @@ def capture_language(
         page.goto(url, wait_until="load", timeout=60000)
         enable_semantics(page, timeout_s=45)
         complete_onboarding(page, lang)
-        poem_title = open_poem(page, lang)
+        poem_title, verse_markers = open_poem(page, lang)
+        wait_for_row_downloaded(page, poem_title, timeout_s=15)
         wait_for_clean_ui(page, timeout_s=60)
         hide_version_switcher(page)
         page.wait_for_timeout(800)
+
+        row_count = count_left_pane_rows(page)
+        if row_count < 3:
+            raise AssertionError(
+                f"[{lang}] Expected >= 3 left-pane rows before desktop capture, found {row_count}"
+            )
+        if has_any_text(page, verse_markers, min_x=400) is None:
+            raise AssertionError(
+                f"[{lang}] Right reader pane does not show expected verses {verse_markers!r} before desktop capture"
+            )
 
         btn_labels = [
             n["label"] or n["text"]
@@ -566,8 +716,9 @@ def capture_language(
         # Switch to mobile viewport; optionally enter study mode if requested and available.
         page.set_viewport_size(MOBILE_VIEWPORT)
         page.wait_for_timeout(900)
-        mobile_screen = "reader"
-        if capture_study_mobile:
+        mobile_screen = mobile_mode
+        if mobile_mode == "study":
+            mobile_screen = "reader"
             cfg = LANG_CONFIG[lang]
             if try_click_semantic(page, cfg["add_to_study_label"], role="button", timeout_s=3):
                 print(f"[{lang}] Clicked {cfg['add_to_study_label']!r}")
@@ -621,9 +772,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--mobile-mode",
-        choices=("reader", "study"),
-        default="study",
-        help="Whether to capture the mobile Reader or Study screen.",
+        choices=("library", "reader", "study"),
+        default="library",
+        help="Which mobile screen to capture: library (default), reader, or study.",
     )
     parser.add_argument(
         "--langs",
@@ -655,7 +806,7 @@ def main() -> int:
                     args.url,
                     args.out_dir,
                     lang,
-                    capture_study_mobile=(args.mobile_mode == "study"),
+                    mobile_mode=args.mobile_mode,
                     preview_dir=args.preview_dir,
                 )
         finally:
