@@ -633,7 +633,7 @@ jobs:
 
       - name: 📦 Cache BERT venv & HuggingFace model
         if: steps.vec_plan.outputs.should_rebuild == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/mneme-bert-venv
@@ -794,7 +794,7 @@ jobs:
           ls -lh "$stage/assets/" | head -n 20 || true
 
       - name: ⬆️ Upload corpus-pack-${{ matrix.lang }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: corpus-pack-${{ matrix.lang }}
           path: /tmp/lang-artifact-${{ matrix.lang }}

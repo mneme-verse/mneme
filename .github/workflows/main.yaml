@@ -149,7 +149,7 @@ jobs:
             --test-randomize-ordering-seed random
 
       - name: 📤 Upload coverage shard
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lcov-shard-${{ matrix.shard }}
           path: coverage/lcov.info
@@ -324,7 +324,7 @@ jobs:
 
       - name: 📤 Upload APK artifact
         id: upload_apk
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mneme-arm64-apk
           path: /tmp/apk-artifact/*.apk
