@@ -113,7 +113,7 @@ jobs:
             --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
 
       - name: 📤 Upload PR web build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-build-pr-${{ github.event.pull_request.number }}
           path: build/web
@@ -178,7 +178,7 @@ jobs:
             --prod-url "${{ vars.MNEME_WEB_PROD_URL }}"
 
       - name: 📤 Upload PR web artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mneme-web-pr-${{ github.event.pull_request.number }}
           path: /tmp/mneme-staging/pr-${{ github.event.pull_request.number }}
@@ -265,7 +265,7 @@ jobs:
 
       - name: ⚡ Cache Playwright venv
         id: e2e_venv_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/mneme-e2e-venv
           key: e2e-venv-${{ runner.os }}-py${{ steps.pyver.outputs.version }}-playwright-v1
@@ -290,7 +290,7 @@ jobs:
           fi
 
       - name: ⚡ Cache sherpa-onnx E2E models
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/mneme-e2e-models
           key: sherpa-e2e-models-gigaam-v4-2026-11-28
@@ -338,7 +338,7 @@ jobs:
 
       - name: ⚡ Cache sherpa-onnx E2E models (warm for PRs)
         id: e2e_models_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/mneme-e2e-models
           key: sherpa-e2e-models-gigaam-v4-2026-11-28
@@ -384,7 +384,7 @@ jobs:
           cat /tmp/mneme-site/versions.json
 
       - name: 📤 Upload production site artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mneme-web-site
           path: /tmp/mneme-site

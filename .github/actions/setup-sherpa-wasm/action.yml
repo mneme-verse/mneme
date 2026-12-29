@@ -6,7 +6,7 @@ runs:
   steps:
     - name: ⚡ Cache sherpa-onnx WASM runtime
       id: sherpa_cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: web/sherpa/sherpa-onnx-*
         key: sherpa-wasm-${{ runner.os }}-v2.0.4-${{ hashFiles('tool/build_sherpa_wasm.sh') }}
@@ -24,7 +24,7 @@ runs:
 
     - name: ⚡ Cache Drift web runtime
       id: web_runtime_cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           web/sqlite3.wasm
