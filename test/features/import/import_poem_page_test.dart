@@ -958,8 +958,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('My Custom Ode'), findsOneWidget);
+      expect(find.byIcon(Icons.edit_note), findsOneWidget);
       expect(
-        find.byKey(ValueKey('poem-my-badge-${created.poemKey}')),
+        find.byKey(ValueKey('poem-tile-menu-${created.poemKey}')),
         findsOneWidget,
       );
     });

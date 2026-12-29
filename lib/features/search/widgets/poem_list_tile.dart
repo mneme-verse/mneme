@@ -15,7 +15,6 @@ class PoemListTile extends StatelessWidget {
     required this.onTap,
     this.showAuthor = true,
     this.inStudy = false,
-    this.isEdited = false,
     this.showLangBadge = false,
     this.selected = false,
     this.onAuthorTap,
@@ -29,7 +28,6 @@ class PoemListTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool showAuthor;
   final bool inStudy;
-  final bool isEdited;
   final bool showLangBadge;
   final bool selected;
   final ValueChanged<String>? onAuthorTap;
@@ -57,14 +55,35 @@ class PoemListTile extends StatelessWidget {
     final hasActions = onEdit != null || onDelete != null || onRevert != null;
 
     final leadingIcon = inStudy
-        ? Icon(Icons.school_outlined, size: 20, color: scheme.primary)
+        ? Tooltip(
+            message: l10n.inStudy,
+            child: Icon(Icons.school_outlined, size: 20, color: scheme.primary),
+          )
         : isCustom
-        ? Icon(Icons.edit_note, size: 20, color: scheme.secondary)
+        ? Tooltip(
+            message: l10n.myWorkBadge,
+            child: Icon(Icons.edit_note, size: 20, color: scheme.secondary),
+          )
+        : !poem.bodyDownloaded
+        ? Tooltip(
+            message: l10n.settingsLangNotDownloaded,
+            child: Icon(
+              Icons.cloud_download_outlined,
+              size: 20,
+              color: scheme.outline,
+            ),
+          )
         : Icon(
             Icons.menu_book_outlined,
             size: 20,
             color: scheme.onSurfaceVariant,
           );
+
+    final metaStyle = theme.textTheme.bodySmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    final hasYear = year != null && year.isNotEmpty;
+    final hasLineCount = lineCount > 0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -123,55 +142,29 @@ class PoemListTile extends StatelessWidget {
                                 onAuthorTap: onAuthorTap,
                                 keyPrefix: 'poem-author-link-${poem.poemKey}',
                               ),
-                            if (year != null && year.isNotEmpty)
-                              Text(
-                                year,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            if (lineCount > 0)
-                              _CompactBadge(
-                                key: ValueKey(
-                                  'poem-length-badge-${poem.poemKey}',
-                                ),
-                                label: l10n.poemLinesShort(lineCount),
-                                background: scheme.surfaceContainerHighest,
-                                foreground: scheme.onSurfaceVariant,
-                              ),
-                            if (inStudy)
-                              _CompactBadge(
-                                label: l10n.inStudy,
-                                background: scheme.primaryContainer,
-                                foreground: scheme.onPrimaryContainer,
-                              ),
-                            if (isCustom)
-                              _CompactBadge(
-                                key: ValueKey('poem-my-badge-${poem.poemKey}'),
-                                label: l10n.myWorkBadge,
-                                background: scheme.secondaryContainer,
-                                foreground: scheme.onSecondaryContainer,
-                              )
-                            else if (isEdited)
-                              _CompactBadge(
-                                key: ValueKey(
-                                  'poem-edited-badge-${poem.poemKey}',
-                                ),
-                                label: l10n.editedWorkBadge,
-                                background: scheme.tertiaryContainer,
-                                foreground: scheme.onTertiaryContainer,
+                            if (hasYear || hasLineCount)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (hasYear) Text(year, style: metaStyle),
+                                  if (hasYear && hasLineCount)
+                                    Text(' · ', style: metaStyle),
+                                  if (hasLineCount)
+                                    Text(
+                                      l10n.poemLinesShort(lineCount),
+                                      key: ValueKey(
+                                        'poem-length-badge-${poem.poemKey}',
+                                      ),
+                                      style: metaStyle,
+                                    ),
+                                ],
                               ),
                             if (showLangBadge)
-                              _CompactBadge(
-                                label: poem.language.toUpperCase(),
-                                background: scheme.surfaceContainerHighest,
-                                foreground: scheme.onSurfaceVariant,
-                              ),
-                            if (!poem.bodyDownloaded)
-                              Icon(
-                                Icons.cloud_download_outlined,
-                                size: 15,
-                                color: scheme.onSurfaceVariant,
+                              Text(
+                                poem.language.toUpperCase(),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
                               ),
                           ],
                         ),
@@ -351,39 +344,6 @@ class _AutoLoadMoreTriggerState extends State<AutoLoadMoreTrigger> {
           width: 20,
           height: 20,
           child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-      ),
-    );
-  }
-}
-
-class _CompactBadge extends StatelessWidget {
-  const _CompactBadge({
-    required this.label,
-    required this.background,
-    required this.foreground,
-    super.key,
-  });
-
-  final String label;
-  final Color background;
-  final Color foreground;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: foreground,
-            fontWeight: FontWeight.w600,
-          ),
         ),
       ),
     );

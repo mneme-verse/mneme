@@ -910,7 +910,6 @@ void main() {
           Scaffold(
             body: PoemListTile(
               poem: poem,
-              isEdited: true,
               onTap: () {},
               onEdit: () => edited = true,
               onRevert: () => reverted = true,
