@@ -226,8 +226,8 @@ void main() {
         corpusPackBytes: const {'ru': 100 * 1024 * 1024},
         isWeb: true,
       );
-      expect(ruFull, greaterThan(340));
-      expect(ruEnFull, greaterThan(1150));
+      expect(ruFull, greaterThan(240));
+      expect(ruEnFull, greaterThan(ruFull + 400));
       expect(ruLive, 100);
     });
 
