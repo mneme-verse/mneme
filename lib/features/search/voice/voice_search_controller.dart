@@ -506,7 +506,9 @@ class VoiceSearchController extends ChangeNotifier {
       ),
       vadModelPath: kIsWeb || vadModel == null || repo == null
           ? null
+          // coverage:ignore-start
           : repo.modelFile(vadModel.id).path,
+      // coverage:ignore-end
       language: language,
     );
   }

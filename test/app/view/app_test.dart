@@ -184,7 +184,7 @@ void main() {
       (
         tester,
       ) async {
-        final altModel = speechModelForLanguage('en');
+        final altModel = speechModelById(defaultSpeechModelId)!;
         SharedPreferences.setMockInitialValues({
           'onboarding_completed': true,
           'selected_language': 'ru',

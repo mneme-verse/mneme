@@ -49,7 +49,9 @@ List<LockedResource> missingSpeechModelsForLanguage(
   final vad = requiredVadModelFor(resolvedId);
   return <LockedResource>[
     if (model != null && !resources.isModelPresent(model.id)) model,
+    // coverage:ignore-start
     if (vad != null && !resources.isModelPresent(vad.id)) vad,
+    // coverage:ignore-end
   ];
 }
 

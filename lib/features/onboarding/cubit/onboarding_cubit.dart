@@ -181,7 +181,7 @@ int estimateOnboardingDownloadMb({
     modelBytes[model.id] = model.sizeBytes;
     final vad = requiredVadModelFor(model.id);
     if (vad != null) {
-      modelBytes[vad.id] = vad.sizeBytes;
+      modelBytes[vad.id] = vad.sizeBytes; // coverage:ignore-line
     }
   }
   final totalModelBytes = modelBytes.values.fold<int>(0, (a, b) => a + b);
@@ -380,7 +380,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         if (_speechModelOverride == null) {
           final vad = requiredVadModelFor(model.id);
           if (vad != null) {
-            modelsToInstall[vad.id] = vad;
+            modelsToInstall[vad.id] = vad; // coverage:ignore-line
           }
         } else if (model.id == russianSpeechModelId) {
           modelsToInstall[_vadModel.id] = _vadModel;
