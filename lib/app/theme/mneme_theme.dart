@@ -2,7 +2,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:material_ui/material_ui.dart';
 
-/// Deep Ink Indigo seed color shared with the Rhythm M launcher icon.
+/// Deep Ink Indigo seed color shared with the Mneme Lyre launcher icon.
 const Color mnemeSeedColor = Color(0xFF253668);
 
 /// Primary serif font family used for poem verses and Classic headings.
@@ -37,7 +37,7 @@ enum MnemeThemeStyle {
   classic,
 }
 
-/// Theme-adaptive brand colors for the Mneme Rhythm M logo badge.
+/// Theme-adaptive brand colors for the Mneme Lyre logo badge.
 @immutable
 class MnemeBrandTheme extends ThemeExtension<MnemeBrandTheme> {
   const MnemeBrandTheme({
@@ -49,10 +49,10 @@ class MnemeBrandTheme extends ThemeExtension<MnemeBrandTheme> {
   /// Active visual theme style.
   final MnemeThemeStyle style;
 
-  /// Default background fill color of the Rhythm M badge.
+  /// Default background fill color of the Mneme Lyre badge.
   final Color logoBackground;
 
-  /// Default foreground fill color of the Rhythm M bars.
+  /// Default foreground fill color of the Mneme Lyre emblem.
   final Color logoForeground;
 
   /// Brand palette for the Modern theme style.
