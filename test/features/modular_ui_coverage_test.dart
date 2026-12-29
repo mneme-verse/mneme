@@ -9,16 +9,21 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/view/app.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
+import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/l10n.dart';
+import 'package:mneme/recitation/audio/recorded_audio.dart';
+import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
@@ -29,6 +34,7 @@ import 'package:mneme/search/semantic_search_service.dart';
 import 'package:mneme/search/static_embedder.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart' as sql;
 
 class _MockResourceRepository extends Mock implements ResourceRepository {}
 
@@ -1050,5 +1056,410 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'App keeps stable PoetryRepository so voice search escalates after late '
+      'FTS install',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_languages': ['ru'],
+          'installed_corpus_version': corpusDataVersion,
+          'speech_model_deferred': true,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(() => resources.isLanguageInstalled('ru')).thenReturn(true);
+        when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
+        when(
+          () => manifestClient.fetchManifest(retry: any(named: 'retry')),
+        ).thenAnswer((_) async => const CorpusManifest(packs: {}));
+        when(manifestClient.resolveTargetVersion).thenAnswer(
+          (_) async => corpusDataVersion,
+        );
+        when(() => manifestClient.activeVersion).thenReturn(corpusDataVersion);
+
+        final catalogDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(catalogDb.close);
+        await catalogDb.batchInsertAuthors([
+          {'id': 1, 'name': 'Александр Пушкин', 'poem_count': 1},
+        ]);
+        await catalogDb.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Зимнее утро',
+            'author_names': 'Александр Пушкин',
+            'body':
+                'Мороз и солнце; день чудесный!\n'
+                'Еще ты дремлешь, друг прелестный',
+            'year': '1829',
+            'poemKey': 'ru:winter',
+            'language': 'ru',
+            'contentHash': '1' * 64,
+            'body_downloaded': 1,
+          },
+        ]);
+
+        var ftsAvailable = false;
+        _FakeRecitationDriver? activeDriver;
+        await tester.pumpWidget(
+          App(
+            prefs: Future.value(prefs),
+            resources: resources,
+            manifestClient: manifestClient,
+            databaseOpener: (_) => catalogDb,
+            studyDatabaseOpener: () => StudyDatabase(NativeDatabase.memory()),
+            ftsDatabaseOpener: (_) async =>
+                ftsAvailable ? _buildStandaloneFtsDb() : null,
+            voiceDriverFactory: ({required language, modelId}) =>
+                activeDriver = _FakeRecitationDriver(language: language),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        final element = tester.element(find.byType(HomePage));
+        final repoBefore = element.read<PoetryRepository>();
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+
+        // Simulate background FTS download finishing after HomePage mounted.
+        ftsAvailable = true;
+        await home.onFtsModuleChanged!('ru');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final repoAfter = tester
+            .element(find.byType(HomePage))
+            .read<PoetryRepository>();
+        expect(identical(repoBefore, repoAfter), isTrue);
+
+        // SearchCubit (captured repoBefore) now sees body-only FTS terms.
+        final searchCubit =
+            tester.element(find.byType(HomeView)).read<SearchCubit>()..load(
+              query: 'чудесноесловоfts',
+              activeLanguages: const ['ru'],
+              filters: const PoemFilterState(),
+              immediate: true,
+            );
+        for (var i = 0; i < 40 && searchCubit.state is! SearchLoaded; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(searchCubit.state, isA<SearchLoaded>());
+        expect(
+          (searchCubit.state as SearchLoaded).poems.map((p) => p.poemKey),
+          ['ru:winter'],
+        );
+
+        // VoiceSearchController (captured repoBefore) now locates & escalates.
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(activeDriver, isNotNull);
+
+        await activeDriver!.onTranscript('мороз и солнце день чудесный');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'App cold relaunch with async _syncFtsDatabases enables voice escalation',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_languages': ['ru'],
+          'installed_corpus_version': corpusDataVersion,
+          'speech_model_deferred': true,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(() => resources.isLanguageInstalled('ru')).thenReturn(true);
+        when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
+        when(
+          () => manifestClient.fetchManifest(retry: any(named: 'retry')),
+        ).thenAnswer((_) async => const CorpusManifest(packs: {}));
+        when(manifestClient.resolveTargetVersion).thenAnswer(
+          (_) async => corpusDataVersion,
+        );
+        when(() => manifestClient.activeVersion).thenReturn(corpusDataVersion);
+
+        final catalogDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(catalogDb.close);
+        await catalogDb.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Зимнее утро',
+            'author_names': 'Александр Пушкин',
+            'body':
+                'Мороз и солнце; день чудесный!\n'
+                'Еще ты дремлешь, друг прелестный',
+            'year': '1829',
+            'poemKey': 'ru:winter',
+            'language': 'ru',
+            'contentHash': '1' * 64,
+            'body_downloaded': 1,
+          },
+        ]);
+
+        final ftsCompleter = Completer<FtsDatabase?>();
+        _FakeRecitationDriver? activeDriver;
+        await tester.pumpWidget(
+          App(
+            prefs: Future.value(prefs),
+            resources: resources,
+            manifestClient: manifestClient,
+            databaseOpener: (_) => catalogDb,
+            studyDatabaseOpener: () => StudyDatabase(NativeDatabase.memory()),
+            ftsDatabaseOpener: (_) => ftsCompleter.future,
+            voiceDriverFactory: ({required language, modelId}) =>
+                activeDriver = _FakeRecitationDriver(language: language),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Resolve async FTS open after HomePage mounted.
+        ftsCompleter.complete(_buildStandaloneFtsDb());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(activeDriver, isNotNull);
+
+        await activeDriver!.onTranscript('мороз и солнце день чудесный');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'App closes superseded FTS databases across concurrent sync and reload',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_languages': ['en', 'ru'],
+          'installed_corpus_version': corpusDataVersion,
+          'speech_model_deferred': true,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        when(() => resources.isLanguageInstalled(any())).thenReturn(true);
+        when(() => resources.isModelPresent(any())).thenReturn(true);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
+        when(
+          () => manifestClient.fetchManifest(retry: any(named: 'retry')),
+        ).thenAnswer((_) async => const CorpusManifest(packs: {}));
+        when(manifestClient.resolveTargetVersion).thenAnswer(
+          (_) async => corpusDataVersion,
+        );
+        when(() => manifestClient.activeVersion).thenReturn(corpusDataVersion);
+
+        final syncEnCompleter = Completer<FtsDatabase?>();
+        final reloadEnCompleter = Completer<FtsDatabase?>();
+        final syncRuCompleter = Completer<FtsDatabase?>();
+        var enCalls = 0;
+        final openedDbs = <AppDatabase>[];
+
+        await tester.pumpWidget(
+          App(
+            prefs: Future.value(prefs),
+            resources: resources,
+            manifestClient: manifestClient,
+            databaseOpener: (_) {
+              final db = AppDatabase(NativeDatabase.memory());
+              openedDbs.add(db);
+              return db;
+            },
+            studyDatabaseOpener: () => StudyDatabase(NativeDatabase.memory()),
+            ftsDatabaseOpener: (lang) {
+              if (lang == 'en') {
+                enCalls++;
+                return enCalls == 1
+                    ? syncEnCompleter.future
+                    : reloadEnCompleter.future;
+              }
+              return syncRuCompleter.future;
+            },
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final home = tester.widget<HomePage>(find.byType(HomePage));
+        // Supersede the in-flight _syncFtsDatabases('en') call with a reload.
+        final reloadFuture = home.onFtsModuleChanged!('en');
+        await tester.pump();
+
+        // Resolving the superseded sync open must immediately close it.
+        final staleEn = _FakeFtsDatabase();
+        syncEnCompleter.complete(staleEn);
+        await tester.pump();
+        expect(staleEn.closed, isTrue);
+
+        // Disable 'ru' while reload('en') is still in flight:
+        // _syncFtsDatabases skips 'en' because it is in _ftsOpening.
+        await home.onToggleLanguage!('ru', enabled: false);
+        await tester.pump();
+        expect(enCalls, 2);
+
+        final freshEn = _FakeFtsDatabase();
+        reloadEnCompleter.complete(freshEn);
+        await reloadFuture;
+        await tester.pump();
+        expect(freshEn.closed, isFalse);
+
+        final staleRu = _FakeFtsDatabase();
+        syncRuCompleter.complete(staleRu);
+        await tester.pump();
+        expect(staleRu.closed, isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(freshEn.closed, isTrue);
+        for (final db in openedDbs) {
+          await db.close();
+        }
+      },
+    );
   });
+}
+
+FtsDatabase _buildStandaloneFtsDb() {
+  final raw = sql.sqlite3.openInMemory()
+    ..execute('''
+      CREATE TABLE poems_index (
+        poem_id INTEGER PRIMARY KEY,
+        poem_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        author_names TEXT NOT NULL,
+        year INTEGER,
+        alt_titles TEXT,
+        shard_id TEXT,
+        content_hash TEXT NOT NULL,
+        first_line TEXT
+      )
+    ''')
+    ..execute(ftsModulePoemsFtsDdl)
+    ..execute('''
+      CREATE TABLE poem_passages (
+        id INTEGER PRIMARY KEY,
+        poem_id INTEGER NOT NULL,
+        poem_key TEXT NOT NULL,
+        start_token INTEGER NOT NULL,
+        end_token INTEGER NOT NULL
+      )
+    ''')
+    ..execute(ftsModulePassagesFtsDdl)
+    ..execute(
+      'INSERT INTO poems_index '
+      '(poem_id, poem_key, title, author_names, content_hash) '
+      "VALUES (1, 'ru:winter', 'Зимнее утро', 'Александр Пушкин', 'h')",
+    )
+    ..execute(
+      'INSERT INTO poems_fts '
+      '(rowid, title, author_names, body, alt_titles, first_line) '
+      "VALUES (1, 'Зимнее утро', 'Александр Пушкин', "
+      "'мороз и солнце чудесноесловоfts', NULL, NULL)",
+    )
+    ..execute(
+      'INSERT INTO poem_passages '
+      '(id, poem_id, poem_key, start_token, end_token) '
+      "VALUES (1, 1, 'ru:winter', 0, 10)",
+    )
+    ..execute(
+      'INSERT INTO passages_fts (rowid, search_text) VALUES (1, ?)',
+      ['мороз и солнце день чудесный еще ты дремлешь друг прелестный'],
+    );
+  return SqliteFtsDatabase(raw);
+}
+
+class _FakeRecitationDriver implements RecitationDriver {
+  _FakeRecitationDriver({required this.language});
+
+  @override
+  final String? language;
+
+  @override
+  FutureOr<void> Function(String text) onTranscript = (_) {};
+
+  @override
+  void Function(Object error) onError = (_) {};
+
+  @override
+  void Function(TranscribePrepareProgress? progress)? onPrepareProgress;
+
+  @override
+  void Function(double level)? onAudioLevel;
+
+  @override
+  String notificationText = '';
+
+  @override
+  String get modelPath => 'fake';
+
+  @override
+  String? get vadModelPath => null;
+
+  @override
+  RecordedAudio? get lastRecording => null;
+
+  bool _listening = false;
+
+  @override
+  bool get isListening => _listening;
+
+  @override
+  bool get isPreparing => false;
+
+  @override
+  Future<void> start() async {
+    _listening = true;
+  }
+
+  @override
+  Future<void> stop() async {
+    _listening = false;
+  }
+
+  @override
+  void setVocabulary(List<String> vocabulary) {}
+
+  @override
+  Future<void> dispose() async {
+    _listening = false;
+  }
 }

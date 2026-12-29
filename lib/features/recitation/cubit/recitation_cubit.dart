@@ -187,7 +187,11 @@ class RecitationCubit extends Cubit<RecitationState> {
            (preferredAuthor == null || preferredAuthor.trim().isEmpty)
            ? null
            : normalizeForSearch(preferredAuthor.trim()),
-       super(const RecitationState.initial());
+       super(const RecitationState.initial()) {
+    _downloadSub = _poetryRepository.onPoemsDownloaded.listen(
+      _onPoemsDownloaded,
+    );
+  }
 
   static const _midPoemSwitchMinWords = 4;
   static const _midPoemSwitchMinScore = 0.6;
@@ -231,6 +235,15 @@ class RecitationCubit extends Cubit<RecitationState> {
 
   /// Completes when the active lookup loop settles.
   Completer<void>? _lookupIdle;
+
+  /// Subscription watching shard/body downloads started outside this cubit.
+  StreamSubscription<Set<String>>? _downloadSub;
+
+  /// Undownloaded candidate poem keys from the last unlocated FTS lookup.
+  Set<String> _undownloadedCandidateKeys = const <String>{};
+
+  /// True while this cubit itself is executing a speculative shard prefetch.
+  bool _prefetchInFlight = false;
 
   /// Normalized poem bodies by stable poem key (or id fallback), kept for the
   /// session.
@@ -278,6 +291,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     _attempt++;
     _sessionId++;
     _pendingText = null;
+    _undownloadedCandidateKeys = const <String>{};
     _resetCursor();
     emit(const RecitationState(phase: RecitationPhase.listening));
   }
@@ -288,6 +302,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     _attempt++;
     _sessionId++;
     _pendingText = null;
+    _undownloadedCandidateKeys = const <String>{};
     emit(state.copyWith(phase: RecitationPhase.idle));
   }
 
@@ -593,6 +608,10 @@ class RecitationCubit extends Cubit<RecitationState> {
               segStart,
             );
             if (located == null) {
+              _undownloadedCandidateKeys = {
+                for (final c in candidates)
+                  if (!c.bodyDownloaded && c.poemKey.isNotEmpty) c.poemKey,
+              };
               emit(
                 state.copyWith(
                   hypothesis: displayHypothesis,
@@ -617,6 +636,7 @@ class RecitationCubit extends Cubit<RecitationState> {
                 }
               }
             } else {
+              _undownloadedCandidateKeys = const <String>{};
               if (segStart > 0 && _segmentStartAnchor.isEmpty) {
                 _segmentStartAnchor = _sliceAnchor(
                   fullKeys,
@@ -1096,6 +1116,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     }
 
     _prefetchedPoemKeys.add(candidate.poemKey);
+    _prefetchInFlight = true;
     var loadedOk = false;
     try {
       final poem = await _poetryRepository.getPoemByKey(
@@ -1117,6 +1138,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     } on Object {
       guard?.markShardFailed(shardKey);
     } finally {
+      _prefetchInFlight = false;
       guard?.releaseSpeculativeSlot();
     }
 
@@ -1126,6 +1148,20 @@ class RecitationCubit extends Cubit<RecitationState> {
         state.phase == RecitationPhase.listening &&
         state.located == null &&
         _latestTranscript.trim().isNotEmpty) {
+      unawaited(onTranscript(_latestTranscript));
+    }
+  }
+
+  void _onPoemsDownloaded(Set<String> downloadedKeys) {
+    if (isClosed ||
+        _prefetchInFlight ||
+        state.phase != RecitationPhase.listening ||
+        state.located != null ||
+        _latestTranscript.trim().isEmpty ||
+        _undownloadedCandidateKeys.isEmpty) {
+      return;
+    }
+    if (downloadedKeys.any(_undownloadedCandidateKeys.contains)) {
       unawaited(onTranscript(_latestTranscript));
     }
   }
@@ -1341,6 +1377,8 @@ class RecitationCubit extends Cubit<RecitationState> {
     // longer match, so they return before emitting on a closed cubit.
     _attempt++;
     _pendingText = null;
+    unawaited(_downloadSub?.cancel());
+    _downloadSub = null;
     return super.close();
   }
 }

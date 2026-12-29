@@ -517,6 +517,114 @@ void main() {
       expect(guard4.isShardFailed('en/s1'), isFalse);
     },
   );
+
+  test(
+    'RecitationCubit re-aligns and escalates when external shard download '
+    'finishes while speculative slot is busy',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.batchInsertPoems([
+        {
+          'id': 1,
+          'title': 'Зимнее утро',
+          'author_names': 'Александр Пушкин',
+          'body': '',
+          'year': '1829',
+          'poemKey': 'ru:winter',
+          'language': 'ru',
+          'contentHash': '1' * 64,
+          'shard_id': 's1',
+          'body_downloaded': 0,
+        },
+      ]);
+      await db.batchInsertPassages([
+        {
+          'poem_id': 1,
+          'start_token': 0,
+          'end_token': 12,
+          'search_text':
+              'мороз и солнце день чудесный еще ты дремлешь друг прелестный',
+        },
+      ]);
+      await db.customStatement(
+        'INSERT INTO passages_fts (rowid, search_text) VALUES (1, ?)',
+        ['мороз и солнце день чудесный еще ты дремлешь друг прелестный'],
+      );
+
+      final loader = _TrackingShardLoader({
+        'ru/s1': const ShardPayload(
+          poemBodies: [
+            (
+              poemKey: 'ru:winter',
+              body:
+                  'Мороз и солнце; день чудесный!\n'
+                  'Еще ты дремлешь, друг прелестный',
+            ),
+          ],
+          passages: [],
+        ),
+      });
+      final poetry = PoetryRepository(db, shardLoader: loader);
+      final guard = AutoDownloadGuard(
+        checkNetwork: () async => NetworkConnectionType.unmetered,
+        isWeb: false,
+      );
+      // Simulate SearchCubit holding the single speculative slot.
+      expect(guard.tryAcquireSpeculativeSlot(), isTrue);
+
+      final escalated = Completer<RecitationHandoff>();
+      late _FakeRecitationDriver fakeDriver;
+      final controller = VoiceSearchController(
+        poetryRepository: poetry,
+        autoDownloadGuard: guard,
+        driverFactory: ({required language, modelId}) =>
+            fakeDriver = _FakeRecitationDriver(),
+        onTranscriptChanged: (_) {},
+        onClearQuery: () {},
+        onEscalate: (handoff) {
+          if (!escalated.isCompleted) escalated.complete(handoff);
+        },
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(
+        language: 'ru',
+        availableLanguages: const ['ru'],
+        confirmDownload: (_, _) async => true,
+        notificationText: 'Listening',
+        permissionDeniedMessage: 'Denied',
+      );
+
+      fakeDriver.emitTranscript(
+        'мороз и солнце день чудесный еще ты дремлешь друг прелестный',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(escalated.isCompleted, isFalse);
+      expect(loader.requested, isEmpty);
+
+      // External caller (e.g. SearchCubit) downloads the shard and emits
+      // onPoemsDownloaded.
+      final catalogPoem = (await poetry.getPoemByKey(
+        'ru:winter',
+        language: 'ru',
+      ))!;
+      final hydrated = await poetry.ensurePoemBodyLoaded(
+        catalogPoem,
+        language: 'ru',
+      );
+      expect(hydrated?.bodyDownloaded, isTrue);
+      guard.releaseSpeculativeSlot();
+
+      final handoff = await escalated.future.timeout(
+        const Duration(seconds: 3),
+      );
+      expect(handoff.cubit.state.located?.poemKey, 'ru:winter');
+      await handoff.driver.dispose();
+      await handoff.cubit.close();
+      await poetry.waitForPendingShardMerges();
+    },
+  );
 }
 
 class _StubRecitationRepo extends PoetryRepository {
