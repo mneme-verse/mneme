@@ -1,15 +1,16 @@
 # Release publication.
 #
-# App: pushing a tag `v*` builds a production arm64 APK and web bundle in
-# parallel and attaches them (plus SHA-256 checksums) to the GitHub Release
-# for that tag. App release tags (`v*`) and corpus data tags (`data-v*`)
-# stay separate.
+# App: pushing a tag `v*` builds a production arm64 APK, a Google Play AAB, and
+# the web bundle in parallel and attaches them (plus SHA-256 checksums) to the
+# GitHub Release for that tag. Running manually with `build_android_bundle: true`
+# builds the signed AAB & APK as workflow artifacts without publishing a Release.
+# App release tags (`v*`) and corpus data tags (`data-v*`) stay separate.
 #
-# Signing: the APK is signed with the stable release keystore from these
+# Signing: the APK and AAB are signed with the stable release keystore from these
 # repository secrets (Settings > Secrets > Actions). A stable certificate
 # plus a monotonically growing versionCode is what lets a new APK install
 # over the previous one without uninstalling. The job fails if the
-# secrets are missing rather than publishing an APK that cannot update.
+# secrets are missing rather than publishing an artifact that cannot update.
 # - ANDROID_KEYSTORE_BASE64: base64 of the stable release keystore. Never
 #   commit the keystore or regenerate it casually: Android treats a new
 #   certificate as a different app identity.
@@ -19,7 +20,8 @@
 #
 # Versioning: versionName comes from the tag (v1.2.3 -> 1.2.3) and
 # versionCode is the commit count of the tagged commit, so every later
-# build on main gets a larger versionCode than the one before it.
+# build on main gets a larger versionCode than the one before it. On non-tag
+# manual dispatches, versionName uses `<last-tag>-dev.<short-sha>`.
 #
 # Corpus data: run this workflow manually with a language to build its
 # `.db.gz` pack (tool/builder.dart) and publish it to the `data-v*`
@@ -32,6 +34,11 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      build_android_bundle:
+        description: 'Build signed production arm64 AAB & APK as workflow artifacts (for Google Play testing)'
+        required: false
+        default: false
+        type: boolean
       corpus_language:
         description: 'Build and publish one corpus pack (empty skips data)'
         required: false
@@ -65,12 +72,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          notes='Production release APK with SHA-256 checksum. Installs over any earlier build signed with the stable release key.'
+          notes='Production release APK and Google Play AAB with SHA-256 checksums. Installs over any earlier build signed with the stable release key.'
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes"
 
   apk:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !failure() && !cancelled() && ((startsWith(github.ref, 'refs/tags/v') && needs.prepare-release.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.build_android_bundle)) }}
     needs: prepare-release
     runs-on: ubuntu-latest
     steps:
@@ -108,11 +115,19 @@ jobs:
 
       - name: 🔢 Resolve app version
         run: |
-          name="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            name="${GITHUB_REF_NAME#v}"
+            file_prefix="mneme-${GITHUB_REF_NAME}"
+          else
+            last_tag=$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || echo v0.0.0)
+            name="${last_tag#v}-dev.${GITHUB_SHA::7}"
+            file_prefix="mneme-${GITHUB_SHA::7}"
+          fi
           code=$(git rev-list --count HEAD)
           echo "BUILD_NAME=$name" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$code" >> "$GITHUB_ENV"
-          echo "versionName=$name versionCode=$code"
+          echo "FILE_PREFIX=$file_prefix" >> "$GITHUB_ENV"
+          echo "versionName=$name versionCode=$code filePrefix=$file_prefix"
 
       - name: 🏗️ Build production APK
         env:
@@ -135,31 +150,60 @@ jobs:
             exit $code
           fi
           ls -la build/app/outputs/flutter-apk/
-          # Plain-named native libraries must survive packaging: a missing
-          # entry means the engine cannot load on device. Herestrings, not
-          # a pipe: grep -q closing early on a pipe can SIGPIPE unzip
-          # under pipefail.
-          apk=$(ls build/app/outputs/flutter-apk/app-production-release.apk)
-          apk_contents=$(unzip -l "$apk")
-          for lib in libtranscribe.so libggml.so libggml-base.so libggml-cpu.so libuccharan.so; do
-            grep -q "/$lib$" <<< "$apk_contents" || { echo "::error::APK is missing $lib"; exit 1; }
-          done
-          unexpected_abis=$(awk '{print $NF}' <<< "$apk_contents" | grep -E '^lib/' | grep -v '^lib/arm64-v8a/' || true)
-          if [ -n "$unexpected_abis" ]; then
-            echo "::error::APK contains non-arm64 native libraries: $unexpected_abis"
-            exit 1
+          apk=build/app/outputs/flutter-apk/app-production-release.apk
+          python3 tool/verify_android_artifact.py "$apk"
+
+      - name: 📦 Build production AAB (Google Play)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PRIVATE_KEY_PASSWORD }}
+          MNEME_SKIP_NATIVE_HOOK: '1'
+        run: |
+          set +e
+          flutter build appbundle --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/aab.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            detail=$(grep -A10 'What went wrong' /tmp/aab.log | head -n 25 | tr '\n' '|')
+            missing=$(grep -e 'Missing class' -e 'Missing definitions' /tmp/aab.log | sort -u | head -n 10 | tr '\n' '|')
+            echo "::error::aab build failed: $(grep -e 'FAILURE' -e 'error:' -e 'Exception' -e 'FAILED' /tmp/aab.log | head -n 5 | tr '\n' '|') detail: $detail missing: $missing"
+            tail -n 40 /tmp/aab.log
+            exit $code
           fi
-          echo "APK native libraries verified."
+          ls -la build/app/outputs/bundle/productionRelease/
+          aab=build/app/outputs/bundle/productionRelease/app-production-release.aab
+          python3 tool/verify_android_artifact.py --require-signed "$aab"
+
+          rm -rf /tmp/release-android
+          mkdir -p /tmp/release-android
+          cp build/app/outputs/flutter-apk/app-production-release.apk "/tmp/release-android/${FILE_PREFIX}-production-arm64.apk"
+          cp "$aab" "/tmp/release-android/${FILE_PREFIX}-production-arm64.aab"
+          cd /tmp/release-android
+          sha256sum "${FILE_PREFIX}-production-arm64.apk" | tee "${FILE_PREFIX}-production-arm64.apk.sha256"
+          sha256sum "${FILE_PREFIX}-production-arm64.aab" | tee "${FILE_PREFIX}-production-arm64.aab.sha256"
+          ls -lh /tmp/release-android/
+
+      - name: 📤 Upload Android release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: mneme-production-arm64-bundle
+          path: /tmp/release-android/*
+          retention-days: 14
+          if-no-files-found: error
 
       - name: 🚀 Publish to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          src=build/app/outputs/flutter-apk/app-production-release.apk
-          out="mneme-${GITHUB_REF_NAME}-production-arm64.apk"
-          cp "$src" "$out"
-          sha256sum "$out" | tee "$out.sha256"
-          gh release upload "$GITHUB_REF_NAME" "$out" "$out.sha256" --clobber
+          cd /tmp/release-android
+          gh release upload "$GITHUB_REF_NAME" \
+            "${FILE_PREFIX}-production-arm64.apk" \
+            "${FILE_PREFIX}-production-arm64.apk.sha256" \
+            "${FILE_PREFIX}-production-arm64.aab" \
+            "${FILE_PREFIX}-production-arm64.aab.sha256" \
+            --clobber
 
   web-release:
     if: startsWith(github.ref, 'refs/tags/v')

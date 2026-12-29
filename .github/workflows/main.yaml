@@ -55,6 +55,7 @@ jobs:
               - 'tool/check_licenses.py'
               - 'tool/build_popularity.py'
               - 'tool/build_vectors.py'
+              - 'tool/verify_android_artifact.py'
               - 'test/tool/**'
               - '.github/workflows/main.yaml'
               - '.github/actions/setup-flutter/**'
@@ -65,6 +66,7 @@ jobs:
               - 'hook/**'
               - 'third_party/**'
               - 'tool/cmake/**'
+              - 'tool/verify_android_artifact.py'
               - 'pubspec.yaml'
               - 'pubspec.lock'
               - 'l10n.yaml'
@@ -306,17 +308,8 @@ jobs:
             exit $code
           fi
           ls -la build/app/outputs/flutter-apk/
-          apk=$(ls build/app/outputs/flutter-apk/app-production-release.apk)
-          apk_contents=$(unzip -l "$apk")
-          for lib in libtranscribe.so libggml.so libggml-base.so libggml-cpu.so libuccharan.so; do
-            grep -q "/$lib$" <<< "$apk_contents" || { echo "::error::APK is missing $lib"; exit 1; }
-          done
-          unexpected_abis=$(awk '{print $NF}' <<< "$apk_contents" | grep -E '^lib/' | grep -v '^lib/arm64-v8a/' || true)
-          if [ -n "$unexpected_abis" ]; then
-            echo "::error::APK contains non-arm64 native libraries: $unexpected_abis"
-            exit 1
-          fi
-          echo "APK native libraries verified."
+          apk=build/app/outputs/flutter-apk/app-production-release.apk
+          python3 tool/verify_android_artifact.py "$apk"
           short_sha="${GITHUB_SHA::7}"
           if [ -n "${{ github.event.pull_request.number }}" ]; then
             out="mneme-pr-${{ github.event.pull_request.number }}-${short_sha}-arm64.apk"
@@ -333,6 +326,41 @@ jobs:
         with:
           name: mneme-arm64-apk
           path: /tmp/apk-artifact/*.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 📦 Build & verify production AAB (Google Play)
+        env:
+          MNEME_SKIP_NATIVE_HOOK: '1'
+        run: |
+          set +e
+          flutter build appbundle --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/aab.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            detail=$(grep -A10 'What went wrong' /tmp/aab.log | head -n 25 | tr '\n' '|')
+            missing=$(grep -e 'Missing class' -e 'Missing definitions' /tmp/aab.log | sort -u | head -n 10 | tr '\n' '|')
+            echo "::error::aab build failed: $(grep -e 'FAILURE' -e 'error:' -e 'Exception' -e 'FAILED' /tmp/aab.log | head -n 5 | tr '\n' '|') detail: $detail missing: $missing"
+            tail -n 40 /tmp/aab.log
+            exit $code
+          fi
+          ls -la build/app/outputs/bundle/productionRelease/
+          aab=build/app/outputs/bundle/productionRelease/app-production-release.aab
+          python3 tool/verify_android_artifact.py --require-signed "$aab"
+          short_sha="${GITHUB_SHA::7}"
+          if [ -n "${{ github.event.pull_request.number }}" ]; then
+            out="mneme-pr-${{ github.event.pull_request.number }}-${short_sha}-arm64.aab"
+          else
+            out="mneme-${short_sha}-arm64.aab"
+          fi
+          mkdir -p /tmp/aab-artifact
+          cp "$aab" "/tmp/aab-artifact/$out"
+          ls -la /tmp/aab-artifact/
+
+      - name: 📤 Upload AAB artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mneme-arm64-aab
+          path: /tmp/aab-artifact/*.aab
           retention-days: 14
           if-no-files-found: error
 
