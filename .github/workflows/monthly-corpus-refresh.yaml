@@ -745,8 +745,11 @@ jobs:
             rm -f "$prev_tmp"
           fi
 
-          # Drop raw and any monolithic full-pack files so only modular assets ship.
-          rm -f "assets/database/${lang}.db" "assets/database/${lang}.db.zst" "assets/database/${lang}.db.gz"
+          # Drop raw and any monolithic full-pack files so only compressed modular assets ship.
+          rm -f "assets/database/${lang}.db" \
+                "assets/database/${lang}.db.zst" \
+                "assets/database/${lang}.db.gz" \
+                "assets/database/${lang}".*.db
 
           python3 - <<'EOF'
           import json, os
@@ -776,7 +779,9 @@ jobs:
           stage="/tmp/lang-artifact-${lang}"
           rm -rf "$stage"
           mkdir -p "$stage/assets" "$stage/popularity"
-          cp assets/database/"${lang}".* "$stage/assets/"
+          shopt -s nullglob
+          staged_files=("assets/database/${lang}".*.zst "assets/database/${lang}".*.gz)
+          cp "${staged_files[@]}" "$stage/assets/"
           cp assets/database/manifest.json "$stage/manifest.${lang}.json"
           if [ -f "tool/popularity/${lang}.json" ]; then
             cp "tool/popularity/${lang}.json" "$stage/popularity/${lang}.json"
@@ -987,7 +992,10 @@ jobs:
           notes="Monthly data release v${TARGET_VERSION} (PoeTree + Russian & English Wikisource [${WS_DATES:-cached}] + typography + Wikimedia pageview_complete popularity for ${MONTHS}; rebuilt vectors: ${REBUILT_VECTORS:-none})."
           gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1 || \
             gh release create "$tag" --repo "$GH_REPO" --title "Data Release v${TARGET_VERSION}" --notes "$notes"
-          files=(assets/database/*)
+          shopt -s nullglob
+          files=()
+          [ -f assets/database/manifest.json ] && files+=(assets/database/manifest.json)
+          files+=(assets/database/*.zst assets/database/*.gz)
           batch_size=40
           for ((i = 0; i < ${#files[@]}; i += batch_size)); do
             gh release upload "$tag" "${files[@]:i:batch_size}" --repo "$GH_REPO" --clobber
