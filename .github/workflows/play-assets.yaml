@@ -1,0 +1,67 @@
+# Manual generator for Google Play Store graphic assets (EN & RU).
+#
+# Generated PNGs under docs/google-play/assets/ are gitignored to avoid storing
+# large binary blobs in git history. Run this workflow manually whenever you
+# need an upload-ready bundle for Play Console and download the
+# `google-play-assets` artifact.
+name: play-assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Live Mneme web app URL to capture screens from'
+        required: false
+        default: 'https://mneme-07u.pages.dev/main/'
+        type: string
+      locales:
+        description: 'Comma-separated locales to generate (en-US,ru-RU)'
+        required: false
+        default: 'en-US,ru-RU'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🎬 Ensure ffmpeg is installed
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+
+      - name: 🐍 Install Playwright and Pillow
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install playwright pillow
+          .venv/bin/playwright install chromium
+          .venv/bin/playwright install-deps chromium
+
+      - name: 🎨 Generate Google Play store assets
+        run: |
+          .venv/bin/python -u tool/generate_play_assets.py \
+            --chrome "" \
+            --url "${{ inputs.url }}" \
+            --locales "${{ inputs.locales }}"
+
+      - name: 🧪 Validate generated PNGs
+        if: inputs.locales == 'en-US,ru-RU'
+        run: |
+          MNEME_REQUIRE_PLAY_ASSETS=1 python3 -m unittest discover -s test/tool -p 'test_play_assets.py' -v
+
+      - name: 📦 Upload Google Play asset bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: google-play-assets
+          path: docs/google-play/assets
+          retention-days: 30
+          if-no-files-found: error

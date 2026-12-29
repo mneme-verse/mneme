@@ -1,0 +1,29 @@
+Mneme is a calm, open-source poetry reader and memorization app designed for building a lasting repertoire by heart. It combines distraction-free typography, FSRS spaced repetition, and 100% offline voice recitation right on your device.
+
+100% OFFLINE VOICE RECITATION
+• Tap Recite and start speaking any poem aloud — Mneme can locate the poem live without searching first.
+• On-device speech recognition (GigaAM v4 or Nemotron 3.5 via transcribe.cpp) highlights matched, skipped, and substituted words in real time.
+• Includes cross-script phonetic matching for foreign passages (such as French or Latin lines in Russian poetry).
+• Replay your recording right after reciting. Your audio never leaves your device.
+
+FSRS SPACED REPETITION
+• Learn stanza by stanza or as complete poems with scientifically grounded FSRS scheduling.
+• Drill Due reviews, revisit Mistakes, and pace Unlearned stanzas with a customizable daily new-chunk limit.
+• Practice with progressive letter concealment, tap-to-peek hints, voice checks, or self-grading (Again / Hard / Good / Easy).
+
+MODULAR RUSSIAN & ENGLISH LIBRARIES
+• Start immediately with a lightweight authors-and-titles catalog while poem texts download on demand.
+• Save full author collections and optional offline search packs directly to your device.
+• Public-domain collections draw from PoeTree (Plecháč et al., 2025, CC BY-SA 4.0) and Russian/English Wikisource (CC BY-SA 4.0 / Public Domain via Wikimedia Enterprise). Per-poem attribution is shown inside the reader.
+
+HYBRID & SEMANTIC SEARCH
+• Search by title, author, exact quote (offline full-text FTS5 index), or mood and theme (offline semantic search).
+• Filter by study status, poem length, language, author, or offline availability, and save custom filter presets.
+
+IMPORT & EDIT ANY POEM
+• Add copyrighted or personal works by pasting text, importing .txt/.md files, importing from a URL, or sharing from other Android apps.
+• Edit texts anytime (or revert to the original) without losing study progress on unchanged stanzas.
+
+CALM DESIGN & TRUE PRIVACY
+• Choose Modern or bookish Classic themes, Light / Dark / System modes, adjustable serif sizing, English and Russian UI, and a resizable two-pane layout on tablets.
+• No accounts, no ads, no analytics, and no cloud tracking. Licensed under Apache-2.0.
