@@ -86,8 +86,8 @@ class FsrsGradeBar extends StatelessWidget {
         key: const ValueKey('fsrs-grade-easy'),
         label: l10n.gradeEasy,
         subtitle: intervalLabels?[fsrs.Rating.easy],
-        backgroundColor: scheme.primaryContainer,
-        foregroundColor: scheme.onPrimaryContainer,
+        backgroundColor: semantics.infoContainer,
+        foregroundColor: semantics.onInfoContainer,
         recommended: recommendedRating == fsrs.Rating.easy,
         onPressed: enabled ? () => onGrade(fsrs.Rating.easy) : null,
       ),
@@ -163,7 +163,12 @@ class _GradeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final isEnabled = onPressed != null;
+    final effectiveForeground = isEnabled
+        ? foregroundColor
+        : scheme.onSurface.withValues(alpha: 0.38);
     return FilledButton.tonal(
       onPressed: onPressed,
       style: FilledButton.styleFrom(
@@ -175,7 +180,7 @@ class _GradeButton extends StatelessWidget {
           vertical: subtitle == null ? 10 : 8,
         ),
         side: recommended
-            ? BorderSide(color: foregroundColor, width: 2)
+            ? BorderSide(color: effectiveForeground, width: 2)
             : BorderSide.none,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
@@ -190,7 +195,9 @@ class _GradeButton extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelSmall?.copyWith(
-                    color: foregroundColor.withValues(alpha: 0.8),
+                    color: effectiveForeground.withValues(
+                      alpha: effectiveForeground.a * 0.8,
+                    ),
                   ),
                 ),
               ],
