@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
@@ -225,6 +226,58 @@ void main() {
     expect(rows['edited']!.body, isEmpty);
     expect(rows['edited']!.bodyDownloaded, isFalse);
   });
+
+  test(
+    'unpacks .catalog.db.zst packs and preserves unchanged bodies',
+    () async {
+      Future<void> insert(
+        File file, {
+        required String key,
+        required String body,
+        required bool downloaded,
+        String hash = 'e',
+      }) async {
+        final db = AppDatabase(NativeDatabase(file));
+        await db
+            .into(db.poems)
+            .insert(
+              PoemsCompanion.insert(
+                title: key,
+                authorNames: 'Test Author',
+                body: body,
+                poemKey: key,
+                language: 'en',
+                contentHash: hash * 64,
+                bodyDownloaded: Value(downloaded),
+              ),
+            );
+        await db.close();
+      }
+
+      final previous = File(p.join(docsDir.path, 'en.db'));
+      await insert(previous, key: 'kept', body: 'Zstd body', downloaded: true);
+
+      final source = File(p.join(supportDir.path, 'source_zst.db'));
+      await insert(source, key: 'kept', body: '', downloaded: false);
+      final packDir = Directory(p.join(supportDir.path, 'corpora'))
+        ..createSync();
+      await File(
+        p.join(packDir.path, 'en.catalog.db.zst'),
+      ).writeAsBytes(ZstdEncoder().encodeBytes(await source.readAsBytes()));
+
+      final db = AppDatabase(
+        openCorpusConnection(
+          name: 'en',
+          supportDir: supportDir,
+          documentsDir: docsDir,
+        ),
+      );
+      addTearDown(db.close);
+      final poem = (await db.select(db.poems).get()).single;
+      expect(poem.body, 'Zstd body');
+      expect(poem.bodyDownloaded, isTrue);
+    },
+  );
 
   group('bundled asset fallback', () {
     late Uint8List assetBytes;

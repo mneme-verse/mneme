@@ -82,6 +82,7 @@ if [ -n "$SYNC_CORPORA" ]; then
     mkdir -p "$CORPORA_DIR"
     gh release download "$SYNC_CORPORA" \
       --pattern 'manifest.json' \
+      --pattern '*.db.zst' \
       --pattern '*.db.gz' \
       --pattern '*.bin.gz' \
       --dir "$CORPORA_DIR" \
@@ -104,12 +105,16 @@ if [ -n "$SYNC_CORPORA" ]; then
     done
   }
 
-  for pack in "$CORPORA_DIR/"*.db.gz "$CORPORA_DIR/"*.bin.gz; do
+  for pack in "$CORPORA_DIR/"*.db.zst "$CORPORA_DIR/"*.db.gz "$CORPORA_DIR/"*.bin.gz; do
     [ -f "$pack" ] || continue
     name="$(basename "$pack")"
+    content_type="application/gzip"
+    case "$name" in
+      *.zst) content_type="application/zstd" ;;
+    esac
     wait_for_slot
     echo "Uploading ${SYNC_CORPORA}/${name} to R2..."
-    r2_put "${SYNC_CORPORA}/${name}" "$pack" "application/gzip" &
+    r2_put "${SYNC_CORPORA}/${name}" "$pack" "$content_type" &
     pids+=("$!")
     names+=("$name")
   done

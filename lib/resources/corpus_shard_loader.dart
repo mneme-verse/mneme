@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_reader.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
@@ -79,10 +80,15 @@ class ManifestCorpusShardLoader implements ProgressiveShardLoader {
     required String language,
     required String shardId,
   }) async {
-    final shardFile =
-        _cachedManifest?.packs[language]?.modules?.shards[shardId]?.file ??
-        '$language.shard.$shardId.db.gz';
-    await resources.uninstallModule(shardFile);
+    final knownFile =
+        _cachedManifest?.packs[language]?.modules?.shards[shardId]?.file;
+    if (knownFile != null) {
+      await resources.uninstallModule(knownFile);
+      return;
+    }
+    for (final candidate in shardPackCandidates(language, shardId)) {
+      await resources.uninstallModule(candidate);
+    }
   }
 
   Future<({String file, Uint8List bytes})?> _downloadShardBytes({

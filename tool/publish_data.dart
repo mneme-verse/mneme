@@ -60,14 +60,16 @@ class DataPublisher {
       throw Exception('Database directory $dbOutputDir not found.');
     }
 
-    final dbGzFiles = dbDir
+    final dbArchiveFiles = dbDir
         .listSync()
         .whereType<File>()
-        .where((f) => f.path.endsWith('.db.gz'))
+        .where(
+          (f) => f.path.endsWith('.db.zst') || f.path.endsWith('.db.gz'),
+        )
         .toList();
 
-    if (dbGzFiles.isEmpty) {
-      throw Exception('No .db.gz files found in $dbOutputDir.');
+    if (dbArchiveFiles.isEmpty) {
+      throw Exception('No .db.zst or .db.gz files found in $dbOutputDir.');
     }
 
     final binGzFiles = dbDir
@@ -75,7 +77,7 @@ class DataPublisher {
         .whereType<File>()
         .where((f) => f.path.endsWith('.bin.gz'))
         .toList();
-    final gzFiles = [...dbGzFiles, ...binGzFiles];
+    final gzFiles = [...dbArchiveFiles, ...binGzFiles];
 
     final manifestFile = fs.file(path.join(dbDir.path, 'manifest.json'));
     if (!manifestFile.existsSync()) {

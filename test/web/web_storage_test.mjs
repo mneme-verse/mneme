@@ -254,3 +254,56 @@ test('downloadStoreAndGunzip stores before gunzipping to reduce peak RAM', async
   assert.equal(Buffer.from(out).toString('utf8'), plain.toString('utf8'));
   assert.deepEqual(env.events, ['cache.put', 'gunzip.start']);
 });
+
+test('getActiveCorpusDbSync and setActiveCorpusDbSync persist per language', () => {
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response('', { status: 200 }),
+  });
+
+  assert.equal(env.storage.getActiveCorpusDbSync('ru'), null);
+  env.storage.setActiveCorpusDbSync('ru', 'corpus_ru_v1_0_16_deadbeef');
+  env.storage.setActiveCorpusDbSync('en', 'corpus_en_v1_0_16_cafebabe');
+
+  assert.equal(
+    env.storage.getActiveCorpusDbSync('ru'),
+    'corpus_ru_v1_0_16_deadbeef',
+  );
+  assert.equal(
+    env.storage.getActiveCorpusDbSync('en'),
+    'corpus_en_v1_0_16_cafebabe',
+  );
+});
+
+test('downloadStoreAndGunzip and readGunzipped return .zst bytes raw without gunzip', async () => {
+  // Fake Zstd magic header + payload bytes (must NOT go through gzip stream).
+  const zstPayload = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x02, 0x03]);
+  const expectedSha = sha256(zstPayload);
+  let gunzipCalled = false;
+
+  class FailIfUsedDecompressionStream {
+    constructor() {
+      gunzipCalled = true;
+      throw new Error('DecompressionStream must not be called for .zst');
+    }
+  }
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(zstPayload, { status: 200 }),
+    DecompressionStream: FailIfUsedDecompressionStream,
+  });
+
+  const downloaded = await env.storage.downloadStoreAndGunzip(
+    'corpora',
+    'ru.catalog.db.zst',
+    'https://assets.example.com/ru.catalog.db.zst',
+    expectedSha,
+    zstPayload.length,
+    () => {},
+  );
+  assert.deepEqual(Array.from(downloaded), Array.from(zstPayload));
+  assert.equal(gunzipCalled, false);
+
+  const cached = await env.storage.readGunzipped('corpora', 'ru.catalog.db.zst');
+  assert.deepEqual(Array.from(cached), Array.from(zstPayload));
+  assert.equal(gunzipCalled, false);
+});

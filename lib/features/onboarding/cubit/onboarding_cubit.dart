@@ -4,6 +4,7 @@ import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/resources/background_download_service.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -64,6 +65,7 @@ class OnboardingState {
     this.selectedLanguages = const <String>['ru'],
     this.installedLanguages = const <String>[],
     this.fastStart = false,
+    this.fullPackAvailable = true,
     this.deferSpeechModel = true,
     this.corpusPackBytes = const <String, int>{},
     this.catalogPackBytes = const <String, int>{},
@@ -78,6 +80,7 @@ class OnboardingState {
   const OnboardingState.languageSelection({
     this.selectedLanguages = const <String>['ru'],
     this.fastStart = false,
+    this.fullPackAvailable = true,
     this.deferSpeechModel = true,
     this.corpusPackBytes = const <String, int>{},
     this.catalogPackBytes = const <String, int>{},
@@ -96,6 +99,7 @@ class OnboardingState {
   final List<String> selectedLanguages;
   final List<String> installedLanguages;
   final bool fastStart;
+  final bool fullPackAvailable;
   final bool deferSpeechModel;
   final Map<String, int> corpusPackBytes;
   final Map<String, int> catalogPackBytes;
@@ -112,6 +116,7 @@ class OnboardingState {
     List<String>? selectedLanguages,
     List<String>? installedLanguages,
     bool? fastStart,
+    bool? fullPackAvailable,
     bool? deferSpeechModel,
     Map<String, int>? corpusPackBytes,
     Map<String, int>? catalogPackBytes,
@@ -128,6 +133,7 @@ class OnboardingState {
       selectedLanguages: selectedLanguages ?? this.selectedLanguages,
       installedLanguages: installedLanguages ?? this.installedLanguages,
       fastStart: fastStart ?? this.fastStart,
+      fullPackAvailable: fullPackAvailable ?? this.fullPackAvailable,
       deferSpeechModel: deferSpeechModel ?? this.deferSpeechModel,
       corpusPackBytes: corpusPackBytes ?? this.corpusPackBytes,
       catalogPackBytes: catalogPackBytes ?? this.catalogPackBytes,
@@ -330,11 +336,14 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         }
       }
       if (sizes.isEmpty && catalogSizes.isEmpty) return;
+      final hasAnyFullPack = manifest.packs.values.any((p) => p.hasFullPack);
       emit(
         state.copyWith(
           corpusPackBytes: Map<String, int>.unmodifiable(sizes),
           catalogPackBytes: Map<String, int>.unmodifiable(catalogSizes),
+          fullPackAvailable: hasAnyFullPack,
           fastStart:
+              !hasAnyFullPack ||
               (!_fastStartTouched && catalogSizes.isNotEmpty) ||
               state.fastStart,
         ),
@@ -437,6 +446,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         language: primaryLanguage,
         selectedLanguages: List<String>.unmodifiable(normalized),
         fastStart: fastStart,
+        fullPackAvailable: state.fullPackAvailable,
         deferSpeechModel: deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
         catalogPackBytes: state.catalogPackBytes,
@@ -501,8 +511,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
               ?.toString(),
         );
         if (run.token.isCanceled) throw InstallCanceledException(targetFile);
-        if (targetFile != pack.file) {
-          await _uninstallCorpusPackSafe(pack.file);
+        for (final otherId in corpusPackCandidates(lang)) {
+          if (otherId != targetFile) {
+            await _uninstallCorpusPackSafe(otherId);
+          }
         }
       }
 
@@ -591,10 +603,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         ? state.selectedLanguages
         : [?state.language];
     for (final lang in langs) {
-      _resources
-        ..cancel('$lang.db.gz')
-        ..cancel('$lang.catalog.db.gz')
-        ..cancel(_modelFor(lang).id);
+      corpusPackCandidates(lang).forEach(_resources.cancel);
+      _resources.cancel(_modelFor(lang).id);
     }
     _resources.cancel(sileroVadModel.id);
   }
@@ -606,6 +616,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       OnboardingState.languageSelection(
         selectedLanguages: state.selectedLanguages,
         fastStart: state.fastStart,
+        fullPackAvailable: state.fullPackAvailable,
         deferSpeechModel: state.deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
         catalogPackBytes: state.catalogPackBytes,

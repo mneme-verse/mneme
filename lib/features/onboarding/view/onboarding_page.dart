@@ -300,7 +300,7 @@ class _LanguageSelector extends StatelessWidget {
           ),
           const SizedBox(height: 8),
         ],
-        if (state.catalogPackBytes.isNotEmpty)
+        if (state.catalogPackBytes.isNotEmpty && state.fullPackAvailable)
           SwitchListTile(
             key: const ValueKey('onboarding-fast-start-switch'),
             dense: true,

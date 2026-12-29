@@ -224,7 +224,7 @@ jobs:
             tail -n 30 /tmp/builder.log
             exit $code
           fi
-          count=$(ls assets/database/*.db.gz 2>/dev/null | wc -l)
+          count=$(ls assets/database/*.db.zst assets/database/*.db.gz 2>/dev/null | wc -l)
           if [ "$count" -eq 0 ]; then
             echo "::error::builder produced no packs: $(grep -e '❌' -e 'Downloaded' -e 'download' /tmp/builder.log | head -n 6 | tr '\n' '|')"
             tail -n 30 /tmp/builder.log

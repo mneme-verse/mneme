@@ -1134,6 +1134,60 @@ void main() {
         expect(removedCubit.state.selectedLanguages, isEmpty);
       },
     );
+
+    test(
+      'forces fastStart and sets fullPackAvailable false for catalog-primary '
+      'releases',
+      () async {
+        final sha = 'c' * 64;
+        final client = MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'ru': {
+                'file': 'ru.catalog.db.zst',
+                'size': 9000000,
+                'sha256': sha,
+                'version': '1.0+17',
+                'schema_version': 8,
+                'modules': {
+                  'catalog': {
+                    'file': 'ru.catalog.db.zst',
+                    'size': 9000000,
+                    'sha256': sha,
+                  },
+                },
+              },
+            }),
+            200,
+          ),
+        );
+        final resources = ResourceRepository(
+          modelDir: _tempDir('cat-only-models'),
+          corpusDir: _tempDir('cat-only-corpora'),
+          client: client,
+        );
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
+          ),
+          speechModel: fakeSpeechModel,
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+        );
+        addTearDown(cubit.close);
+        cubit.toggleFastStart(value: false);
+
+        await cubit.loadCorpusSizes();
+        expect(cubit.state.fullPackAvailable, isFalse);
+        expect(cubit.state.fastStart, isTrue);
+
+        cubit.resetToLanguageSelection();
+        expect(cubit.state.fullPackAvailable, isFalse);
+      },
+    );
   });
 }
 

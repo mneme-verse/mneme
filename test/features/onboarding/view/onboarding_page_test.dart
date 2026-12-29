@@ -257,6 +257,38 @@ void main() {
       );
       expect(find.text('Estimated download: ~280 MB'), findsOneWidget);
     });
+
+    testWidgets(
+      'hides Fast Start switch when no monolithic full pack is available',
+      (tester) async {
+        const catalogOnlyState = OnboardingState.languageSelection(
+          fastStart: true,
+          fullPackAvailable: false,
+          catalogPackBytes: {'ru': 9 * 1024 * 1024},
+        );
+        final catCubit = MockOnboardingCubit();
+        whenListen(
+          catCubit,
+          Stream.value(catalogOnlyState),
+          initialState: catalogOnlyState,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: BlocProvider<OnboardingCubit>.value(
+              value: catCubit,
+              child: const OnboardingView(isWeb: true),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('onboarding-fast-start-switch')),
+          findsNothing,
+        );
+      },
+    );
   });
 
   group('OnboardingPage', () {

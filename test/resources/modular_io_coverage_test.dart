@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
@@ -8,8 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mneme/db/connection/flutter_connection_io.dart';
+import 'package:mneme/recitation/passage_builder.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_loader.dart';
+import 'package:mneme/resources/corpus_shard_reader_io.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_repository_io.dart';
 import 'package:path/path.dart' as p;
@@ -37,6 +40,12 @@ Uint8List _buildShardDbBytes({
       ..execute(
         'INSERT INTO shard_poems (poem_key, body) VALUES (?, ?)',
         [poemKey, body],
+      )
+      ..execute(
+        'INSERT INTO shard_passages '
+        '(poem_key, start_token, end_token, search_text) '
+        'VALUES (?, ?, ?, ?)',
+        [poemKey, 0, 2, 'legacy passage'],
       )
       ..close();
     return Uint8List.fromList(File(dbPath).readAsBytesSync());
@@ -735,6 +744,68 @@ void main() {
           await repo.isModuleInstalled('emb.bin.gz', badSha, isModel: true),
           isFalse,
         );
+      },
+    );
+
+    test(
+      'reads .zst module bytes, derives passages for body-only shards, and '
+      'cleans up unknown-manifest shard candidates',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('mneme-zst-shard-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final dbPath = p.join(dir.path, 's.db');
+        sqlite3.open(dbPath)
+          ..execute(
+            'CREATE TABLE shard_poems '
+            '(poem_key TEXT PRIMARY KEY, body TEXT NOT NULL)',
+          )
+          ..execute(
+            'INSERT INTO shard_poems (poem_key, body) VALUES (?, ?)',
+            ['en:1', 'Ocean waves roll softly'],
+          )
+          ..close();
+        final rawShard = File(dbPath).readAsBytesSync();
+        final zstShard = ZstdEncoder().encodeBytes(rawShard);
+        final zstSha = sha256.convert(zstShard).toString();
+
+        final corpusDir = Directory(p.join(dir.path, 'corpora'));
+        final modelDir = Directory(p.join(dir.path, 'models'));
+        final repo = ResourceRepository(
+          modelDir: modelDir,
+          corpusDir: corpusDir,
+          client: MockClient(
+            (_) async => http.Response.bytes(zstShard, 200),
+          ),
+        );
+        addTearDown(repo.dispose);
+
+        final decoded = await repo.installAndReadGunzippedModuleBytes(
+          'en.shard.a1.db.zst',
+          'https://example.com/en.shard.a1.db.zst',
+          zstSha,
+          sizeBytes: zstShard.length,
+        );
+        expect(decoded, rawShard);
+
+        final payload = await readShardPayloadBytes(
+          decoded!,
+          shardKey: 'en_a1',
+        );
+        expect(payload.poemBodies.single.poemKey, 'en:1');
+        expect(
+          payload.passages,
+          buildPassagesForPoems(payload.poemBodies),
+        );
+
+        final loader = ManifestCorpusShardLoader(
+          manifestClient: CorpusManifestClient(
+            manifestUrl: Uri.parse('https://example.com/manifest.json'),
+            client: MockClient((_) async => http.Response('{}', 200)),
+          ),
+          resources: repo,
+        );
+        await loader.cleanupShardCache(language: 'en', shardId: 'a1');
+        expect(repo.isModulePresent('en.shard.a1.db.zst'), isFalse);
       },
     );
   });

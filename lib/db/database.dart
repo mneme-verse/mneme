@@ -17,9 +17,11 @@ const minMigratableCorpusSchemaVersion = 2;
 /// Wikimedia pageview popularity ranking. v6 adds nullable `poetree_id` to
 /// `poems` for direct PoeTree browser links. v7 adds nullable `line_count` to
 /// `poems` so L0 catalogs can display and filter poem lengths without
-/// downloading poem bodies. Upgrading from v2/v3/v4/v5/v6 runs non-destructive
-/// `ALTER TABLE` statements (and rebuilds `poems_fts` for v4).
-const corpusSchemaVersion = 7;
+/// downloading poem bodies. v8 introduces Zstandard (`.zst`) archive
+/// compression, passage-free L1 shards, and catalog-primary modular releases
+/// (SQLite tables are unchanged from v7). Upgrading from v2/v3/v4/v5/v6 runs
+/// non-destructive `ALTER TABLE` statements (and rebuilds `poems_fts` for v4).
+const corpusSchemaVersion = 8;
 
 @DriftDatabase(tables: [Poems, Authors, PoemAuthors, Metadata, PoemPassages])
 class AppDatabase extends _$AppDatabase {

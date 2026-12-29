@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:mneme/db/corpus_body_carry_over.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -15,9 +16,9 @@ import 'package:sqlite3/sqlite3.dart';
 
 /// Opens the corpus database for [name] (`ru`, `en`, ...).
 ///
-/// An installed full corpus pack at `<supportDir>/corpora/<name>.db.gz` takes
-/// precedence over a catalog pack `<name>.catalog.db.gz`, which in turn takes
-/// precedence over a bundled asset `assets/database/<name>.db`.
+/// An installed full corpus pack at `<supportDir>/corpora/<name>.db.{zst,gz}`
+/// takes precedence over a catalog pack `<name>.catalog.db.{zst,gz}`, which
+/// in turn takes precedence over a bundled asset `assets/database/<name>.db`.
 /// The prepared `<name>.db` file itself is opened; drift never substitutes
 /// its default `<name>.sqlite` path.
 QueryExecutor openCorpusConnection({
@@ -30,13 +31,14 @@ QueryExecutor openCorpusConnection({
     final dbFolder = documentsDir ?? await getApplicationDocumentsDirectory();
     final file = File(p.join(dbFolder.path, '$name.db'));
     final corporaDir = p.join(supportDir.path, 'corpora');
-    final fullPack = File(p.join(corporaDir, '$name.db.gz'));
-    final catalogPack = File(p.join(corporaDir, '$name.catalog.db.gz'));
-    final activePack = fullPack.existsSync()
-        ? fullPack
-        : catalogPack.existsSync()
-        ? catalogPack
-        : null;
+    File? activePack;
+    for (final candidate in corpusPackCandidates(name)) {
+      final candidateFile = File(p.join(corporaDir, candidate));
+      if (candidateFile.existsSync()) {
+        activePack = candidateFile;
+        break;
+      }
+    }
 
     // Files below minMigratableCorpusSchemaVersion cannot be migrated in
     // place: drop them so provisioning reinstalls the current schema.
@@ -88,8 +90,8 @@ QueryExecutor openCorpusConnection({
 }
 
 /// Opens the optional L2 full-text index database for [name] if
-/// `<supportDir>/corpora/<name>.fts.db.gz` (or its unpacked `.sha256` marker
-/// and `.fts.db`) is installed.
+/// `<supportDir>/corpora/<name>.fts.db.{zst,gz}` (or its unpacked `.sha256`
+/// marker and `.fts.db`) is installed.
 ///
 /// Deletes orphaned `<name>.fts.db` files and returns `null` when the L2 FTS
 /// module is not present locally.
@@ -98,13 +100,25 @@ Future<FtsDatabase?> openFtsConnection({
   required Directory supportDir,
   Directory? documentsDir,
 }) async {
-  final pack = File(p.join(supportDir.path, 'corpora', '$name.fts.db.gz'));
-  final packSha = File('${pack.path}.sha256');
+  final corporaDir = p.join(supportDir.path, 'corpora');
+  final candidates = [
+    for (final id in ftsPackCandidates(name)) File(p.join(corporaDir, id)),
+  ];
+  File? pack;
+  for (final candidate in candidates) {
+    if (candidate.existsSync()) {
+      pack = candidate;
+      break;
+    }
+  }
   final dbFolder = documentsDir ?? await getApplicationDocumentsDirectory();
   final file = File(p.join(dbFolder.path, '$name.fts.db'));
 
-  if (!pack.existsSync()) {
-    if (packSha.existsSync() && file.existsSync()) {
+  if (pack == null) {
+    final hasShaMarker = candidates.any(
+      (candidate) => File('${candidate.path}.sha256').existsSync(),
+    );
+    if (hasShaMarker && file.existsSync()) {
       return SqliteFtsDatabase(
         sqlite3.open(file.path, mode: OpenMode.readOnly),
       );
@@ -148,10 +162,14 @@ Future<String> _decompressAtomicallyAndHash(
   // Decompress to a temporary file and rename atomically, so an interruption
   // can never leave a truncated live database behind. Compute the SHA-256 of
   // the compressed archive in the same isolate read before removing it.
+  final packPath = pack.path;
+  final decodeZstd = packPath.endsWith('.zst');
   final result = await Isolate.run(() {
-    final raw = File(pack.path).readAsBytesSync();
+    final raw = File(packPath).readAsBytesSync();
     final hash = sha256.convert(raw).toString();
-    final decompressed = GZipCodec().decode(raw);
+    final decompressed = decodeZstd
+        ? decodeZstdBytes(raw)
+        : GZipCodec().decode(raw);
     return (hash: hash, bytes: decompressed);
   });
   final staging = File('${destination.path}.tmp');

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:mneme/resources/corpus_archive_codec.dart';
 
 export 'package:mneme/search/semantic_search_service.dart'
     show defaultEmbeddingModelId;
@@ -27,7 +28,7 @@ const corpusDataVersion = '1.0+16';
 
 /// Highest corpus database schema version accepted by this app binary.
 /// Kept in sync with `corpusSchemaVersion` in `lib/db/database.dart`.
-const maxSupportedCorpusSchemaVersion = 7;
+const maxSupportedCorpusSchemaVersion = 8;
 
 /// Release tag for a corpus data version, e.g. `data-v1.0+16`. App releases
 /// and corpus data tags stay separate, so bumping this never touches app
@@ -196,6 +197,12 @@ class CorpusPackInfo {
   final CorpusModulesInfo? modules;
 
   bool get isModular => modules?.hasCatalog ?? false;
+
+  /// True when this pack includes a monolithic full database distinct from
+  /// the L0 catalog. Catalog-primary releases set `file` equal to
+  /// `modules.catalog.file` and omit the full pack.
+  bool get hasFullPack =>
+      modules?.catalog == null || file != modules!.catalog!.file;
 }
 
 /// Parsed corpus manifest including all language packs and optional shared
@@ -219,7 +226,7 @@ class CorpusManifest {
 }
 
 /// Thrown when the published manifest does not satisfy the schema-two through
-/// schema-seven contract.
+/// schema-eight contract.
 class CorpusManifestException implements Exception {
   const CorpusManifestException(this.message);
 
@@ -657,21 +664,19 @@ class CorpusManifestClient {
         ? null
         : _parseModules(language, rawModules);
 
-    // The connection layer probes `<language>.db.gz` (or, for modular packs
-    // with a catalog descriptor, `<language>.catalog.db.gz`). Anything else
-    // would install a file the app never opens.
+    // The connection layer probes `<language>.db.{zst,gz}` (or, for modular
+    // packs with a catalog descriptor, `<language>.catalog.db.{zst,gz}`).
+    // Anything else would install a file the app never opens.
     final file = entry['file'];
     final allowsCatalogPrimary = modules?.hasCatalog ?? false;
-    final expectedFull = '$language.db.gz';
-    final expectedCatalog = '$language.catalog.db.gz';
-    if (file is! String ||
-        (file != expectedFull &&
-            (!allowsCatalogPrimary || file != expectedCatalog))) {
+    final allowedPrimary = [
+      ...fullPackCandidates(language),
+      if (allowsCatalogPrimary) ...catalogPackCandidates(language),
+    ];
+    if (file is! String || !allowedPrimary.contains(file)) {
       throw CorpusManifestException(
-        allowsCatalogPrimary
-            ? 'entry "$language" must name "$expectedFull" '
-                  'or "$expectedCatalog"'
-            : 'entry "$language" must name "$expectedFull"',
+        'entry "$language" must name one of '
+        '${allowedPrimary.map((f) => '"$f"').join(', ')}',
       );
     }
 
@@ -698,14 +703,14 @@ class CorpusManifestClient {
         : _parseFileInfo(
             raw['catalog'],
             context: 'entry "$language" catalog',
-            expectedFile: '$language.catalog.db.gz',
+            allowedFiles: catalogPackCandidates(language),
           );
     final fts = raw['fts'] == null
         ? null
         : _parseFileInfo(
             raw['fts'],
             context: 'entry "$language" fts',
-            expectedFile: '$language.fts.db.gz',
+            allowedFiles: ftsPackCandidates(language),
           );
 
     final shards = <String, CorpusShardInfo>{};
@@ -724,11 +729,10 @@ class CorpusManifestClient {
             'entry "$language" shard id "$shardId" is invalid',
           );
         }
-        final expectedShardFile = '$language.shard.$shardId.db.gz';
         final info = _parseFileInfo(
           value,
           context: 'entry "$language" shard "$shardId"',
-          expectedFile: expectedShardFile,
+          allowedFiles: shardPackCandidates(language, shardId),
         );
         final map = value as Map<String, dynamic>;
         final rawAuthorIds = map['author_ids'];
@@ -752,7 +756,7 @@ class CorpusManifestClient {
       final info = _parseFileInfo(
         rawVectors,
         context: 'entry "$language" vectors',
-        expectedFile: '$language.vec.bin.gz',
+        allowedFiles: ['$language.vec.bin.gz'],
       );
       final map = rawVectors as Map<String, dynamic>;
       final modelId = map['model_id'];
@@ -815,7 +819,7 @@ class CorpusManifestClient {
   ResourceFileInfo _parseFileInfo(
     Object? raw, {
     required String context,
-    String? expectedFile,
+    List<String>? allowedFiles,
   }) {
     if (raw is! Map<String, dynamic>) {
       throw CorpusManifestException('$context must be a JSON object');
@@ -824,8 +828,11 @@ class CorpusManifestClient {
     if (file is! String || !_isSafeFileName(file)) {
       throw CorpusManifestException('$context lacks a valid file name');
     }
-    if (expectedFile != null && file != expectedFile) {
-      throw CorpusManifestException('$context must name "$expectedFile"');
+    if (allowedFiles != null && !allowedFiles.contains(file)) {
+      throw CorpusManifestException(
+        '$context must name one of '
+        '${allowedFiles.map((f) => '"$f"').join(', ')}',
+      );
     }
     final sha256 = _requireSha256(raw['sha256'], context);
     final size = _requirePositiveInt(raw['size'], context);

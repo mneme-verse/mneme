@@ -2,19 +2,23 @@
 import 'package:drift/drift.dart';
 import 'package:drift/wasm.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mneme/db/corpus_body_carry_over_drift.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/recitation/normalized_text.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_installer_web.dart';
 
 /// Opens the corpus database for [name] in browser storage (OPFS / IndexedDB).
 ///
-/// When [demoMode] is false, initializes the database from the gunzipped
-/// Cloudflare R2 corpus pack stored in browser Cache Storage. When [demoMode]
-/// is true (no R2 URL configured), opens a lightweight demo database populated
-/// by [seedDatabase] plus its recitation passage index before the first query.
+/// When [demoMode] is false, initializes the database from the cached
+/// Cloudflare R2 corpus pack stored in browser Cache Storage, carrying over
+/// unchanged downloaded poem bodies from any previous corpus database before
+/// deleting stale entries. When [demoMode] is true (no R2 URL configured),
+/// opens a lightweight demo database populated by [seedDatabase] plus its
+/// recitation passage index before the first query.
 QueryExecutor openCorpusConnection({
   required String name,
   Object? supportDir,
@@ -26,10 +30,7 @@ QueryExecutor openCorpusConnection({
     RegExp('[^A-Za-z0-9]'),
     '_',
   );
-  final activeSha = demoMode
-      ? null
-      : readCachedCorpusShaSync('$name.db.gz') ??
-            readCachedCorpusShaSync('$name.catalog.db.gz');
+  final activeSha = demoMode ? null : _readFirstCorpusShaSync(name);
   final shaTag = activeSha != null && activeSha.length >= 8
       ? '_${activeSha.substring(0, 8)}'
       : '';
@@ -38,15 +39,37 @@ QueryExecutor openCorpusConnection({
       : 'corpus_${name}_v$versionSlug$shaTag';
 
   return LazyDatabase(() async {
+    WasmProbeResult? probe;
+    var alreadyExists = false;
+    final staleEntries = <ExistingDatabase>[];
+    if (!demoMode) {
+      try {
+        probe = await WasmDatabase.probe(
+          sqlite3Uri: Uri.parse('sqlite3.wasm'),
+          driftWorkerUri: Uri.parse('drift_worker.js'),
+          databaseName: dbName,
+        );
+        alreadyExists = probe.existingDatabases.any((e) => e.$2 == dbName);
+        final recordedPrev = readActiveCorpusDbSync(name);
+        final prefix = 'corpus_${name}_v';
+        for (final entry in probe.existingDatabases) {
+          if (entry.$2 == dbName) continue;
+          if (entry.$2 == recordedPrev) {
+            staleEntries.insert(0, entry);
+          } else if (entry.$2.startsWith(prefix)) {
+            staleEntries.add(entry);
+          }
+        }
+      } on Object catch (e) {
+        debugPrint('Corpus DB probe skipped for "$name": $e');
+      }
+    }
+
     final result = await WasmDatabase.open(
       databaseName: dbName,
       sqlite3Uri: Uri.parse('sqlite3.wasm'),
       driftWorkerUri: Uri.parse('drift_worker.js'),
-      initializeDatabase: demoMode
-          ? null
-          : () async =>
-                await readCachedCorpusBytes('$name.db.gz') ??
-                await readCachedCorpusBytes('$name.catalog.db.gz'),
+      initializeDatabase: demoMode ? null : () => _readFirstCorpusBytes(name),
     );
 
     if (result.missingFeatures.isNotEmpty) {
@@ -62,13 +85,58 @@ QueryExecutor openCorpusConnection({
       // query sees all demo authors, poems, and recitation passages.
       final seeder = AppDatabase(executor);
       await _seedDemoIfEmpty(seeder, name);
+      return executor;
     }
+
+    if (probe != null && !alreadyExists && staleEntries.isNotEmpty) {
+      final previousEntry = staleEntries.first;
+      final prevImpl = probe.availableStorages
+          .where((impl) => impl.storageApi == previousEntry.$1)
+          .firstOrNull;
+      if (prevImpl != null) {
+        AppDatabase? prevDb;
+        try {
+          final prevExecutor = await probe.open(
+            prevImpl,
+            previousEntry.$2,
+            enableMigrations: false,
+          );
+          prevDb = AppDatabase(prevExecutor);
+          // Do not close targetDb: executor is returned to the caller.
+          final targetDb = AppDatabase(executor);
+          final carried = await carryOverDownloadedBodiesBetweenDatabases(
+            target: targetDb,
+            previous: prevDb,
+          );
+          if (carried > 0) {
+            debugPrint(
+              'Carried over $carried downloaded poem bodies for "$name".',
+            );
+          }
+        } on Object catch (e) {
+          debugPrint('Corpus body carry-over skipped for "$name": $e');
+        } finally {
+          await prevDb?.close();
+        }
+      }
+    }
+
+    if (probe != null) {
+      for (final stale in staleEntries) {
+        try {
+          await probe.deleteDatabase(stale);
+        } on Object catch (e) {
+          debugPrint('Failed to delete stale corpus DB "${stale.$2}": $e');
+        }
+      }
+    }
+    writeActiveCorpusDbSync(name, dbName);
     return executor;
   });
 }
 
 /// Opens the optional L2 full-text index database for [name] in browser
-/// storage when `<name>.fts.db.gz` is cached.
+/// storage when `<name>.fts.db.{zst,gz}` is cached.
 ///
 /// Returns `null` when unavailable (e.g. demo mode or module not installed).
 Future<FtsDatabase?> openFtsConnection({
@@ -79,24 +147,68 @@ Future<FtsDatabase?> openFtsConnection({
   String? corpusVersion,
 }) async {
   if (demoMode) return null;
-  final bytes = await readCachedCorpusBytes('$name.fts.db.gz');
-  if (bytes == null) return null;
+  String? ftsId;
+  Uint8List? bytes;
+  for (final candidate in ftsPackCandidates(name)) {
+    final loaded = await readCachedCorpusBytes(candidate);
+    if (loaded != null) {
+      ftsId = candidate;
+      bytes = loaded;
+      break;
+    }
+  }
+  if (bytes == null || ftsId == null) return null;
 
   final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
     RegExp('[^A-Za-z0-9]'),
     '_',
   );
-  final ftsSha = readCachedCorpusShaSync('$name.fts.db.gz');
+  final ftsSha = readCachedCorpusShaSync(ftsId);
   final shaTag = ftsSha != null && ftsSha.length >= 8
       ? '_${ftsSha.substring(0, 8)}'
       : '';
+  final ftsDbName = 'fts_${name}_v$versionSlug$shaTag';
   final result = await WasmDatabase.open(
-    databaseName: 'fts_${name}_v$versionSlug$shaTag',
+    databaseName: ftsDbName,
     sqlite3Uri: Uri.parse('sqlite3.wasm'),
     driftWorkerUri: Uri.parse('drift_worker.js'),
     initializeDatabase: () async => bytes,
   );
+  try {
+    final probe = await WasmDatabase.probe(
+      sqlite3Uri: Uri.parse('sqlite3.wasm'),
+      driftWorkerUri: Uri.parse('drift_worker.js'),
+      databaseName: ftsDbName,
+    );
+    final prefix = 'fts_${name}_v';
+    for (final stale in probe.existingDatabases) {
+      if (stale.$2 == ftsDbName || !stale.$2.startsWith(prefix)) continue;
+      try {
+        await probe.deleteDatabase(stale);
+      } on Object catch (e) {
+        debugPrint('Failed to delete stale FTS DB "${stale.$2}": $e');
+      }
+    }
+  } on Object catch (e) {
+    debugPrint('FTS DB cleanup skipped for "$name": $e');
+  }
   return ExecutorFtsDatabase(result.resolvedExecutor);
+}
+
+String? _readFirstCorpusShaSync(String name) {
+  for (final candidate in corpusPackCandidates(name)) {
+    final sha = readCachedCorpusShaSync(candidate);
+    if (sha != null) return sha;
+  }
+  return null;
+}
+
+Future<Uint8List?> _readFirstCorpusBytes(String name) async {
+  for (final candidate in corpusPackCandidates(name)) {
+    final bytes = await readCachedCorpusBytes(candidate);
+    if (bytes != null) return bytes;
+  }
+  return null;
 }
 
 Future<void> _seedDemoIfEmpty(AppDatabase db, String language) async {

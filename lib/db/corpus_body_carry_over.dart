@@ -1,5 +1,7 @@
 import 'package:sqlite3/sqlite3.dart';
 
+export 'package:mneme/db/corpus_body_carry_over_drift.dart';
+
 /// Copies poem bodies (and their recitation passages) that were already
 /// downloaded into the previous corpus database at [previousPath] into the
 /// freshly unpacked catalog/full pack at [stagedPath].

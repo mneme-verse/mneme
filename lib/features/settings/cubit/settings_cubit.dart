@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -419,8 +420,7 @@ class SettingsCubit extends Cubit<SettingsState> {
           update.phase != ResourcePhase.downloading) {
         return;
       }
-      if (update.id != '$language.catalog.db.gz' &&
-          update.id != '$language.db.gz') {
+      if (!isCorpusPackIdForLanguage(update.id, language)) {
         return;
       }
       emit(
@@ -503,14 +503,12 @@ class SettingsCubit extends Cubit<SettingsState> {
   void cancelLanguageInstall() {
     final lang = state.installingLanguage;
     if (lang == null) return;
-    _resources
-      ..cancel('$lang.catalog.db.gz')
-      ..cancel('$lang.db.gz');
+    corpusPackCandidates(lang).forEach(_resources.cancel);
   }
 
   Map<String, bool> _buildFtsPresence() => {
     for (final lang in _languages)
-      lang: _resources.isModulePresent('$lang.fts.db.gz'),
+      lang: ftsPackCandidates(lang).any(_resources.isModulePresent),
   };
 
   Map<String, bool> _buildVectorPresence() => {
@@ -539,11 +537,17 @@ class SettingsCubit extends Cubit<SettingsState> {
     for (final lang in _languages) {
       final modules = manifest.packs[lang]?.modules;
       final ftsInfo = modules?.fts;
-      final ftsId = '$lang.fts.db.gz';
-      if (ftsInfo != null &&
-          _resources.isModulePresent(ftsId) &&
-          !await _isModuleMatching(ftsId, ftsInfo.sha256)) {
-        await _resources.uninstallModule(ftsId);
+      var ftsRemoved = false;
+      for (final ftsId in ftsPackCandidates(lang)) {
+        if (ftsInfo != null &&
+            _resources.isModulePresent(ftsId) &&
+            (ftsId != ftsInfo.file ||
+                !await _isModuleMatching(ftsId, ftsInfo.sha256))) {
+          await _resources.uninstallModule(ftsId);
+          ftsRemoved = true;
+        }
+      }
+      if (ftsRemoved) {
         await _onFtsModuleChanged?.call(lang);
       }
       final vecInfo = modules?.vectors;
@@ -894,11 +898,14 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> removeFtsModule(String language) async {
-    await _resources.uninstallModule('$language.fts.db.gz');
+    final candidates = ftsPackCandidates(language);
+    for (final ftsId in candidates) {
+      await _resources.uninstallModule(ftsId);
+    }
     await _onFtsModuleChanged?.call(language);
     if (!isClosed) {
-      final nextErrors = Map<String, Object>.from(state.moduleErrors)
-        ..remove('$language.fts.db.gz');
+      final nextErrors = Map<String, Object>.from(state.moduleErrors);
+      candidates.forEach(nextErrors.remove);
       emit(
         state.copyWith(
           ftsInstalledByLanguage: _buildFtsPresence(),

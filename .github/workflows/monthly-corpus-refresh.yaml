@@ -533,6 +533,9 @@ jobs:
               --summary-file="$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: 🧰 Ensure zstd is installed
+        run: command -v zstd >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y zstd)
+
       - name: 🧮 Determine vector rebuild plan (${{ matrix.lang }})
         id: vec_plan
         env:
@@ -544,6 +547,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -f assets/database/*.gz \
+                assets/database/*.zst \
                 assets/database/*.catalog.db \
                 assets/database/*.shard.*.db \
                 assets/database/*.fts.db \
@@ -643,6 +647,9 @@ jobs:
           LANG_CODE: ${{ matrix.lang }}
           PREV_VERSION: ${{ needs.plan.outputs.prev_version }}
           R2_BASE_URL: ${{ vars.MNEME_CORPUS_BASE_URL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
           SHOULD_REBUILD: ${{ steps.vec_plan.outputs.should_rebuild }}
           EMB_FILE: ${{ steps.vec_plan.outputs.emb_file }}
           PREV_VEC_FILE: ${{ steps.vec_plan.outputs.prev_vec_file }}
@@ -652,7 +659,9 @@ jobs:
           lang="$LANG_CODE"
           base="${R2_BASE_URL%/}/data-v${PREV_VERSION}"
 
-          dart run tool/builder.dart --languages="$lang" --modular --clean-after=poetree,db
+          # Build catalog + body-only shards + contentless FTS (.zst) without
+          # generating or shipping a monolithic <lang>.db.zst full pack.
+          dart run tool/builder.dart --languages="$lang" --modular --no-compress --clean-after=poetree
 
           if [ -f /tmp/prev_manifest.json ]; then
             python3 - <<'EOF'
@@ -679,7 +688,16 @@ jobs:
             mkdir -p /tmp/prev_vec
             if [ -n "${PREV_VEC_FILE:-}" ] && [ -n "${EMB_FILE:-}" ] && [ "${PREV_MODEL_ID:-}" = "$EMB_FILE" ]; then
               echo "[$lang] Downloading previous DB & vectors for incremental BERT reuse..."
-              curl -fsSL --retry 3 --max-time 300 "${base}/${lang}.db.gz" -o "/tmp/prev_vec/${lang}.db.gz" || true
+              if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_R2_CACHE_BUCKET:-}" ]; then
+                r2_cache_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CLOUDFLARE_R2_CACHE_BUCKET}"
+                curl -fsSL --retry 3 --max-time 300 \
+                  -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                  "${r2_cache_base}/objects/prev-db/${lang}.db.zst" \
+                  -o "/tmp/prev_vec/${lang}.db.zst" || rm -f "/tmp/prev_vec/${lang}.db.zst"
+              fi
+              if [ ! -s "/tmp/prev_vec/${lang}.db.zst" ]; then
+                curl -fsSL --retry 3 --max-time 300 "${base}/${lang}.db.gz" -o "/tmp/prev_vec/${lang}.db.gz" || true
+              fi
               curl -fsSL --retry 3 --max-time 300 "${base}/${PREV_VEC_FILE}" -o "/tmp/prev_vec/${lang}.vec.bin.gz" || true
             fi
 
@@ -712,6 +730,23 @@ jobs:
             echo "[$lang] Carrying over ${PREV_VEC_FILE} from ${base}..."
             curl -fsSL --retry 3 --max-time 300 "${base}/${PREV_VEC_FILE}" -o "assets/database/${PREV_VEC_FILE}"
           fi
+
+          # Cache compressed full DB in private R2 cache bucket for next run's
+          # incremental BERT vector reuse (never shipped publicly).
+          if [ -f "assets/database/${lang}.db" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_R2_CACHE_BUCKET:-}" ]; then
+            r2_cache_base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/${CLOUDFLARE_R2_CACHE_BUCKET}"
+            prev_tmp="/tmp/prev_db_${lang}.db.zst"
+            zstd -f -9 -T0 -q "assets/database/${lang}.db" -o "$prev_tmp"
+            curl -fsS --retry 3 --retry-delay 2 --retry-all-errors -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: application/zstd" \
+              --upload-file "$prev_tmp" \
+              "${r2_cache_base}/objects/prev-db/${lang}.db.zst" > /dev/null || true
+            rm -f "$prev_tmp"
+          fi
+
+          # Drop raw and any monolithic full-pack files so only modular assets ship.
+          rm -f "assets/database/${lang}.db" "assets/database/${lang}.db.zst" "assets/database/${lang}.db.gz"
 
           python3 - <<'EOF'
           import json, os
