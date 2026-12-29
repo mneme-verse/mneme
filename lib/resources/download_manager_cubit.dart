@@ -784,7 +784,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             modelId: entry.task.modelId,
             authorName: entry.task.authorName,
             succeeded: true,
-            notifyUser: shouldNotify,
+            notifyUser: shouldNotify && !entry.skipped,
           ),
         );
       }
@@ -799,6 +799,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (entry.canceled) throw InstallCanceledException(entry.task.id);
     final info = manifest.packs[language]?.modules?.fts;
     if (info == null) {
+      entry.skipped = true;
       return;
     }
     await _runResourceBatch(
@@ -823,7 +824,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (entry.canceled) throw InstallCanceledException(entry.task.id);
     final embInfo = manifest.embeddingModel;
     final vecInfo = manifest.packs[language]?.modules?.vectors;
-    if (vecInfo == null) return;
+    if (vecInfo == null) {
+      entry.skipped = true;
+      return;
+    }
 
     final items = <({String id, String sha256, int sizeBytes, bool isModel})>[];
     if (embInfo != null) {
@@ -1084,4 +1088,5 @@ class _ManagedEntry {
   StreamSubscription<ResourceState>? subscription;
   bool started = false;
   bool canceled = false;
+  bool skipped = false;
 }

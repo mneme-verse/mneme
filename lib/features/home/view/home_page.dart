@@ -543,6 +543,7 @@ class _HomeViewState extends State<HomeView> {
 
   void _applyPreset(PoemFilterPreset preset) {
     _stopVoiceIfOpen();
+    _autoLandedSection = true;
     final nextFilters = preset.filters.sanitizeLanguages(_activeLanguages);
     setState(() {
       _filters = nextFilters;

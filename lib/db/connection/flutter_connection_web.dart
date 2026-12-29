@@ -65,12 +65,43 @@ QueryExecutor openCorpusConnection({
       }
     }
 
-    final result = await WasmDatabase.open(
+    var result = await WasmDatabase.open(
       databaseName: dbName,
       sqlite3Uri: Uri.parse('sqlite3.wasm'),
       driftWorkerUri: Uri.parse('drift_worker.js'),
       initializeDatabase: demoMode ? null : () => _readFirstCorpusBytes(name),
     );
+
+    if (!demoMode && alreadyExists && probe != null) {
+      final existingEntry = probe.existingDatabases
+          .where((e) => e.$2 == dbName)
+          .firstOrNull;
+      if (existingEntry != null) {
+        var corrupt = false;
+        try {
+          await result.resolvedExecutor.ensureOpen(_NoopQueryExecutorUser());
+          await result.resolvedExecutor.runSelect('PRAGMA user_version;', []);
+        } on Object catch (e) {
+          debugPrint('Recovering corrupt web corpus DB "$dbName": $e');
+          corrupt = true;
+        }
+        if (corrupt) {
+          try {
+            await result.resolvedExecutor.close();
+          } on Object catch (_) {}
+          try {
+            await probe.deleteDatabase(existingEntry);
+          } on Object catch (_) {}
+          alreadyExists = false;
+          result = await WasmDatabase.open(
+            databaseName: dbName,
+            sqlite3Uri: Uri.parse('sqlite3.wasm'),
+            driftWorkerUri: Uri.parse('drift_worker.js'),
+            initializeDatabase: () => _readFirstCorpusBytes(name),
+          );
+        }
+      }
+    }
 
     if (result.missingFeatures.isNotEmpty) {
       debugPrint(
@@ -168,7 +199,7 @@ Future<FtsDatabase?> openFtsConnection({
       ? '_${ftsSha.substring(0, 8)}'
       : '';
   final ftsDbName = 'fts_${name}_v$versionSlug$shaTag';
-  final result = await WasmDatabase.open(
+  var result = await WasmDatabase.open(
     databaseName: ftsDbName,
     sqlite3Uri: Uri.parse('sqlite3.wasm'),
     driftWorkerUri: Uri.parse('drift_worker.js'),
@@ -180,6 +211,33 @@ Future<FtsDatabase?> openFtsConnection({
       driftWorkerUri: Uri.parse('drift_worker.js'),
       databaseName: ftsDbName,
     );
+    final existingEntry = probe.existingDatabases
+        .where((e) => e.$2 == ftsDbName)
+        .firstOrNull;
+    if (existingEntry != null) {
+      var corrupt = false;
+      try {
+        await result.resolvedExecutor.ensureOpen(_NoopQueryExecutorUser());
+        await result.resolvedExecutor.runSelect('PRAGMA user_version;', []);
+      } on Object catch (e) {
+        debugPrint('Recovering corrupt web FTS DB "$ftsDbName": $e');
+        corrupt = true;
+      }
+      if (corrupt) {
+        try {
+          await result.resolvedExecutor.close();
+        } on Object catch (_) {}
+        try {
+          await probe.deleteDatabase(existingEntry);
+        } on Object catch (_) {}
+        result = await WasmDatabase.open(
+          databaseName: ftsDbName,
+          sqlite3Uri: Uri.parse('sqlite3.wasm'),
+          driftWorkerUri: Uri.parse('drift_worker.js'),
+          initializeDatabase: () async => bytes,
+        );
+      }
+    }
     final prefix = 'fts_${name}_v';
     for (final stale in probe.existingDatabases) {
       if (stale.$2 == ftsDbName || !stale.$2.startsWith(prefix)) continue;
@@ -193,6 +251,17 @@ Future<FtsDatabase?> openFtsConnection({
     debugPrint('FTS DB cleanup skipped for "$name": $e');
   }
   return ExecutorFtsDatabase(result.resolvedExecutor);
+}
+
+class _NoopQueryExecutorUser extends QueryExecutorUser {
+  @override
+  int get schemaVersion => 1;
+
+  @override
+  Future<void> beforeOpen(
+    QueryExecutor executor,
+    OpeningDetails details,
+  ) async {}
 }
 
 String? _readFirstCorpusShaSync(String name) {

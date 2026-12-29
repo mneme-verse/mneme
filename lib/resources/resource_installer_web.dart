@@ -89,10 +89,14 @@ String? readCachedResourceShaSync(String namespace, String id) =>
 String? readCachedCorpusShaSync(String id) =>
     readCachedResourceShaSync('corpora', id);
 
-/// Reads and decompresses a cached gzipped resource from browser storage.
+/// Reads and decompresses a cached corpus/module archive from browser storage.
 Future<Uint8List?> readCachedResourceBytes(String namespace, String id) async {
   final result = await _jsReadGunzipped(namespace.toJS, id.toJS).toDart;
-  return result?.toDart;
+  final bytes = result?.toDart;
+  if (bytes == null) return null;
+  return (id.endsWith('.zst') || isZstdBytes(bytes))
+      ? decodeZstdBytes(bytes)
+      : bytes;
 }
 
 /// Reads and decompresses a cached gzipped corpus pack from browser storage.
