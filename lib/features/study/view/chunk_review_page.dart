@@ -1928,6 +1928,7 @@ class _ChunkContentBody extends StatelessWidget {
       return RecitationPoemText(
         normalizedText: normalizedChunk,
         feedback: liveFeedback!,
+        deferTrailingError: true,
         searchMatches: searchMatches,
         activeSearchMatchIndex: activeSearchMatchIndex,
       );

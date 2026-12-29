@@ -1073,6 +1073,7 @@ class _RecitationView extends StatelessWidget {
                             normalizedText: located.normalizedText,
                             feedback: state.feedback,
                             hidePending: isListening && !readAloudMode,
+                            deferTrailingError: isListening,
                             revealUpToToken:
                                 peekedPoemId == located.poemId &&
                                     peekedLineEndToken > 0

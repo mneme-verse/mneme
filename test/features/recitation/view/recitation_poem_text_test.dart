@@ -433,5 +433,98 @@ void main() {
         expect(disabledOpacity, 1.0);
       },
     );
+
+    testWidgets(
+      'deferTrailingError suppresses trailing partial substitution until next '
+      'word or stop',
+      (tester) async {
+        final poem = normalizeRecitationText(
+          'Я вас любил так искренно, так нежно',
+        );
+        final partialFeedback = <WordFeedback>[
+          for (var i = 0; i < 6; i++)
+            (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 6, verdict: WordVerdict.wrong, heard: 'не'),
+        ];
+        final resolvedFeedback = <WordFeedback>[
+          for (var i = 0; i < 7; i++)
+            (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+        ];
+
+        Widget buildSubject(
+          List<WordFeedback> feedback, {
+          bool hidePending = false,
+          bool deferTrailingError = true,
+        }) => MaterialApp(
+          theme: ThemeData.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: RecitationPoemText(
+              normalizedText: poem,
+              feedback: feedback,
+              hidePending: hidePending,
+              deferTrailingError: deferTrailingError,
+              transitionDuration: Duration.zero,
+            ),
+          ),
+        );
+
+        // Open-book live: trailing partial "не" for "нежно" is hidden.
+        await tester.pumpWidget(buildSubject(partialFeedback));
+        expect(find.byKey(const ValueKey('heard-6')), findsNothing);
+        final openSpan = textSpansOf(tester).firstWhere(
+          (s) => s.text == 'нежно',
+        );
+        expect(openSpan.style?.decoration, isNull);
+
+        // Closed-book live: trailing word stays masked rather than spoiled.
+        await tester.pumpWidget(
+          buildSubject(partialFeedback, hidePending: true),
+        );
+        expect(find.byKey(const ValueKey('heard-6')), findsNothing);
+        expect(textSpansOf(tester).any((s) => s.text == 'нежно'), isFalse);
+        expect(textSpansOf(tester).any((s) => s.text == '____'), isTrue);
+
+        // Single-word deferred substitution handles empty remaining span.
+        await tester.pumpWidget(
+          buildSubject(
+            const [(tokenIndex: 0, verdict: WordVerdict.wrong, heard: 'э')],
+            hidePending: true,
+          ),
+        );
+        expect(find.byKey(const ValueKey('heard-0')), findsNothing);
+        expect(textSpansOf(tester).any((s) => s.text == 'Я'), isFalse);
+
+        // Once the recognizer completes "нежно", it turns green.
+        await tester.pumpWidget(
+          buildSubject(resolvedFeedback, hidePending: true),
+        );
+        final resolvedSpan = textSpansOf(tester).firstWhere(
+          (s) => s.text == 'нежно',
+        );
+        expect(
+          resolvedSpan.style?.color,
+          recitationCorrectColor(Brightness.light),
+        );
+
+        // A non-trailing substitution is still flagged immediately.
+        final nonTrailingError = <WordFeedback>[
+          for (var i = 0; i < 5; i++)
+            (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 5, verdict: WordVerdict.wrong, heard: 'тут'),
+          (tokenIndex: 6, verdict: WordVerdict.correct, heard: null),
+        ];
+        await tester.pumpWidget(buildSubject(nonTrailingError));
+        expect(find.byKey(const ValueKey('heard-5')), findsOneWidget);
+
+        // When live streaming ends (deferTrailingError: false), trailing
+        // substitutions are reported as errors.
+        await tester.pumpWidget(
+          buildSubject(partialFeedback, deferTrailingError: false),
+        );
+        expect(find.byKey(const ValueKey('heard-6')), findsOneWidget);
+      },
+    );
   });
 }
