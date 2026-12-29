@@ -7,7 +7,11 @@ import 'package:mneme/recitation/matcher.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mocktail/mocktail.dart';
 
-class MockPoetryRepository extends Mock implements PoetryRepository {}
+class MockPoetryRepository extends Mock implements PoetryRepository {
+  @override
+  Stream<Set<String>> get onPoemsDownloaded =>
+      const Stream<Set<String>>.empty();
+}
 
 const _body = 'Once upon a midnight dreary, while I pondered weak and weary';
 

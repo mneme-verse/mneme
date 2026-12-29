@@ -15,6 +15,8 @@ import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
+import 'package:mneme/features/search/voice/voice_search_controller.dart'
+    show VoiceDriverFactory;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/cross_script_phonetics.dart';
@@ -65,6 +67,7 @@ class App extends StatefulWidget {
     this.shareIntentService,
     this.webSession,
     this.autoDownloadGuard,
+    this.voiceDriverFactory,
     super.key,
   });
 
@@ -95,6 +98,9 @@ class App extends StatefulWidget {
   /// [AutoDownloadGuard] bound to the app's [AppPreferencesCubit].
   final AutoDownloadGuard? autoDownloadGuard;
 
+  /// Optional factory for injecting fake recitation drivers in widget tests.
+  final VoiceDriverFactory? voiceDriverFactory;
+
   @override
   State<App> createState() => _AppState();
 }
@@ -123,6 +129,10 @@ class _AppState extends State<App> {
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   final Map<String, AppDatabase> _databases = <String, AppDatabase>{};
   final Map<String, FtsDatabase> _ftsDatabases = <String, FtsDatabase>{};
+  final Map<String, int> _ftsEpochs = <String, int>{};
+  final Set<String> _ftsOpening = <String>{};
+  PoetryRepository? _poetryRepository;
+  StudyRepository? _studyRepository;
   String _mode = _loading;
   StudyDatabase? _studyDatabase;
   List<String> _languages = const <String>[];
@@ -462,41 +472,72 @@ class _AppState extends State<App> {
   Future<void> _reloadFtsDatabase(String language) async {
     final opener = widget.ftsDatabaseOpener;
     if (opener == null) return;
-    final previous = _ftsDatabases.remove(language);
-    if (previous != null) {
-      await previous.close();
+    final epoch = (_ftsEpochs[language] ?? 0) + 1;
+    _ftsEpochs[language] = epoch;
+    _ftsOpening.add(language);
+    try {
+      final previous = _ftsDatabases.remove(language);
+      _poetryRepository?.setFtsDatabase(language, null);
+      if (previous != null) {
+        await previous.close();
+      }
+      final opened = await opener(language);
+      if (!mounted || _ftsEpochs[language] != epoch) {
+        await opened?.close();
+        return;
+      }
+      if (opened != null) {
+        _ftsDatabases[language] = opened;
+        _poetryRepository?.setFtsDatabase(language, opened);
+      }
+      setState(() {});
+    } finally {
+      if (_ftsEpochs[language] == epoch) {
+        _ftsOpening.remove(language);
+      }
     }
-    final opened = await opener(language);
-    if (!mounted) {
-      await opened?.close();
-      return;
-    }
-    if (opened != null) {
-      _ftsDatabases[language] = opened;
-    }
-    setState(() {});
   }
 
   Future<void> _syncFtsDatabases(List<String> languages) async {
     final opener = widget.ftsDatabaseOpener;
     if (opener == null) return;
-    final toClose = _ftsDatabases.keys
-        .where((k) => !languages.contains(k))
-        .toList();
+    final toClose = <String>{
+      ..._ftsDatabases.keys,
+      ..._ftsOpening,
+    }.where((k) => !languages.contains(k)).toList();
     for (final key in toClose) {
+      _ftsEpochs[key] = (_ftsEpochs[key] ?? 0) + 1;
+      _ftsOpening.remove(key);
+      _poetryRepository?.setFtsDatabase(key, null);
       unawaited(_ftsDatabases.remove(key)?.close() ?? Future<void>.value());
     }
     var changed = toClose.isNotEmpty;
     for (final lang in languages) {
-      if (_ftsDatabases.containsKey(lang)) continue;
-      final opened = await opener(lang);
-      if (!mounted) {
-        await opened?.close();
-        return;
+      if (_ftsDatabases.containsKey(lang) || _ftsOpening.contains(lang)) {
+        continue;
       }
-      if (opened != null) {
-        _ftsDatabases[lang] = opened;
-        changed = true;
+      final epoch = (_ftsEpochs[lang] ?? 0) + 1;
+      _ftsEpochs[lang] = epoch;
+      _ftsOpening.add(lang);
+      try {
+        final opened = await opener(lang);
+        if (!mounted) {
+          await opened?.close();
+          return;
+        }
+        if (_ftsEpochs[lang] != epoch) {
+          await opened?.close();
+          continue;
+        }
+        if (opened != null) {
+          _ftsDatabases[lang] = opened;
+          _poetryRepository?.setFtsDatabase(lang, opened);
+          changed = true;
+        }
+      } finally {
+        if (_ftsEpochs[lang] == epoch) {
+          _ftsOpening.remove(lang);
+        }
       }
     }
     if (changed && mounted) {
@@ -508,19 +549,35 @@ class _AppState extends State<App> {
     List<String> languages, {
     required Map<String, String> modelsByLanguage,
   }) {
+    final removedDbs = <AppDatabase>[];
     setState(() {
       final toClose = _databases.keys
           .where((k) => !languages.contains(k))
           .toList();
       for (final key in toClose) {
-        unawaited(_databases.remove(key)?.close() ?? Future<void>.value());
+        final removed = _databases.remove(key);
+        if (removed != null) {
+          removedDbs.add(removed);
+        }
       }
       for (final lang in languages) {
         _databases.putIfAbsent(lang, () => widget.databaseOpener(lang));
       }
-      _studyDatabase ??=
+      final studyDb = _studyDatabase ??=
           widget.studyDatabaseOpener?.call() ??
           StudyDatabase(openStudyConnection());
+      _studyRepository ??= StudyRepository(studyDb);
+      if (_poetryRepository == null) {
+        _poetryRepository = PoetryRepository.multi(
+          _databases,
+          ftsDatabases: _ftsDatabases,
+          semanticSearch: _semanticSearch,
+          shardLoader: _shardLoader,
+          userPoemsDb: studyDb,
+        );
+      } else {
+        _poetryRepository!.updateDatabases(_databases);
+      }
       _languages = List<String>.unmodifiable(languages);
       _language = languages.isNotEmpty ? languages.first : 'ru';
       final primaryModelId =
@@ -538,6 +595,9 @@ class _AppState extends State<App> {
       _selectedSpeechModel.value = primaryModelId;
       _mode = 'home';
     });
+    for (final db in removedDbs) {
+      unawaited(db.close());
+    }
     unawaited(_syncFtsDatabases(languages));
     if (languages.isNotEmpty) {
       unawaited(_semanticSearch.warmUp(languages));
@@ -665,8 +725,6 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
-    final studyDatabase = _studyDatabase;
-    final hasDatabases = studyDatabase != null;
     final effectiveLanguages = _languages.isNotEmpty
         ? _languages
         : onboardingLanguages;
@@ -709,6 +767,7 @@ class _AppState extends State<App> {
               onFtsModuleChanged: _reloadFtsDatabase,
               pendingShare: _pendingShare,
               onPendingShareConsumed: _clearPendingShare,
+              voiceDriverFactory: widget.voiceDriverFactory,
             ),
           },
         );
@@ -726,29 +785,13 @@ class _AppState extends State<App> {
       ),
     );
 
-    if (!hasDatabases) return withPreferences;
-
-    final poetryRepo = _databases.length == 1
-        ? PoetryRepository(
-            _databases.values.first,
-            language: _databases.keys.first,
-            ftsDatabases: _ftsDatabases,
-            semanticSearch: _semanticSearch,
-            shardLoader: _shardLoader,
-            userPoemsDb: studyDatabase,
-          )
-        : PoetryRepository.multi(
-            _databases,
-            ftsDatabases: _ftsDatabases,
-            semanticSearch: _semanticSearch,
-            shardLoader: _shardLoader,
-            userPoemsDb: studyDatabase,
-          );
+    final poetryRepo = _poetryRepository;
+    if (poetryRepo == null) return withPreferences;
 
     return MultiRepositoryProvider(
       providers: [
         RepositoryProvider.value(value: poetryRepo),
-        RepositoryProvider.value(value: StudyRepository(studyDatabase)),
+        RepositoryProvider.value(value: _studyRepository!),
         RepositoryProvider.value(value: widget.resources),
         RepositoryProvider.value(value: _selectedSpeechModel),
         RepositoryProvider.value(value: widget.manifestClient),

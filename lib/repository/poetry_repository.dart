@@ -49,8 +49,8 @@ class PoetryRepository {
     this.userPoemsDb,
   }) : _databases = <String, AppDatabase>{language: db},
        _ftsDatabases = ftsDatabases == null
-           ? const <String, FtsDatabase>{}
-           : Map<String, FtsDatabase>.unmodifiable(ftsDatabases),
+           ? <String, FtsDatabase>{}
+           : Map<String, FtsDatabase>.of(ftsDatabases),
        _defaultLanguage = language;
 
   /// Creates a multi-language repository backed by [databases] keyed by
@@ -64,15 +64,15 @@ class PoetryRepository {
     this.semanticSearch,
     this.shardLoader,
     this.userPoemsDb,
-  }) : _databases = Map<String, AppDatabase>.unmodifiable(databases),
+  }) : _databases = Map<String, AppDatabase>.of(databases),
        _ftsDatabases = ftsDatabases == null
-           ? const <String, FtsDatabase>{}
-           : Map<String, FtsDatabase>.unmodifiable(ftsDatabases),
+           ? <String, FtsDatabase>{}
+           : Map<String, FtsDatabase>.of(ftsDatabases),
        _defaultLanguage = databases.keys.firstOrNull ?? 'ru';
 
   final Map<String, AppDatabase> _databases;
   final Map<String, FtsDatabase> _ftsDatabases;
-  final String _defaultLanguage;
+  String _defaultLanguage;
   final SemanticSearchService? semanticSearch;
   final CorpusShardLoader? shardLoader;
   final StudyDatabase? userPoemsDb;
@@ -147,6 +147,30 @@ class PoetryRepository {
 
   /// Active language codes backed by open databases.
   List<String> get activeLanguages => _databases.keys.toList(growable: false);
+
+  /// Replaces the open language corpus databases in place and clears cached
+  /// indexes derived from the previous set of databases.
+  void updateDatabases(Map<String, AppDatabase> databases) {
+    _databases
+      ..clear()
+      ..addAll(databases);
+    _defaultLanguage = _databases.keys.firstOrNull ?? 'ru';
+    _indexedAuthorsCache.clear();
+    _defaultBrowseCache.clear();
+    _sortEntriesCache.clear();
+  }
+
+  /// Attaches, replaces, or clears the L2 full-text index database for
+  /// [language] in place so existing consumers immediately use it.
+  void setFtsDatabase(String language, FtsDatabase? ftsDatabase) {
+    final previous = _ftsDatabases.remove(language);
+    if (previous != null) {
+      _ftsHasFirstLineCache.remove(previous);
+    }
+    if (ftsDatabase != null) {
+      _ftsDatabases[language] = ftsDatabase;
+    }
+  }
 
   /// True when offline semantic search can run for at least one of [languages].
   bool isSemanticSearchReady(List<String> languages) {
