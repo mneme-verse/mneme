@@ -378,6 +378,8 @@ void main() {
         warning: Colors.orange,
         warningContainer: Colors.amber,
         onWarningContainer: Colors.brown,
+        infoContainer: Colors.lightBlue,
+        onInfoContainer: Colors.indigo,
       );
       expect(copied.success, Colors.green);
       expect(copied.onSuccess, Colors.white);
@@ -386,9 +388,14 @@ void main() {
       expect(copied.warning, Colors.orange);
       expect(copied.warningContainer, Colors.amber);
       expect(copied.onWarningContainer, Colors.brown);
+      expect(copied.infoContainer, Colors.lightBlue);
+      expect(copied.onInfoContainer, Colors.indigo);
+      final defaults = MnemeSemanticColors.light.copyWith();
+      expect(defaults.success, MnemeSemanticColors.light.success);
+      expect(defaults.infoContainer, MnemeSemanticColors.light.infoContainer);
       expect(
-        MnemeSemanticColors.light.copyWith().success,
-        MnemeSemanticColors.light.success,
+        defaults.onInfoContainer,
+        MnemeSemanticColors.light.onInfoContainer,
       );
 
       const typo = MnemeTypography(poemFontSize: 20);

@@ -116,6 +116,8 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
     required this.warning,
     required this.warningContainer,
     required this.onWarningContainer,
+    required this.infoContainer,
+    required this.onInfoContainer,
   });
 
   /// High-contrast green for mastered / correct indicators.
@@ -139,6 +141,12 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
   /// Foreground color rendered over [warningContainer].
   final Color onWarningContainer;
 
+  /// Tonal container surface for informational and Easy-rating accents.
+  final Color infoContainer;
+
+  /// Foreground color rendered over [infoContainer].
+  final Color onInfoContainer;
+
   /// Light theme semantic palette (WCAG AA verified contrast ratios).
   static const MnemeSemanticColors light = MnemeSemanticColors(
     success: Color(0xFF1B6E3A),
@@ -148,6 +156,8 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
     warning: Color(0xFF8A4B08),
     warningContainer: Color(0xFFFFE4BE),
     onWarningContainer: Color(0xFF472400),
+    infoContainer: Color(0xFFDBE1FF),
+    onInfoContainer: Color(0xFF1B2E63),
   );
 
   /// Dark theme semantic palette (WCAG AA verified contrast ratios).
@@ -159,6 +169,8 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
     warning: Color(0xFFFFBA68),
     warningContainer: Color(0xFF5C3300),
     onWarningContainer: Color(0xFFFFE4BE),
+    infoContainer: Color(0xFF2B3E70),
+    onInfoContainer: Color(0xFFDBE1FF),
   );
 
   /// Classic light theme semantic palette (WCAG AA verified contrast ratios).
@@ -168,8 +180,10 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
     successContainer: Color(0xFFD6E8D8),
     onSuccessContainer: Color(0xFF12331E),
     warning: Color(0xFF844E0E),
-    warningContainer: Color(0xFFF6E2BE),
+    warningContainer: Color(0xFFF3D8A8),
     onWarningContainer: Color(0xFF422503),
+    infoContainer: Color(0xFFD3E1EE),
+    onInfoContainer: Color(0xFF152D47),
   );
 
   /// Classic dark theme semantic palette (WCAG AA verified contrast ratios).
@@ -181,6 +195,8 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
     warning: Color(0xFFE6BE74),
     warningContainer: Color(0xFF54390C),
     onWarningContainer: Color(0xFFFAE8C5),
+    infoContainer: Color(0xFF24415C),
+    onInfoContainer: Color(0xFFD8E8F7),
   );
 
   /// Returns the [MnemeSemanticColors] attached to the ambient [Theme].
@@ -199,6 +215,8 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
     Color? warning,
     Color? warningContainer,
     Color? onWarningContainer,
+    Color? infoContainer,
+    Color? onInfoContainer,
   }) {
     return MnemeSemanticColors(
       success: success ?? this.success,
@@ -208,6 +226,8 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
       warning: warning ?? this.warning,
       warningContainer: warningContainer ?? this.warningContainer,
       onWarningContainer: onWarningContainer ?? this.onWarningContainer,
+      infoContainer: infoContainer ?? this.infoContainer,
+      onInfoContainer: onInfoContainer ?? this.onInfoContainer,
     );
   }
 
@@ -239,6 +259,12 @@ class MnemeSemanticColors extends ThemeExtension<MnemeSemanticColors> {
       onWarningContainer: Color.lerp(
         onWarningContainer,
         other.onWarningContainer,
+        t,
+      )!,
+      infoContainer: Color.lerp(infoContainer, other.infoContainer, t)!,
+      onInfoContainer: Color.lerp(
+        onInfoContainer,
+        other.onInfoContainer,
         t,
       )!,
     );
