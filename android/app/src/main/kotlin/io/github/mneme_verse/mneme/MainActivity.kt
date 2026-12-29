@@ -1,4 +1,4 @@
-package com.mnemeverse.mneme
+package io.github.mneme_verse.mneme
 
 import android.Manifest
 import android.app.Activity
@@ -342,10 +342,10 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val DOWNLOAD_SERVICE_CHANNEL = "com.mnemeverse.mneme/download_service"
-        private const val RECITATION_SERVICE_CHANNEL = "com.mnemeverse.mneme/recitation_service"
-        private const val AUDIO_PLAYER_CHANNEL = "com.mnemeverse.mneme/audio_player"
-        private const val IMPORT_CHANNEL = "com.mnemeverse.mneme/import"
+        private const val DOWNLOAD_SERVICE_CHANNEL = "io.github.mneme_verse.mneme/download_service"
+        private const val RECITATION_SERVICE_CHANNEL = "io.github.mneme_verse.mneme/recitation_service"
+        private const val AUDIO_PLAYER_CHANNEL = "io.github.mneme_verse.mneme/audio_player"
+        private const val IMPORT_CHANNEL = "io.github.mneme_verse.mneme/import"
         private const val REQUEST_PICK_TEXT_FILE = 4107
         private const val REQUEST_POST_NOTIFICATIONS = 2002
         private const val MAX_IMPORT_BYTES = 5 * 1024 * 1024

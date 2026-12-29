@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:mneme/features/import/text_file_picker_types.dart';
 
 const MethodChannel _importChannel = MethodChannel(
-  'com.mnemeverse.mneme/import',
+  'io.github.mneme_verse.mneme/import',
 );
 
 /// Maximum size accepted for imported text files (5 MB).

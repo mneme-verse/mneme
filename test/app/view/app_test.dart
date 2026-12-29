@@ -542,7 +542,9 @@ void main() {
     testWidgets(
       'restores corpus-free mode and delivers/clears initial share payload',
       (tester) async {
-        const importChannel = MethodChannel('com.mnemeverse.mneme/import');
+        const importChannel = MethodChannel(
+          'io.github.mneme_verse.mneme/import',
+        );
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
               ..setMockMethodCallHandler(importChannel, (call) async {

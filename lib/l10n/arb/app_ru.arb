@@ -441,5 +441,7 @@
     "languageCatalogTaskTitle": "Каталог ({language})",
     "speechModelDownloadTaskTitle": "Модель речи ({model})",
     "downloadAction": "Скачать",
-    "moduleIncludedInCorpus": "Включено в офлайн-корпус"
+    "moduleIncludedInCorpus": "Включено в офлайн-корпус",
+    "websiteTitle": "Сайт",
+    "privacyPolicyTitle": "Политика конфиденциальности"
 }

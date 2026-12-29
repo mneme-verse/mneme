@@ -25,7 +25,7 @@ class SharedFile extends IncomingShare {
 }
 
 /// Receives incoming Android share/open intents via
-/// `MethodChannel('com.mnemeverse.mneme/import')`.
+/// `MethodChannel('io.github.mneme_verse.mneme/import')`.
 ///
 /// Safe no-op on Web, Linux, and widget tests without a platform handler.
 class ShareIntentService {
@@ -36,7 +36,7 @@ class ShareIntentService {
     }
   }
 
-  static const _channelName = 'com.mnemeverse.mneme/import';
+  static const _channelName = 'io.github.mneme_verse.mneme/import';
 
   final MethodChannel _channel;
   final StreamController<IncomingShare> _controller =

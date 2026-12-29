@@ -5,7 +5,7 @@ import 'package:mneme/features/import/share_intent_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const channelName = 'com.mnemeverse.mneme/import.test';
+  const channelName = 'io.github.mneme_verse.mneme/import.test';
   const channel = MethodChannel(channelName);
   const codec = StandardMethodCodec();
 

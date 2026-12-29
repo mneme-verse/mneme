@@ -16,7 +16,7 @@ import 'package:path/path.dart' as path;
 /// claims recognition accuracy from these files: synthetic tones carry no
 /// speech, so they only prove plumbing (build, fixture validity, CLI runs
 /// without crashing). Accuracy evidence requires consented human recordings
-/// with deliberate word errors; see `docs/offline-recitation-discovery.md`.
+/// with deliberate word errors.
 const harnessSampleRate = 16000;
 
 /// One second of audio per fixture keeps the harness fast and deterministic.

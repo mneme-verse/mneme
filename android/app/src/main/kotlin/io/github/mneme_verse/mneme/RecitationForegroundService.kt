@@ -1,4 +1,4 @@
-package com.mnemeverse.mneme
+package io.github.mneme_verse.mneme
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -121,8 +121,8 @@ class RecitationForegroundService : Service() {
         private const val NOTIFICATION_ID = 1002
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
 
-        const val ACTION_START = "com.mnemeverse.mneme.action.START_RECITATION"
-        const val ACTION_STOP = "com.mnemeverse.mneme.action.STOP_RECITATION"
+        const val ACTION_START = "io.github.mneme_verse.mneme.action.START_RECITATION"
+        const val ACTION_STOP = "io.github.mneme_verse.mneme.action.STOP_RECITATION"
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"

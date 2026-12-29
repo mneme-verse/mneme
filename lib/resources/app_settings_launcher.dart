@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 
 /// Shared method channel used to invoke Android system helpers.
 const MethodChannel defaultAppSettingsChannel = MethodChannel(
-  'com.mnemeverse.mneme/import',
+  'io.github.mneme_verse.mneme/import',
 );
 
 /// Whether the current platform supports opening the app's OS settings screen.

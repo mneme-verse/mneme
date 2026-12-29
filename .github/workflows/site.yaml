@@ -1,0 +1,115 @@
+# Website validation and deployment to https://mneme-verse.github.io/.
+#
+# Runs automatically on PRs and pushes affecting `site/`, `test/site/`,
+# `tool/capture_site_screenshots.py`, or this workflow, and can also be
+# triggered manually via `workflow_dispatch` (with an optional `deploy` input).
+#
+# On pushes to `main` (or manual dispatch with `deploy: true`), mirrors `site/`
+# into the public `mneme-verse/mneme-verse.github.io` repository when either
+# secret is set:
+# - SITE_DEPLOY_KEY: SSH deploy key with write access to mneme-verse.github.io
+# - SITE_DEPLOY_TOKEN: fine-grained PAT with `contents: write` on that repo
+name: site
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+      - 'test/site/**'
+      - 'tool/capture_site_screenshots.py'
+      - '.github/workflows/site.yaml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'test/site/**'
+      - 'tool/capture_site_screenshots.py'
+      - '.github/workflows/site.yaml'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy site/ to mneme-verse/mneme-verse.github.io after validation'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🧪 Validate site files, links, and i18n keys
+        run: python3 -m unittest discover -s test/site -p 'test_*.py' -v
+
+      - name: 🐍 Check screenshot capture script syntax
+        run: python3 -m py_compile tool/capture_site_screenshots.py
+
+  deploy:
+    needs: validate
+    if: (github.event_name == 'workflow_dispatch' && inputs.deploy) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🚀 Deploy site/ to mneme-verse/mneme-verse.github.io
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
+          SITE_DEPLOY_TOKEN: ${{ secrets.SITE_DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          TARGET_REPO="mneme-verse/mneme-verse.github.io"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          if [ -n "${SITE_DEPLOY_KEY:-}" ]; then
+            KEY_FILE="$WORK_DIR/deploy_key"
+            printf '%s\n' "$SITE_DEPLOY_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o StrictHostKeyChecking=accept-new"
+            REMOTE_URL="git@github.com:${TARGET_REPO}.git"
+          elif [ -n "${SITE_DEPLOY_TOKEN:-}" ]; then
+            REMOTE_URL="https://x-access-token:${SITE_DEPLOY_TOKEN}@github.com/${TARGET_REPO}.git"
+          else
+            msg="Skipping site deploy: configure SITE_DEPLOY_KEY or SITE_DEPLOY_TOKEN in repository Secrets to enable automated pushes to ${TARGET_REPO}."
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::warning::${msg}"
+            else
+              echo "::notice::${msg}"
+            fi
+            echo "### Site deploy skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git clone --depth=1 --branch main "$REMOTE_URL" "$WORK_DIR/pages"
+          # Preserve .git while mirroring site/ verbatim into the Pages root.
+          find "$WORK_DIR/pages" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -a site/. "$WORK_DIR/pages/"
+
+          cd "$WORK_DIR/pages"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Site is already up to date; nothing to push."
+            echo "### Site deploy skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Already up to date with \`mneme@${GITHUB_SHA::7}\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: sync site from mneme@${GITHUB_SHA::7}"
+          git push origin main
+          echo "### Site deployed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Synced \`site/\` from \`mneme@${GITHUB_SHA::7}\` to \`${TARGET_REPO}\`." >> "$GITHUB_STEP_SUMMARY"

@@ -35,7 +35,7 @@ class PlatformRecordingPlayer implements RecordingPlayer {
   }
 
   static const _defaultChannel = MethodChannel(
-    'com.mnemeverse.mneme/audio_player',
+    'io.github.mneme_verse.mneme/audio_player',
   );
   static var _nextId = 0;
   static var _defaultHandlerInstalled = false;

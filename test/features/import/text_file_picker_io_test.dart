@@ -7,7 +7,7 @@ import 'package:mneme/features/import/text_file_picker_io.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const channel = MethodChannel('com.mnemeverse.mneme/picker_test');
+  const channel = MethodChannel('io.github.mneme_verse.mneme/picker_test');
   TestDefaultBinaryMessenger getMessenger() =>
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
