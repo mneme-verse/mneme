@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/home/view/home_page.dart';
@@ -418,6 +419,11 @@ void main() {
     testWidgets('shows SnackBar when a background download completes', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final ftsBytes = Uint8List.fromList(List<int>.generate(64, (i) => i));
       final ftsSha = sha256.convert(ftsBytes).toString();
       SharedPreferences.setMockInitialValues({
@@ -473,8 +479,130 @@ void main() {
       expect(ok, isTrue);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(SnackBar), findsOneWidget);
+
+      final snackFinder = find.byType(SnackBar);
+      expect(snackFinder, findsOneWidget);
+      final snackBar = tester.widget<SnackBar>(snackFinder);
+      expect(snackBar.behavior, SnackBarBehavior.floating);
+      expect(snackBar.width, 480);
+
+      final theme = Theme.of(homeCtx);
+      final material = tester.widget<Material>(
+        find.descendant(of: snackFinder, matching: find.byType(Material)).first,
+      );
+      expect(material.color, theme.colorScheme.surfaceContainerHigh);
+
+      final icon = tester.widget<Icon>(
+        find.descendant(
+          of: snackFinder,
+          matching: find.byIcon(Icons.check_circle_outline),
+        ),
+      );
+      expect(icon.color, MnemeSemanticColors.of(homeCtx).success);
+      expect(
+        find.descendant(
+          of: snackFinder,
+          matching: find.text('Ready: Full-text search (Русский)'),
+        ),
+        findsOneWidget,
+      );
     });
+
+    testWidgets(
+      'styles completion SnackBar on narrow mobile Classic Dark viewport',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final ftsBytes = Uint8List.fromList(List<int>.generate(64, (i) => i));
+        final ftsSha = sha256.convert(ftsBytes).toString();
+        SharedPreferences.setMockInitialValues({
+          'onboarding_completed': true,
+          'selected_language': 'ru',
+          'selected_languages': ['ru'],
+          'installed_corpus_version': corpusDataVersion,
+          'installed_corpus_version_ru': corpusDataVersion,
+          'speech_model_deferred': true,
+          'theme_mode': 'dark',
+          'theme_style': 'classic',
+        });
+        final client = MockClient((request) async {
+          final url = request.url.toString();
+          if (url.endsWith('manifest.json')) {
+            return http.Response(
+              jsonEncode({
+                'ru': {
+                  'file': 'ru.db.gz',
+                  'sha256': ftsSha,
+                  'size': 64,
+                  'version': corpusDataVersion,
+                  'schema_version': 8,
+                  'modules': {
+                    'fts': {
+                      'file': 'ru.fts.db.gz',
+                      'sha256': ftsSha,
+                      'size': ftsBytes.length,
+                    },
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          if (url.endsWith('ru.fts.db.gz')) {
+            return http.Response.bytes(ftsBytes, 200);
+          }
+          return http.Response('not found', 404);
+        });
+        final harness = _AppHarness()..installGateFiles(language: 'ru');
+        final resources = ResourceRepository(
+          modelDir: harness.modelDir,
+          corpusDir: harness.corpusDir,
+          client: client,
+        );
+        await tester.pumpWidget(
+          harness.buildWithResources(resources: resources, client: client),
+        );
+        await tester.pumpAndSettle();
+
+        final homeCtx = tester.element(find.byType(HomePage));
+        final manager = homeCtx.read<DownloadManagerCubit>();
+        final ok = await tester.runAsync(() => manager.enqueueFts('ru'));
+        expect(ok, isTrue);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final snackFinder = find.byType(SnackBar);
+        expect(snackFinder, findsOneWidget);
+        final snackBar = tester.widget<SnackBar>(snackFinder);
+        expect(snackBar.behavior, SnackBarBehavior.floating);
+        expect(snackBar.width, isNull);
+
+        final material = tester.widget<Material>(
+          find
+              .descendant(of: snackFinder, matching: find.byType(Material))
+              .first,
+        );
+        expect(material.color, const Color(0xFF332A22));
+
+        final icon = tester.widget<Icon>(
+          find.descendant(
+            of: snackFinder,
+            matching: find.byIcon(Icons.check_circle_outline),
+          ),
+        );
+        expect(icon.color, const Color(0xFF8CC99E));
+        expect(
+          find.descendant(
+            of: snackFinder,
+            matching: find.text('Ready: Full-text search (Русский)'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
     testWidgets('opens default study connection when no opener is supplied', (
       tester,
     ) async {

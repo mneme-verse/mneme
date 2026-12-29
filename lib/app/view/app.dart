@@ -207,10 +207,30 @@ class _AppState extends State<App> {
       priority: DownloadPriority.fts,
       createdAt: DateTime.now(),
     );
+    final message = l10n.downloadReadySnack(
+      localizedDownloadTaskTitle(l10n, fakeTask),
+    );
+    final screenWidth = MediaQuery.sizeOf(ctx).width;
+    final desktopWidth = screenWidth >= 600 ? 480.0 : null;
     messenger.showSnackBar(
       SnackBar(
-        content: Text(
-          l10n.downloadReadySnack(localizedDownloadTaskTitle(l10n, fakeTask)),
+        behavior: SnackBarBehavior.floating,
+        width: desktopWidth,
+        content: Builder(
+          builder: (snackContext) {
+            final semantics = MnemeSemanticColors.of(snackContext);
+            return Row(
+              children: [
+                Icon(
+                  Icons.check_circle_outline,
+                  size: 18,
+                  color: semantics.success,
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(message)),
+              ],
+            );
+          },
         ),
       ),
     );

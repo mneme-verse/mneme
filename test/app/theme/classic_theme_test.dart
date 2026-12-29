@@ -134,6 +134,35 @@ void main() {
       );
     });
 
+    test('configures floating themed snackBarTheme for all 4 variants', () {
+      final variants = <({ThemeData theme, double radius})>[
+        (theme: MnemeTheme.light(), radius: 12),
+        (theme: MnemeTheme.dark(), radius: 12),
+        (
+          theme: MnemeTheme.light(style: MnemeThemeStyle.classic),
+          radius: 10,
+        ),
+        (
+          theme: MnemeTheme.dark(style: MnemeThemeStyle.classic),
+          radius: 10,
+        ),
+      ];
+
+      for (final (:theme, :radius) in variants) {
+        final sb = theme.snackBarTheme;
+        final scheme = theme.colorScheme;
+        expect(sb.behavior, SnackBarBehavior.floating);
+        expect(sb.backgroundColor, scheme.surfaceContainerHigh);
+        expect(sb.contentTextStyle?.color, scheme.onSurface);
+        expect(sb.actionTextColor, scheme.primary);
+        expect(sb.closeIconColor, scheme.onSurfaceVariant);
+        expect(sb.elevation, 2);
+        final shape = sb.shape! as RoundedRectangleBorder;
+        expect(shape.side.color, scheme.outlineVariant);
+        expect(shape.borderRadius, BorderRadius.circular(radius));
+      }
+    });
+
     test('MnemeTypography copyWith and lerp handle font families', () {
       const modern = MnemeTypography();
       const classic = MnemeTypography(
