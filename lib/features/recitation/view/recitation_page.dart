@@ -1226,18 +1226,23 @@ class _RecitationView extends StatelessWidget {
                               ],
                             ),
                           ],
-                          const SizedBox(height: 20),
-                          RecitationPoemText(
-                            normalizedText: located.normalizedText,
-                            feedback: state.feedback,
-                            hidePending: isListening && !readAloudMode,
-                            deferTrailingError: isListening,
-                            revealUpToToken:
-                                peekedPoemId == located.poemId &&
-                                    peekedLineEndToken > 0
-                                ? peekedLineEndToken
-                                : null,
-                            frontierKey: frontierKey,
+                          const SizedBox(height: 16),
+                          Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: RecitationPoemText(
+                                normalizedText: located.normalizedText,
+                                feedback: state.feedback,
+                                hidePending: isListening && !readAloudMode,
+                                deferTrailingError: isListening,
+                                revealUpToToken:
+                                    peekedPoemId == located.poemId &&
+                                        peekedLineEndToken > 0
+                                    ? peekedLineEndToken
+                                    : null,
+                                frontierKey: frontierKey,
+                              ),
+                            ),
                           ),
                         ],
                       )
@@ -1804,39 +1809,53 @@ class _FeedbackSummary extends StatelessWidget {
           break;
       }
     }
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Chip(
-          key: const ValueKey('recitation-score'),
-          label: Text('${(score * 100).round()}%'),
-        ),
-        _VerdictChip(
-          key: const ValueKey('tally-correct'),
-          icon: Icons.check_circle_outline,
-          label: l10n.verdictCorrect(correct),
-          background: semantics.successContainer,
-          foreground: semantics.onSuccessContainer,
-        ),
-        if (skipped > 0)
-          _VerdictChip(
-            key: const ValueKey('tally-skipped'),
-            icon: Icons.remove_circle_outline,
-            label: l10n.verdictSkipped(skipped),
-            background: semantics.warningContainer,
-            foreground: semantics.onWarningContainer,
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topLeft,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Chip(
+            key: const ValueKey('recitation-score'),
+            backgroundColor: scheme.secondaryContainer,
+            side: BorderSide.none,
+            label: Text(
+              '${(score * 100).round()}%',
+              style: TextStyle(
+                color: scheme.onSecondaryContainer,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
           ),
-        if (substituted > 0)
           _VerdictChip(
-            key: const ValueKey('tally-substituted'),
-            icon: Icons.error_outline,
-            label: l10n.verdictSubstituted(substituted),
-            background: scheme.errorContainer,
-            foreground: scheme.onErrorContainer,
+            key: const ValueKey('tally-correct'),
+            icon: Icons.check_circle_outline,
+            label: l10n.verdictCorrect(correct),
+            background: semantics.successContainer,
+            foreground: semantics.onSuccessContainer,
           ),
-      ],
+          if (skipped > 0)
+            _VerdictChip(
+              key: const ValueKey('tally-skipped'),
+              icon: Icons.remove_circle_outline,
+              label: l10n.verdictSkipped(skipped),
+              background: semantics.warningContainer,
+              foreground: semantics.onWarningContainer,
+            ),
+          if (substituted > 0)
+            _VerdictChip(
+              key: const ValueKey('tally-substituted'),
+              icon: Icons.error_outline,
+              label: l10n.verdictSubstituted(substituted),
+              background: scheme.errorContainer,
+              foreground: scheme.onErrorContainer,
+            ),
+        ],
+      ),
     );
   }
 }
@@ -1863,7 +1882,11 @@ class _VerdictChip extends StatelessWidget {
       side: BorderSide.none,
       label: Text(
         label,
-        style: TextStyle(color: foreground, fontWeight: FontWeight.w600),
+        style: TextStyle(
+          color: foreground,
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
       ),
     );
   }
