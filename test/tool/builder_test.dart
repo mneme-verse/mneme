@@ -1558,7 +1558,7 @@ void main() {
       expect(compressedFiles, isNot(contains('fr.db')));
     });
 
-    test('compressDatabases skips if .gz exists', () async {
+    test('compressDatabases skips if .zst exists', () async {
       // Track which files were compressed
       final compressedFiles = <String>[];
 
@@ -1570,9 +1570,9 @@ void main() {
         },
       );
 
-      // Create .db and .db.gz files
+      // Create .db and .db.zst files
       File(path.join(tempDir.path, 'en.db')).writeAsBytesSync([1, 2, 3, 4]);
-      File(path.join(tempDir.path, 'en.db.gz')).writeAsBytesSync([5, 6, 7, 8]);
+      File(path.join(tempDir.path, 'en.db.zst')).writeAsBytesSync([5, 6, 7, 8]);
 
       // Attempt compression
       await builder.compressDatabases(['en']);
@@ -1774,10 +1774,24 @@ void main() {
           path.join(tempDir.path, shardEntry['file'] as String),
         ).readAsBytesSync();
         final shardBytes = Uint8List.fromList(GZipCodec().decode(shardGz));
+        final shardTmp = File(path.join(tempDir.path, 'probe_shard.db'))
+          ..writeAsBytesSync(shardBytes);
+        final shardProbe = sqlite3.open(shardTmp.path, mode: OpenMode.readOnly);
+        try {
+          final shardTables = shardProbe
+              .select("SELECT name FROM sqlite_schema WHERE type = 'table'")
+              .map((r) => r['name'] as String)
+              .toSet();
+          expect(shardTables, contains('shard_poems'));
+          expect(shardTables, isNot(contains('shard_passages')));
+        } finally {
+          shardProbe.close();
+        }
         final payload = await readShardPayloadBytes(
           shardBytes,
           shardKey: 'en_test',
         );
+        expect(payload.passages, isNotEmpty);
         await catalogDb.mergeShardData(
           poemBodies: payload.poemBodies,
           passages: payload.passages,
@@ -1924,6 +1938,57 @@ void main() {
       final ids = await fetchPoeTreePoemIds('ru', client: mockClient);
       expect(ids, {'pu3-188': 39044});
     });
+
+    test(
+      'generateManifest emits catalog-primary .zst entry when no full pack '
+      'exists',
+      () async {
+        final builder = PoeTreeBuilder(
+          resolvePoeTreeIds: false,
+          dbOutputDir: tempDir.path,
+          minPoemsForStanzaCheck: 1,
+        );
+        const lang = 'ru';
+        final langDir = Directory(path.join(tempDir.path, lang))..createSync();
+        File(path.join(langDir.path, 'p1.json')).writeAsStringSync(
+          jsonEncode({
+            'id': 'm1',
+            'title': 'Берёза',
+            'author': {'name': 'Есенин'},
+            'body': [
+              {'stanza_id': 0, 'text': 'Белая берёза под моим окном'},
+              {'stanza_id': 1, 'text': 'Принакрылась снегом, точно серебром'},
+            ],
+          }),
+        );
+
+        await builder.buildDatabase(tempDir, [lang], {});
+        await builder.buildModularArtifacts([lang], majorAuthorThreshold: 1);
+        await builder.generateManifest();
+
+        final manifest = jsonDecode(
+          File(path.join(tempDir.path, 'manifest.json')).readAsStringSync(),
+        ) as Map<String, dynamic>;
+        final ru = manifest['ru'] as Map<String, dynamic>;
+        expect(ru['file'], 'ru.catalog.db.zst');
+        expect(ru['schema_version'], corpusSchemaVersion);
+        final modules = ru['modules'] as Map<String, dynamic>;
+        expect(
+          (modules['catalog'] as Map<String, dynamic>)['file'],
+          'ru.catalog.db.zst',
+        );
+        expect(
+          (modules['fts'] as Map<String, dynamic>)['file'],
+          'ru.fts.db.zst',
+        );
+        final shards = modules['shards'] as Map<String, dynamic>;
+        expect(shards, hasLength(1));
+        expect(
+          (shards.values.first as Map<String, dynamic>)['file'],
+          endsWith('.db.zst'),
+        );
+      },
+    );
   });
 }
 

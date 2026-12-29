@@ -29,6 +29,7 @@ import math
 import os
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -673,6 +674,25 @@ def export_model_from_hf(
 
 
 def _open_db(db_path: Path) -> tuple[sqlite3.Connection, Path | None]:
+    if db_path.suffix == ".zst":
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        try:
+            try:
+                import zstandard
+
+                dctx = zstandard.ZstdDecompressor()
+                with db_path.open("rb") as src:
+                    dctx.copy_stream(src, tmp)
+            except ImportError:
+                tmp.close()
+                subprocess.run(
+                    ["zstd", "-dc", "-f", str(db_path), "-o", tmp.name],
+                    check=True,
+                )
+        finally:
+            if not tmp.closed:
+                tmp.close()
+        return sqlite3.connect(tmp.name), Path(tmp.name)
     if db_path.suffix == ".gz":
         tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         try:
@@ -1595,32 +1615,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         prev_vec = Path(args.prev_vectors) if args.prev_vectors else None
         print(f"Indexing {db_path} -> {vec_out}...")
         info = _index_one(db_path, vec_out, prev_db=prev_db, prev_vectors=prev_vec)
-        lang = db_path.name.replace(".db.gz", "").replace(".db", "")
+        lang = (
+            db_path.name.replace(".db.zst", "")
+            .replace(".db.gz", "")
+            .replace(".db", "")
+        )
         vector_infos[lang] = info
         print(f"  ✓ Indexed {info['count']} vectors ({info['size']} bytes)")
     elif args.languages:
         db_dir = Path(args.db_dir)
         prev_dir = Path(args.prev_dir) if args.prev_dir else None
         for lang in [item.strip() for item in args.languages.split(",") if item.strip()]:
-            db_path = db_dir / f"{lang}.db"
-            if not db_path.exists():
-                gz_path = db_dir / f"{lang}.db.gz"
-                if not gz_path.exists():
-                    print(
-                        f"  ! Skipping {lang}: neither {db_path} nor {gz_path} found",
-                        file=sys.stderr,
-                    )
-                    continue
-                db_path = gz_path
+            candidates = [
+                db_dir / f"{lang}.db",
+                db_dir / f"{lang}.db.zst",
+                db_dir / f"{lang}.db.gz",
+            ]
+            db_path = next((cand for cand in candidates if cand.exists()), None)
+            if db_path is None:
+                print(
+                    f"  ! Skipping {lang}: none of {[str(c) for c in candidates]} found",
+                    file=sys.stderr,
+                )
+                continue
             vec_out = db_dir / f"{lang}.vec.bin.gz"
             prev_db = None
             prev_vec = None
             if prev_dir is not None:
-                cand_db = prev_dir / f"{lang}.db.gz"
-                if not cand_db.exists():
-                    cand_db = prev_dir / f"{lang}.db"
+                prev_candidates = [
+                    prev_dir / f"{lang}.db.zst",
+                    prev_dir / f"{lang}.db.gz",
+                    prev_dir / f"{lang}.db",
+                ]
+                cand_db = next(
+                    (cand for cand in prev_candidates if cand.exists()), None
+                )
                 cand_vec = prev_dir / f"{lang}.vec.bin.gz"
-                if cand_db.exists() and cand_vec.exists():
+                if cand_db is not None and cand_vec.exists():
                     prev_db = cand_db
                     prev_vec = cand_vec
             print(f"Indexing {lang} ({db_path}) -> {vec_out}...")

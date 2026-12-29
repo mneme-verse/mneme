@@ -1477,6 +1477,43 @@ def _build_markdown_summary(
     return "\n".join(lines)
 
 
+def _decompress_db_archive(src: Path, dst: Path) -> None:
+    if src.suffix == ".zst":
+        try:
+            import zstandard
+
+            dctx = zstandard.ZstdDecompressor()
+            with src.open("rb") as fin, dst.open("wb") as fout:
+                dctx.copy_stream(fin, fout)
+            return
+        except ImportError:
+            subprocess.run(
+                ["zstd", "-dc", "-f", str(src), "-o", str(dst)],
+                check=True,
+            )
+            return
+    with gzip.open(src, "rb") as fin, dst.open("wb") as fout:
+        shutil.copyfileobj(fin, fout, length=1024 * 1024)
+
+
+def _compress_db_archive(src: Path, dst: Path) -> tuple[int, int, str]:
+    if dst.suffix == ".zst":
+        raw_size = src.stat().st_size
+        try:
+            import zstandard
+
+            cctx = zstandard.ZstdCompressor(level=15, threads=-1)
+            with src.open("rb") as fin, dst.open("wb") as fout:
+                cctx.copy_stream(fin, fout)
+        except ImportError:
+            subprocess.run(
+                ["zstd", "-k", "-f", "-15", "-T0", "-q", str(src), "-o", str(dst)],
+                check=True,
+            )
+        return dst.stat().st_size, raw_size, _sha256_file(dst)
+    return _gzip_deterministic(src, dst)
+
+
 def _prepare_release_pack(
     *,
     source_base_url: str,
@@ -1528,10 +1565,10 @@ def _prepare_release_pack(
         if not isinstance(entry, dict):
             print(f"  ! Skipping {lang}: missing from source manifest", file=sys.stderr)
             continue
-        full_gz = pack_dir / f"{lang}.db.gz"
+        primary_file = str(entry.get("file") or f"{lang}.db.gz")
+        full_archive = pack_dir / primary_file
         full_db = work_dir / f"{lang}.db"
-        with gzip.open(full_gz, "rb") as fin, full_db.open("wb") as fout:
-            shutil.copyfileobj(fin, fout, length=1024 * 1024)
+        _decompress_db_archive(full_archive, full_db)
         full_dbs[lang] = full_db
 
     return manifest, work_dir, full_dbs
@@ -1572,15 +1609,16 @@ def enrich_release_pack(
         if not isinstance(entry, dict) or full_db is None:
             continue
 
-        full_gz = pack_dir / f"{lang}.db.gz"
+        primary_file = str(entry.get("file") or f"{lang}.db.gz")
+        full_archive = pack_dir / primary_file
         result = match_corpus_popularity(full_db, views_by_wiki, lang)
         out_path = output_dir / f"{lang}.json"
         write_popularity_snapshot(out_path, lang, month_labels, result)
         apply_popularity_to_db(full_db, result)
 
-        gz_size, raw_size, gz_sha = _gzip_deterministic(full_db, full_gz)
+        gz_size, raw_size, gz_sha = _compress_db_archive(full_db, full_archive)
         entry["version"] = target_version
-        entry["schema_version"] = 5
+        entry["schema_version"] = max(int(entry.get("schema_version") or 5), 5)
         entry["size"] = gz_size
         entry["uncompressed_size"] = raw_size
         entry["sha256"] = gz_sha
@@ -1588,14 +1626,20 @@ def enrich_release_pack(
         modules = entry.get("modules")
         if isinstance(modules, dict) and isinstance(modules.get("catalog"), dict):
             cat_info = modules["catalog"]
-            cat_gz = pack_dir / cat_info["file"]
-            cat_db = work_dir / f"{lang}.catalog.db"
-            with gzip.open(cat_gz, "rb") as fin, cat_db.open("wb") as fout:
-                shutil.copyfileobj(fin, fout, length=1024 * 1024)
-            apply_popularity_to_db(cat_db, result)
-            cat_gz_size, _cat_raw_size, cat_gz_sha = _gzip_deterministic(cat_db, cat_gz)
-            cat_info["size"] = cat_gz_size
-            cat_info["sha256"] = cat_gz_sha
+            cat_file = str(cat_info["file"])
+            if cat_file == primary_file:
+                cat_info["size"] = gz_size
+                cat_info["sha256"] = gz_sha
+            else:
+                cat_archive = pack_dir / cat_file
+                cat_db = work_dir / f"{lang}.catalog.db"
+                _decompress_db_archive(cat_archive, cat_db)
+                apply_popularity_to_db(cat_db, result)
+                cat_gz_size, _cat_raw_size, cat_gz_sha = _compress_db_archive(
+                    cat_db, cat_archive
+                )
+                cat_info["size"] = cat_gz_size
+                cat_info["sha256"] = cat_gz_sha
 
         print(
             f"  ✓ {lang}: {len(result['authors'])} authors, "

@@ -98,7 +98,9 @@ void main() {
 
       expect(
         publisher.publish(),
-        throwsA(predicate((e) => e.toString().contains('No .db.gz files'))),
+        throwsA(
+          predicate((e) => e.toString().contains('No .db.zst or .db.gz files')),
+        ),
       );
     });
 
@@ -236,6 +238,32 @@ void main() {
       expect(merged['license'], {'text': 'dummy'});
       expect(merged['en'], {'version': '1.0+1'});
       expect(merged['ru'], {'version': '1.0+2'});
+    });
+
+    test('publishes .db.zst artifacts without requiring .db.gz', () async {
+      final zstDir = Directory.systemTemp.createTempSync('mneme-publish-zst-');
+      addTearDown(() => zstDir.deleteSync(recursive: true));
+      File('${zstDir.path}/ru.catalog.db.zst').writeAsBytesSync([1, 2, 3]);
+      File('${zstDir.path}/manifest.json').writeAsStringSync(
+        jsonEncode({
+          'ru': {
+            'version': '1.0+17',
+            'file': 'ru.catalog.db.zst',
+          },
+        }),
+      );
+      final publisher = DataPublisher(
+        dbOutputDir: zstDir.path,
+        processRunner: (executable, args, {runInShell = false}) async {
+          commandLog.add('$executable ${args.join(" ")}');
+          if (args.contains('view')) {
+            return ProcessResult(0, 1, '', 'not found');
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      await publisher.publish();
+      expect(commandLog[2], contains('ru.catalog.db.zst'));
     });
   });
 }

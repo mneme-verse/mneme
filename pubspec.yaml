@@ -13,6 +13,7 @@ environment:
 
 dependencies:
   any_ascii: ^1.0.0+1
+  archive: ^4.8.3
   bloc: ^9.2.3
   connectivity_plus: ^7.3.2
   crypto: ^3.0.8
@@ -39,7 +40,6 @@ dependencies:
   wakelock_plus: ^1.8.0
 
 dev_dependencies:
-  archive: ^4.3.0
   args: ^2.6.0
   bloc_test: ^10.0.0
   build_runner: ^2.17.1

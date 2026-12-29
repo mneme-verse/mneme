@@ -43,6 +43,7 @@ import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
@@ -2354,7 +2355,8 @@ class _HomeViewState extends State<HomeView> {
     final embInfo = manifest.embeddingModel;
     final embId = embInfo?.file ?? defaultEmbeddingModelId;
     final ftsMissing =
-        ftsInfo != null && !resources.isModulePresent('$lang.fts.db.gz');
+        ftsInfo != null &&
+        !ftsPackCandidates(lang).any(resources.isModulePresent);
     final embMissing = !resources.isModulePresent(embId, isModel: true);
     final vecMissing = !resources.isModulePresent(vectorIndexFileFor(lang));
     final semanticMissing =

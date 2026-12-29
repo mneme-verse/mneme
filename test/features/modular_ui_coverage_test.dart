@@ -292,7 +292,7 @@ void main() {
           ftsInstalledByLanguage: {'en': true},
           vectorsInstalledByLanguage: {'en': true},
           activeModules: {
-            'en.fts.db.gz': ModuleDownloadProgress(
+            'en.fts.db.zst': ModuleDownloadProgress(
               receivedBytes: 50,
               totalBytes: 100,
             ),

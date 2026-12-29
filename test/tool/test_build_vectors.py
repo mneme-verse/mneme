@@ -190,6 +190,33 @@ class BuildVectorsTest(unittest.TestCase):
             )
             self.assertEqual(cache_dims, {})
 
+    def test_open_db_supports_zst(self) -> None:
+        try:
+            import zstandard
+        except ImportError:
+            self.skipTest("zstandard not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_db = root / "en.db"
+            zst_db = root / "en.db.zst"
+            _create_sample_poems_db(
+                raw_db,
+                [("en:1", "Title 1", "Body 1")],
+            )
+            cctx = zstandard.ZstdCompressor(level=3)
+            with raw_db.open("rb") as fin, zst_db.open("wb") as fout:
+                cctx.copy_stream(fin, fout)
+            raw_db.unlink()
+
+            conn, tmp_path = bv._open_db(zst_db)
+            try:
+                rows = conn.execute("SELECT poem_key FROM poems").fetchall()
+                self.assertEqual(rows, [("en:1",)])
+            finally:
+                conn.close()
+                if tmp_path is not None and tmp_path.exists():
+                    tmp_path.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

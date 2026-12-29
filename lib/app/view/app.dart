@@ -21,6 +21,7 @@ import 'package:mneme/recitation/phonetics/uccharan_phonemizer.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_loader.dart';
 import 'package:mneme/resources/fts_database.dart';
@@ -205,9 +206,12 @@ class _AppState extends State<App> {
     String lang,
   ) async {
     await prefs.remove(installedCorpusVersionPrefKeyForLanguage(lang));
-    await _uninstallCorpusPackSafe('$lang.db.gz');
-    await _uninstallCorpusPackSafe('$lang.catalog.db.gz');
-    await _uninstallModuleSafe('$lang.fts.db.gz');
+    for (final id in corpusPackCandidates(lang)) {
+      await _uninstallCorpusPackSafe(id);
+    }
+    for (final id in ftsPackCandidates(lang)) {
+      await _uninstallModuleSafe(id);
+    }
     await _uninstallModuleSafe(vectorIndexFileFor(lang));
   }
 
@@ -229,33 +233,33 @@ class _AppState extends State<App> {
         if (purgeMissing) await _purgeLanguageResources(prefs, lang);
         continue;
       }
-      final fullId = '$lang.db.gz';
-      if (widget.resources.isCorpusPackPresent(fullId) &&
-          !await widget.resources.isCorpusPackInstalled(
-            fullId,
-            pack.sha256,
-          )) {
-        await widget.resources.uninstallCorpusPack(fullId);
-      }
       final catalog = pack.modules?.catalog;
-      final catalogId = '$lang.catalog.db.gz';
-      if (widget.resources.isCorpusPackPresent(catalogId) &&
-          (catalog == null ||
-              !await widget.resources.isCorpusPackInstalled(
-                catalog.file,
-                catalog.sha256,
-              ))) {
-        await widget.resources.uninstallCorpusPack(catalogId);
+      for (final id in corpusPackCandidates(lang)) {
+        if (!widget.resources.isCorpusPackPresent(id)) continue;
+        final matchesPrimary =
+            id == pack.file &&
+            await widget.resources.isCorpusPackInstalled(id, pack.sha256);
+        final matchesCatalog =
+            catalog != null &&
+            id == catalog.file &&
+            await widget.resources.isCorpusPackInstalled(
+              catalog.file,
+              catalog.sha256,
+            );
+        if (!matchesPrimary && !matchesCatalog) {
+          await widget.resources.uninstallCorpusPack(id);
+        }
       }
       final fts = pack.modules?.fts;
-      final ftsId = '$lang.fts.db.gz';
-      if (widget.resources.isModulePresent(ftsId) &&
-          (fts == null ||
-              !await widget.resources.isModuleInstalled(
-                ftsId,
-                fts.sha256,
-              ))) {
-        await widget.resources.uninstallModule(ftsId);
+      for (final ftsId in ftsPackCandidates(lang)) {
+        if (!widget.resources.isModulePresent(ftsId)) continue;
+        final matchesFts =
+            fts != null &&
+            ftsId == fts.file &&
+            await widget.resources.isModuleInstalled(ftsId, fts.sha256);
+        if (!matchesFts) {
+          await widget.resources.uninstallModule(ftsId);
+        }
       }
       final vec = pack.modules?.vectors;
       final vecId = vectorIndexFileFor(lang);
@@ -559,8 +563,10 @@ class _AppState extends State<App> {
               .fallbackResourceUrl(targetFile)
               ?.toString(),
         );
-        if (targetFile != pack.file) {
-          await _uninstallCorpusPackSafe(pack.file);
+        for (final otherId in corpusPackCandidates(language)) {
+          if (otherId != targetFile) {
+            await _uninstallCorpusPackSafe(otherId);
+          }
         }
         await prefs.setString(
           installedCorpusVersionPrefKeyForLanguage(language),

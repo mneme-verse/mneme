@@ -333,23 +333,39 @@ void main() {
     });
 
     test(
-      'accepts schema_version 4, 5, 6, and 7 and rejects schema_version 8',
+      'accepts schema_version 4 through 8 and rejects schema_version 9',
       () async {
         expect(maxSupportedCorpusSchemaVersion, corpusSchemaVersion);
         final hash = 'd' * 64;
-        for (final version in [4, 5, 6, 7]) {
+        for (final version in [4, 5, 6, 7, 8]) {
           final client = clientFor({
             'ru': {
-              'file': 'ru.catalog.db.gz',
+              'file': version >= 8 ? 'ru.catalog.db.zst' : 'ru.catalog.db.gz',
               'sha256': hash,
               'size': 2048,
               'version': corpusDataVersion,
               'schema_version': version,
               'modules': {
                 'catalog': {
-                  'file': 'ru.catalog.db.gz',
+                  'file': version >= 8
+                      ? 'ru.catalog.db.zst'
+                      : 'ru.catalog.db.gz',
                   'sha256': hash,
                   'size': 2048,
+                },
+                if (version >= 8) ...{
+                  'fts': {
+                    'file': 'ru.fts.db.zst',
+                    'sha256': hash,
+                    'size': 4096,
+                  },
+                  'shards': {
+                    'a11': {
+                      'file': 'ru.shard.a11.db.zst',
+                      'sha256': hash,
+                      'size': 1024,
+                    },
+                  },
                 },
               },
             },
@@ -357,19 +373,38 @@ void main() {
           final pack = await client.packFor('ru');
           expect(pack.schemaVersion, version);
           expect(pack.isModular, isTrue);
+          expect(pack.hasFullPack, isFalse);
         }
 
-        final v8Client = clientFor({
+        final fullClient = clientFor({
           'ru': {
-            'file': 'ru.db.gz',
+            'file': 'ru.db.zst',
+            'sha256': hash,
+            'size': 4096,
+            'version': corpusDataVersion,
+            'schema_version': 8,
+            'modules': {
+              'catalog': {
+                'file': 'ru.catalog.db.zst',
+                'sha256': hash,
+                'size': 2048,
+              },
+            },
+          },
+        });
+        expect((await fullClient.packFor('ru')).hasFullPack, isTrue);
+
+        final v9Client = clientFor({
+          'ru': {
+            'file': 'ru.db.zst',
             'sha256': hash,
             'size': 2048,
             'version': corpusDataVersion,
-            'schema_version': 8,
+            'schema_version': 9,
           },
         });
         await expectLater(
-          v8Client.packFor('ru'),
+          v9Client.packFor('ru'),
           throwsA(isA<CorpusManifestException>()),
         );
       },
@@ -626,19 +661,19 @@ void main() {
           );
         }
 
-        // Picks older compatible schema 7 when top entry is future schema 8.
+        // Picks older compatible schema 8 when top entry is future schema 9.
         final compat = clientReturning(
           (_) async => http.Response(
             jsonEncode({
               'version': '2.0+0',
-              'schema_version': 8,
+              'schema_version': 9,
               'releases': [
                 'not-a-map',
-                {'version': '2.0+0', 'schema_version': 8},
+                {'version': '2.0+0', 'schema_version': 9},
                 {
                   'version': '1.0+42',
                   'tag': 'data-v1.0+42',
-                  'schema_version': 7,
+                  'schema_version': 8,
                 },
               ],
             }),
@@ -652,9 +687,9 @@ void main() {
           (_) async => http.Response(
             jsonEncode({
               'version': '2.0+0',
-              'schema_version': 8,
+              'schema_version': 9,
               'releases': [
-                {'version': '2.0+0', 'schema_version': 8},
+                {'version': '2.0+0', 'schema_version': 9},
               ],
             }),
             200,

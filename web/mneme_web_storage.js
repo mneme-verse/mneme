@@ -7,7 +7,24 @@
 
   var CACHE_PREFIX = 'mneme-resources-v1-';
   var META_PREFIX = 'mneme.resource.v1.';
+  var ACTIVE_DB_PREFIX = 'mneme.activeCorpusDb.v1.';
   var activeControllers = new Map();
+
+  function getActiveCorpusDbSync(lang) {
+    try {
+      return localStorage.getItem(ACTIVE_DB_PREFIX + lang);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setActiveCorpusDbSync(lang, dbName) {
+    try {
+      localStorage.setItem(ACTIVE_DB_PREFIX + lang, String(dbName));
+    } catch (_) {
+      // Ignore storage quota errors in restricted privacy modes.
+    }
+  }
 
   function metaKey(namespace, id) {
     return META_PREFIX + namespace + '.' + id;
@@ -278,6 +295,15 @@
     return verified.sha256;
   }
 
+  function isGzipBytes(uint8Array) {
+    return (
+      uint8Array &&
+      uint8Array.length >= 2 &&
+      uint8Array[0] === 0x1f &&
+      uint8Array[1] === 0x8b
+    );
+  }
+
   async function downloadStoreAndGunzip(namespace, id, url, expectedSha256, expectedSize, onProgress) {
     if (await hasMatchingSha(namespace, id, expectedSha256)) {
       return readGunzipped(namespace, id);
@@ -291,7 +317,10 @@
       onProgress
     );
     await storeVerified(namespace, id, verified.bytes, verified.sha256);
-    return gunzipBytes(verified.bytes);
+    if (String(id).endsWith('.gz') || isGzipBytes(verified.bytes)) {
+      return gunzipBytes(verified.bytes);
+    }
+    return verified.bytes;
   }
 
   async function readGunzipped(namespace, id) {
@@ -300,7 +329,11 @@
     var match = await cache.match(cacheRequestUrl(namespace, id));
     if (!match) return null;
 
-    if (typeof DecompressionStream === 'function' && match.body) {
+    if (
+      String(id).endsWith('.gz') &&
+      typeof DecompressionStream === 'function' &&
+      match.body
+    ) {
       var decompressedStream = match.body.pipeThrough(new DecompressionStream('gzip'));
       var buffer = await new Response(decompressedStream).arrayBuffer();
       return new Uint8Array(buffer);
@@ -310,6 +343,8 @@
   }
 
   global.MnemeWebStorage = {
+    getActiveCorpusDbSync: getActiveCorpusDbSync,
+    setActiveCorpusDbSync: setActiveCorpusDbSync,
     hasKeySync: hasKeySync,
     getShaSync: getShaSync,
     markReadySync: markReadySync,

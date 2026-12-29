@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:mneme/resources/background_download_service.dart';
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/resource_installer_io.dart';
 import 'package:mneme/resources/resource_locks.dart';
 
@@ -90,11 +91,10 @@ class ResourceRepository {
   Future<bool> isCorpusPackInstalled(String id, String expectedSha256) =>
       _corpora.isInstalled(id, expectedSha256);
 
-  /// True when either the full `<lang>.db.gz` pack or the L0
-  /// `<lang>.catalog.db.gz` pack is installed for [language].
+  /// True when a full (`<lang>.db.{zst,gz}`) or L0 catalog
+  /// (`<lang>.catalog.db.{zst,gz}`) pack is installed for [language].
   bool isLanguageInstalled(String language) =>
-      isCorpusPackPresent('$language.db.gz') ||
-      isCorpusPackPresent('$language.catalog.db.gz');
+      corpusPackCandidates(language).any(isCorpusPackPresent);
 
   /// Removes a corpus pack or module file by [id].
   Future<void> uninstallCorpusPack(String id) => _corpora.uninstall(id);
@@ -134,8 +134,8 @@ class ResourceRepository {
   Future<void> uninstallModule(String id, {bool isModel = false}) =>
       (isModel ? _models : _corpora).uninstall(id);
 
-  /// Reads and (when `.gz`) gunzips module [id] off the UI isolate.
-  /// Returns `null` when the module is not installed.
+  /// Reads and (when `.zst` or `.gz`) decompresses module [id] off the UI
+  /// isolate. Returns `null` when the module is not installed.
   Future<Uint8List?> readGunzippedModuleBytes(
     String id, {
     bool isModel = false,
@@ -143,9 +143,11 @@ class ResourceRepository {
     final installer = isModel ? _models : _corpora;
     if (!installer.exists(id)) return null;
     final path = installer.pathFor(id).path;
+    final decodeZstd = id.endsWith('.zst');
     final decodeGzip = id.endsWith('.gz');
     final bytes = await Isolate.run(() {
       final raw = File(path).readAsBytesSync();
+      if (decodeZstd) return decodeZstdBytes(raw);
       return Uint8List.fromList(decodeGzip ? GZipCodec().decode(raw) : raw);
     });
     return bytes;

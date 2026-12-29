@@ -2,11 +2,13 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:mneme/recitation/passage_builder.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-/// Reads `shard_poems` and optionally `shard_passages` from decompressed SQLite
-/// shard bytes using a temporary file inside an isolate.
+/// Reads `shard_poems` and, when [includePassages] is true, reads
+/// `shard_passages` if present or derives passages client-side from
+/// `shard_poems` using a temporary file inside an isolate.
 Future<ShardPayload> readShardPayloadBytes(
   Uint8List dbBytes, {
   required String shardKey,
@@ -27,26 +29,28 @@ Future<ShardPayload> readShardPayloadBytes(
             body: row['body'] as String,
           ));
         }
-        final passages =
-            <
-              ({
-                String poemKey,
-                int startToken,
-                int endToken,
-                String searchText,
-              })
-            >[];
+        final passages = <RecitationPassageRow>[];
         if (includePassages) {
-          for (final row in db.select(
-            'SELECT poem_key, start_token, end_token, search_text '
-            'FROM shard_passages',
-          )) {
-            passages.add((
-              poemKey: row['poem_key'] as String,
-              startToken: row['start_token'] as int,
-              endToken: row['end_token'] as int,
-              searchText: row['search_text'] as String,
-            ));
+          final hasPassagesTable = db
+              .select(
+                'SELECT 1 FROM sqlite_master '
+                "WHERE type = 'table' AND name = 'shard_passages' LIMIT 1",
+              )
+              .isNotEmpty;
+          if (hasPassagesTable) {
+            for (final row in db.select(
+              'SELECT poem_key, start_token, end_token, search_text '
+              'FROM shard_passages',
+            )) {
+              passages.add((
+                poemKey: row['poem_key'] as String,
+                startToken: row['start_token'] as int,
+                endToken: row['end_token'] as int,
+                searchText: row['search_text'] as String,
+              ));
+            }
+          } else {
+            passages.addAll(buildPassagesForPoems(poemBodies));
           }
         }
         return ShardPayload(poemBodies: poemBodies, passages: passages);

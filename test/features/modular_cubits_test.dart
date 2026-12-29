@@ -631,9 +631,14 @@ void main() {
       expect(cubit.state.languageReceivedBytes, 2);
       expect(cubit.state.languageTotalBytes, catBytes.length);
 
-      // Cancel cancels both catalog and full pack ids.
+      // Cancel cancels both .zst and .gz full and catalog pack ids.
       cubit.cancelLanguageInstall();
-      expect(resources.canceledIds, ['en.catalog.db.gz', 'en.db.gz']);
+      expect(resources.canceledIds, [
+        'en.db.zst',
+        'en.db.gz',
+        'en.catalog.db.zst',
+        'en.catalog.db.gz',
+      ]);
 
       pending.completeError(const InstallCanceledException('en.catalog.db.gz'));
       await first;

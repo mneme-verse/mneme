@@ -1135,7 +1135,7 @@ List<Widget> _buildOfflineModuleRows({
         l10n.ftsSearchDesc,
         label,
       ])) {
-        final id = ftsInfo?.file ?? '$lang.fts.db.gz';
+        final id = ftsInfo?.file ?? '$lang.fts.db.zst';
         final progress = state.activeModules[id];
         rows.add(
           _ModuleRow(

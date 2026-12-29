@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/resource_types.dart';
 
 export 'package:mneme/resources/resource_types.dart';
@@ -65,6 +66,20 @@ external JSPromise<JSAny?> _jsRemove(JSString namespace, JSString id);
 
 @JS('MnemeWebStorage.abort')
 external void _jsAbort(JSString namespace, JSString id);
+
+@JS('MnemeWebStorage.getActiveCorpusDbSync')
+external JSString? _jsGetActiveCorpusDbSync(JSString lang);
+
+@JS('MnemeWebStorage.setActiveCorpusDbSync')
+external void _jsSetActiveCorpusDbSync(JSString lang, JSString dbName);
+
+/// Reads the last active browser corpus database name for [language].
+String? readActiveCorpusDbSync(String language) =>
+    _jsGetActiveCorpusDbSync(language.toJS)?.toDart;
+
+/// Records the active browser corpus database name for [language].
+void writeActiveCorpusDbSync(String language, String dbName) =>
+    _jsSetActiveCorpusDbSync(language.toJS, dbName.toJS);
 
 /// Reads the recorded SHA-256 hex digest for a cached resource synchronously.
 String? readCachedResourceShaSync(String namespace, String id) =>
@@ -193,7 +208,9 @@ class ResourceInstaller {
         await uninstall(id);
         throw InstallCanceledException(id);
       }
-      return result?.toDart;
+      final bytes = result?.toDart;
+      if (bytes == null) return null;
+      return id.endsWith('.zst') ? decodeZstdBytes(bytes) : bytes;
     } on Object catch (error, stackTrace) {
       _rethrowMappedError(id, error, stackTrace, cancelToken: cancelToken);
     }

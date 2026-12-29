@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/resource_installer_web.dart';
 import 'package:mneme/resources/resource_locks.dart';
 
@@ -56,8 +57,7 @@ class ResourceRepository {
       demoMode ? _corpora.exists(id) : _corpora.isInstalled(id, expectedSha256);
 
   bool isLanguageInstalled(String language) =>
-      isCorpusPackPresent('$language.db.gz') ||
-      isCorpusPackPresent('$language.catalog.db.gz');
+      corpusPackCandidates(language).any(isCorpusPackPresent);
 
   Future<void> uninstallCorpusPack(String id) => _corpora.uninstall(id);
 

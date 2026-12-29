@@ -14,7 +14,7 @@ import 'package:http/http.dart' as http;
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/poem_first_line.dart';
 import 'package:mneme/db/poem_length.dart';
-import 'package:mneme/recitation/normalized_text.dart';
+import 'package:mneme/recitation/passage_builder.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/fts_database.dart'
     show ftsModulePassagesFtsDdl, ftsModulePoemsFtsDdl;
@@ -24,6 +24,9 @@ import 'package:sqlite3/sqlite3.dart';
 import 'author_names.dart';
 import 'r2_cache.dart';
 import 'typography.dart';
+
+export 'package:mneme/recitation/passage_builder.dart'
+    show passageStrideTokens, passageWindowTokens;
 
 export 'r2_cache.dart' show CorpusArchiveCache;
 
@@ -60,12 +63,6 @@ const _languageNames = {
   'ru': 'Русский',
   'sl': 'Slovenščina',
 };
-
-/// Number of normalized tokens covered by one recitation passage window.
-const passageWindowTokens = 32;
-
-/// Token stride between successive passage windows.
-const passageStrideTokens = 16;
 
 /// PoeTree corpus ETL script that downloads and converts PoeTree JSON files
 /// to SQLite database.
@@ -160,8 +157,14 @@ void main(List<String> args) async {
         final dbDir = Directory(builder.dbOutputDir);
         for (final lang in selectedLanguages) {
           final rawDb = File(path.join(dbDir.path, '$lang.db'));
+          final zstDb = File(path.join(dbDir.path, '$lang.db.zst'));
           final gzDb = File(path.join(dbDir.path, '$lang.db.gz'));
-          if (!rawDb.existsSync() && gzDb.existsSync()) {
+          if (!rawDb.existsSync() && zstDb.existsSync()) {
+            print('  ↳ Decompressing ${path.basename(zstDb.path)}...');
+            final compressed = await zstDb.readAsBytes();
+            final decoded = ZstdDecoder().decodeBytes(compressed);
+            await rawDb.writeAsBytes(decoded);
+          } else if (!rawDb.existsSync() && gzDb.existsSync()) {
             print('  ↳ Decompressing ${path.basename(gzDb.path)}...');
             final compressed = await gzDb.readAsBytes();
             final decoded = GZipCodec().decode(compressed);
@@ -236,21 +239,21 @@ ArgParser _buildArgParser() {
     ..addFlag(
       'compress',
       defaultsTo: true,
-      help: 'Compress built .db files to .db.gz (disable with --no-compress).',
+      help: 'Compress built .db files to .db.zst (disable with --no-compress).',
     )
     ..addFlag(
       'modular',
       negatable: false,
       help:
-          'Generate L0 catalog, L1 author/bucket shards, and L2 FTS index '
-          'packs alongside full databases.',
+          'Generate L0 catalog, L1 body-only shards, and L2 FTS index '
+          'packs.',
     )
     ..addFlag(
       'modular-only',
       negatable: false,
       help:
-          'Skip PoeTree download/build; gunzip existing <lang>.db.gz if '
-          'needed, build modular artifacts, and regenerate manifest.json.',
+          'Skip PoeTree download/build; decompress existing <lang>.db.{zst,gz} '
+          'if needed, build modular artifacts, and regenerate manifest.json.',
     )
     ..addOption(
       'major-author-threshold',
@@ -269,12 +272,12 @@ ArgParser _buildArgParser() {
     )
     ..addMultiOption(
       'clean-before',
-      allowed: ['poetree', 'db', 'gz'],
+      allowed: ['poetree', 'db', 'gz', 'zst'],
       help:
           'Clean specific files BEFORE processing.\n'
           'poetree: Remove .poetree/ directory (ZIP + JSON)\n'
           'db: Remove uncompressed .db files\n'
-          'gz: Remove compressed .db.gz files',
+          'gz/zst: Remove compressed .db.gz and .db.zst files',
     )
     ..addMultiOption(
       'clean-after',
@@ -434,8 +437,10 @@ class PoeTreeBuilder {
 
     final dbDir = Directory(dbOutputDir);
 
-    // Clean database files (both .db and .db.gz)
-    if (cleanTargets.contains('db') || cleanTargets.contains('gz')) {
+    // Clean database files (.db, .db.gz, .db.zst, and modular archives)
+    final cleanCompressed =
+        cleanTargets.contains('gz') || cleanTargets.contains('zst');
+    if (cleanTargets.contains('db') || cleanCompressed) {
       if (dbDir.existsSync()) {
         final entities = dbDir.listSync();
         for (final entity in entities) {
@@ -445,12 +450,12 @@ class PoeTreeBuilder {
           var lang = '';
           var shouldDelete = false;
 
-          // Handle .db.gz files
-          if (cleanTargets.contains('gz') && filename.endsWith('.db.gz')) {
-            lang = filename.substring(0, filename.length - 6); // Remove .db.gz
+          if (cleanCompressed &&
+              (filename.endsWith('.db.gz') || filename.endsWith('.db.zst'))) {
+            lang = filename.split('.').first;
             shouldDelete = selectedLanguages.contains(lang);
           }
-          // Handle .db files (not .db.gz)
+          // Handle .db files (not .db.gz/.db.zst)
           else if (cleanTargets.contains('db') && filename.endsWith('.db')) {
             lang = filename.substring(0, filename.length - 3);
             shouldDelete = selectedLanguages.contains(lang);
@@ -1305,9 +1310,9 @@ class PoeTreeBuilder {
 
       // Recompress when the database is newer than its archive, so a
       // rebuilt database never ships behind a stale pack.
-      final gzFile = File(path.setExtension(f.path, '.db.gz'));
-      if (gzFile.existsSync() &&
-          !f.lastModifiedSync().isAfter(gzFile.lastModifiedSync())) {
+      final zstFile = File(path.setExtension(f.path, '.db.zst'));
+      if (zstFile.existsSync() &&
+          !f.lastModifiedSync().isAfter(zstFile.lastModifiedSync())) {
         print('     ⏭️  Skipping $lang compression (already compressed)');
         return false;
       }
@@ -1514,24 +1519,13 @@ class PoeTreeBuilder {
         }
         await compressor(catalogFile.path);
 
-        // 2. Build L1 shards.
+        // 2. Build L1 shards (bodies only; clients derive recitation passages
+        // locally when the L2 FTS module is not installed).
         final poemsByShard = <String, List<Row>>{};
-        final poemKeyById = <int, String>{};
         for (final r in poemRows) {
           final id = r['id'] as int;
-          poemKeyById[id] = r['poem_key'] as String;
           final shardId = shardByPoemId[id]!;
           poemsByShard.putIfAbsent(shardId, () => <Row>[]).add(r);
-        }
-
-        final passagesByShard = <String, List<Row>>{};
-        for (final r in source.select(
-          'SELECT poem_id, start_token, end_token, search_text '
-          'FROM poem_passages ORDER BY poem_id, start_token',
-        )) {
-          final shardId = shardByPoemId[r['poem_id'] as int];
-          if (shardId == null) continue;
-          passagesByShard.putIfAbsent(shardId, () => <Row>[]).add(r);
         }
 
         final shardDbPaths = <String>[];
@@ -1550,18 +1544,6 @@ class PoeTreeBuilder {
                   body TEXT NOT NULL
                 )
               ''')
-              ..execute('''
-                CREATE TABLE shard_passages (
-                  poem_key TEXT NOT NULL,
-                  start_token INTEGER NOT NULL,
-                  end_token INTEGER NOT NULL,
-                  search_text TEXT NOT NULL
-                )
-              ''')
-              ..execute(
-                'CREATE INDEX shard_passages_poem_key_idx '
-                'ON shard_passages (poem_key)',
-              )
               ..execute('BEGIN');
 
             final insertPoem = shardDb.prepare(
@@ -1571,24 +1553,6 @@ class PoeTreeBuilder {
               insertPoem.execute([r['poem_key'], r['body']]);
             }
             insertPoem.close();
-
-            final shardPassages = passagesByShard[shardId] ?? const <Row>[];
-            final insertPassage = shardDb.prepare(
-              'INSERT INTO shard_passages '
-              '(poem_key, start_token, end_token, search_text) '
-              'VALUES (?, ?, ?, ?)',
-            );
-            for (final r in shardPassages) {
-              final poemKey = poemKeyById[r['poem_id'] as int];
-              if (poemKey == null) continue;
-              insertPassage.execute([
-                poemKey,
-                r['start_token'],
-                r['end_token'],
-                r['search_text'],
-              ]);
-            }
-            insertPassage.close();
 
             shardDb
               ..execute('COMMIT')
@@ -1675,6 +1639,9 @@ class PoeTreeBuilder {
           insertIdx.close();
           insertFts.close();
 
+          final poemKeyById = <int, String>{
+            for (final r in poemRows) r['id'] as int: r['poem_key'] as String,
+          };
           final insertPass = ftsDb.prepare(
             'INSERT INTO poem_passages '
             '(id, poem_id, poem_key, start_token, end_token) '
@@ -1722,20 +1689,46 @@ class PoeTreeBuilder {
     }
   }
 
-  /// Generate manifest.json for all .db.gz files (and optional modular /
-  /// vector / embedding model artifacts).
+  /// Generate manifest.json for all `.db.zst`/`.db.gz` full or catalog-primary
+  /// packs (and optional modular / vector / embedding model artifacts).
   Future<void> generateManifest() async {
     final dbDir = Directory(dbOutputDir);
     if (!dbDir.existsSync()) return;
 
     final allFiles = dbDir.listSync().whereType<File>().toList();
-    final gzFiles = allFiles.where((f) {
+    final fullPackByLang = <String, File>{};
+    final catalogPackByLang = <String, File>{};
+    for (final f in allFiles) {
       final name = path.basename(f.path);
-      return name.endsWith('.db.gz') &&
-          !name.contains('.catalog.') &&
-          !name.contains('.shard.') &&
-          !name.contains('.fts.');
-    }).toList();
+      if (name.contains('.shard.') || name.contains('.fts.')) continue;
+      if (name.contains('.catalog.')) {
+        if (name.endsWith('.catalog.db.zst')) {
+          final lang = name.substring(
+            0,
+            name.length - '.catalog.db.zst'.length,
+          );
+          catalogPackByLang[lang] = f;
+        } else if (name.endsWith('.catalog.db.gz')) {
+          final lang = name.substring(
+            0,
+            name.length - '.catalog.db.gz'.length,
+          );
+          catalogPackByLang.putIfAbsent(lang, () => f);
+        }
+        continue;
+      }
+      if (name.endsWith('.db.zst')) {
+        final lang = name.substring(0, name.length - '.db.zst'.length);
+        fullPackByLang[lang] = f;
+      } else if (name.endsWith('.db.gz')) {
+        final lang = name.substring(0, name.length - '.db.gz'.length);
+        fullPackByLang.putIfAbsent(lang, () => f);
+      }
+    }
+    final languages = <String>{
+      ...fullPackByLang.keys,
+      ...catalogPackByLang.keys,
+    }.toList()..sort();
 
     final manifest = <String, dynamic>{};
 
@@ -1798,18 +1791,26 @@ class PoeTreeBuilder {
       }
     }
 
-    for (final file in gzFiles) {
-      final filename = path.basename(file.path);
-      final lang = filename.replaceAll('.db.gz', '');
+    for (final lang in languages) {
+      final primaryFile = fullPackByLang[lang] ?? catalogPackByLang[lang]!;
+      final filename = path.basename(primaryFile.path);
 
-      final bytes = await file.readAsBytes();
+      final bytes = await primaryFile.readAsBytes();
       final size = bytes.length;
       final sha256Hash = sha256.convert(bytes).toString();
 
-      // Uncompressed size, from the sibling .db when it still exists
-      final rawDb = File(path.withoutExtension(file.path));
-      final uncompressedSize = rawDb.existsSync() ? rawDb.lengthSync() : size;
-      final corpusLicense = readCorpusLicense(rawDb);
+      // Uncompressed size & license, preferring sibling raw .db when present
+      // and falling back to sibling .catalog.db for catalog-primary releases.
+      final siblingRaw = File(path.withoutExtension(primaryFile.path));
+      final fullRaw = File(path.join(dbDir.path, '$lang.db'));
+      final catalogRaw = File(path.join(dbDir.path, '$lang.catalog.db'));
+      final licenseSource = fullRaw.existsSync()
+          ? fullRaw
+          : (catalogRaw.existsSync() ? catalogRaw : siblingRaw);
+      final uncompressedSize = siblingRaw.existsSync()
+          ? siblingRaw.lengthSync()
+          : size;
+      final corpusLicense = readCorpusLicense(licenseSource);
       final licenseObj =
           corpusLicense != null && corpusLicense.contains('Wikisource')
           ? combinedWikisourceLicenseObj(lang)
@@ -1847,40 +1848,63 @@ class PoeTreeBuilder {
     print('     ✓ Manifest generated with ${manifest.length} entries');
   }
 
+  File? _preferZstOrGz(Directory dbDir, String stem) {
+    final zst = File(path.join(dbDir.path, '$stem.zst'));
+    if (zst.existsSync()) return zst;
+    final gz = File(path.join(dbDir.path, '$stem.gz'));
+    if (gz.existsSync()) return gz;
+    return null;
+  }
+
   Future<Map<String, dynamic>?> _buildModulesManifestEntry(
     Directory dbDir,
     List<File> allFiles,
     String lang, {
     required String modelId,
   }) async {
-    final catalogGz = File(path.join(dbDir.path, '$lang.catalog.db.gz'));
-    final ftsGz = File(path.join(dbDir.path, '$lang.fts.db.gz'));
+    final catalogArchive = _preferZstOrGz(dbDir, '$lang.catalog.db');
+    final ftsArchive = _preferZstOrGz(dbDir, '$lang.fts.db');
     final vecGz = File(path.join(dbDir.path, '$lang.vec.bin.gz'));
     final shardPrefix = '$lang.shard.';
-    final shardFiles = allFiles.where((f) {
+    final shardById = <String, File>{};
+    for (final f in allFiles) {
       final name = path.basename(f.path);
-      return name.startsWith(shardPrefix) && name.endsWith('.db.gz');
-    }).toList()..sort((a, b) => a.path.compareTo(b.path));
+      if (!name.startsWith(shardPrefix)) continue;
+      if (name.endsWith('.db.zst')) {
+        final shardId = name.substring(
+          shardPrefix.length,
+          name.length - '.db.zst'.length,
+        );
+        shardById[shardId] = f;
+      } else if (name.endsWith('.db.gz')) {
+        final shardId = name.substring(
+          shardPrefix.length,
+          name.length - '.db.gz'.length,
+        );
+        shardById.putIfAbsent(shardId, () => f);
+      }
+    }
+    final sortedShardIds = shardById.keys.toList()..sort();
 
-    if (!catalogGz.existsSync() &&
-        !ftsGz.existsSync() &&
+    if (catalogArchive == null &&
+        ftsArchive == null &&
         !vecGz.existsSync() &&
-        shardFiles.isEmpty) {
+        sortedShardIds.isEmpty) {
       return null;
     }
 
     final modules = <String, dynamic>{};
 
-    if (catalogGz.existsSync()) {
-      final bytes = await catalogGz.readAsBytes();
+    if (catalogArchive != null) {
+      final bytes = await catalogArchive.readAsBytes();
       modules['catalog'] = {
-        'file': path.basename(catalogGz.path),
+        'file': path.basename(catalogArchive.path),
         'size': bytes.length,
         'sha256': sha256.convert(bytes).toString(),
       };
     }
 
-    if (shardFiles.isNotEmpty) {
+    if (sortedShardIds.isNotEmpty) {
       final shards = <String, dynamic>{};
       final catalogRaw = File(path.join(dbDir.path, '$lang.catalog.db'));
       final authorIdsByShard = <String, List<int>>{};
@@ -1909,11 +1933,9 @@ class PoeTreeBuilder {
         }
       }
 
-      for (final sf in shardFiles) {
+      for (final shardId in sortedShardIds) {
+        final sf = shardById[shardId]!;
         final name = path.basename(sf.path);
-        final shardId = name
-            .substring(shardPrefix.length)
-            .replaceAll('.db.gz', '');
         final bytes = await sf.readAsBytes();
         shards[shardId] = {
           'file': name,
@@ -1928,10 +1950,10 @@ class PoeTreeBuilder {
       modules['shards'] = shards;
     }
 
-    if (ftsGz.existsSync()) {
-      final bytes = await ftsGz.readAsBytes();
+    if (ftsArchive != null) {
+      final bytes = await ftsArchive.readAsBytes();
       modules['fts'] = {
-        'file': path.basename(ftsGz.path),
+        'file': path.basename(ftsArchive.path),
         'size': bytes.length,
         'sha256': sha256.convert(bytes).toString(),
       };
@@ -2368,21 +2390,13 @@ Future<int> buildPassages(AppDatabase db) async {
 List<Map<String, dynamic>> _buildPassageChunk(List<(int, String)> rows) {
   final out = <Map<String, dynamic>>[];
   for (final (poemId, body) in rows) {
-    final tokens = normalizeRecitationText(body).tokens;
-    if (tokens.isEmpty) continue;
-
-    for (var start = 0; start < tokens.length; start += passageStrideTokens) {
-      final end = math.min(start + passageWindowTokens, tokens.length);
+    for (final passage in buildPassagesForPoem(poemKey: '', body: body)) {
       out.add({
         'poem_id': poemId,
-        'start_token': start,
-        'end_token': end,
-        'search_text': tokens
-            .sublist(start, end)
-            .map((token) => token.key)
-            .join(' '),
+        'start_token': passage.startToken,
+        'end_token': passage.endToken,
+        'search_text': passage.searchText,
       });
-      if (end == tokens.length) break;
     }
   }
   return out;
@@ -2537,27 +2551,28 @@ Future<void> _defaultZipExtractor(String zipPath, String outputDir) async {
   await extractFileToDisk(zipPath, outputDir);
 }
 
-/// Compress a single file using multi-threaded `pigz` when available,
-/// falling back to `dart:io` [GZipCodec].
+/// Compress a single file to `.zst` using multi-threaded `zstd` when available,
+/// falling back to pure-Dart [ZstdEncoder].
 ///
-/// GZip decodes with `dart:io` on every platform (including Android), where
-/// the previously used Zstandard native blob cannot load.
+/// The client decodes Zstandard with pure-Dart `ZstdDecoder` (package:archive)
+/// on every platform (native mobile, desktop, and web).
 Future<void> compressFile(String filePath) async {
-  final output = File('$filePath.gz');
+  final output = File('$filePath.zst');
   try {
-    final result = await Process.run('pigz', [
+    final result = await Process.run('zstd', [
       '-k',
       '-f',
-      '-9',
-      '-n',
+      '-15',
+      '-T0',
+      '-q',
       filePath,
     ]);
     if (result.exitCode == 0 && output.existsSync()) return;
   } on ProcessException {
-    // Fall back to pure-Dart GZip when `pigz` is unavailable.
+    // Fall back to pure-Dart Zstd when `zstd` is unavailable.
   }
   final input = File(filePath);
   final bytes = await input.readAsBytes();
-  final compressed = GZipCodec(level: 9).encode(bytes);
+  final compressed = ZstdEncoder(level: 9).encodeBytes(bytes);
   await output.writeAsBytes(compressed);
 }
