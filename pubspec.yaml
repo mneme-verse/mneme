@@ -22,7 +22,7 @@ dependencies:
   ffi: ^2.1.0
   flutter:
     sdk: flutter
-  flutter_bloc: ^9.1.1
+  flutter_bloc: ^9.1.4
   flutter_localizations:
     sdk: flutter
   fsrs: ^2.0.1
