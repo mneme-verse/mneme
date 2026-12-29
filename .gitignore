@@ -139,3 +139,6 @@ tool/wikisource_extractor/target/
 
 # Wikimedia pageviews dumps
 .wikimedia_dumps/
+
+# Generated Google Play graphic assets (regenerate via tool/generate_play_assets.py)
+docs/google-play/assets/

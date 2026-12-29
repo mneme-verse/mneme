@@ -1,0 +1,5 @@
+Initial Google Play release of Mneme!
+• 100% offline voice recitation with real-time word-by-word feedback (GigaAM v4 / Nemotron 3.5).
+• FSRS spaced repetition with stanza-by-stanza study, progressive concealment, and tap-to-peek hints.
+• Modular Russian and English public-domain poetry libraries with offline full-text and semantic search.
+• Import and edit your own poems, choose Classic or Modern Light/Dark themes, and study privately with no accounts or ads.

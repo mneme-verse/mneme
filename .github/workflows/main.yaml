@@ -56,6 +56,8 @@ jobs:
               - 'tool/build_popularity.py'
               - 'tool/build_vectors.py'
               - 'tool/verify_android_artifact.py'
+              - 'tool/generate_play_assets.py'
+              - 'docs/google-play/**'
               - 'test/tool/**'
               - '.github/workflows/main.yaml'
               - '.github/actions/setup-flutter/**'

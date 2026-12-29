@@ -226,6 +226,12 @@ python3 tool/verify_android_artifact.py --require-signed \
 
 In GitHub Actions, run [`.github/workflows/release.yaml`](.github/workflows/release.yaml) manually with `build_android_bundle: true` to download signed `mneme-production-arm64-bundle` artifacts (`.aab` + `.apk` + `.sha256`) for Google Play testing, or push a `v*` tag to also publish them to a GitHub Release.
 
+Store listing copy, EN/RU metadata, and Play Console declarations live in [`docs/google-play/README.md`](docs/google-play/README.md). Generated PNG assets under `docs/google-play/assets/` are gitignored; generate the 15-file bundle locally or run [`.github/workflows/play-assets.yaml`](.github/workflows/play-assets.yaml) manually to download the `google-play-assets` CI artifact:
+
+```sh
+python3 tool/generate_play_assets.py
+```
+
 ## Website (`site/`)
 
 The official bilingual (EN / RU) landing page and Privacy Policy live in `site/` and are published to `https://mneme-verse.github.io/` (hosted in `mneme-verse/mneme-verse.github.io`). The Flutter Web app remains hosted on Cloudflare Pages (`https://mneme-07u.pages.dev`) for native `COOP`/`COEP` headers.
