@@ -2,7 +2,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:material_ui/material_ui.dart';
 
-/// Deep Ink Indigo seed color shared with the Mneme Lyre launcher icon.
+/// Deep Ink Indigo seed color for the Modern theme style.
 const Color mnemeSeedColor = Color(0xFF253668);
 
 /// Primary serif font family used for poem verses and Classic headings.

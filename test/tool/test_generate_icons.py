@@ -141,10 +141,12 @@ class TestGenerateIcons(unittest.TestCase):
     def test_android_icon_and_splash_xmls_parse(self) -> None:
         xml_files = (
             "android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+            "android/app/src/main/res/drawable/ic_launcher_monochrome.xml",
             "android/app/src/main/res/drawable/ic_launch_image.xml",
             "android/app/src/main/res/mipmap-anydpi-v26/launcher_icon.xml",
             "android/app/src/main/res/drawable/launch_background.xml",
             "android/app/src/main/res/drawable-v21/launch_background.xml",
+            "android/app/src/main/res/values/colors.xml",
             "android/app/src/main/res/values-v31/styles.xml",
             "android/app/src/main/res/values-night-v31/styles.xml",
         )
