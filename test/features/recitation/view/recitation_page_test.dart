@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -979,7 +980,7 @@ void main() {
     });
 
     testWidgets(
-      'masks upcoming lines in targeted mode and supports peek and read-aloud',
+      'masks upcoming lines in targeted mode and supports tap-to-peek lines',
       (tester) async {
         final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
         await tester.pumpWidget(
@@ -1006,48 +1007,69 @@ void main() {
 
         expect(
           find.byKey(const ValueKey('recitation-peek-line')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const ValueKey('recitation-read-aloud-toggle')),
-          findsOneWidget,
+          findsNothing,
         );
         String bodyText() => tester
             .widget<Text>(find.byKey(const ValueKey('recitation-poem-body')))
             .textSpan!
             .toPlainText();
+        List<TapGestureRecognizer> lineRecognizers() {
+          final root =
+              tester
+                      .widget<Text>(
+                        find.byKey(const ValueKey('recitation-poem-body')),
+                      )
+                      .textSpan!
+                  as TextSpan;
+          final result = <TapGestureRecognizer>[];
+          for (final span in root.children!.whereType<TextSpan>()) {
+            final rec = span.recognizer;
+            if (rec is TapGestureRecognizer && !result.contains(rec)) {
+              result.add(rec);
+            }
+          }
+          return result;
+        }
 
         expect(bodyText(), contains('Once'));
+        expect(bodyText(), isNot(contains('upon')));
         expect(bodyText(), isNot(contains('midnight')));
         expect(bodyText(), isNot(contains('dreary')));
+        expect(lineRecognizers().length, 3);
 
-        // Peek reveals the rest of the current line, then next line.
-        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        // Tap line 0 to reveal the rest of the current line only.
+        lineRecognizers()[0].onTap!();
         await tester.pumpAndSettle();
         expect(bodyText(), contains('upon'));
         expect(bodyText(), isNot(contains('midnight')));
+        expect(bodyText(), isNot(contains('dreary')));
 
-        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        // Tap line 2 directly while line 1 remains masked.
+        lineRecognizers()[2].onTap!();
+        await tester.pumpAndSettle();
+        expect(bodyText(), contains('dreary'));
+        expect(bodyText(), isNot(contains('midnight')));
+
+        // Tap line 2 again to hide it back.
+        lineRecognizers()[2].onTap!();
+        await tester.pumpAndSettle();
+        expect(bodyText(), isNot(contains('dreary')));
+
+        // Tap line 1 to reveal it independently.
+        lineRecognizers()[1].onTap!();
         await tester.pumpAndSettle();
         expect(bodyText(), contains('midnight'));
         expect(bodyText(), isNot(contains('dreary')));
 
-        // Tapping peek through the end reaches no-op guard cleanly.
-        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        // Reciting the remaining words reveals full text and clears taps.
+        await driver.onTranscript('Once upon a midnight dreary night');
         await tester.pumpAndSettle();
-        expect(bodyText(), contains('dreary'));
-        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
-        await tester.pumpAndSettle();
-
-        // Read-aloud toggle switches off peek button and reveals full text.
-        await tester.tap(
-          find.byKey(const ValueKey('recitation-read-aloud-toggle')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('recitation-peek-line')),
-          findsNothing,
-        );
+        expect(bodyText(), contains('dreary night'));
+        expect(lineRecognizers(), isEmpty);
       },
     );
 
@@ -1093,20 +1115,38 @@ void main() {
             .widget<Text>(find.byKey(const ValueKey('recitation-poem-body')))
             .textSpan!
             .toPlainText();
+        List<TapGestureRecognizer> lineRecognizers() {
+          final root =
+              tester
+                      .widget<Text>(
+                        find.byKey(const ValueKey('recitation-poem-body')),
+                      )
+                      .textSpan!
+                  as TextSpan;
+          final result = <TapGestureRecognizer>[];
+          for (final span in root.children!.whereType<TextSpan>()) {
+            final rec = span.recognizer;
+            if (rec is TapGestureRecognizer && !result.contains(rec)) {
+              result.add(rec);
+            }
+          }
+          return result;
+        }
 
         expect(bodyText(), contains('It was many'));
         expect(bodyText(), isNot(contains('year ago')));
         expect(
           find.byKey(const ValueKey('recitation-peek-line')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const ValueKey('recitation-read-aloud-toggle')),
-          findsOneWidget,
+          findsNothing,
         );
+        expect(lineRecognizers().length, 1);
 
-        // Peek reveals the next line while still listening.
-        await tester.tap(find.byKey(const ValueKey('recitation-peek-line')));
+        // Tap line 1 to reveal it while still listening.
+        lineRecognizers().single.onTap!();
         await tester.pumpAndSettle();
         expect(bodyText(), contains('year ago'));
 
@@ -1117,17 +1157,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(bodyText(), isNot(contains('year ago')));
 
-        // Stopping reveals the full poem text.
+        // Stopping reveals the full poem text and clears line recognizers.
         await tester.tap(find.byIcon(Icons.stop));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)),
         );
         await tester.pumpAndSettle();
         expect(bodyText(), contains('year ago'));
-        expect(
-          find.byKey(const ValueKey('recitation-peek-line')),
-          findsNothing,
-        );
+        expect(lineRecognizers(), isEmpty);
       },
     );
 

@@ -1561,14 +1561,6 @@
     "@reviewSaveFailed": {
         "description": "Error message shown when submitting an FSRS review fails"
     },
-    "peekNextLine": "Peek next line",
-    "@peekNextLine": {
-        "description": "Button during closed-book recitation to reveal the next line of the poem"
-    },
-    "readAloudMode": "Read aloud",
-    "@readAloudMode": {
-        "description": "Toggle during targeted recitation to show the full poem text instead of hiding upcoming words"
-    },
     "downloadFailedRetry": "Download failed. Check your connection and try again.",
     "@downloadFailedRetry": {
         "description": "Error message shown when manually downloading an author's poems fails"

@@ -308,8 +308,6 @@
     "dismissHintTooltip": "Скрыть подсказку",
     "discardAndRetry": "Сбросить дубль",
     "reviewSaveFailed": "Не удалось сохранить оценку. Попробуйте ещё раз.",
-    "peekNextLine": "Подсмотреть строку",
-    "readAloudMode": "Чтение вслух",
     "downloadFailedRetry": "Не удалось скачать. Проверьте сеть и повторите попытку.",
     "voiceCheckScoreMistakes": "{mistakes, plural, =0{Без ошибок · {score}%} one{{mistakes} ошибка · {score}%} few{{mistakes} ошибки · {score}%} many{{mistakes} ошибок · {score}%} other{{mistakes} ошибки · {score}%}}",
     "voiceCheckNoWords": "Слова пока не распознаны",

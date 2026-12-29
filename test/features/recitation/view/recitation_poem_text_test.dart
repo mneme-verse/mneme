@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -210,7 +211,7 @@ void main() {
                   (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
                 ],
                 hidePending: true,
-                revealUpToToken: 2,
+                peekedLines: const {0},
               ),
             ),
           ),
@@ -221,6 +222,185 @@ void main() {
         expect(rendered, contains('____ ____'));
         expect(rendered, isNot(contains('midnight')));
         expect(rendered, isNot(contains('!')));
+      },
+    );
+
+    testWidgets(
+      'supports tap-to-peek on any line with maskable tokens and manages '
+      'line recognizers cleanly',
+      (tester) async {
+        final poem = normalizeRecitationText(
+          '«Once, upon\n\na midnight\ndreary night!',
+        );
+        final toggled = <int>[];
+
+        Widget buildSubject({
+          required List<WordFeedback> feedback,
+          bool hidePending = true,
+          Set<int> peekedLines = const <int>{},
+          ValueChanged<int>? onTogglePeekLine,
+        }) => MaterialApp(
+          theme: ThemeData.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: RecitationPoemText(
+              normalizedText: poem,
+              feedback: feedback,
+              hidePending: hidePending,
+              peekedLines: peekedLines,
+              onTogglePeekLine: onTogglePeekLine,
+              transitionDuration: Duration.zero,
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildSubject(
+            feedback: const [
+              (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+            ],
+            onTogglePeekLine: toggled.add,
+          ),
+        );
+
+        var spans = textSpansOf(tester);
+        final openingQuote = spans.firstWhere((s) => s.text == '«');
+        final onceSpan = spans.firstWhere((s) => s.text == 'Once');
+        final commaSpan = spans.firstWhere((s) => s.text == ',');
+        final line0Space = spans.firstWhere((s) => s.text == ' ');
+        final line0Hidden = spans.firstWhere((s) => s.text == '____');
+        final stanzaBreak = spans.firstWhere((s) => s.text == '\n\n');
+        final lineBreak = spans.firstWhere((s) => s.text == '\n');
+
+        // Same-line spans share one recognizer; newline breaks have none.
+        final line0Rec = onceSpan.recognizer! as TapGestureRecognizer;
+        expect(openingQuote.recognizer, same(line0Rec));
+        expect(commaSpan.recognizer, same(line0Rec));
+        expect(line0Space.recognizer, same(line0Rec));
+        expect(line0Hidden.recognizer, same(line0Rec));
+        expect(stanzaBreak.recognizer, isNull);
+        expect(lineBreak.recognizer, isNull);
+
+        // Real hit-test tap on line 0 and line 2 invokes onTogglePeekLine with
+        // the exact lineIndex (blank line gives 'a midnight' lineIndex 2).
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.byKey(const ValueKey('recitation-poem-body')),
+        );
+        final plain = spans.map((s) => s.text ?? '').join();
+        Offset centerOf(String target) {
+          final start = plain.indexOf(target);
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(
+              baseOffset: start,
+              extentOffset: start + target.length,
+            ),
+          );
+          return paragraph.localToGlobal(boxes.first.toRect().center);
+        }
+
+        await tester.tapAt(centerOf('Once'));
+        await tester.tapAt(centerOf('____\n____'));
+        await tester.pump();
+        expect(toggled, [0, 2]);
+
+        // Collect distinct line recognizers before revealing line 3.
+        final distinctRecs = <TapGestureRecognizer>[];
+        for (final span in spans) {
+          final rec = span.recognizer;
+          if (rec is TapGestureRecognizer && !distinctRecs.contains(rec)) {
+            distinctRecs.add(rec);
+          }
+        }
+        expect(distinctRecs.length, 3);
+        final line2RecBefore = distinctRecs[1];
+        distinctRecs[2].onTap!();
+        expect(toggled, [0, 2, 3]);
+
+        // Peeking line 3 reveals it (including tail '!') while line 2 stays
+        // masked; reciting all tokens on line 0 removes line 0's recognizer
+        // while keeping line 2's recognizer instance alive.
+        await tester.pumpWidget(
+          buildSubject(
+            feedback: const [
+              (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+              (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+            ],
+            peekedLines: const {3},
+            onTogglePeekLine: toggled.add,
+          ),
+        );
+        spans = textSpansOf(tester);
+        expect(
+          spans.firstWhere((s) => s.text == 'Once').recognizer,
+          isNull,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == 'upon').recognizer,
+          isNull,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == '____').recognizer,
+          same(line2RecBefore),
+        );
+        final line3Rec =
+            spans.firstWhere((s) => s.text == 'dreary').recognizer!
+                as TapGestureRecognizer;
+        expect(
+          spans.firstWhere((s) => s.text == '!').recognizer,
+          same(line3Rec),
+        );
+        expect(
+          spans.map((s) => s.text ?? '').join(),
+          contains('dreary night!'),
+        );
+        expect(
+          spans.map((s) => s.text ?? '').join(),
+          isNot(contains('midnight')),
+        );
+
+        // Mid-poem start: peeking line 0 reveals tokens before firstRecited.
+        await tester.pumpWidget(
+          buildSubject(
+            feedback: const [
+              (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+              (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+            ],
+            peekedLines: const {0},
+            onTogglePeekLine: toggled.add,
+          ),
+        );
+        final midRendered = textSpansOf(tester).map((s) => s.text ?? '').join();
+        expect(midRendered, contains('«Once, upon'));
+        expect(midRendered, contains('a midnight'));
+        expect(midRendered, isNot(contains('dreary')));
+
+        // No recognizers when hidePending is false or callback is null.
+        await tester.pumpWidget(
+          buildSubject(
+            feedback: const [],
+            hidePending: false,
+            onTogglePeekLine: toggled.add,
+          ),
+        );
+        expect(textSpansOf(tester).every((s) => s.recognizer == null), isTrue);
+
+        await tester.pumpWidget(
+          buildSubject(
+            feedback: const [],
+          ),
+        );
+        expect(textSpansOf(tester).every((s) => s.recognizer == null), isTrue);
+
+        // Recreate active recognizers and unmount to verify clean disposal.
+        await tester.pumpWidget(
+          buildSubject(
+            feedback: const [],
+            onTogglePeekLine: toggled.add,
+          ),
+        );
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        expect(tester.takeException(), isNull);
       },
     );
 
