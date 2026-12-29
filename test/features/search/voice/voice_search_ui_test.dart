@@ -439,7 +439,7 @@ void main() {
           find.descendant(
             of: find.byKey(const ValueKey('voice-search-fts-hint')),
             matching: find.text(
-              'Could not download search index. Try again later in Settings.',
+              'No internet connection. Check your connection and try again.',
             ),
           ),
           findsOneWidget,

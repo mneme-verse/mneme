@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
@@ -29,6 +31,7 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
 /// Dedicated GitHub-profile style page for a single author showing offline
@@ -75,7 +78,10 @@ class AuthorPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(authorName)),
+      appBar: AppBar(
+        title: Text(authorName),
+        actions: const [DownloadsActionButton()],
+      ),
       body: SafeArea(
         top: false,
         bottom: false,
@@ -141,10 +147,14 @@ class _AuthorViewState extends State<AuthorView> {
   final Map<String, bool> _expandedGroups = <String, bool>{};
   ({int downloaded, int total})? _stats;
   bool _downloading = false;
+  bool _downloadQueued = false;
+  bool _userCanceledDownload = false;
   int _downloadDone = 0;
   int _downloadTotal = 0;
   int _autoDownloadEpoch = 0;
   bool _autoDownloadTriggered = false;
+  String? _authorTaskId;
+  StreamSubscription<DownloadManagerState>? _authorDownloadSub;
   bool _localSearchHintDismissed = false;
   String? _lastAppliedPresetId;
   List<PoemFilterPreset> _localPresets = kDefaultFilterPresets;
@@ -496,6 +506,7 @@ class _AuthorViewState extends State<AuthorView> {
     _voice = VoiceSearchController(
       poetryRepository: context.read<PoetryRepository>(),
       resources: _maybeReadResources(),
+      downloadManager: maybeReadDownloadManager(context),
       phonemizer: maybeReadPhonemizer(context),
       autoDownloadGuard: guard,
       onCellularAutoDownloadBlocked: _onCellularAutoDownloadBlocked,
@@ -523,6 +534,11 @@ class _AuthorViewState extends State<AuthorView> {
       _autoDownloadEpoch++;
       _autoDownloadTriggered = false;
       _downloading = false;
+      _downloadQueued = false;
+      _userCanceledDownload = false;
+      _authorTaskId = null;
+      unawaited(_authorDownloadSub?.cancel());
+      _authorDownloadSub = null;
       _downloadDone = 0;
       _downloadTotal = 0;
       _searchController.clear();
@@ -539,6 +555,8 @@ class _AuthorViewState extends State<AuthorView> {
   @override
   void dispose() {
     _autoDownloadEpoch++;
+    unawaited(_authorDownloadSub?.cancel());
+    _authorDownloadSub = null;
     _voice.dispose();
     _searchController.dispose();
     unawaited(_cubit.close());
@@ -602,12 +620,107 @@ class _AuthorViewState extends State<AuthorView> {
     await _downloadAll(auto: true, epoch: epoch);
   }
 
+  void _cancelDownload() {
+    final taskId = _authorTaskId;
+    final manager = maybeReadDownloadManager(context);
+    if (taskId != null && manager != null) {
+      manager.cancelTask(taskId);
+      setState(() {
+        _downloading = false;
+        _downloadQueued = false;
+      });
+      return;
+    }
+    _userCanceledDownload = true;
+    if (mounted) {
+      setState(() {
+        _downloading = false;
+        _downloadQueued = false;
+      });
+    }
+  }
+
   Future<void> _downloadAll({bool auto = false, int? epoch}) async {
     if (_downloading) return;
     final activeEpoch = epoch ?? _autoDownloadEpoch;
     final poetry = context.read<PoetryRepository>();
+    final manager = maybeReadDownloadManager(context);
+    _userCanceledDownload = false;
+    if (manager != null) {
+      final taskId = DownloadManagerCubit.authorTaskId(
+        widget.authorName,
+        language: _filters.language,
+      );
+      _authorTaskId = taskId;
+      void syncFromTask(DownloadTask? task) {
+        if (!mounted || activeEpoch != _autoDownloadEpoch) return;
+        if (task == null) {
+          setState(() {
+            _downloading = false;
+            _downloadQueued = false;
+          });
+          return;
+        }
+        if (task.isActive) {
+          setState(() {
+            _downloading = true;
+            _downloadQueued = task.isQueued;
+            _downloadDone = task.completedCount;
+            _downloadTotal = task.totalCount;
+          });
+        } else if (task.isFailed) {
+          setState(() {
+            _downloading = false;
+            _downloadQueued = false;
+          });
+        }
+      }
+
+      setState(() {
+        _downloading = true;
+        _downloadQueued = false;
+        _downloadDone = 0;
+        _downloadTotal = 0;
+      });
+      final future = manager.enqueueAuthorPoems(
+        authorName: widget.authorName,
+        poetry: poetry,
+        language: _filters.language,
+        languages: _filters.language == null ? widget.activeLanguages : null,
+      );
+      syncFromTask(manager.state.taskFor(taskId));
+      unawaited(_authorDownloadSub?.cancel());
+      _authorDownloadSub = manager.stream.listen(
+        (s) => syncFromTask(s.taskFor(taskId)),
+      );
+      final ok = await future;
+      await _authorDownloadSub?.cancel();
+      _authorDownloadSub = null;
+      if (!mounted || activeEpoch != _autoDownloadEpoch) return;
+      if (!ok) {
+        final failedTask = manager.state.taskFor(taskId);
+        if (!auto && failedTask != null && failedTask.isFailed) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                formatDownloadError(context.l10n, failedTask.error),
+              ),
+            ),
+          );
+        }
+      }
+      setState(() {
+        _downloading = false;
+        _downloadQueued = false;
+      });
+      await _loadStats(epoch: activeEpoch);
+      _cubit.reload();
+      return;
+    }
+
     setState(() {
       _downloading = true;
+      _downloadQueued = false;
       _downloadDone = 0;
       _downloadTotal = 0;
     });
@@ -616,24 +729,37 @@ class _AuthorViewState extends State<AuthorView> {
         widget.authorName,
         language: _filters.language,
         languages: _filters.language == null ? widget.activeLanguages : null,
-        isCancelled: () => !mounted || activeEpoch != _autoDownloadEpoch,
+        isCancelled: () =>
+            _userCanceledDownload ||
+            !mounted ||
+            activeEpoch != _autoDownloadEpoch,
         onProgress: (completed, total) {
-          if (!mounted || activeEpoch != _autoDownloadEpoch) return;
+          if (!mounted ||
+              _userCanceledDownload ||
+              activeEpoch != _autoDownloadEpoch) {
+            return;
+          }
           setState(() {
             _downloadDone = completed;
             _downloadTotal = total;
           });
         },
       );
-    } on Object {
-      if (!auto && mounted && activeEpoch == _autoDownloadEpoch) {
+    } on Object catch (error) {
+      if (!auto &&
+          !_userCanceledDownload &&
+          mounted &&
+          activeEpoch == _autoDownloadEpoch) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.downloadFailedRetry)),
+          SnackBar(content: Text(formatDownloadError(context.l10n, error))),
         );
       }
     } finally {
       if (mounted && activeEpoch == _autoDownloadEpoch) {
-        setState(() => _downloading = false);
+        setState(() {
+          _downloading = false;
+          _downloadQueued = false;
+        });
         await _loadStats(epoch: activeEpoch);
         _cubit.reload();
       }
@@ -943,17 +1069,19 @@ class _AuthorViewState extends State<AuthorView> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      l10n.offlineDownloadStatus(
-                                        downloaded,
-                                        total,
+                                    if (!_downloading) ...[
+                                      Text(
+                                        l10n.offlineDownloadStatus(
+                                          downloaded,
+                                          total,
+                                        ),
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
                                       ),
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 4),
+                                      const SizedBox(height: 4),
+                                    ],
                                     DownloadProgressBar(
                                       key: _downloading
                                           ? const ValueKey(
@@ -970,9 +1098,16 @@ class _AuthorViewState extends State<AuthorView> {
                                               _downloadTotal,
                                             )
                                           : null,
+                                      isQueued: _downloading && _downloadQueued,
                                       color: missing
                                           ? scheme.primary
                                           : semantics.success,
+                                      onCancel: _downloading
+                                          ? _cancelDownload
+                                          : null,
+                                      cancelKey: const ValueKey(
+                                        'author-download-cancel',
+                                      ),
                                     ),
                                   ],
                                 ),

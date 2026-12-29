@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/db/connection/study_connection.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
@@ -24,6 +25,7 @@ import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_loader.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
@@ -101,10 +103,15 @@ class _AppState extends State<App> {
   static const _loading = 'loading';
   static const _onboarding = 'onboarding';
 
+  final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   late final AppPreferencesCubit _preferencesCubit;
   late final AutoDownloadGuard _autoDownloadGuard;
   late final SemanticSearchService _semanticSearch;
   late final ManifestCorpusShardLoader _shardLoader;
+  late final DownloadManagerCubit _downloadManager;
+  StreamSubscription<DownloadManagerState>? _downloadBusySub;
+  StreamSubscription<DownloadCompletionEvent>? _downloadEventsSub;
   late final Phonemizer? _phonemizer;
   late final ShareIntentService _shareIntentService;
   late final bool _ownsShareService;
@@ -148,6 +155,20 @@ class _AppState extends State<App> {
       manifestClient: widget.manifestClient,
       resources: widget.resources,
     );
+    _downloadManager = DownloadManagerCubit(
+      resources: widget.resources,
+      manifestClient: widget.manifestClient,
+      semanticSearch: _semanticSearch,
+      onFtsInstalled: _reloadFtsDatabase,
+      onSpeechModelInstalled: _onSpeechModelChanged,
+      resolvePrefs: _resolvePrefs,
+    );
+    _downloadBusySub = _downloadManager.stream.listen((dlState) {
+      _webSession.setBusy('global_downloads', busy: dlState.hasActiveDownloads);
+    });
+    _downloadEventsSub = _downloadManager.events.listen(
+      _onDownloadCompletionEvent,
+    );
     _phonemizer = (widget.phonemizerOpener ?? UccharanPhonemizer.tryCreate)();
     if (_phonemizer case final phonemizer?) {
       unawaited(phonemizer.prepare());
@@ -158,6 +179,31 @@ class _AppState extends State<App> {
     unawaited(_checkInitialShare());
     _prefsLoadFuture = _preferencesCubit.load();
     unawaited(_restoreState());
+  }
+
+  void _onDownloadCompletionEvent(DownloadCompletionEvent event) {
+    if (!mounted || !event.succeeded || !event.notifyUser) return;
+    final messenger = _scaffoldMessengerKey.currentState;
+    final ctx = _scaffoldMessengerKey.currentContext;
+    if (messenger == null || ctx == null) return;
+    final l10n = ctx.l10n;
+    final fakeTask = DownloadTask(
+      id: event.taskId,
+      kind: event.kind,
+      language: event.language,
+      modelId: event.modelId,
+      authorName: event.authorName,
+      status: DownloadTaskStatus.completed,
+      priority: DownloadPriority.fts,
+      createdAt: DateTime.now(),
+    );
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          l10n.downloadReadySnack(localizedDownloadTaskTitle(l10n, fakeTask)),
+        ),
+      ),
+    );
   }
 
   Future<void> _checkInitialShare() async {
@@ -519,6 +565,11 @@ class _AppState extends State<App> {
 
   void _onSpeechModelChanged(String modelId, {String? language}) {
     if (!mounted) return;
+    if (_mode == _loading || _mode == _onboarding) {
+      final targetLang = language ?? 'ru';
+      _selectedSpeechModel.setForLanguage(targetLang, modelId);
+      return;
+    }
     final targetLang = language ?? _language;
     setState(() {
       if (targetLang == _language) {
@@ -594,6 +645,9 @@ class _AppState extends State<App> {
   @override
   void dispose() {
     unawaited(_shareSubscription?.cancel());
+    unawaited(_downloadBusySub?.cancel());
+    unawaited(_downloadEventsSub?.cancel());
+    unawaited(_downloadManager.close());
     if (_ownsShareService) {
       _shareIntentService.dispose();
     }
@@ -626,6 +680,7 @@ class _AppState extends State<App> {
     final app = BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
       builder: (context, prefsState) {
         return MaterialApp(
+          scaffoldMessengerKey: _scaffoldMessengerKey,
           title: 'Mneme',
           theme: MnemeTheme.light(
             poemFontSize: prefsState.poemFontSize,
@@ -668,8 +723,11 @@ class _AppState extends State<App> {
 
     final withPreferences = RepositoryProvider<WebSessionController>.value(
       value: _webSession,
-      child: BlocProvider<AppPreferencesCubit>.value(
-        value: _preferencesCubit,
+      child: MultiBlocProvider(
+        providers: [
+          BlocProvider<AppPreferencesCubit>.value(value: _preferencesCubit),
+          BlocProvider<DownloadManagerCubit>.value(value: _downloadManager),
+        ],
         child: app,
       ),
     );

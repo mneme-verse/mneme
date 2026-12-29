@@ -570,12 +570,13 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(
-          find.text('Downloading speech model · 10 of 32 MB'),
-          findsOneWidget,
-        );
+        expect(find.text('Downloading speech model…'), findsOneWidget);
+        expect(find.text('10 of 32 MB'), findsOneWidget);
         final progressBar = tester.widget<LinearProgressIndicator>(
-          find.byKey(const ValueKey('recitation-prepare-progress')),
+          find.descendant(
+            of: find.byKey(const ValueKey('recitation-prepare-progress')),
+            matching: find.byType(LinearProgressIndicator),
+          ),
         );
         expect(progressBar.value, closeTo(10 / 32, 0.001));
 
@@ -1269,6 +1270,9 @@ void main() {
         );
         await tester.pump();
         await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
+        await tester.pump();
+        await tester.pump();
         installGate.complete();
         await tester.pump();
         await tester.pump();
@@ -1324,13 +1328,19 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
 
         expect(statesController.hasListener, isFalse);
-        expect(find.textContaining('Download failed'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('recitation-retry-download')),
+          findsOneWidget,
+        );
       },
     );
 

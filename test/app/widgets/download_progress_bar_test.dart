@@ -326,8 +326,11 @@ void main() {
       scrollableState.position.jumpTo(400);
       await tester.pumpAndSettle();
       expect(find.text('Library & offline data'), findsOneWidget);
-      scrollableState.position.jumpTo(750);
-      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Speech recognition'),
+        150,
+        scrollable: listScrollable,
+      );
       expect(find.text('Speech recognition'), findsOneWidget);
       scrollableState.position.jumpTo(0);
       await tester.pumpAndSettle();
@@ -429,6 +432,10 @@ void main() {
       );
       when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
 
+      tester.view.physicalSize = const Size(1200, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(
         _wrapApp(
           const SettingsPage(language: 'en', languages: ['en']),
@@ -442,10 +449,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final ftsRow = find.byKey(const ValueKey('settings-module-fts-en'));
       final listScrollable = find.byWidgetPredicate(
         (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
       );
+      final expandEn = find.byKey(const ValueKey('settings-lang-expand-en'));
+      await tester.scrollUntilVisible(
+        expandEn,
+        150,
+        scrollable: listScrollable,
+      );
+      await tester.tap(expandEn);
+      await tester.pumpAndSettle();
+
+      final ftsRow = find.byKey(const ValueKey('settings-module-fts-en'));
       await tester.scrollUntilVisible(
         ftsRow,
         150,
@@ -465,13 +481,14 @@ void main() {
           totalBytes: 8 * 1024 * 1024,
         ),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('2 of 8 MB'), findsOneWidget);
       expect(find.text('25%'), findsOneWidget);
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('settings-module-cancel-fts-en')),
       );
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.tap(
         find.byKey(const ValueKey('settings-module-cancel-fts-en')),
       );

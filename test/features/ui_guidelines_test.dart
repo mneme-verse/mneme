@@ -300,10 +300,7 @@ void main() {
         expect(cubit.state.phase, OnboardingPhase.completed);
         expect(cubit.state.installedLanguages, ['ru', 'en']);
         expect(prefs.getStringList('selected_languages'), ['ru', 'en']);
-        verify(
-          () => resources.installSpeechModel(speechModelForLanguage('ru')),
-        ).called(1);
-        verifyNever(() => resources.installSpeechModel(sileroVadModel));
+        verifyNever(() => resources.installSpeechModel(any()));
       },
     );
   });

@@ -52,6 +52,27 @@ const Map<String, int> fallbackCatalogPackBytes = {
   'en': 9187056,
 };
 
+/// Fallback compressed L2 FTS index pack sizes in bytes for
+/// [corpusDataVersion], used for upfront download estimates before
+/// `manifest.json` loads.
+const Map<String, int> fallbackFtsPackBytes = {
+  'ru': 76212647,
+  'en': 132311854,
+};
+
+/// Fallback compressed L4 vector index pack sizes in bytes for
+/// [corpusDataVersion], used for upfront download estimates before
+/// `manifest.json` loads.
+const Map<String, int> fallbackVectorPackBytes = {
+  'ru': 21002663,
+  'en': 22350844,
+};
+
+/// Fallback compressed shared L3 embedding model size in bytes for
+/// [corpusDataVersion], used for upfront download estimates before
+/// `manifest.json` loads.
+const int fallbackEmbeddingModelBytes = 29722739;
+
 /// Fallback compressed pack size in bytes for languages not listed in
 /// [fallbackCorpusPackBytes].
 const int defaultFallbackCorpusPackBytes = 120 * 1024 * 1024;

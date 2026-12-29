@@ -22,6 +22,7 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/corpus_shard_types.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
@@ -115,6 +116,7 @@ void main() {
       when(() => cubit.removeSemanticSearch(any())).thenAnswer((_) async {});
       when(() => cubit.installFtsModule(any())).thenAnswer((_) async {});
       when(() => cubit.removeFtsModule(any())).thenAnswer((_) async {});
+      when(() => cubit.hasLegacyFullCorpus(any())).thenReturn(false);
     });
 
     tearDown(() async {
@@ -189,6 +191,8 @@ void main() {
 
         await tester.pumpWidget(buildSettings());
         await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('settings-lang-expand-ru')));
+        await tester.pumpAndSettle();
 
         expect(
           find.byKey(const ValueKey('settings-offline-poems-ru')),
@@ -203,7 +207,7 @@ void main() {
           findsOne,
         );
         // Combined size when shared model is not yet installed: 33 + 5 = 38 MB.
-        expect(find.text('38.0 MB'), findsOne);
+        expect(find.text('38 MB'), findsOne);
 
         final semanticInstall = find.descendant(
           of: find.byKey(const ValueKey('settings-module-semantic-ru')),
@@ -255,17 +259,19 @@ void main() {
 
         await tester.pumpWidget(buildSettings());
         await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('settings-lang-expand-en')));
+        await tester.pumpAndSettle();
 
         expect(
           find.byKey(const ValueKey('settings-module-error')),
           findsOne,
         );
-        expect(find.byIcon(Icons.wifi_off_outlined), findsOne);
+        expect(find.byIcon(Icons.wifi_off_outlined), findsNWidgets(2));
         expect(
           find.text(
             'No internet connection. Check your connection and try again.',
           ),
-          findsOne,
+          findsWidgets,
         );
         expect(find.textContaining('DNS failure'), findsNothing);
 
@@ -687,22 +693,33 @@ void main() {
       );
 
       testWidgets(
-        'OnboardingPage renders fast-start and deferred-speech options',
+        'OnboardingPage renders expandable resource tree and toggles modules',
         (tester) async {
           final cubit = _MockOnboardingCubit();
           final controller = StreamController<OnboardingState>.broadcast();
           addTearDown(controller.close);
           when(() => cubit.stream).thenAnswer((_) => controller.stream);
+          when(() => cubit.toggleLanguage(any())).thenReturn(null);
           when(
-            () => cubit.toggleFastStart(value: any(named: 'value')),
-          ).thenReturn(null);
-          when(
-            () => cubit.toggleDeferSpeechModel(value: any(named: 'value')),
+            () => cubit.toggleModule(
+              any(),
+              fts: any(named: 'fts'),
+              semantic: any(named: 'semantic'),
+              speechModel: any(named: 'speechModel'),
+            ),
           ).thenReturn(null);
 
           const s1 = OnboardingState.languageSelection(
             selectedLanguages: ['en'],
-            fastStart: true,
+            selections: {
+              'en': LanguageDownloadSelection(
+                enabled: true,
+                fts: true,
+                semantic: true,
+                speechModel: true,
+              ),
+              'ru': LanguageDownloadSelection(),
+            },
             catalogPackBytes: {'en': 5 * 1024 * 1024},
           );
           when(() => cubit.state).thenReturn(s1);
@@ -716,18 +733,23 @@ void main() {
           await tester.pump();
 
           await tester.tap(
-            find.byKey(const ValueKey('onboarding-fast-start-switch')),
+            find.byKey(const ValueKey('onboarding-expand-en')),
           );
-          verify(() => cubit.toggleFastStart(value: false)).called(1);
+          await tester.pumpAndSettle();
 
           await tester.tap(
-            find.byKey(const ValueKey('onboarding-defer-speech-switch')),
+            find.byKey(const ValueKey('onboarding-mod-en-fts')),
           );
-          verify(() => cubit.toggleDeferSpeechModel(value: false)).called(1);
+          verify(() => cubit.toggleModule('en', fts: false)).called(1);
+
+          final speechRow = find.byKey(
+            const ValueKey('onboarding-mod-en-speech'),
+          );
+          await tester.ensureVisible(speechRow);
+          await tester.tap(speechRow);
+          verify(() => cubit.toggleModule('en', speechModel: false)).called(1);
 
           const s3 = OnboardingState.languageSelection(
-            fastStart: true,
-            deferSpeechModel: false,
             catalogPackBytes: {'en': 5 * 1024 * 1024},
           );
           when(() => cubit.state).thenReturn(s3);
@@ -742,14 +764,6 @@ void main() {
             ),
             findsOne,
           );
-
-          const s4 = OnboardingState.languageSelection(
-            catalogPackBytes: {'en': 5 * 1024 * 1024},
-          );
-          when(() => cubit.state).thenReturn(s4);
-          controller.add(s4);
-          await tester.pump();
-          expect(find.textContaining('Corpus ~'), findsNWidgets(2));
 
           // Exercise fallbackCatalogPackBytes in estimateOnboardingDownloadMb.
           expect(

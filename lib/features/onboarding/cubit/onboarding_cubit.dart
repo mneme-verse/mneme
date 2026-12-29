@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/wake_lock.dart';
@@ -27,16 +29,16 @@ int estimatedCorpusPackMbFor(
 
 /// Phases of first-run resource installation.
 enum OnboardingPhase {
-  /// The user is choosing one or more corpus languages.
+  /// The user is choosing one or more corpus languages and modules.
   languageSelection,
 
-  /// Resources are being downloaded and verified.
+  /// Immediate L0 catalog packs are being downloaded and verified.
   installing,
 
-  /// All resources are installed and the selection is persisted.
+  /// Catalog packs are installed and selection is persisted.
   completed,
 
-  /// The last install attempt failed or was canceled.
+  /// The last install attempt failed.
   failed,
 }
 
@@ -56,6 +58,26 @@ List<String> defaultOnboardingLanguagesForLocale(String? languageCode) {
   return const <String>['en'];
 }
 
+/// Builds the default per-language hierarchical selection map.
+Map<String, LanguageDownloadSelection> buildDefaultOnboardingSelections({
+  required List<String> activeLanguages,
+  required bool isWeb,
+  bool isCellular = false,
+}) {
+  final result = <String, LanguageDownloadSelection>{};
+  for (final lang in onboardingLanguages) {
+    final enabled = activeLanguages.contains(lang);
+    final autoModules = enabled && !isCellular;
+    result[lang] = LanguageDownloadSelection(
+      enabled: enabled,
+      fts: autoModules,
+      semantic: autoModules,
+      speechModel: autoModules && !isWeb,
+    );
+  }
+  return Map<String, LanguageDownloadSelection>.unmodifiable(result);
+}
+
 /// Typed onboarding state. Byte progress refers to the resource named by
 /// [resource].
 class OnboardingState {
@@ -64,11 +86,16 @@ class OnboardingState {
     this.language,
     this.selectedLanguages = const <String>['ru'],
     this.installedLanguages = const <String>[],
-    this.fastStart = false,
+    this.selections = const <String, LanguageDownloadSelection>{},
+    this.isCellular = false,
+    this.fastStart = true,
     this.fullPackAvailable = true,
     this.deferSpeechModel = true,
     this.corpusPackBytes = const <String, int>{},
     this.catalogPackBytes = const <String, int>{},
+    this.ftsPackBytes = const <String, int>{},
+    this.vectorPackBytes = const <String, int>{},
+    this.embeddingModelBytes,
     this.resource,
     this.receivedBytes = 0,
     this.totalBytes = 0,
@@ -79,11 +106,16 @@ class OnboardingState {
 
   const OnboardingState.languageSelection({
     this.selectedLanguages = const <String>['ru'],
-    this.fastStart = false,
+    this.selections = const <String, LanguageDownloadSelection>{},
+    this.isCellular = false,
+    this.fastStart = true,
     this.fullPackAvailable = true,
     this.deferSpeechModel = true,
     this.corpusPackBytes = const <String, int>{},
     this.catalogPackBytes = const <String, int>{},
+    this.ftsPackBytes = const <String, int>{},
+    this.vectorPackBytes = const <String, int>{},
+    this.embeddingModelBytes,
   }) : phase = OnboardingPhase.languageSelection,
        language = null,
        installedLanguages = const <String>[],
@@ -98,11 +130,16 @@ class OnboardingState {
   final String? language;
   final List<String> selectedLanguages;
   final List<String> installedLanguages;
+  final Map<String, LanguageDownloadSelection> selections;
+  final bool isCellular;
   final bool fastStart;
   final bool fullPackAvailable;
   final bool deferSpeechModel;
   final Map<String, int> corpusPackBytes;
   final Map<String, int> catalogPackBytes;
+  final Map<String, int> ftsPackBytes;
+  final Map<String, int> vectorPackBytes;
+  final int? embeddingModelBytes;
   final OnboardingResource? resource;
   final int receivedBytes;
   final int totalBytes;
@@ -110,16 +147,25 @@ class OnboardingState {
   final int totalSteps;
   final Object? error;
 
+  LanguageDownloadSelection selectionFor(String lang) =>
+      selections[lang] ??
+      LanguageDownloadSelection(enabled: selectedLanguages.contains(lang));
+
   OnboardingState copyWith({
     OnboardingPhase? phase,
     String? language,
     List<String>? selectedLanguages,
     List<String>? installedLanguages,
+    Map<String, LanguageDownloadSelection>? selections,
+    bool? isCellular,
     bool? fastStart,
     bool? fullPackAvailable,
     bool? deferSpeechModel,
     Map<String, int>? corpusPackBytes,
     Map<String, int>? catalogPackBytes,
+    Map<String, int>? ftsPackBytes,
+    Map<String, int>? vectorPackBytes,
+    int? embeddingModelBytes,
     OnboardingResource? resource,
     int? receivedBytes,
     int? totalBytes,
@@ -132,11 +178,16 @@ class OnboardingState {
       language: language ?? this.language,
       selectedLanguages: selectedLanguages ?? this.selectedLanguages,
       installedLanguages: installedLanguages ?? this.installedLanguages,
+      selections: selections ?? this.selections,
+      isCellular: isCellular ?? this.isCellular,
       fastStart: fastStart ?? this.fastStart,
       fullPackAvailable: fullPackAvailable ?? this.fullPackAvailable,
       deferSpeechModel: deferSpeechModel ?? this.deferSpeechModel,
       corpusPackBytes: corpusPackBytes ?? this.corpusPackBytes,
       catalogPackBytes: catalogPackBytes ?? this.catalogPackBytes,
+      ftsPackBytes: ftsPackBytes ?? this.ftsPackBytes,
+      vectorPackBytes: vectorPackBytes ?? this.vectorPackBytes,
+      embeddingModelBytes: embeddingModelBytes ?? this.embeddingModelBytes,
       resource: resource,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
@@ -188,8 +239,9 @@ int estimateOnboardingDownloadMb({
   return corpusMb + (totalModelBytes / (1024 * 1024)).round();
 }
 
-/// Installs corpus packs and speech models for one or more chosen languages,
-/// then persists the selection.
+/// Installs lightweight L0 catalog packs for the chosen languages on
+/// Onboarding, then persists the selection so optional heavy modules can run
+/// in the background via `DownloadManagerCubit`.
 class OnboardingCubit extends Cubit<OnboardingState> {
   OnboardingCubit({
     required this._resources,
@@ -199,6 +251,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     this._prefs,
     DeviceWakeLock? wakeLock,
     BackgroundDownloadService? backgroundDownloadService,
+    NetworkTypeChecker? checkNetwork,
     List<String>? initialSelectedLanguages,
     this.isWeb = kIsWeb,
   }) : _speechModelOverride = speechModel,
@@ -207,15 +260,30 @@ class OnboardingCubit extends Cubit<OnboardingState> {
        _backgroundDownloadService =
            backgroundDownloadService ??
            const PlatformBackgroundDownloadService(owner: 'onboarding'),
+       _checkNetwork = checkNetwork ?? defaultNetworkTypeChecker,
        super(
-         OnboardingState.languageSelection(
-           selectedLanguages:
-               initialSelectedLanguages != null &&
-                   initialSelectedLanguages.isNotEmpty
-               ? List<String>.unmodifiable(initialSelectedLanguages)
-               : const <String>['ru'],
+         _buildInitialState(
+           initialSelectedLanguages: initialSelectedLanguages,
+           isWeb: isWeb,
          ),
        );
+
+  static OnboardingState _buildInitialState({
+    required List<String>? initialSelectedLanguages,
+    required bool isWeb,
+  }) {
+    final initial =
+        initialSelectedLanguages != null && initialSelectedLanguages.isNotEmpty
+        ? List<String>.unmodifiable(initialSelectedLanguages)
+        : const <String>['ru'];
+    return OnboardingState.languageSelection(
+      selectedLanguages: initial,
+      selections: buildDefaultOnboardingSelections(
+        activeLanguages: initial,
+        isWeb: isWeb,
+      ),
+    );
+  }
 
   final ResourceRepository _resources;
   final CorpusManifestClient _manifestClient;
@@ -224,17 +292,18 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   final SharedPreferences? _prefs;
   final DeviceWakeLock _wakeLock;
   final BackgroundDownloadService _backgroundDownloadService;
+  final NetworkTypeChecker _checkNetwork;
   final bool isWeb;
-  bool _fastStartTouched = false;
+  bool _selectionsTouched = false;
   bool _languagesTouched = false;
   _OnboardingRun? _run;
 
   static const _notificationTitle = 'Mneme';
-  static const _defaultCorpusNotificationText = 'Downloading poem corpus';
+  static const _defaultCorpusNotificationText = 'Downloading poem catalog';
   static const _defaultModelNotificationText = 'Downloading speech model';
   static const _notificationThrottle = Duration(milliseconds: 500);
 
-  /// Notification body shown while downloading corpus packs.
+  /// Notification body shown while downloading catalog packs.
   String corpusNotificationText = _defaultCorpusNotificationText;
 
   /// Notification body shown while downloading speech recognition models.
@@ -261,19 +330,77 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   void toggleLanguage(String language) {
     if (state.phase != OnboardingPhase.languageSelection) return;
     _languagesTouched = true;
+    _selectionsTouched = true;
     final current = List<String>.from(state.selectedLanguages);
+    final nextSelections = Map<String, LanguageDownloadSelection>.from(
+      state.selections,
+    );
     if (current.contains(language)) {
       current.remove(language);
+      nextSelections[language] = const LanguageDownloadSelection();
     } else {
       current.add(language);
+      final autoModules = !state.isCellular;
+      nextSelections[language] = LanguageDownloadSelection(
+        enabled: true,
+        fts: autoModules,
+        semantic: autoModules,
+        speechModel: autoModules && !isWeb,
+      );
     }
-    emit(state.copyWith(selectedLanguages: List<String>.unmodifiable(current)));
+    emit(
+      state.copyWith(
+        selectedLanguages: List<String>.unmodifiable(current),
+        selections: Map<String, LanguageDownloadSelection>.unmodifiable(
+          nextSelections,
+        ),
+      ),
+    );
+  }
+
+  /// Toggles an optional child module inside [language].
+  ///
+  /// Enabling any child module automatically enables [language].
+  void toggleModule(
+    String language, {
+    bool? fts,
+    bool? semantic,
+    bool? speechModel,
+  }) {
+    if (state.phase != OnboardingPhase.languageSelection) return;
+    _languagesTouched = true;
+    _selectionsTouched = true;
+    final existing = state.selectionFor(language);
+    final nextSel = existing.copyWith(
+      enabled:
+          existing.enabled ||
+          (fts ?? false) ||
+          (semantic ?? false) ||
+          (speechModel ?? false),
+      fts: fts,
+      semantic: semantic,
+      speechModel: isWeb ? false : speechModel,
+    );
+    final nextSelections = Map<String, LanguageDownloadSelection>.from(
+      state.selections,
+    )..[language] = nextSel;
+    final currentLangs = List<String>.from(state.selectedLanguages);
+    if (nextSel.enabled && !currentLangs.contains(language)) {
+      currentLangs.add(language);
+    }
+    emit(
+      state.copyWith(
+        selectedLanguages: List<String>.unmodifiable(currentLangs),
+        selections: Map<String, LanguageDownloadSelection>.unmodifiable(
+          nextSelections,
+        ),
+      ),
+    );
   }
 
   /// Toggles Fast Start (install only the lightweight L0 catalog first).
   void toggleFastStart({required bool value}) {
     if (state.phase != OnboardingPhase.languageSelection) return;
-    _fastStartTouched = true;
     emit(state.copyWith(fastStart: value));
   }
 
@@ -303,10 +430,12 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     }
   }
 
-  /// Fetches published corpus and catalog pack sizes from `manifest.json` so
-  /// upfront estimates reflect the actual release instead of static fallbacks.
+  /// Probes connectivity and fetches published module sizes from
+  /// `manifest.json` so upfront estimates reflect the actual release while
+  /// never jumping from missing fallbacks.
   Future<void> loadCorpusSizes() async {
     final prefs = await _resolvePrefs();
+    var activeLangs = state.selectedLanguages;
     if (!isClosed &&
         state.phase == OnboardingPhase.languageSelection &&
         !_languagesTouched) {
@@ -314,13 +443,42 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         prefs,
       ).where(onboardingLanguages.contains).toList(growable: false);
       if (restored.isNotEmpty) {
+        activeLangs = List<String>.unmodifiable(restored);
         emit(
           state.copyWith(
-            selectedLanguages: List<String>.unmodifiable(restored),
+            selectedLanguages: activeLangs,
+            selections: buildDefaultOnboardingSelections(
+              activeLanguages: activeLangs,
+              isWeb: isWeb,
+              isCellular: state.isCellular,
+            ),
           ),
         );
       }
     }
+
+    if (!isWeb) {
+      try {
+        final net = await _checkNetwork();
+        if (!isClosed &&
+            state.phase == OnboardingPhase.languageSelection &&
+            net == NetworkConnectionType.cellular) {
+          emit(
+            state.copyWith(
+              isCellular: true,
+              selections: _selectionsTouched
+                  ? state.selections
+                  : buildDefaultOnboardingSelections(
+                      activeLanguages: state.selectedLanguages,
+                      isWeb: isWeb,
+                      isCellular: true,
+                    ),
+            ),
+          );
+        }
+      } on Object catch (_) {}
+    }
+
     try {
       final manifest = await _manifestClient.fetchManifest(retry: false);
       if (isClosed || state.phase != OnboardingPhase.languageSelection) {
@@ -328,24 +486,38 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       }
       final sizes = <String, int>{};
       final catalogSizes = <String, int>{};
+      final ftsSizes = <String, int>{};
+      final vecSizes = <String, int>{};
       for (final entry in manifest.packs.entries) {
         sizes[entry.key] = entry.value.sizeBytes;
-        final catalog = entry.value.modules?.catalog;
-        if (catalog != null) {
-          catalogSizes[entry.key] = catalog.sizeBytes;
+        final modules = entry.value.modules;
+        if (modules?.catalog != null) {
+          catalogSizes[entry.key] = modules!.catalog!.sizeBytes;
+        }
+        if (modules?.fts != null) {
+          ftsSizes[entry.key] = modules!.fts!.sizeBytes;
+        }
+        if (modules?.vectors != null) {
+          vecSizes[entry.key] = modules!.vectors!.sizeBytes;
         }
       }
-      if (sizes.isEmpty && catalogSizes.isEmpty) return;
+      if (sizes.isEmpty &&
+          catalogSizes.isEmpty &&
+          ftsSizes.isEmpty &&
+          vecSizes.isEmpty &&
+          manifest.embeddingModel == null) {
+        return;
+      }
       final hasAnyFullPack = manifest.packs.values.any((p) => p.hasFullPack);
       emit(
         state.copyWith(
           corpusPackBytes: Map<String, int>.unmodifiable(sizes),
           catalogPackBytes: Map<String, int>.unmodifiable(catalogSizes),
+          ftsPackBytes: Map<String, int>.unmodifiable(ftsSizes),
+          vectorPackBytes: Map<String, int>.unmodifiable(vecSizes),
+          embeddingModelBytes: manifest.embeddingModel?.sizeBytes,
           fullPackAvailable: hasAnyFullPack,
-          fastStart:
-              !hasAnyFullPack ||
-              (!_fastStartTouched && catalogSizes.isNotEmpty) ||
-              state.fastStart,
+          fastStart: !hasAnyFullPack || state.fastStart,
         ),
       );
     } on Object catch (_) {
@@ -358,7 +530,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   Future<void> selectLanguage(String language) =>
       installLanguages(<String>[language]);
 
-  /// Starts installing corpus packs and speech models for [languages].
+  /// Starts installing L0 catalog packs for [languages]. Selected optional
+  /// modules (`fts`, `semantic`, `speechModel`) are handed off to
+  /// `DownloadManagerCubit` right after `OnboardingPhase.completed` so the
+  /// user enters the app immediately.
   Future<void> installLanguages(List<String> languages) async {
     final normalized = <String>[
       for (final lang in languages)
@@ -366,26 +541,11 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     ];
     if (normalized.isEmpty) return;
 
-    final fastStart = state.fastStart;
-    final deferSpeechModel = state.deferSpeechModel && !isWeb;
     final primaryLanguage = normalized.first;
-    final modelsToInstall = <String, LockedResource>{};
     final perLangModelIds = <String, String>{};
-
     for (final lang in normalized) {
       final model = _modelFor(lang);
       perLangModelIds[lang] = isWeb ? speechModelIdForLanguage(lang) : model.id;
-      if (!deferSpeechModel) {
-        modelsToInstall[model.id] = model;
-        if (_speechModelOverride == null) {
-          final vad = requiredVadModelFor(model.id);
-          if (vad != null) {
-            modelsToInstall[vad.id] = vad; // coverage:ignore-line
-          }
-        } else if (model.id == russianSpeechModelId) {
-          modelsToInstall[_vadModel.id] = _vadModel;
-        }
-      }
     }
 
     _run?.token.cancel();
@@ -405,8 +565,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       if (!identical(_run, run)) return;
       if (state.phase != OnboardingPhase.installing) return;
       final isModel =
-          modelsToInstall.containsKey(update.id) ||
-          update.id == sileroVadModel.id;
+          update.id == primaryModel.id || update.id == sileroVadModel.id;
       final resource = isModel
           ? OnboardingResource.speechModel
           : OnboardingResource.corpus;
@@ -437,7 +596,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       }
     });
 
-    final totalSteps = normalized.length + modelsToInstall.length;
+    final totalSteps = normalized.length;
     var currentStep = 0;
 
     emit(
@@ -445,11 +604,14 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         phase: OnboardingPhase.installing,
         language: primaryLanguage,
         selectedLanguages: List<String>.unmodifiable(normalized),
-        fastStart: fastStart,
+        selections: state.selections,
+        isCellular: state.isCellular,
         fullPackAvailable: state.fullPackAvailable,
-        deferSpeechModel: deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
         catalogPackBytes: state.catalogPackBytes,
+        ftsPackBytes: state.ftsPackBytes,
+        vectorPackBytes: state.vectorPackBytes,
+        embeddingModelBytes: state.embeddingModelBytes,
         resource: OnboardingResource.corpus,
         currentStep: 1,
         totalSteps: totalSteps,
@@ -481,7 +643,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       String? lastCorpusVersion;
       for (final lang in normalized) {
         final pack = await _manifestClient.packFor(lang);
-        final catalog = fastStart ? pack.modules?.catalog : null;
+        final catalog = pack.modules?.catalog;
         final targetFile = catalog?.file ?? pack.file;
         final targetUrl = catalog != null
             ? _manifestClient.resourceUrl(catalog.file)
@@ -518,22 +680,6 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         }
       }
 
-      for (final entry in modelsToInstall.values) {
-        if (run.token.isCanceled) throw InstallCanceledException(entry.id);
-        currentStep++;
-        emit(
-          state.copyWith(
-            resource: OnboardingResource.speechModel,
-            receivedBytes: 0,
-            totalBytes: entry.sizeBytes,
-            currentStep: currentStep,
-            totalSteps: totalSteps,
-          ),
-        );
-        await _resources.installSpeechModel(entry);
-        if (run.token.isCanceled) throw InstallCanceledException(entry.id);
-      }
-
       final prefs = await _resolvePrefs();
       await prefs.setStringList(selectedLanguagesPrefKey, normalized);
       await prefs.setString('selected_language', primaryLanguage);
@@ -546,11 +692,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
           );
         }
       }
-      await prefs.setBool('speech_model_deferred', deferSpeechModel);
-      if (!deferSpeechModel) {
-        await prefs.setString('installed_model_id', primaryModel.id);
-        await prefs.setString('installed_model_sha256', primaryModel.sha256);
-      }
+      // Speech model is deferred until DownloadManager finishes (or on demand).
+      await prefs.setBool('speech_model_deferred', true);
       await prefs.setString(
         selectedSpeechModelPrefKey,
         perLangModelIds[primaryLanguage] ?? primaryModel.id,
@@ -572,9 +715,19 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       );
     } on InstallCanceledException {
       if (identical(_run, run)) {
-        emit(state.copyWith(phase: OnboardingPhase.failed));
+        emit(
+          OnboardingState.languageSelection(
+            selectedLanguages: state.selectedLanguages,
+            selections: state.selections,
+            isCellular: state.isCellular,
+            corpusPackBytes: state.corpusPackBytes,
+            catalogPackBytes: state.catalogPackBytes,
+            ftsPackBytes: state.ftsPackBytes,
+            vectorPackBytes: state.vectorPackBytes,
+            embeddingModelBytes: state.embeddingModelBytes,
+          ),
+        );
       }
-      rethrow;
     } catch (error) {
       if (identical(_run, run)) {
         emit(state.copyWith(phase: OnboardingPhase.failed, error: error));
@@ -596,7 +749,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     }
   }
 
-  /// Cancels the in-flight install.
+  /// Cancels the in-flight catalog install and returns cleanly to language
+  /// selection preserving current choices.
   void cancel() {
     _run?.token.cancel();
     final langs = state.selectedLanguages.isNotEmpty
@@ -606,7 +760,21 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       corpusPackCandidates(lang).forEach(_resources.cancel);
       _resources.cancel(_modelFor(lang).id);
     }
-    _resources.cancel(sileroVadModel.id);
+    _resources.cancel(_vadModel.id);
+    if (state.phase == OnboardingPhase.installing) {
+      emit(
+        OnboardingState.languageSelection(
+          selectedLanguages: state.selectedLanguages,
+          selections: state.selections,
+          isCellular: state.isCellular,
+          corpusPackBytes: state.corpusPackBytes,
+          catalogPackBytes: state.catalogPackBytes,
+          ftsPackBytes: state.ftsPackBytes,
+          vectorPackBytes: state.vectorPackBytes,
+          embeddingModelBytes: state.embeddingModelBytes,
+        ),
+      );
+    }
   }
 
   /// Returns to language selection after a failure, preserving current
@@ -615,11 +783,16 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     emit(
       OnboardingState.languageSelection(
         selectedLanguages: state.selectedLanguages,
+        selections: state.selections,
+        isCellular: state.isCellular,
         fastStart: state.fastStart,
         fullPackAvailable: state.fullPackAvailable,
         deferSpeechModel: state.deferSpeechModel,
         corpusPackBytes: state.corpusPackBytes,
         catalogPackBytes: state.catalogPackBytes,
+        ftsPackBytes: state.ftsPackBytes,
+        vectorPackBytes: state.vectorPackBytes,
+        embeddingModelBytes: state.embeddingModelBytes,
       ),
     );
   }

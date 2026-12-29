@@ -1257,6 +1257,10 @@ void main() {
           ),
         ).thenAnswer((_) => enFtsCompleter.future);
 
+        tester.view.physicalSize = const Size(1200, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
         final prefs = await SharedPreferences.getInstance();
         await tester.pumpWidget(
           MultiRepositoryProvider(
@@ -1277,6 +1281,16 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
+
+        final expandRu = find.byKey(const ValueKey('settings-lang-expand-ru'));
+        await tester.ensureVisible(expandRu);
+        await tester.tap(expandRu);
+        await tester.pumpAndSettle();
+
+        final expandEn = find.byKey(const ValueKey('settings-lang-expand-en'));
+        await tester.ensureVisible(expandEn);
+        await tester.tap(expandEn);
         await tester.pumpAndSettle();
 
         final ruInstall = find.descendant(

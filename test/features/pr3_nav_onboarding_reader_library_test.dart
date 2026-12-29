@@ -374,17 +374,21 @@ void main() {
         ),
       );
       await tester.pump();
-      final enBox = tester.widget<CheckboxListTile>(
-        find.descendant(
-          of: find.byKey(const ValueKey('onboarding-lang-en')),
-          matching: find.byType(CheckboxListTile),
-        ),
+      final enBox = tester.widget<Checkbox>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('onboarding-lang-en')),
+              matching: find.byType(Checkbox),
+            )
+            .first,
       );
-      final ruBox = tester.widget<CheckboxListTile>(
-        find.descendant(
-          of: find.byKey(const ValueKey('onboarding-lang-ru')),
-          matching: find.byType(CheckboxListTile),
-        ),
+      final ruBox = tester.widget<Checkbox>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('onboarding-lang-ru')),
+              matching: find.byType(Checkbox),
+            )
+            .first,
       );
       expect(enBox.value, isTrue);
       expect(ruBox.value, isFalse);
@@ -1273,7 +1277,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             find.text(
-              'Could not download search index. Try again later in Settings.',
+              'No internet connection. Check your connection and try again.',
             ),
             findsOneWidget,
           );
@@ -1298,7 +1302,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             find.text(
-              'Could not download search index. Try again later in Settings.',
+              'No internet connection. Check your connection and try again.',
             ),
             findsOneWidget,
           );
@@ -1464,7 +1468,7 @@ void main() {
           );
           await tester.pump();
           expect(
-            find.text('Select at least one language to continue.'),
+            find.text('Continue without libraries'),
             findsOneWidget,
           );
 

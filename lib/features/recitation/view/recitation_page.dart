@@ -9,11 +9,15 @@ import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/author_links.dart';
+import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
+import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
+import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
@@ -24,6 +28,7 @@ import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/app_settings_launcher.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -151,6 +156,10 @@ class _RecitationPageState extends State<RecitationPage> {
   int _peekedLineEndToken = 0;
   int? _peekedPoemId;
   Future<void> _saveChain = Future<void>.value();
+  String? _activeDownloadTaskId;
+  String? _activeDownloadResourceId;
+  DownloadManagerCubit? _downloadManager;
+  bool _downloadFailed = false;
 
   SavedRecitationRoute get _savedRoute => SavedRecitationRoute(
     language: _activeLanguage,
@@ -467,6 +476,11 @@ class _RecitationPageState extends State<RecitationPage> {
     _driver
       ..onPrepareProgress = null
       ..onAudioLevel = null;
+    final taskId = _activeDownloadTaskId;
+    _activeDownloadTaskId = null;
+    if (taskId != null) {
+      _downloadManager?.setForegroundWaiting(taskId, waiting: false);
+    }
     _scrollController.dispose();
     _audioLevel.dispose();
     unawaited(_player.dispose());
@@ -493,6 +507,28 @@ class _RecitationPageState extends State<RecitationPage> {
     unawaited(_persistCompletedPoems());
   }
 
+  void _cancelDownload() {
+    final taskId = _activeDownloadTaskId;
+    final resourceId = _activeDownloadResourceId;
+    _activeDownloadTaskId = null;
+    _activeDownloadResourceId = null;
+    if (taskId != null) {
+      _downloadManager?.setForegroundWaiting(taskId, waiting: false);
+      _downloadManager?.cancelTask(taskId);
+    } else if (resourceId != null && mounted) {
+      context.read<ResourceRepository>().cancel(resourceId);
+    }
+    _starting = false;
+    _cubit.stop();
+    if (mounted) {
+      setState(() {
+        _prepareProgress = null;
+        _downloadFailed = false;
+      });
+      _syncSessionBusy();
+    }
+  }
+
   Future<void> _start() async {
     if (_starting || _driver.isListening) return;
     unawaited(HapticFeedback.selectionClick());
@@ -510,6 +546,7 @@ class _RecitationPageState extends State<RecitationPage> {
     if (widget.target == null) _clearDriverBiasing();
     setState(() {
       _error = null;
+      _downloadFailed = false;
       _permissionDenied = false;
       _studySummary = null;
       _peekedLineEndToken = 0;
@@ -521,7 +558,10 @@ class _RecitationPageState extends State<RecitationPage> {
     _cubit.start();
     String? startError;
     var permissionDenied = false;
+    var downloadFailed = false;
+    var downloadCanceled = false;
     StreamSubscription<ResourceState>? downloadSub;
+    StreamSubscription<DownloadManagerState>? managerSub;
     try {
       if (widget.driver == null && !kIsWeb) {
         final resources = context.read<ResourceRepository>();
@@ -538,38 +578,167 @@ class _RecitationPageState extends State<RecitationPage> {
           // coverage:ignore-end
         ];
         if (missing.isNotEmpty) {
+          final manager = maybeReadDownloadManager(context);
+          final taskId = DownloadManagerCubit.speechModelTaskId(modelId);
+          final alreadyActive =
+              manager?.state.taskFor(taskId)?.isActive ?? false;
+          if (!alreadyActive) {
+            final confirmed = await confirmSpeechModelDownload(
+              context,
+              modelName: localizedSpeechModelName(l10n, modelId),
+              sizeMb: totalDownloadSizeMb(missing),
+            );
+            if (!mounted || !identical(driver, _driver)) return;
+            if (!confirmed) {
+              _starting = false;
+              _cubit.stop();
+              setState(() => _prepareProgress = null);
+              _syncSessionBusy();
+              return;
+            }
+          }
           final totalAll = missing.fold<int>(
             0,
             (sum, item) => sum + item.sizeBytes,
           );
-          var completedBytes = 0;
-          var activeResourceId = missing.first.id;
-          downloadSub = resources.states.listen((update) {
-            if (!mounted ||
-                update.id != activeResourceId ||
-                update.phase != ResourcePhase.downloading) {
-              return;
+          if (manager != null) {
+            _downloadManager = manager;
+            _activeDownloadTaskId = taskId;
+            manager.setForegroundWaiting(taskId, waiting: true);
+            final done = Completer<void>();
+            var settled = false;
+            void handleTask(DownloadTask? task) {
+              if (settled) return;
+              if (task == null) {
+                settled = true;
+                downloadCanceled = true;
+                if (!done.isCompleted) done.complete();
+                return;
+              }
+              if (task.isFailed) {
+                settled = true;
+                downloadFailed = true;
+                startError = formatDownloadError(l10n, task.error);
+                if (!done.isCompleted) done.complete();
+                return;
+              }
+              if (task.status == DownloadTaskStatus.completed) {
+                settled = true;
+                if (!done.isCompleted) done.complete();
+                return;
+              }
+              if (mounted && identical(driver, _driver)) {
+                setState(() {
+                  _prepareProgress = TranscribePrepareProgress(
+                    stage: TranscribePrepareStage.downloading,
+                    receivedBytes: task.receivedBytes,
+                    totalBytes: task.totalBytes > 0
+                        ? task.totalBytes
+                        : totalAll,
+                  );
+                });
+              }
             }
+
+            final future = manager.enqueueSpeechModel(
+              language: _activeLanguage ?? '',
+              modelId: modelId,
+              priority: DownloadPriority.urgent,
+            );
+            final initialTask = manager.state.taskFor(taskId);
+            if (mounted && identical(driver, _driver)) {
+              setState(() {
+                _prepareProgress = TranscribePrepareProgress(
+                  stage: TranscribePrepareStage.downloading,
+                  receivedBytes: initialTask?.receivedBytes ?? 0,
+                  totalBytes: (initialTask?.totalBytes ?? 0) > 0
+                      ? initialTask!.totalBytes
+                      : totalAll,
+                );
+              });
+            }
+            managerSub = manager.stream.listen(
+              (s) => handleTask(s.taskFor(taskId)),
+            );
+            unawaited(
+              future.then((succeeded) {
+                if (!settled) {
+                  settled = true;
+                  if (!succeeded) {
+                    final current = manager.state.taskFor(taskId);
+                    if (current != null && current.isFailed) {
+                      downloadFailed = true;
+                      startError = formatDownloadError(l10n, current.error);
+                    } else {
+                      downloadCanceled = true;
+                    }
+                  }
+                  if (!done.isCompleted) done.complete();
+                }
+              }),
+            );
+            try {
+              await done.future;
+            } finally {
+              await managerSub.cancel();
+              managerSub = null;
+              if (_activeDownloadTaskId == taskId) {
+                _activeDownloadTaskId = null;
+                manager.setForegroundWaiting(taskId, waiting: false);
+              }
+            }
+          } else {
+            var completedBytes = 0;
+            var activeResourceId = missing.first.id;
+            _activeDownloadResourceId = activeResourceId;
             setState(() {
               _prepareProgress = TranscribePrepareProgress(
                 stage: TranscribePrepareStage.downloading,
-                receivedBytes: completedBytes + update.receivedBytes,
                 totalBytes: totalAll,
               );
             });
-          });
-          try {
-            for (final resource in missing) {
-              if (!mounted || !identical(driver, _driver)) return;
-              activeResourceId = resource.id;
-              await resources.installSpeechModel(resource);
-              completedBytes += resource.sizeBytes;
+            downloadSub = resources.states.listen((update) {
+              if (!mounted ||
+                  update.id != activeResourceId ||
+                  update.phase != ResourcePhase.downloading) {
+                return;
+              }
+              setState(() {
+                _prepareProgress = TranscribePrepareProgress(
+                  stage: TranscribePrepareStage.downloading,
+                  receivedBytes: completedBytes + update.receivedBytes,
+                  totalBytes: totalAll,
+                );
+              });
+            });
+            try {
+              for (final resource in missing) {
+                if (!mounted || !identical(driver, _driver)) return;
+                activeResourceId = resource.id;
+                _activeDownloadResourceId = resource.id;
+                await resources.installSpeechModel(resource);
+                completedBytes += resource.sizeBytes;
+              }
+            } on InstallCanceledException {
+              downloadCanceled = true;
+            } on Object catch (e) {
+              downloadFailed = true;
+              startError = formatDownloadError(l10n, e);
+            } finally {
+              if (_activeDownloadResourceId == activeResourceId) {
+                _activeDownloadResourceId = null;
+              }
             }
-          } on Object catch (e) {
-            startError = formatDownloadError(l10n, e);
+          }
+          if (!mounted || !identical(driver, _driver)) return;
+          if (downloadCanceled) {
+            _starting = false;
+            _cubit.stop();
+            setState(() => _prepareProgress = null);
+            _syncSessionBusy();
+            return;
           }
           if (startError == null) {
-            if (!mounted || !identical(driver, _driver)) return;
             setState(() {
               _prepareProgress = const TranscribePrepareProgress(
                 stage: TranscribePrepareStage.loading,
@@ -590,6 +759,7 @@ class _RecitationPageState extends State<RecitationPage> {
       startError = '$e';
     } finally {
       await downloadSub?.cancel();
+      await managerSub?.cancel();
     }
     if (!mounted || !identical(driver, _driver)) return;
     _starting = false;
@@ -597,6 +767,7 @@ class _RecitationPageState extends State<RecitationPage> {
       _cubit.stop();
       setState(() {
         _error = startError;
+        _downloadFailed = downloadFailed;
         _permissionDenied = permissionDenied;
         _prepareProgress = null;
       });
@@ -806,8 +977,10 @@ class _RecitationPageState extends State<RecitationPage> {
         scrollController: _scrollController,
         frontierKey: _frontierKey,
         permissionDenied: _permissionDenied,
+        downloadFailed: _downloadFailed,
         platform: widget.platform,
         isFinalizing: _finalizing,
+        onCancelDownload: _cancelDownload,
       ),
     );
   }
@@ -838,7 +1011,9 @@ class _RecitationView extends StatelessWidget {
     required this.scrollController,
     required this.frontierKey,
     required this.permissionDenied,
+    required this.downloadFailed,
     required this.isFinalizing,
+    required this.onCancelDownload,
     this.platform,
     this.onBackToSearch,
   });
@@ -867,8 +1042,10 @@ class _RecitationView extends StatelessWidget {
   final ScrollController scrollController;
   final GlobalKey frontierKey;
   final bool permissionDenied;
+  final bool downloadFailed;
   final TargetPlatform? platform;
   final bool isFinalizing;
+  final VoidCallback onCancelDownload;
 
   @override
   Widget build(BuildContext context) {
@@ -880,6 +1057,7 @@ class _RecitationView extends StatelessWidget {
       appBar: AppBar(
         title: Text(l10n.recite),
         actions: [
+          const DownloadsActionButton(),
           if (onBackToSearch != null)
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -964,6 +1142,14 @@ class _RecitationView extends StatelessWidget {
                     ],
                   ),
                 ),
+              if (target == null && activeLanguage != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: VoiceFtsIndexHint(
+                    key: ValueKey('recitation-fts-hint-$activeLanguage'),
+                    language: activeLanguage!,
+                  ),
+                ),
               if (resolvedError != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16),
@@ -974,6 +1160,15 @@ class _RecitationView extends StatelessWidget {
                         resolvedError,
                         style: TextStyle(color: scheme.error),
                       ),
+                      if (downloadFailed && !permissionDenied) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          key: const ValueKey('recitation-retry-download'),
+                          onPressed: onStart,
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: Text(l10n.retry),
+                        ),
+                      ],
                       if (permissionDenied &&
                           canOpenAppSettings(platform: platform)) ...[
                         const SizedBox(height: 8),
@@ -1147,6 +1342,7 @@ class _RecitationView extends StatelessWidget {
             onStart: onStart,
             onStop: onStop,
             onNextPoem: onNextPoem,
+            onCancelDownload: onCancelDownload,
           );
 
           return LayoutBuilder(
@@ -1436,6 +1632,7 @@ class _RecitationControls extends StatelessWidget {
     required this.onStart,
     required this.onStop,
     required this.onNextPoem,
+    required this.onCancelDownload,
   });
 
   final bool isListening;
@@ -1447,12 +1644,16 @@ class _RecitationControls extends StatelessWidget {
   final Future<void> Function() onStart;
   final Future<void> Function() onStop;
   final VoidCallback onNextPoem;
+  final VoidCallback onCancelDownload;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = context.l10n;
     final progress = prepareProgress;
+    final isDownloading =
+        progress != null &&
+        progress.stage == TranscribePrepareStage.downloading;
     final prepareLabel = progress == null
         ? null
         : formatPrepareLabel(l10n, progress);
@@ -1468,103 +1669,121 @@ class _RecitationControls extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (progress != null)
-              LinearProgressIndicator(
-                key: const ValueKey('recitation-prepare-progress'),
-                value: progress.fraction,
-              ),
-            if (!isListening && !isFinalizing && progress == null)
-              ValueListenableBuilder<RecordingPlaybackState>(
-                valueListenable: player.state,
-                builder: (context, playbackState, _) {
-                  if (!playbackState.hasRecording) {
-                    return const SizedBox.shrink();
-                  }
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                    child: RecitationPlaybackBar(player: player),
-                  );
-                },
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (progress != null)
-                    FloatingActionButton.large(
-                      onPressed: null,
-                      tooltip: prepareLabel,
-                      child: const SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
+            if (isDownloading)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: DownloadProgressBar(
+                  key: const ValueKey('recitation-prepare-progress'),
+                  label: l10n.downloadingSpeechModel,
+                  receivedBytes: progress.receivedBytes,
+                  totalBytes: progress.totalBytes,
+                  compact: true,
+                  onCancel: onCancelDownload,
+                  cancelKey: const ValueKey('recitation-download-cancel'),
+                ),
+              )
+            else ...[
+              if (progress != null)
+                LinearProgressIndicator(
+                  key: const ValueKey('recitation-prepare-progress'),
+                  value: progress.fraction,
+                ),
+              if (!isListening && !isFinalizing && progress == null)
+                ValueListenableBuilder<RecordingPlaybackState>(
+                  valueListenable: player.state,
+                  builder: (context, playbackState, _) {
+                    if (!playbackState.hasRecording) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                      child: RecitationPlaybackBar(player: player),
+                    );
+                  },
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 20,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (progress != null)
+                      FloatingActionButton.large(
+                        onPressed: null,
+                        tooltip: prepareLabel,
+                        child: const SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                      )
+                    else if (isFinalizing)
+                      FloatingActionButton.large(
+                        key: const ValueKey('recitation-finalizing-fab'),
+                        onPressed: null,
+                        tooltip: l10n.transcribing,
+                        child: const SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                      )
+                    else if (isListening)
+                      FloatingActionButton.large(
+                        onPressed: onStop,
+                        tooltip: l10n.stop,
+                        backgroundColor: theme.colorScheme.errorContainer,
+                        foregroundColor: theme.colorScheme.onErrorContainer,
+                        child: const Icon(Icons.stop),
+                      )
+                    else
+                      FloatingActionButton.large(
+                        onPressed: onStart,
+                        tooltip: l10n.recite,
+                        child: const Icon(Icons.mic),
                       ),
-                    )
-                  else if (isFinalizing)
-                    FloatingActionButton.large(
-                      key: const ValueKey('recitation-finalizing-fab'),
-                      onPressed: null,
-                      tooltip: l10n.transcribing,
-                      child: const SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
-                      ),
-                    )
-                  else if (isListening)
-                    FloatingActionButton.large(
-                      onPressed: onStop,
-                      tooltip: l10n.stop,
-                      backgroundColor: theme.colorScheme.errorContainer,
-                      foregroundColor: theme.colorScheme.onErrorContainer,
-                      child: const Icon(Icons.stop),
-                    )
-                  else
-                    FloatingActionButton.large(
-                      onPressed: onStart,
-                      tooltip: l10n.recite,
-                      child: const Icon(Icons.mic),
+                    const SizedBox(height: 10),
+                    Text(
+                      prepareLabel ??
+                          (isFinalizing
+                              ? l10n.transcribing
+                              : (isListening ? l10n.listening : l10n.recite)),
+                      style: theme.textTheme.labelLarge,
+                      textAlign: TextAlign.center,
                     ),
-                  const SizedBox(height: 10),
-                  Text(
-                    prepareLabel ??
-                        (isFinalizing
-                            ? l10n.transcribing
-                            : (isListening ? l10n.listening : l10n.recite)),
-                    style: theme.textTheme.labelLarge,
-                    textAlign: TextAlign.center,
-                  ),
-                  if (isListening && !isFinalizing && progress == null) ...[
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: 180,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: ValueListenableBuilder<double>(
-                          valueListenable: audioLevel,
-                          builder: (context, level, _) =>
-                              LinearProgressIndicator(
-                                key: const ValueKey('recitation-audio-level'),
-                                value: level,
-                                minHeight: 6,
-                              ),
+                    if (isListening && !isFinalizing && progress == null) ...[
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: 180,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: audioLevel,
+                            builder: (context, level, _) =>
+                                LinearProgressIndicator(
+                                  key: const ValueKey('recitation-audio-level'),
+                                  value: level,
+                                  minHeight: 6,
+                                ),
+                          ),
                         ),
                       ),
-                    ),
-                    if (canAdvancePoem) ...[
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        key: const ValueKey('recitation-next-poem'),
-                        onPressed: onNextPoem,
-                        icon: const Icon(Icons.skip_next),
-                        label: Text(l10n.nextPoem),
-                      ),
+                      if (canAdvancePoem) ...[
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          key: const ValueKey('recitation-next-poem'),
+                          onPressed: onNextPoem,
+                          icon: const Icon(Icons.skip_next),
+                          label: Text(l10n.nextPoem),
+                        ),
+                      ],
                     ],
                   ],
-                ],
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),

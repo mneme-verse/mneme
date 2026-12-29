@@ -379,9 +379,9 @@
     "@languageEnglish": {
         "description": "English language display name"
     },
-    "onboardingSubtitle": "Choose your poetry libraries. Offline packs and speech models are downloaded once.",
+    "onboardingSubtitle": "Choose languages and modules. The catalog downloads now; everything else downloads in the background.",
     "@onboardingSubtitle": {
-        "description": "Subtitle on the onboarding screen explaining offline downloads"
+        "description": "Subtitle on the onboarding screen explaining catalog-first and background downloads"
     },
     "continueWithCount": "Continue ({count})",
     "@continueWithCount": {
@@ -2103,5 +2103,174 @@
     "resizeLeftPanel": "Resize left panel",
     "@resizeLeftPanel": {
         "description": "Accessibility label for the draggable divider that resizes the left panel"
+    },
+    "downloadsTitle": "Downloads",
+    "@downloadsTitle": {
+        "description": "Title of the global downloads bottom sheet and toolbar tooltip"
+    },
+    "downloadsEmpty": "No active downloads",
+    "@downloadsEmpty": {
+        "description": "Empty state inside the global downloads bottom sheet"
+    },
+    "downloadsQueued": "Queued",
+    "@downloadsQueued": {
+        "description": "Status label for a download waiting in the queue"
+    },
+    "downloadsClearCompleted": "Clear",
+    "@downloadsClearCompleted": {
+        "description": "Action to dismiss finished or failed download entries from the sheet"
+    },
+    "downloadReadySnack": "Ready: {name}",
+    "@downloadReadySnack": {
+        "description": "Snackbar notification when a background download completes",
+        "placeholders": {
+            "name": {
+                "type": "String"
+            }
+        }
+    },
+    "downloadCatalogLabel": "Authors & titles catalog",
+    "@downloadCatalogLabel": {
+        "description": "Child checkbox label for the L0 catalog inside the language resource tree"
+    },
+    "downloadCatalogDesc": "Browse immediately; poem texts download as you read",
+    "@downloadCatalogDesc": {
+        "description": "Description for the L0 catalog item inside the language resource tree"
+    },
+    "downloadSpeechOptionLabel": "Offline speech recognition",
+    "@downloadSpeechOptionLabel": {
+        "description": "Child checkbox label for speech recognition inside the language resource tree"
+    },
+    "downloadSpeechOptionDesc": "{modelName} — voice search & recitation checking",
+    "@downloadSpeechOptionDesc": {
+        "description": "Description for the speech model option inside the language resource tree",
+        "placeholders": {
+            "modelName": {
+                "type": "String"
+            }
+        }
+    },
+    "onboardingCustomizeModules": "Customize",
+    "@onboardingCustomizeModules": {
+        "description": "Label for expanding the language resource tree on onboarding"
+    },
+    "onboardingInstantAndBackground": "Catalog (~{immediateMb} MB) downloads now; ~{backgroundMb} MB more in background",
+    "@onboardingInstantAndBackground": {
+        "description": "Summary of immediate catalog download and background module downloads on onboarding",
+        "placeholders": {
+            "immediateMb": {
+                "type": "int"
+            },
+            "backgroundMb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCatalogOnlySummary": "Catalog (~{mb} MB) downloads now",
+    "@onboardingCatalogOnlySummary": {
+        "description": "Summary when only catalog packs are selected on onboarding",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingCellularNote": "Extra modules are unchecked on mobile data — expand a language to include them.",
+    "@onboardingCellularNote": {
+        "description": "Note shown on onboarding when cellular connectivity unchecks optional heavy modules by default"
+    },
+    "onboardingLangSummaryImmediateOnly": "Catalog ~{mb} MB",
+    "@onboardingLangSummaryImmediateOnly": {
+        "description": "Collapsed language card subtitle when only catalog is selected",
+        "placeholders": {
+            "mb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingLangSummaryWithBg": "Catalog ~{immediateMb} MB · +{backgroundMb} MB in background",
+    "@onboardingLangSummaryWithBg": {
+        "description": "Collapsed language card subtitle when catalog plus background modules are selected",
+        "placeholders": {
+            "immediateMb": {
+                "type": "int"
+            },
+            "backgroundMb": {
+                "type": "int"
+            }
+        }
+    },
+    "onboardingSkipNoLanguages": "Continue without libraries",
+    "@onboardingSkipNoLanguages": {
+        "description": "Primary button label when no library languages are selected on onboarding"
+    },
+    "settingsLangSummaryInstalled": "Catalog · {count} of {total} modules",
+    "@settingsLangSummaryInstalled": {
+        "description": "Collapsed language summary in Settings showing installed module count",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            },
+            "total": {
+                "type": "int"
+            }
+        }
+    },
+    "settingsLangNotDownloaded": "Not downloaded",
+    "@settingsLangNotDownloaded": {
+        "description": "Status subtitle for an uninstalled language in Settings"
+    },
+    "authorDownloadTaskTitle": "Poems by {author}",
+    "@authorDownloadTaskTitle": {
+        "description": "Task title in the downloads sheet for an author offline batch",
+        "placeholders": {
+            "author": {
+                "type": "String"
+            }
+        }
+    },
+    "ftsDownloadTaskTitle": "Full-text search ({language})",
+    "@ftsDownloadTaskTitle": {
+        "description": "Task title in the downloads sheet for an FTS index download",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "semanticDownloadTaskTitle": "Semantic search ({language})",
+    "@semanticDownloadTaskTitle": {
+        "description": "Task title in the downloads sheet for a semantic search module download",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "languageCatalogTaskTitle": "Catalog ({language})",
+    "@languageCatalogTaskTitle": {
+        "description": "Task title in the downloads sheet for a language catalog download",
+        "placeholders": {
+            "language": {
+                "type": "String"
+            }
+        }
+    },
+    "speechModelDownloadTaskTitle": "Speech model ({model})",
+    "@speechModelDownloadTaskTitle": {
+        "description": "Task title in the downloads sheet for a speech model download",
+        "placeholders": {
+            "model": {
+                "type": "String"
+            }
+        }
+    },
+    "downloadAction": "Download",
+    "@downloadAction": {
+        "description": "Consistent button label to download an offline module or model"
+    },
+    "moduleIncludedInCorpus": "Included with offline corpus",
+    "@moduleIncludedInCorpus": {
+        "description": "Subtitle shown when FTS is already provided by an installed legacy full corpus pack"
     }
 }

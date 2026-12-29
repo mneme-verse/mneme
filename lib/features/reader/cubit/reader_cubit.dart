@@ -77,15 +77,28 @@ class ReaderCubit extends Cubit<ReaderState> {
 
   final PoetryRepository _poetry;
   final StudyRepository? _study;
+  int? _lastPoemId;
+  String? _lastLanguage;
+  String? _lastPoemKey;
 
   void _safeEmit(ReaderState next) {
     if (!isClosed) emit(next);
+  }
+
+  /// Retries loading the most recently requested poem.
+  Future<void> retry() async {
+    final id = _lastPoemId;
+    if (id == null) return;
+    await load(id, language: _lastLanguage, poemKey: _lastPoemKey);
   }
 
   /// Loads the poem with [poemId] (disambiguated by [language] or [poemKey]
   /// when multiple language packs are active).
   Future<void> load(int poemId, {String? language, String? poemKey}) async {
     if (state is ReaderLoading) return;
+    _lastPoemId = poemId;
+    _lastLanguage = language;
+    _lastPoemKey = poemKey;
     _safeEmit(const ReaderLoading());
     try {
       var poem = poemKey != null

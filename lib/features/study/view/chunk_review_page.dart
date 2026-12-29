@@ -11,6 +11,7 @@ import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/author_links.dart';
+import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
@@ -35,6 +36,7 @@ import 'package:mneme/recitation/normalized_text.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/web_config.dart';
@@ -202,6 +204,9 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   Timer? _autoStopTimer;
   int _voiceSessionEpoch = 0;
   String? _activeDownloadResourceId;
+  String? _activeDownloadTaskId;
+  DownloadManagerCubit? _downloadManager;
+  StreamSubscription<DownloadManagerState>? _managerDownloadSub;
   bool _hasPendingVoiceTake = false;
   List<SavedWordMistake>? _pendingVoiceMistakes;
   double? _pendingVoiceScore;
@@ -364,6 +369,16 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     unawaited(_loadIntervalPreviews());
   }
 
+  void _detachManagedDownload() {
+    unawaited(_managerDownloadSub?.cancel());
+    _managerDownloadSub = null;
+    final taskId = _activeDownloadTaskId;
+    _activeDownloadTaskId = null;
+    if (taskId != null) {
+      _downloadManager?.setForegroundWaiting(taskId, waiting: false);
+    }
+  }
+
   @override
   void didUpdateWidget(ChunkReviewPage oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -372,6 +387,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             oldWidget.chunks.firstOrNull?.chunkId !=
                 widget.chunks.firstOrNull?.chunkId)) {
       _voiceSessionEpoch++;
+      _detachManagedDownload();
       if (_driver?.isListening ?? false) {
         unawaited(_driver?.stop());
         _recitationCubit.stop();
@@ -393,6 +409,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   @override
   void dispose() {
     _voiceSessionEpoch++;
+    _detachManagedDownload();
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _searchFocusNode.dispose();
     _searchController.dispose();
@@ -563,14 +580,122 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     );
     if (missing.isEmpty) return true;
     final l10n = context.l10n;
-    final confirmed = await confirmSpeechModelDownload(
-      context,
-      modelName: localizedSpeechModelName(l10n, modelId),
-      sizeMb: totalDownloadSizeMb(missing),
-    );
-    if (!confirmed || !mounted || epoch != _voiceSessionEpoch) return false;
+    final manager = maybeReadDownloadManager(context);
+    final taskId = DownloadManagerCubit.speechModelTaskId(modelId);
+    final alreadyActive = manager?.state.taskFor(taskId)?.isActive ?? false;
+    if (!alreadyActive) {
+      final confirmed = await confirmSpeechModelDownload(
+        context,
+        modelName: localizedSpeechModelName(l10n, modelId),
+        sizeMb: totalDownloadSizeMb(missing),
+      );
+      if (!confirmed || !mounted || epoch != _voiceSessionEpoch) return false;
+    }
 
     final totalAll = missing.fold<int>(0, (sum, r) => sum + r.sizeBytes);
+    if (manager != null) {
+      _downloadManager = manager;
+      _activeDownloadTaskId = taskId;
+      manager.setForegroundWaiting(taskId, waiting: true);
+      final done = Completer<bool>();
+      var settled = false;
+      void handleTask(DownloadTask? task) {
+        if (settled) return;
+        if (task == null) {
+          settled = true;
+          if (!done.isCompleted) done.complete(false);
+          return;
+        }
+        if (task.isFailed) {
+          settled = true;
+          if (mounted && epoch == _voiceSessionEpoch) {
+            setState(() {
+              _voiceDownloadError = task.error;
+              _voiceError = formatDownloadError(context.l10n, task.error);
+              _prepareProgress = null;
+            });
+            _syncSessionBusy();
+          }
+          if (!done.isCompleted) done.complete(false);
+          return;
+        }
+        if (task.status == DownloadTaskStatus.completed) {
+          settled = true;
+          if (!done.isCompleted) done.complete(true);
+          return;
+        }
+        if (mounted && epoch == _voiceSessionEpoch) {
+          setState(() {
+            _prepareProgress = TranscribePrepareProgress(
+              stage: TranscribePrepareStage.downloading,
+              receivedBytes: task.receivedBytes,
+              totalBytes: task.totalBytes > 0 ? task.totalBytes : totalAll,
+            );
+          });
+          _syncSessionBusy();
+        }
+      }
+
+      setState(() {
+        _voiceError = null;
+        _voiceDownloadError = null;
+        _prepareProgress = TranscribePrepareProgress(
+          stage: TranscribePrepareStage.downloading,
+          totalBytes: totalAll,
+        );
+      });
+      _syncSessionBusy();
+      final future = manager.enqueueSpeechModel(
+        language: item.language,
+        modelId: modelId,
+        priority: DownloadPriority.urgent,
+      );
+      unawaited(_managerDownloadSub?.cancel());
+      _managerDownloadSub = manager.stream.listen((s) {
+        if (!mounted || epoch != _voiceSessionEpoch) {
+          if (!done.isCompleted) done.complete(false);
+          return;
+        }
+        handleTask(s.taskFor(taskId));
+      });
+      unawaited(
+        future.then((succeeded) {
+          if (!settled) {
+            settled = true;
+            if (!succeeded && mounted && epoch == _voiceSessionEpoch) {
+              final current = manager.state.taskFor(taskId);
+              if (current != null && current.isFailed) {
+                setState(() {
+                  _voiceDownloadError = current.error;
+                  _voiceError = formatDownloadError(
+                    context.l10n,
+                    current.error,
+                  );
+                  _prepareProgress = null;
+                });
+                _syncSessionBusy();
+              } else {
+                setState(() => _prepareProgress = null);
+                _syncSessionBusy();
+              }
+            }
+            if (!done.isCompleted) done.complete(succeeded);
+          }
+        }),
+      );
+      try {
+        final ok = await done.future;
+        return ok && mounted && epoch == _voiceSessionEpoch;
+      } finally {
+        await _managerDownloadSub?.cancel();
+        _managerDownloadSub = null;
+        if (_activeDownloadTaskId == taskId) {
+          _activeDownloadTaskId = null;
+          manager.setForegroundWaiting(taskId, waiting: false);
+        }
+      }
+    }
+
     var completedBytes = 0;
     var activeResourceId = missing.first.id;
     _activeDownloadResourceId = activeResourceId;
@@ -743,6 +868,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _voiceSessionEpoch++;
     _autoStopTimer?.cancel();
     _autoStopTimer = null;
+    unawaited(_managerDownloadSub?.cancel());
+    _managerDownloadSub = null;
+    final taskId = _activeDownloadTaskId;
+    _activeDownloadTaskId = null;
     final downloadId = _activeDownloadResourceId;
     _activeDownloadResourceId = null;
     _audioLevel.value = 0;
@@ -760,7 +889,10 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       });
       _syncSessionBusy();
     }
-    if (downloadId != null && mounted) {
+    if (taskId != null) {
+      _downloadManager?.setForegroundWaiting(taskId, waiting: false);
+      _downloadManager?.cancelTask(taskId);
+    } else if (downloadId != null && mounted) {
       context.read<ResourceRepository>().cancel(downloadId);
     }
     final driver = _driver;
@@ -1815,6 +1947,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         appBar: AppBar(
           title: Text(l10n.chunkReviewTitle(_index + 1, _chunks.length)),
           actions: [
+            const DownloadsActionButton(),
             if (_lastUndo != null)
               IconButton(
                 key: const ValueKey('chunk-undo-grade'),

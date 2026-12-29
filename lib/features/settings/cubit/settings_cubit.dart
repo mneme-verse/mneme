@@ -7,6 +7,7 @@ import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
@@ -269,6 +270,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     this._poetry,
     this._semanticSearch,
     this._onFtsModuleChanged,
+    this._downloadManager,
     bool isWeb = kIsWeb,
   }) : _language = language,
        _languages = List<String>.unmodifiable(languages ?? <String>[language]),
@@ -311,7 +313,13 @@ class SettingsCubit extends Cubit<SettingsState> {
                lang: (languages ?? <String>[language]).contains(lang),
            },
          ),
-       );
+       ) {
+    final manager = _downloadManager;
+    if (manager != null) {
+      _syncFromDownloadManager(manager.state);
+      _downloadManagerSub = manager.stream.listen(_syncFromDownloadManager);
+    }
+  }
 
   final String _language;
   List<String> _languages;
@@ -323,11 +331,95 @@ class SettingsCubit extends Cubit<SettingsState> {
   final PoetryRepository? _poetry;
   final SemanticSearchService? _semanticSearch;
   final Future<void> Function(String language)? _onFtsModuleChanged;
+  final DownloadManagerCubit? _downloadManager;
   final bool _isWeb;
   StreamSubscription<ResourceState>? _subscription;
   StreamSubscription<ResourceState>? _languageSubscription;
+  StreamSubscription<DownloadManagerState>? _downloadManagerSub;
+  String? _lastFailedSpeechModelId;
   var _canceled = false;
   final _activeModuleRuns = <String, _ModuleDownloadRun>{};
+
+  /// True when a legacy monolithic `<lang>.db.gz` corpus pack (which embeds
+  /// its own FTS index) is installed locally.
+  bool hasLegacyFullCorpus(String language) =>
+      _resources.isModulePresent('$language.db.gz');
+
+  /// Last speech model ID that failed downloading via the manager (for retry).
+  String? get lastFailedSpeechModelId => _lastFailedSpeechModelId;
+
+  void _syncFromDownloadManager(DownloadManagerState dlState) {
+    if (isClosed) return;
+    final nextModules = <String, ModuleDownloadProgress>{};
+    final nextModuleErrors = <String, Object>{};
+    String? downloadingModelId;
+    String? downloadingLanguage;
+    var receivedBytes = 0;
+    var totalBytes = 0;
+    Object? speechError;
+    String? installingLang;
+    var langReceived = 0;
+    var langTotal = 0;
+
+    for (final task in dlState.tasks.values) {
+      switch (task.kind) {
+        case DownloadTaskKind.fts:
+        case DownloadTaskKind.semantic:
+          if (task.isActive) {
+            nextModules[task.id] = ModuleDownloadProgress(
+              receivedBytes: task.receivedBytes,
+              totalBytes: task.totalBytes,
+            );
+          } else if (task.isFailed && task.error != null) {
+            nextModuleErrors[task.id] = task.error!;
+          }
+        case DownloadTaskKind.speechModel:
+          if (task.isActive && downloadingModelId == null) {
+            downloadingModelId = task.modelId;
+            downloadingLanguage = task.language;
+            receivedBytes = task.receivedBytes;
+            totalBytes = task.totalBytes;
+          } else if (task.isFailed && task.error != null) {
+            speechError = task.error;
+            _lastFailedSpeechModelId = task.modelId;
+          }
+        case DownloadTaskKind.languageCatalog:
+          if (task.isActive && installingLang == null) {
+            installingLang = task.language;
+            langReceived = task.receivedBytes;
+            langTotal = task.totalBytes;
+          } else if (task.isFailed && task.error != null) {
+            nextModuleErrors[task.id] = task.error!;
+          }
+        case DownloadTaskKind.authorPoems:
+          break;
+      }
+    }
+
+    emit(
+      state.copyWith(
+        models: _buildOptions(),
+        modelsByLanguage: _buildAllOptions(),
+        installedLanguages: _buildInstalledLanguages(),
+        embeddingModelInstalled: _isEmbeddingModelInstalled(),
+        ftsInstalledByLanguage: _buildFtsPresence(),
+        vectorsInstalledByLanguage: _buildVectorPresence(),
+        activeModules: nextModules,
+        moduleErrors: nextModuleErrors,
+        downloadingModelId: downloadingModelId,
+        downloadingLanguage: downloadingLanguage,
+        clearDownloading: downloadingModelId == null,
+        receivedBytes: receivedBytes,
+        totalBytes: totalBytes,
+        error: speechError,
+        clearError: speechError == null && state.error != null,
+        installingLanguage: installingLang,
+        clearInstallingLanguage: installingLang == null,
+        languageReceivedBytes: langReceived,
+        languageTotalBytes: langTotal,
+      ),
+    );
+  }
 
   static List<SpeechModelOption> _optionsForLanguage(
     ResourceRepository resources,
@@ -407,8 +499,33 @@ class SettingsCubit extends Cubit<SettingsState> {
     required Future<void> Function(String language, {required bool enabled})
     onToggleLanguage,
   }) async {
-    if (state.installingLanguage != null) return;
+    final manager = _downloadManager;
     final alreadyInstalled = _resources.isLanguageInstalled(language);
+    if (manager != null && enabled && !alreadyInstalled) {
+      await manager.enqueueLanguageCatalog(
+        language,
+        onToggleLanguage: onToggleLanguage,
+      );
+      if (isClosed) return;
+      final next = List<String>.from(_languages);
+      if (_resources.isLanguageInstalled(language) &&
+          !next.contains(language)) {
+        next.add(language);
+      }
+      _languages = List<String>.unmodifiable(next);
+      emit(
+        state.copyWith(
+          languages: _languages,
+          modelsByLanguage: _buildAllOptions(),
+          installedLanguages: _buildInstalledLanguages(),
+          ftsInstalledByLanguage: _buildFtsPresence(),
+          vectorsInstalledByLanguage: _buildVectorPresence(),
+        ),
+      );
+      return;
+    }
+
+    if (state.installingLanguage != null) return;
     final pack = state.manifest?.packs[language];
     final catalog = pack?.modules?.catalog;
     final expectedTotal = enabled && !alreadyInstalled
@@ -507,6 +624,11 @@ class SettingsCubit extends Cubit<SettingsState> {
   void cancelLanguageInstall() {
     final lang = state.installingLanguage;
     if (lang == null) return;
+    final manager = _downloadManager;
+    if (manager != null) {
+      manager.cancelTask(DownloadManagerCubit.catalogTaskId(lang));
+      return;
+    }
     corpusPackCandidates(lang).forEach(_resources.cancel);
   }
 
@@ -765,6 +887,20 @@ class SettingsCubit extends Cubit<SettingsState> {
   /// Cancels an in-flight offline module download for [activeKey], or all
   /// active module downloads when [activeKey] is omitted.
   void cancelModuleDownload([String? activeKey]) {
+    final manager = _downloadManager;
+    if (manager != null) {
+      if (activeKey != null) {
+        manager.cancelTask(activeKey);
+      } else {
+        for (final task in manager.state.activeTasks) {
+          if (task.kind == DownloadTaskKind.fts ||
+              task.kind == DownloadTaskKind.semantic) {
+            manager.cancelTask(task.id);
+          }
+        }
+      }
+      return;
+    }
     final keys = activeKey != null
         ? <String>[if (_activeModuleRuns.containsKey(activeKey)) activeKey]
         : _activeModuleRuns.keys.toList();
@@ -808,6 +944,14 @@ class SettingsCubit extends Cubit<SettingsState> {
   /// Installs the shared embedding model (when missing) and the vector index
   /// for [language] as a single user-facing operation.
   Future<void> installSemanticSearch(String language) async {
+    final manager = _downloadManager;
+    if (manager != null) {
+      await manager.enqueueSemantic(
+        language,
+        priority: DownloadPriority.urgent,
+      );
+      return;
+    }
     final embInfo = state.manifest?.embeddingModel;
     final vecInfo = state.manifest?.packs[language]?.modules?.vectors;
     final needModel = !_isEmbeddingModelInstalled();
@@ -857,14 +1001,20 @@ class SettingsCubit extends Cubit<SettingsState> {
   /// Removes the vector index for [language] and automatically removes the
   /// shared embedding model when no other language vector index remains.
   Future<void> removeSemanticSearch(String language) async {
+    _downloadManager?.cancelTask(
+      DownloadManagerCubit.semanticTaskId(language),
+    );
     await _resources.uninstallModule(vectorIndexFileFor(language));
     final knownLanguages = <String>{...onboardingLanguages, ..._languages};
     final anyVectorsRemain = knownLanguages.any(
       (lang) => _resources.isModulePresent(vectorIndexFileFor(lang)),
     );
-    final anySemanticDownloading = _activeModuleRuns.keys.any(
-      (k) => k.startsWith('semantic:'),
-    );
+    final anySemanticDownloading =
+        _activeModuleRuns.keys.any((k) => k.startsWith('semantic:')) ||
+        (_downloadManager?.state.activeTasks.any(
+              (t) => t.kind == DownloadTaskKind.semantic,
+            ) ??
+            false);
     if (!anyVectorsRemain &&
         !anySemanticDownloading &&
         _isEmbeddingModelInstalled()) {
@@ -885,6 +1035,11 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> installFtsModule(String language) async {
+    final manager = _downloadManager;
+    if (manager != null) {
+      await manager.enqueueFts(language, priority: DownloadPriority.urgent);
+      return;
+    }
     final info = state.manifest?.packs[language]?.modules?.fts;
     if (info == null) return;
     await _installModuleBatch(
@@ -902,6 +1057,7 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> removeFtsModule(String language) async {
+    _downloadManager?.cancelTask(DownloadManagerCubit.ftsTaskId(language));
     final candidates = ftsPackCandidates(language);
     for (final ftsId in candidates) {
       await _resources.uninstallModule(ftsId);
@@ -922,7 +1078,7 @@ class SettingsCubit extends Cubit<SettingsState> {
   /// Switches the active speech recognition model to [modelId] for [language]
   /// (defaults to the primary language), downloading if absent.
   Future<void> selectModel(String modelId, {String? language}) async {
-    if (state.isDownloading || _isWeb) return;
+    if (_isWeb) return;
     final targetLang = language ?? _language;
     final model = speechModelById(modelId);
     if (model == null) return;
@@ -956,6 +1112,36 @@ class SettingsCubit extends Cubit<SettingsState> {
       _onLanguageModelChanged?.call(targetLang, model.id);
       return;
     }
+
+    final manager = _downloadManager;
+    if (manager != null) {
+      final ok = await manager.enqueueSpeechModel(
+        language: targetLang,
+        modelId: model.id,
+        priority: DownloadPriority.urgent,
+      );
+      if (!ok || isClosed) return;
+      final nextSelected = {
+        ...state.selectedModelIdsByLanguage,
+        targetLang: model.id,
+      };
+      emit(
+        state.copyWith(
+          models: _buildOptions(),
+          selectedModelId: targetLang == _language
+              ? model.id
+              : state.selectedModelId,
+          modelsByLanguage: _buildAllOptions(),
+          selectedModelIdsByLanguage: nextSelected,
+          clearError: true,
+        ),
+      );
+      if (targetLang == _language) _onModelChanged?.call(model.id);
+      _onLanguageModelChanged?.call(targetLang, model.id);
+      return;
+    }
+
+    if (state.isDownloading) return;
 
     var activeDownloadId = model.id;
     _subscription = _resources.states.listen((update) {
@@ -1028,6 +1214,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         );
       }
     } on Object catch (error) {
+      _lastFailedSpeechModelId = model.id;
       if (!isClosed) {
         emit(
           state.copyWith(
@@ -1050,6 +1237,11 @@ class SettingsCubit extends Cubit<SettingsState> {
   void cancelDownload() {
     final activeId = state.downloadingModelId;
     if (activeId == null) return;
+    final manager = _downloadManager;
+    if (manager != null) {
+      manager.cancelTask(DownloadManagerCubit.speechModelTaskId(activeId));
+      return;
+    }
     _canceled = true;
     _resources.cancel(activeId);
     final vad = requiredVadModelFor(activeId);
@@ -1125,9 +1317,12 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   @override
   Future<void> close() async {
-    cancelDownload();
-    cancelModuleDownload();
-    cancelLanguageInstall();
+    await _downloadManagerSub?.cancel();
+    if (_downloadManager == null) {
+      cancelDownload();
+      cancelModuleDownload();
+      cancelLanguageInstall();
+    }
     await _subscription?.cancel();
     await _languageSubscription?.cancel();
     return super.close();

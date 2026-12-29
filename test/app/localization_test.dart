@@ -26,6 +26,7 @@ import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/background_download_service.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -479,158 +480,163 @@ void main() {
   });
 
   group('Onboarding localized strings and notifications', () {
-    testWidgets('renders Russian subtitles across web/deferred/full modes', (
-      tester,
-    ) async {
-      final resources = _MockResourceRepository();
-      when(
-        () => resources.states,
-      ).thenAnswer((_) => const Stream<ResourceState>.empty());
-      final bg = _RecordingBackgroundDownloadService();
-      when(
-        () => resources.installCorpusPack(
-          any(),
-          any(),
-          any(),
-          sizeBytes: any(named: 'sizeBytes'),
-          fallbackUrl: any(named: 'fallbackUrl'),
-        ),
-      ).thenAnswer((_) async => File('/tmp/ru.db'));
-      when(
-        () => resources.installSpeechModel(any()),
-      ).thenAnswer((_) async => File('/tmp/model.onnx'));
+    testWidgets(
+      'renders Russian tree card labels and sends catalog notification',
+      (
+        tester,
+      ) async {
+        final resources = _MockResourceRepository();
+        when(
+          () => resources.states,
+        ).thenAnswer((_) => const Stream<ResourceState>.empty());
+        final bg = _RecordingBackgroundDownloadService();
+        when(
+          () => resources.installCorpusPack(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async => File('/tmp/ru.db'));
 
-      const manifest = CorpusManifest(
-        packs: {
-          'ru': CorpusPackInfo(
-            language: 'ru',
-            file: 'ru.db.gz',
-            sha256: 'abc',
-            sizeBytes: 100 * 1024 * 1024,
-            version: corpusDataVersion,
-            modules: CorpusModulesInfo(
-              catalog: ResourceFileInfo(
-                file: 'ru.catalog.db.gz',
-                sha256: 'cat',
-                sizeBytes: 10 * 1024 * 1024,
+        const manifest = CorpusManifest(
+          packs: {
+            'ru': CorpusPackInfo(
+              language: 'ru',
+              file: 'ru.db.gz',
+              sha256: 'abc',
+              sizeBytes: 100 * 1024 * 1024,
+              version: corpusDataVersion,
+              modules: CorpusModulesInfo(
+                catalog: ResourceFileInfo(
+                  file: 'ru.catalog.db.gz',
+                  sha256: 'cat',
+                  sizeBytes: 10 * 1024 * 1024,
+                ),
+                fts: ResourceFileInfo(
+                  file: 'ru.fts.db.gz',
+                  sha256: 'fts',
+                  sizeBytes: 5 * 1024 * 1024,
+                ),
               ),
             ),
+            'en': CorpusPackInfo(
+              language: 'en',
+              file: 'en.db.gz',
+              sha256: 'def',
+              sizeBytes: 120 * 1024 * 1024,
+              version: corpusDataVersion,
+            ),
+          },
+        );
+        final manifestClient = _MockCorpusManifestClient();
+        when(
+          () => manifestClient.fetchManifest(retry: any(named: 'retry')),
+        ).thenAnswer((_) async => manifest);
+        when(() => manifestClient.packFor(any())).thenAnswer(
+          (inv) async =>
+              manifest.packs[inv.positionalArguments.first as String]!,
+        );
+        when(
+          () => manifestClient.packUrl(any()),
+        ).thenReturn(Uri.parse('https://example.com/ru.db.gz'));
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) => Uri.parse(
+            'https://example.com/${inv.positionalArguments.first}',
           ),
-          'en': CorpusPackInfo(
-            language: 'en',
-            file: 'en.db.gz',
-            sha256: 'def',
-            sizeBytes: 120 * 1024 * 1024,
-            version: corpusDataVersion,
+        );
+
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: manifestClient,
+          wakeLock: _NoopWakeLock(),
+          backgroundDownloadService: bg,
+          checkNetwork: () async => NetworkConnectionType.unmetered,
+        );
+        await cubit.loadCorpusSizes();
+        addTearDown(cubit.close);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('ru'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: BlocProvider<OnboardingCubit>.value(
+              value: cubit,
+              child: const OnboardingView(isWeb: false),
+            ),
           ),
-        },
-      );
-      final manifestClient = _MockCorpusManifestClient();
-      when(
-        () => manifestClient.fetchManifest(retry: any(named: 'retry')),
-      ).thenAnswer((_) async => manifest);
-      when(() => manifestClient.packFor(any())).thenAnswer(
-        (inv) async => manifest.packs[inv.positionalArguments.first as String]!,
-      );
-      when(
-        () => manifestClient.packUrl(any()),
-      ).thenReturn(Uri.parse('https://example.com/ru.db.gz'));
-      when(() => manifestClient.resourceUrl(any())).thenAnswer(
-        (inv) => Uri.parse(
-          'https://example.com/${inv.positionalArguments.first}',
-        ),
-      );
+        );
+        await tester.pumpAndSettle();
 
-      final cubit = OnboardingCubit(
-        resources: resources,
-        manifestClient: manifestClient,
-        wakeLock: _NoopWakeLock(),
-        backgroundDownloadService: bg,
-      );
-      await cubit.loadCorpusSizes();
-      addTearDown(cubit.close);
-
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('ru'),
-          localizationsDelegates: appLocalizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: BlocProvider<OnboardingCubit>.value(
-            value: cubit,
-            child: const OnboardingView(isWeb: false),
+        final ruCard = find.byKey(const ValueKey('onboarding-lang-ru'));
+        expect(
+          find.descendant(
+            of: ruCard,
+            matching: find.textContaining('Каталог ~10 МБ'),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: ruCard,
+            matching: find.textContaining('в фоне'),
+          ),
+          findsOneWidget,
+        );
 
-      final ruCard = find.byKey(const ValueKey('onboarding-lang-ru'));
+        // Expand ru card and verify Russian child module labels.
+        await tester.tap(find.byKey(const ValueKey('onboarding-expand-ru')));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: ruCard,
+            matching: find.text('Каталог авторов и названий'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: ruCard,
+            matching: find.text('Распознавание речи офлайн'),
+          ),
+          findsOneWidget,
+        );
 
-      // Toggle deferSpeechModel on -> fastStart + deferred speech model
-      cubit.toggleDeferSpeechModel(value: true);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: ruCard,
-          matching: find.textContaining('Каталог ~10 МБ'),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: ruCard,
-          matching: find.textContaining('модель позже'),
-        ),
-        findsOneWidget,
-      );
+        // Uncheck optional modules -> immediate-only summary.
+        cubit.toggleModule(
+          'ru',
+          fts: false,
+          semantic: false,
+          speechModel: false,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: ruCard,
+            matching: find.text('Каталог ~10 МБ'),
+          ),
+          findsOneWidget,
+        );
 
-      // Toggle fastStart off -> corpus + deferred
-      cubit.toggleFastStart(value: false);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: ruCard,
-          matching: find.textContaining('Корпус ~100 МБ'),
-        ),
-        findsOneWidget,
-      );
+        // Tap continue -> localized notification text sent to background
+        // service.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('onboarding-continue-button')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('onboarding-continue-button')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(cubit.corpusNotificationText, 'Скачивание каталога стихов');
+        expect(cubit.modelNotificationText, 'Скачивание модели речи');
+        expect(bg.startedTexts, contains('Скачивание каталога стихов'));
+      },
+    );
 
-      // Toggle deferSpeechModel off -> corpus + model
-      cubit.toggleDeferSpeechModel(value: false);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: ruCard,
-          matching: find.textContaining('Корпус ~100 МБ + модель ~'),
-        ),
-        findsOneWidget,
-      );
-
-      // Toggle fastStart back on -> catalog + model
-      cubit.toggleFastStart(value: true);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: ruCard,
-          matching: find.textContaining('Каталог ~10 МБ + модель ~'),
-        ),
-        findsOneWidget,
-      );
-
-      // Tap continue -> localized notification text sent to background service
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('onboarding-continue-button')),
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('onboarding-continue-button')),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(cubit.corpusNotificationText, 'Загрузка корпуса стихов');
-      expect(cubit.modelNotificationText, 'Загрузка модели речи');
-      expect(bg.startedTexts, contains('Загрузка корпуса стихов'));
-    });
-
-    testWidgets('renders Russian web catalog and corpus subtitles', (
+    testWidgets('renders Russian web catalog subtitles and cellular note', (
       tester,
     ) async {
       final resources = _MockResourceRepository();
@@ -660,13 +666,14 @@ void main() {
           },
         ),
       );
-      final cubit = OnboardingCubit(
+      final webCubit = OnboardingCubit(
         resources: resources,
         manifestClient: manifestClient,
         isWeb: true,
+        checkNetwork: () async => NetworkConnectionType.unmetered,
       );
-      await cubit.loadCorpusSizes();
-      addTearDown(cubit.close);
+      await webCubit.loadCorpusSizes();
+      addTearDown(webCubit.close);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -674,7 +681,7 @@ void main() {
           localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: BlocProvider<OnboardingCubit>.value(
-            value: cubit,
+            value: webCubit,
             child: const OnboardingView(isWeb: true),
           ),
         ),
@@ -682,14 +689,41 @@ void main() {
       await tester.pumpAndSettle();
       final ruCard = find.byKey(const ValueKey('onboarding-lang-ru'));
       expect(
-        find.descendant(of: ruCard, matching: find.text('Каталог ~10 МБ')),
+        find.descendant(
+          of: ruCard,
+          matching: find.textContaining('Каталог ~10 МБ'),
+        ),
         findsOneWidget,
       );
-
-      cubit.toggleFastStart(value: false);
+      await tester.tap(find.byKey(const ValueKey('onboarding-expand-ru')));
       await tester.pumpAndSettle();
       expect(
-        find.descendant(of: ruCard, matching: find.text('Корпус ~100 МБ')),
+        find.byKey(const ValueKey('onboarding-mod-ru-speech')),
+        findsNothing,
+      );
+
+      final cellularCubit = OnboardingCubit(
+        resources: resources,
+        manifestClient: manifestClient,
+        isWeb: false,
+        checkNetwork: () async => NetworkConnectionType.cellular,
+      );
+      await cellularCubit.loadCorpusSizes();
+      addTearDown(cellularCubit.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('ru'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: BlocProvider<OnboardingCubit>.value(
+            value: cellularCubit,
+            child: const OnboardingView(isWeb: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('onboarding-cellular-note')),
         findsOneWidget,
       );
     });
@@ -720,82 +754,72 @@ void main() {
 
       await tester.tap(find.text('Повторить'));
       verify(
-        () => cubit.corpusNotificationText = 'Загрузка корпуса стихов',
+        () => cubit.corpusNotificationText = 'Скачивание каталога стихов',
       ).called(1);
       verify(
-        () => cubit.modelNotificationText = 'Загрузка модели речи',
+        () => cubit.modelNotificationText = 'Скачивание модели речи',
       ).called(1);
       verify(() => cubit.installLanguages(['ru'])).called(1);
     });
 
-    test('OnboardingCubit forwards localized notification texts', () async {
-      final resources = _MockResourceRepository();
-      final statesController = StreamController<ResourceState>.broadcast();
-      addTearDown(statesController.close);
-      when(() => resources.states).thenAnswer((_) => statesController.stream);
-      final bg = _RecordingBackgroundDownloadService();
-      when(
-        () => resources.installCorpusPack(
-          any(),
-          any(),
-          any(),
-          sizeBytes: any(named: 'sizeBytes'),
-          fallbackUrl: any(named: 'fallbackUrl'),
-        ),
-      ).thenAnswer((_) async {
-        statesController.add(
-          const ResourceState(
-            id: 'ru.db.gz',
-            phase: ResourcePhase.downloading,
-            receivedBytes: 100,
-            totalBytes: 200,
+    test(
+      'OnboardingCubit forwards localized catalog notification text',
+      () async {
+        final resources = _MockResourceRepository();
+        final statesController = StreamController<ResourceState>.broadcast();
+        addTearDown(statesController.close);
+        when(() => resources.states).thenAnswer((_) => statesController.stream);
+        final bg = _RecordingBackgroundDownloadService();
+        when(
+          () => resources.installCorpusPack(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async {
+          statesController.add(
+            const ResourceState(
+              id: 'ru.db.gz',
+              phase: ResourcePhase.downloading,
+              receivedBytes: 100,
+              totalBytes: 200,
+            ),
+          );
+          return File('/tmp/ru.db');
+        });
+
+        final manifestClient = _MockCorpusManifestClient();
+        when(() => manifestClient.packFor(any())).thenAnswer(
+          (_) async => const CorpusPackInfo(
+            language: 'ru',
+            file: 'ru.db.gz',
+            sha256: 'abc',
+            sizeBytes: 100 * 1024 * 1024,
+            version: corpusDataVersion,
           ),
         );
-        return File('/tmp/ru.db');
-      });
-      when(() => resources.installSpeechModel(any())).thenAnswer((inv) async {
-        final model = inv.positionalArguments.first as LockedResource;
-        statesController.add(
-          ResourceState(
-            id: model.id,
-            phase: ResourcePhase.downloading,
-            receivedBytes: 50,
-            totalBytes: 100,
-          ),
-        );
-        return File('/tmp/${model.id}');
-      });
+        when(
+          () => manifestClient.packUrl(any()),
+        ).thenReturn(Uri.parse('https://example.com/ru.db.gz'));
 
-      final manifestClient = _MockCorpusManifestClient();
-      when(() => manifestClient.packFor(any())).thenAnswer(
-        (_) async => const CorpusPackInfo(
-          language: 'ru',
-          file: 'ru.db.gz',
-          sha256: 'abc',
-          sizeBytes: 100 * 1024 * 1024,
-          version: corpusDataVersion,
-        ),
-      );
-      when(
-        () => manifestClient.packUrl(any()),
-      ).thenReturn(Uri.parse('https://example.com/ru.db.gz'));
+        final cubit =
+            OnboardingCubit(
+                resources: resources,
+                manifestClient: manifestClient,
+                wakeLock: _NoopWakeLock(),
+                backgroundDownloadService: bg,
+                checkNetwork: () async => NetworkConnectionType.unmetered,
+              )
+              ..corpusNotificationText = 'Загрузка корпуса стихов'
+              ..modelNotificationText = 'Загрузка модели речи';
+        addTearDown(cubit.close);
 
-      final cubit =
-          OnboardingCubit(
-              resources: resources,
-              manifestClient: manifestClient,
-              wakeLock: _NoopWakeLock(),
-              backgroundDownloadService: bg,
-            )
-            ..corpusNotificationText = 'Загрузка корпуса стихов'
-            ..modelNotificationText = 'Загрузка модели речи'
-            ..toggleDeferSpeechModel(value: false);
-      addTearDown(cubit.close);
-
-      await cubit.installLanguages(const ['ru']);
-      expect(bg.startedTexts, contains('Загрузка корпуса стихов'));
-      expect(bg.updatedTexts, contains('Загрузка модели речи'));
-    });
+        await cubit.installLanguages(const ['ru']);
+        expect(bg.startedTexts, contains('Загрузка корпуса стихов'));
+      },
+    );
   });
 
   group('Recitation localized strings and notifications', () {

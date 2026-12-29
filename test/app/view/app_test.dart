@@ -279,12 +279,6 @@ void main() {
         harness.build(speechModel: model, client: client),
       );
       await tester.pumpAndSettle();
-      final deferSwitch = find.byKey(
-        const ValueKey('onboarding-defer-speech-switch'),
-      );
-      await tester.ensureVisible(deferSwitch);
-      await tester.tap(deferSwitch);
-      await tester.pump();
       await tester.ensureVisible(
         find.byKey(const ValueKey('onboarding-continue-button')),
       );
@@ -548,7 +542,7 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('home-settings-button')));
         await tester.pumpAndSettle();
-        final ruCheckbox = find.byKey(const ValueKey('settings-lang-ru'));
+        final ruCheckbox = find.byKey(const ValueKey('settings-lang-check-ru'));
         await tester.scrollUntilVisible(
           ruCheckbox,
           200,
