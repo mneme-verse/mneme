@@ -213,6 +213,19 @@ cargo clippy --manifest-path tool/wikisource_extractor/Cargo.toml --all-targets 
 cargo test --manifest-path tool/wikisource_extractor/Cargo.toml
 ```
 
+### Google Play App Bundle (`.aab`) & Verification
+
+Release builds produce both a sideloadable `arm64-v8a` APK and a signed Google Play `.aab` bundle. Both artifacts are verified for required native libraries, ABI exclusivity, 16 KB ELF/ZIP page-size alignment (Android 15+), and AAB signing metadata via [`tool/verify_android_artifact.py`](tool/verify_android_artifact.py):
+
+```sh
+flutter build appbundle --release --flavor production -t lib/main_production.dart \
+  --target-platform android-arm64 --android-project-arg=shrink=false
+python3 tool/verify_android_artifact.py --require-signed \
+  build/app/outputs/bundle/productionRelease/app-production-release.aab
+```
+
+In GitHub Actions, run [`.github/workflows/release.yaml`](.github/workflows/release.yaml) manually with `build_android_bundle: true` to download signed `mneme-production-arm64-bundle` artifacts (`.aab` + `.apk` + `.sha256`) for Google Play testing, or push a `v*` tag to also publish them to a GitHub Release.
+
 ## Website (`site/`)
 
 The official bilingual (EN / RU) landing page and Privacy Policy live in `site/` and are published to `https://mneme-verse.github.io/` (hosted in `mneme-verse/mneme-verse.github.io`). The Flutter Web app remains hosted on Cloudflare Pages (`https://mneme-07u.pages.dev`) for native `COOP`/`COEP` headers.
