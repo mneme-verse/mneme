@@ -60,11 +60,57 @@ class PoemListTile extends StatelessWidget {
         ? Icon(Icons.school_outlined, size: 20, color: scheme.primary)
         : isCustom
         ? Icon(Icons.edit_note, size: 20, color: scheme.secondary)
+        : !poem.bodyDownloaded
+        ? Tooltip(
+            message: l10n.settingsLangNotDownloaded,
+            child: Icon(
+              Icons.cloud_download_outlined,
+              size: 20,
+              color: scheme.outline,
+            ),
+          )
         : Icon(
             Icons.menu_book_outlined,
             size: 20,
             color: scheme.onSurfaceVariant,
           );
+
+    final inStudyBadge = inStudy
+        ? _CompactBadge(
+            label: l10n.inStudy,
+            background: scheme.primaryContainer,
+            foreground: scheme.onPrimaryContainer,
+          )
+        : null;
+    final sourceBadge = isCustom
+        ? _CompactBadge(
+            key: ValueKey('poem-my-badge-${poem.poemKey}'),
+            label: l10n.myWorkBadge,
+            background: scheme.secondaryContainer,
+            foreground: scheme.onSecondaryContainer,
+          )
+        : isEdited
+        ? _CompactBadge(
+            key: ValueKey('poem-edited-badge-${poem.poemKey}'),
+            label: l10n.editedWorkBadge,
+            background: scheme.tertiaryContainer,
+            foreground: scheme.onTertiaryContainer,
+          )
+        : null;
+    final primaryStatusBadge = inStudyBadge ?? sourceBadge;
+    final secondaryStatusBadge = inStudyBadge != null ? sourceBadge : null;
+
+    final titleText = Text(
+      poem.title,
+      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+    final metaStyle = theme.textTheme.bodySmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    final hasYear = year != null && year.isNotEmpty;
+    final hasLineCount = lineCount > 0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -89,14 +135,17 @@ class PoemListTile extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          poem.title,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        if (primaryStatusBadge != null)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: titleText),
+                              const SizedBox(width: 6),
+                              primaryStatusBadge,
+                            ],
+                          )
+                        else
+                          titleText,
                         if (firstLine != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
@@ -123,55 +172,30 @@ class PoemListTile extends StatelessWidget {
                                 onAuthorTap: onAuthorTap,
                                 keyPrefix: 'poem-author-link-${poem.poemKey}',
                               ),
-                            if (year != null && year.isNotEmpty)
+                            if (hasYear || hasLineCount)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (hasYear) Text(year, style: metaStyle),
+                                  if (hasYear && hasLineCount)
+                                    Text(' · ', style: metaStyle),
+                                  if (hasLineCount)
+                                    Text(
+                                      l10n.poemLinesShort(lineCount),
+                                      key: ValueKey(
+                                        'poem-length-badge-${poem.poemKey}',
+                                      ),
+                                      style: metaStyle,
+                                    ),
+                                ],
+                              ),
+                            ?secondaryStatusBadge,
+                            if (showLangBadge)
                               Text(
-                                year,
-                                style: theme.textTheme.bodySmall?.copyWith(
+                                poem.language.toUpperCase(),
+                                style: theme.textTheme.labelSmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
-                              ),
-                            if (lineCount > 0)
-                              _CompactBadge(
-                                key: ValueKey(
-                                  'poem-length-badge-${poem.poemKey}',
-                                ),
-                                label: l10n.poemLinesShort(lineCount),
-                                background: scheme.surfaceContainerHighest,
-                                foreground: scheme.onSurfaceVariant,
-                              ),
-                            if (inStudy)
-                              _CompactBadge(
-                                label: l10n.inStudy,
-                                background: scheme.primaryContainer,
-                                foreground: scheme.onPrimaryContainer,
-                              ),
-                            if (isCustom)
-                              _CompactBadge(
-                                key: ValueKey('poem-my-badge-${poem.poemKey}'),
-                                label: l10n.myWorkBadge,
-                                background: scheme.secondaryContainer,
-                                foreground: scheme.onSecondaryContainer,
-                              )
-                            else if (isEdited)
-                              _CompactBadge(
-                                key: ValueKey(
-                                  'poem-edited-badge-${poem.poemKey}',
-                                ),
-                                label: l10n.editedWorkBadge,
-                                background: scheme.tertiaryContainer,
-                                foreground: scheme.onTertiaryContainer,
-                              ),
-                            if (showLangBadge)
-                              _CompactBadge(
-                                label: poem.language.toUpperCase(),
-                                background: scheme.surfaceContainerHighest,
-                                foreground: scheme.onSurfaceVariant,
-                              ),
-                            if (!poem.bodyDownloaded)
-                              Icon(
-                                Icons.cloud_download_outlined,
-                                size: 15,
-                                color: scheme.onSurfaceVariant,
                               ),
                           ],
                         ),
@@ -380,10 +404,8 @@ class _CompactBadge extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         child: Text(
           label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: foreground,
-            fontWeight: FontWeight.w600,
-          ),
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: foreground, fontWeight: FontWeight.w600),
         ),
       ),
     );
