@@ -9,7 +9,18 @@ import 'package:mneme/recitation/normalized_text.dart';
 /// Closing/trailing punctuation attached to the preceding word, so inline
 /// heard annotations sit cleanly after `мгновенье:` or `dreary,` instead of
 /// splitting the word from its punctuation.
-final _trailingPunctuation = RegExp(r'''^[,.:;!?…»”’'")\]]+''');
+final _trailingPunctuation = RegExp(r'''^[,.:;!?…»”’'")\]}›]+''');
+
+/// Spaced closing punctuation (e.g. French `Quoi ?`, `Dit-il :`) at the start
+/// of a same-line gap, owned by the preceding word.
+final _spacedTrailingPunctuation = RegExp(r'''^[ \t]+[,.:;!?…»”’'")\]}›]+''');
+
+/// Opening punctuation attached to the following word after horizontal space
+/// (e.g. ` «Спи`, ` (тихо`, ` “Once`, ` « Quoi`).
+final _leadingPunctuation = RegExp(r'''(?<=[ \t])[«„“‘'"(\[{‹¡¿]+[ \t]*$''');
+
+final _maskHiddenChars = RegExp(r'[^\n ]');
+final _whitespaceOnly = RegExp(r'^\s+$');
 
 /// Readable green accent for correctly recited words across themes.
 Color recitationCorrectColor(Brightness brightness) {
@@ -26,17 +37,35 @@ typedef _TokenVisualState = ({
 
 typedef _TokenTransition = ({
   _TokenVisualState from,
+  _TokenVisualState? midTarget,
+  double midRawT,
   Duration startElapsed,
+});
+
+typedef _BlendedVisual = ({
+  Color? color,
+  Color? punctColor,
+  Color? backgroundColor,
+  Color? decorationColor,
+});
+
+typedef _ResolvedToken = ({
+  _TokenVisualState state,
+  TextStyle wordStyle,
+  TextStyle punctStyle,
+  String? heard,
+  double heardOpacity,
+  _TokenTransition? transition,
 });
 
 /// Renders a located poem with its original line breaks, punctuation, and
 /// inline word-level recitation feedback.
 ///
-/// Correctly recited words tint green, unreached words stay muted (or masked
-/// when [hidePending] is true), skipped words highlight with a dashed error
-/// underline, and substituted words highlight with a wavy error underline
-/// followed inline by what was heard. Changes to token states animate smoothly
-/// over [transitionDuration].
+/// Correctly recited words and their punctuation tint green, unreached words
+/// stay muted (or masked when [hidePending] is true), skipped words highlight
+/// with a dashed error underline, and substituted words highlight with a wavy
+/// error underline followed inline by what was heard. Changes to token states
+/// animate smoothly over [transitionDuration].
 class RecitationPoemText extends StatefulWidget {
   const RecitationPoemText({
     required this.normalizedText,
@@ -45,7 +74,7 @@ class RecitationPoemText extends StatefulWidget {
     this.deferTrailingError = false,
     this.revealUpToToken,
     this.frontierKey,
-    this.transitionDuration = const Duration(milliseconds: 280),
+    this.transitionDuration = const Duration(milliseconds: 380),
     this.searchMatches = const <PoemTextMatch>[],
     this.activeSearchMatchIndex = 0,
     super.key,
@@ -172,6 +201,278 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     };
   }
 
+  /// C1 bloom-and-fade envelope peaking at `1.0` near `rawT = 1/3`.
+  static double _bloomEnvelope(double rawT) {
+    if (rawT <= 0 || rawT >= 1) return 0;
+    final inverse = 1 - rawT;
+    return (6.75 * rawT * inverse * inverse).clamp(0.0, 1.0);
+  }
+
+  static Color? _punctuationColorFor({
+    required WordVerdict verdict,
+    required bool isHidden,
+    required TextStyle correctStyle,
+    required TextStyle skippedStyle,
+    required TextStyle pendingStyle,
+    required TextStyle hiddenStyle,
+  }) {
+    if (isHidden) return hiddenStyle.color;
+    return switch (verdict) {
+      WordVerdict.correct => correctStyle.color,
+      WordVerdict.wrong => skippedStyle.color,
+      WordVerdict.pending => pendingStyle.color,
+    };
+  }
+
+  static WordVerdict _pairVerdict(
+    _TokenVisualState prev,
+    _TokenVisualState next, {
+    required bool isDirectConnector,
+  }) {
+    if (prev.verdict == WordVerdict.pending ||
+        next.verdict == WordVerdict.pending) {
+      return WordVerdict.pending;
+    }
+    if (prev.verdict == next.verdict) return prev.verdict;
+    return isDirectConnector ? WordVerdict.wrong : prev.verdict;
+  }
+
+  static TextStyle _styleForState({
+    required _TokenVisualState state,
+    required TextStyle correctStyle,
+    required TextStyle substitutedStyle,
+    required TextStyle skippedStyle,
+    required TextStyle pendingStyle,
+    required TextStyle hiddenStyle,
+  }) {
+    if (state.isHidden) return hiddenStyle;
+    return switch (state.verdict) {
+      WordVerdict.correct => correctStyle,
+      WordVerdict.wrong when state.hasHeard => substitutedStyle,
+      WordVerdict.wrong => skippedStyle,
+      WordVerdict.pending => pendingStyle,
+    };
+  }
+
+  static _BlendedVisual _blendVisuals({
+    required _BlendedVisual from,
+    required bool fromHidden,
+    required _BlendedVisual target,
+    required _TokenVisualState targetState,
+    required double rawT,
+    required Color bloomColor,
+  }) {
+    final t = Curves.easeOutCubic.transform(rawT);
+    final color = fromHidden && !targetState.isHidden
+        ? Color.lerp(target.color?.withValues(alpha: 0), target.color, t)
+        : Color.lerp(from.color, target.color, t);
+    final punctColor = fromHidden && !targetState.isHidden
+        ? Color.lerp(
+            target.punctColor?.withValues(alpha: 0),
+            target.punctColor,
+            t,
+          )
+        : Color.lerp(from.punctColor, target.punctColor, t);
+    final backgroundColor =
+        !targetState.isHidden && targetState.verdict == WordVerdict.correct
+        ? bloomColor.withValues(alpha: 0.48 * _bloomEnvelope(rawT))
+        : Color.lerp(from.backgroundColor, target.backgroundColor, t);
+    final decorationColor = target.decorationColor != null
+        ? Color.lerp(
+            from.decorationColor ??
+                target.decorationColor!.withValues(alpha: 0),
+            target.decorationColor,
+            t,
+          )
+        : null;
+    return (
+      color: color,
+      punctColor: punctColor,
+      backgroundColor: backgroundColor,
+      decorationColor: decorationColor,
+    );
+  }
+
+  static _BlendedVisual _snapshotForState({
+    required _TokenVisualState state,
+    required TextStyle correctStyle,
+    required TextStyle substitutedStyle,
+    required TextStyle skippedStyle,
+    required TextStyle pendingStyle,
+    required TextStyle hiddenStyle,
+  }) {
+    final style = _styleForState(
+      state: state,
+      correctStyle: correctStyle,
+      substitutedStyle: substitutedStyle,
+      skippedStyle: skippedStyle,
+      pendingStyle: pendingStyle,
+      hiddenStyle: hiddenStyle,
+    );
+    return (
+      color: style.color,
+      punctColor: _punctuationColorFor(
+        verdict: state.verdict,
+        isHidden: state.isHidden,
+        correctStyle: correctStyle,
+        skippedStyle: skippedStyle,
+        pendingStyle: pendingStyle,
+        hiddenStyle: hiddenStyle,
+      ),
+      backgroundColor: style.backgroundColor,
+      decorationColor: style.decorationColor,
+    );
+  }
+
+  static TextStyle _pairPunctStyle({
+    required int prevIndex,
+    required int nextIndex,
+    required bool isDirectConnector,
+    required List<_ResolvedToken> resolved,
+    required Duration elapsed,
+    required int durationMicros,
+    required TextStyle baseStyle,
+    required TextStyle correctStyle,
+    required TextStyle skippedStyle,
+    required TextStyle pendingStyle,
+    required TextStyle hiddenStyle,
+  }) {
+    final prev = resolved[prevIndex];
+    final next = resolved[nextIndex];
+    final targetColor = _punctuationColorFor(
+      verdict: _pairVerdict(
+        prev.state,
+        next.state,
+        isDirectConnector: isDirectConnector,
+      ),
+      isHidden: prev.state.isHidden || next.state.isHidden,
+      correctStyle: correctStyle,
+      skippedStyle: skippedStyle,
+      pendingStyle: pendingStyle,
+      hiddenStyle: hiddenStyle,
+    );
+    final prevTr = prev.transition;
+    final nextTr = next.transition;
+    final activeTr = switch ((prevTr, nextTr)) {
+      (null, null) => null,
+      (final p?, null) => p,
+      (null, final n?) => n,
+      (final p?, final n?) => n.startElapsed >= p.startElapsed ? n : p,
+    };
+    if (activeTr == null || durationMicros <= 0) {
+      return baseStyle.copyWith(color: targetColor);
+    }
+    final rawT =
+        ((elapsed - activeTr.startElapsed).inMicroseconds / durationMicros)
+            .clamp(0.0, 1.0);
+    final t = Curves.easeOutCubic.transform(rawT);
+    final prevFrom = prevTr?.from ?? prev.state;
+    final nextFrom = nextTr?.from ?? next.state;
+    final fromHidden = prevFrom.isHidden || nextFrom.isHidden;
+    final fromColor = fromHidden
+        ? targetColor?.withValues(alpha: 0)
+        : _punctuationColorFor(
+            verdict: _pairVerdict(
+              prevFrom,
+              nextFrom,
+              isDirectConnector: isDirectConnector,
+            ),
+            isHidden: false,
+            correctStyle: correctStyle,
+            skippedStyle: skippedStyle,
+            pendingStyle: pendingStyle,
+            hiddenStyle: hiddenStyle,
+          );
+    return baseStyle.copyWith(color: Color.lerp(fromColor, targetColor, t));
+  }
+
+  static void _addPunctSpan(
+    List<InlineSpan> spans,
+    String text, {
+    required bool hide,
+    required TextStyle style,
+  }) {
+    final rendered = hide ? text.replaceAll(_maskHiddenChars, '') : text;
+    if (rendered.isEmpty) return;
+    spans.add(TextSpan(text: rendered, style: style));
+  }
+
+  static void _emitSameLineGap({
+    required List<InlineSpan> spans,
+    required String segment,
+    required int prevIndex,
+    required int nextIndex,
+    required List<_ResolvedToken> resolved,
+    required Duration elapsed,
+    required int durationMicros,
+    required TextStyle baseStyle,
+    required TextStyle correctStyle,
+    required TextStyle skippedStyle,
+    required TextStyle pendingStyle,
+    required TextStyle hiddenStyle,
+  }) {
+    final prev = resolved[prevIndex];
+    final next = resolved[nextIndex];
+    var remaining = segment;
+
+    final spacedTrailing = _spacedTrailingPunctuation.firstMatch(remaining);
+    if (spacedTrailing != null) {
+      _addPunctSpan(
+        spans,
+        spacedTrailing.group(0)!,
+        hide: prev.state.isHidden,
+        style: prev.punctStyle,
+      );
+      remaining = remaining.substring(spacedTrailing.end);
+    }
+
+    String? openingText;
+    final leading = _leadingPunctuation.firstMatch(remaining);
+    if (leading != null) {
+      openingText = leading.group(0);
+      remaining = remaining.substring(0, leading.start);
+    }
+
+    if (remaining.isNotEmpty) {
+      if (_whitespaceOnly.hasMatch(remaining)) {
+        spans.add(TextSpan(text: remaining, style: pendingStyle));
+      } else {
+        final isDirectConnector =
+            !remaining.startsWith(' ') &&
+            !remaining.startsWith('\t') &&
+            !remaining.endsWith(' ') &&
+            !remaining.endsWith('\t');
+        _addPunctSpan(
+          spans,
+          remaining,
+          hide: prev.state.isHidden || next.state.isHidden,
+          style: _pairPunctStyle(
+            prevIndex: prevIndex,
+            nextIndex: nextIndex,
+            isDirectConnector: isDirectConnector,
+            resolved: resolved,
+            elapsed: elapsed,
+            durationMicros: durationMicros,
+            baseStyle: baseStyle,
+            correctStyle: correctStyle,
+            skippedStyle: skippedStyle,
+            pendingStyle: pendingStyle,
+            hiddenStyle: hiddenStyle,
+          ),
+        );
+      }
+    }
+
+    if (openingText != null) {
+      _addPunctSpan(
+        spans,
+        openingText,
+        hide: next.state.isHidden,
+        style: next.punctStyle,
+      );
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -196,18 +497,57 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
       return;
     }
 
-    final startElapsed = _ticker.isActive ? _elapsed : Duration.zero;
-    for (final entry in nextStates.entries) {
-      final prev = _previousStates[entry.key];
-      if (prev != null && prev != entry.value) {
-        _transitions[entry.key] = (
+    final changed = <int>[
+      for (final entry in nextStates.entries)
+        if (_previousStates[entry.key] != null &&
+            _previousStates[entry.key] != entry.value)
+          entry.key,
+    ];
+    if (changed.isEmpty) {
+      _previousStates = nextStates;
+      return;
+    }
+
+    final baseStart = _ticker.isActive ? _elapsed : Duration.zero;
+    final durationMicros = widget.transitionDuration.inMicroseconds;
+    const perStepMicros = 28000;
+    final threeQuarters = durationMicros * 3 ~/ 4;
+    final maxSpreadMicros = threeQuarters < 220000 ? threeQuarters : 220000;
+    final rawSpread = (changed.length - 1) * perStepMicros;
+    final totalSpread = rawSpread > maxSpreadMicros
+        ? maxSpreadMicros
+        : rawSpread;
+
+    for (var k = 0; k < changed.length; k++) {
+      final tokenIndex = changed[k];
+      final prev = _previousStates[tokenIndex]!;
+      final staggerMicros = changed.length == 1
+          ? 0
+          : (totalSpread * k) ~/ (changed.length - 1);
+      final tokenStart = baseStart + Duration(microseconds: staggerMicros);
+      final existing = _transitions[tokenIndex];
+      if (existing != null) {
+        final existingRawT =
+            ((baseStart - existing.startElapsed).inMicroseconds /
+                    durationMicros)
+                .clamp(0.0, 1.0);
+        _transitions[tokenIndex] = (
+          from: existing.midTarget ?? existing.from,
+          midTarget: prev,
+          midRawT: existingRawT,
+          startElapsed: tokenStart,
+        );
+      } else {
+        _transitions[tokenIndex] = (
           from: prev,
-          startElapsed: startElapsed,
+          midTarget: null,
+          midRawT: 0,
+          startElapsed: tokenStart,
         );
       }
     }
     _previousStates = nextStates;
-    if (_transitions.isNotEmpty && !_ticker.isActive) {
+    if (!_ticker.isActive) {
       _elapsed = Duration.zero;
       _ticker.start();
     }
@@ -230,25 +570,6 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     super.dispose();
   }
 
-  TextStyle _styleForState({
-    required WordVerdict verdict,
-    required bool isHidden,
-    required bool hasHeard,
-    required TextStyle correctStyle,
-    required TextStyle substitutedStyle,
-    required TextStyle skippedStyle,
-    required TextStyle pendingStyle,
-    required TextStyle hiddenStyle,
-  }) {
-    if (isHidden) return hiddenStyle;
-    return switch (verdict) {
-      WordVerdict.correct => correctStyle,
-      WordVerdict.wrong when hasHeard => substitutedStyle,
-      WordVerdict.wrong => skippedStyle,
-      WordVerdict.pending => pendingStyle,
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -258,33 +579,34 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final baseStyle = MnemeTypography.poemStyle(context);
     final correctStyle = baseStyle.copyWith(color: semantics.success);
     final pendingStyle = baseStyle.copyWith(
-      color: colorScheme.onSurfaceVariant,
+      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
     );
     final hiddenStyle = pendingStyle.copyWith(
-      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.26),
+      letterSpacing: 0.6,
     );
-    final punctuationStyle = baseStyle.copyWith(color: colorScheme.onSurface);
     final substitutedStyle = baseStyle.copyWith(
-      color: colorScheme.onErrorContainer,
-      backgroundColor: colorScheme.errorContainer,
-      fontWeight: FontWeight.w600,
+      color: colorScheme.error,
+      backgroundColor: colorScheme.errorContainer.withValues(alpha: 0.42),
       decoration: TextDecoration.underline,
       decorationStyle: TextDecorationStyle.wavy,
-      decorationColor: colorScheme.error,
+      decorationColor: colorScheme.error.withValues(alpha: 0.85),
+      decorationThickness: 1.35,
     );
     final skippedStyle = baseStyle.copyWith(
       color: colorScheme.error,
-      backgroundColor: colorScheme.errorContainer.withValues(alpha: 0.55),
-      fontWeight: FontWeight.w600,
+      backgroundColor: colorScheme.errorContainer.withValues(alpha: 0.22),
       decoration: TextDecoration.underline,
       decorationStyle: TextDecorationStyle.dashed,
-      decorationColor: colorScheme.error,
+      decorationColor: colorScheme.error.withValues(alpha: 0.78),
+      decorationThickness: 1.35,
     );
     final heardStyle = theme.textTheme.labelMedium!.copyWith(
       color: colorScheme.error,
       decoration: TextDecoration.lineThrough,
-      decorationColor: colorScheme.error,
-      fontWeight: FontWeight.w600,
+      decorationColor: colorScheme.error.withValues(alpha: 0.72),
+      fontWeight: FontWeight.w500,
+      height: 1.15,
     );
 
     final original = widget.normalizedText.original;
@@ -296,94 +618,201 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final effectiveFrontier = info.effectiveFrontier;
     final durationMicros = widget.transitionDuration.inMicroseconds;
 
+    final resolved = <_ResolvedToken>[
+      for (var i = 0; i < tokens.length; i++)
+        () {
+          final word = feedbackByToken[i];
+          final verdict = word?.verdict ?? WordVerdict.pending;
+          final heard = word?.heard;
+          final isHidden = _isTokenHidden(
+            hidePending: widget.hidePending,
+            verdict: verdict,
+            index: i,
+            effectiveFrontier: effectiveFrontier,
+            firstRecited: firstRecited,
+          );
+          final state = (
+            verdict: verdict,
+            isHidden: isHidden,
+            hasHeard: heard != null,
+          );
+          final targetStyle = _styleForState(
+            state: state,
+            correctStyle: correctStyle,
+            substitutedStyle: substitutedStyle,
+            skippedStyle: skippedStyle,
+            pendingStyle: pendingStyle,
+            hiddenStyle: hiddenStyle,
+          );
+          final transition = _transitions[i];
+          var wordStyle = targetStyle;
+          var punctColor = _punctuationColorFor(
+            verdict: verdict,
+            isHidden: isHidden,
+            correctStyle: correctStyle,
+            skippedStyle: skippedStyle,
+            pendingStyle: pendingStyle,
+            hiddenStyle: hiddenStyle,
+          );
+          var heardOpacity = 1.0;
+          if (transition != null && durationMicros > 0) {
+            final rawT =
+                ((_elapsed - transition.startElapsed).inMicroseconds /
+                        durationMicros)
+                    .clamp(0.0, 1.0);
+            final fromBase = _snapshotForState(
+              state: transition.from,
+              correctStyle: correctStyle,
+              substitutedStyle: substitutedStyle,
+              skippedStyle: skippedStyle,
+              pendingStyle: pendingStyle,
+              hiddenStyle: hiddenStyle,
+            );
+            final targetSnap = (
+              color: targetStyle.color,
+              punctColor: punctColor,
+              backgroundColor: targetStyle.backgroundColor,
+              decorationColor: targetStyle.decorationColor,
+            );
+            final midTarget = transition.midTarget;
+            final _BlendedVisual blended;
+            if (midTarget != null) {
+              final midVisual = _blendVisuals(
+                from: fromBase,
+                fromHidden: transition.from.isHidden,
+                target: _snapshotForState(
+                  state: midTarget,
+                  correctStyle: correctStyle,
+                  substitutedStyle: substitutedStyle,
+                  skippedStyle: skippedStyle,
+                  pendingStyle: pendingStyle,
+                  hiddenStyle: hiddenStyle,
+                ),
+                targetState: midTarget,
+                rawT: transition.midRawT,
+                bloomColor: semantics.successContainer,
+              );
+              blended = _blendVisuals(
+                from: midVisual,
+                fromHidden: midTarget.isHidden,
+                target: targetSnap,
+                targetState: state,
+                rawT: rawT,
+                bloomColor: semantics.successContainer,
+              );
+            } else {
+              blended = _blendVisuals(
+                from: fromBase,
+                fromHidden: transition.from.isHidden,
+                target: targetSnap,
+                targetState: state,
+                rawT: rawT,
+                bloomColor: semantics.successContainer,
+              );
+            }
+            wordStyle = targetStyle.copyWith(
+              color: blended.color,
+              backgroundColor: blended.backgroundColor,
+              decorationColor: blended.decorationColor,
+            );
+            punctColor = blended.punctColor;
+            heardOpacity = Curves.easeOutCubic.transform(rawT);
+          }
+          return (
+            state: state,
+            wordStyle: wordStyle,
+            punctStyle: baseStyle.copyWith(color: punctColor),
+            heard: heard,
+            heardOpacity: heardOpacity,
+            transition: transition,
+          );
+        }(),
+    ];
+
     final spans = <InlineSpan>[];
     var cursor = 0;
 
     for (var i = 0; i < tokens.length; i++) {
       final token = tokens[i];
+      final current = resolved[i];
       if (token.start > cursor) {
-        final inRecited =
-            firstRecited != null &&
-            lastRecited != null &&
-            i >= firstRecited &&
-            i <= lastRecited;
         final rawGap = original.substring(cursor, token.start);
-        final hideGap =
-            widget.hidePending &&
-            (i >= effectiveFrontier ||
-                (firstRecited != null &&
-                    (i < firstRecited || (i == firstRecited && i > 0))));
-        final gapText = hideGap
-            ? rawGap.replaceAll(RegExp(r'[^\n ]'), '')
-            : rawGap;
-        spans.add(
-          TextSpan(
-            text: gapText,
-            style: inRecited ? punctuationStyle : pendingStyle,
-          ),
-        );
+        if (i == 0) {
+          _addPunctSpan(
+            spans,
+            rawGap,
+            hide: current.state.isHidden,
+            style: current.punctStyle,
+          );
+        } else {
+          final firstNl = rawGap.indexOf('\n');
+          if (firstNl < 0) {
+            _emitSameLineGap(
+              spans: spans,
+              segment: rawGap,
+              prevIndex: i - 1,
+              nextIndex: i,
+              resolved: resolved,
+              elapsed: _elapsed,
+              durationMicros: durationMicros,
+              baseStyle: baseStyle,
+              correctStyle: correctStyle,
+              skippedStyle: skippedStyle,
+              pendingStyle: pendingStyle,
+              hiddenStyle: hiddenStyle,
+            );
+          } else {
+            final lastNl = rawGap.lastIndexOf('\n');
+            final beforeFirstNl = rawGap.substring(0, firstNl);
+            if (beforeFirstNl.isNotEmpty) {
+              _addPunctSpan(
+                spans,
+                beforeFirstNl,
+                hide: resolved[i - 1].state.isHidden,
+                style: resolved[i - 1].punctStyle,
+              );
+            }
+            final betweenNl = rawGap.substring(firstNl, lastNl + 1);
+            if (_whitespaceOnly.hasMatch(betweenNl)) {
+              spans.add(TextSpan(text: betweenNl, style: pendingStyle));
+            } else {
+              _addPunctSpan(
+                spans,
+                betweenNl,
+                hide: resolved[i - 1].state.isHidden || current.state.isHidden,
+                style: _pairPunctStyle(
+                  prevIndex: i - 1,
+                  nextIndex: i,
+                  isDirectConnector: false,
+                  resolved: resolved,
+                  elapsed: _elapsed,
+                  durationMicros: durationMicros,
+                  baseStyle: baseStyle,
+                  correctStyle: correctStyle,
+                  skippedStyle: skippedStyle,
+                  pendingStyle: pendingStyle,
+                  hiddenStyle: hiddenStyle,
+                ),
+              );
+            }
+            final afterLastNl = rawGap.substring(lastNl + 1);
+            if (afterLastNl.isNotEmpty) {
+              _addPunctSpan(
+                spans,
+                afterLastNl,
+                hide: current.state.isHidden,
+                style: current.punctStyle,
+              );
+            }
+          }
+        }
       }
 
-      final word = feedbackByToken[i];
-      final verdict = word?.verdict ?? WordVerdict.pending;
-      final heard = word?.heard;
-      final isHidden = _isTokenHidden(
-        hidePending: widget.hidePending,
-        verdict: verdict,
-        index: i,
-        effectiveFrontier: effectiveFrontier,
-        firstRecited: firstRecited,
-      );
+      final verdict = current.state.verdict;
+      final heard = current.heard;
+      final isHidden = current.state.isHidden;
       final surface = original.substring(token.start, token.end);
-      final targetStyle = _styleForState(
-        verdict: verdict,
-        isHidden: isHidden,
-        hasHeard: heard != null,
-        correctStyle: correctStyle,
-        substitutedStyle: substitutedStyle,
-        skippedStyle: skippedStyle,
-        pendingStyle: pendingStyle,
-        hiddenStyle: hiddenStyle,
-      );
-      final transition = _transitions[i];
-      var tokenStyle = targetStyle;
-      var heardOpacity = 1.0;
-      if (transition != null && durationMicros > 0) {
-        final rawT =
-            ((_elapsed - transition.startElapsed).inMicroseconds /
-                    durationMicros)
-                .clamp(0.0, 1.0);
-        final t = Curves.easeOutCubic.transform(rawT);
-        final fromStyle = _styleForState(
-          verdict: transition.from.verdict,
-          isHidden: transition.from.isHidden,
-          hasHeard: transition.from.hasHeard,
-          correctStyle: correctStyle,
-          substitutedStyle: substitutedStyle,
-          skippedStyle: skippedStyle,
-          pendingStyle: pendingStyle,
-          hiddenStyle: hiddenStyle,
-        );
-        final color = transition.from.isHidden && !isHidden
-            ? Color.lerp(
-                targetStyle.color?.withValues(alpha: 0.15),
-                targetStyle.color,
-                t,
-              )
-            : Color.lerp(fromStyle.color, targetStyle.color, t);
-        final backgroundColor = !isHidden && verdict == WordVerdict.correct
-            ? semantics.successContainer.withValues(alpha: 0.65 * (1.0 - t))
-            : Color.lerp(
-                fromStyle.backgroundColor,
-                targetStyle.backgroundColor,
-                t,
-              );
-        tokenStyle = targetStyle.copyWith(
-          color: color,
-          backgroundColor: backgroundColor,
-        );
-        heardOpacity = t;
-      }
+      var tokenStyle = current.wordStyle;
       final searchMatches = widget.searchMatches;
       var inSearchMatch = false;
       var isActiveSearchMatch = false;
@@ -424,7 +853,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
       );
       cursor = token.end;
 
-      if (verdict != WordVerdict.pending) {
+      if (!isHidden) {
         final gapEnd = i + 1 < tokens.length
             ? tokens[i + 1].start
             : original.length;
@@ -435,7 +864,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           spans.add(
             TextSpan(
               text: trailing.group(0),
-              style: punctuationStyle,
+              style: current.punctStyle,
             ),
           );
           cursor += trailing.end;
@@ -447,7 +876,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
               heard: heard,
               colorScheme: colorScheme,
               style: heardStyle,
-              opacity: heardOpacity,
+              opacity: current.heardOpacity,
             ),
           );
         }
@@ -463,13 +892,16 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
 
     if (cursor < original.length) {
       final rawTail = original.substring(cursor);
-      final hideTail = widget.hidePending && tokens.length > effectiveFrontier;
-      spans.add(
-        TextSpan(
-          text: hideTail ? rawTail.replaceAll(RegExp(r'[^\n ]'), '') : rawTail,
-          style: pendingStyle,
-        ),
-      );
+      if (tokens.isEmpty) {
+        spans.add(TextSpan(text: rawTail, style: pendingStyle));
+      } else {
+        _addPunctSpan(
+          spans,
+          rawTail,
+          hide: resolved.last.state.isHidden,
+          style: resolved.last.punctStyle,
+        );
+      }
     }
 
     return Text.rich(
@@ -483,30 +915,40 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     required String heard,
     required ColorScheme colorScheme,
     required TextStyle style,
-    double opacity = 1.0,
+    double opacity = 1,
   }) {
+    Widget badge = DecoratedBox(
+      key: ValueKey('heard-$tokenIndex'),
+      decoration: BoxDecoration(
+        color: colorScheme.errorContainer.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: colorScheme.error.withValues(alpha: 0.28),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+        child: Text(heard, style: style),
+      ),
+    );
+    if (opacity < 1) {
+      badge = Transform.translate(
+        offset: Offset(0, 2.5 * (1 - opacity)),
+        child: Transform.scale(
+          scale: 0.94 + 0.06 * opacity,
+          child: badge,
+        ),
+      );
+    }
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
       baseline: TextBaseline.alphabetic,
       child: ExcludeSemantics(
         child: Padding(
-          padding: const EdgeInsets.only(left: 4),
+          padding: const EdgeInsets.only(left: 5),
           child: Opacity(
             opacity: opacity,
-            child: DecoratedBox(
-              key: ValueKey('heard-$tokenIndex'),
-              decoration: BoxDecoration(
-                color: colorScheme.errorContainer.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: colorScheme.error.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                child: Text(heard, style: style),
-              ),
-            ),
+            child: badge,
           ),
         ),
       ),

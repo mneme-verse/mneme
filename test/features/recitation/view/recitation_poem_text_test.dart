@@ -1,6 +1,8 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/matcher.dart';
@@ -524,6 +526,434 @@ void main() {
           buildSubject(partialFeedback, deferTrailingError: false),
         );
         expect(find.byKey(const ValueKey('heard-6')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'colors leading, trailing, skipped, and substituted punctuation to match '
+      'owning words',
+      (tester) async {
+        final theme = MnemeTheme.light();
+        const poem =
+            '«Я помню чудное мгновенье:\n'
+            '— Передо (мной) явилась ты?»';
+        final feedback = <WordFeedback>[
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.wrong, heard: null),
+          (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 3, verdict: WordVerdict.wrong, heard: 'виденье'),
+          (tokenIndex: 4, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 5, verdict: WordVerdict.wrong, heard: null),
+          (tokenIndex: 6, verdict: WordVerdict.pending, heard: null),
+          (tokenIndex: 7, verdict: WordVerdict.pending, heard: null),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: normalizeRecitationText(poem),
+                feedback: feedback,
+              ),
+            ),
+          ),
+        );
+
+        final spans = textSpansOf(tester);
+        final correctColor = MnemeSemanticColors.light.success;
+        final errorColor = theme.colorScheme.error;
+        final pendingColor = theme.colorScheme.onSurfaceVariant.withValues(
+          alpha: 0.78,
+        );
+
+        expect(
+          spans.firstWhere((s) => s.text == '«').style?.color,
+          correctColor,
+        );
+        expect(spans.firstWhere((s) => s.text == ':').style?.color, errorColor);
+        expect(
+          spans.firstWhere((s) => s.text == 'мгновенье').style?.color,
+          errorColor,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == '— ').style?.color,
+          correctColor,
+        );
+        expect(spans.firstWhere((s) => s.text == '(').style?.color, errorColor);
+        expect(spans.firstWhere((s) => s.text == ')').style?.color, errorColor);
+        expect(
+          spans.firstWhere((s) => s.text == '?»').style?.color,
+          pendingColor,
+        );
+      },
+    );
+
+    testWidgets(
+      'colors hyphens, spaced dashes, line-end marks, French spaced '
+      'punctuation, stanza dividers, and tail punctuation',
+      (tester) async {
+        final theme = MnemeTheme.light();
+        final correctColor = MnemeSemanticColors.light.success;
+        final errorColor = theme.colorScheme.error;
+        final pendingColor = theme.colorScheme.onSurfaceVariant.withValues(
+          alpha: 0.78,
+        );
+
+        Future<List<TextSpan>> pumpCustom(
+          String text,
+          List<WordFeedback> feedback, {
+          bool hidePending = false,
+        }) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: RecitationPoemText(
+                  normalizedText: normalizeRecitationText(text),
+                  feedback: feedback,
+                  hidePending: hidePending,
+                  transitionDuration: Duration.zero,
+                ),
+              ),
+            ),
+          );
+          return textSpansOf(tester);
+        }
+
+        // Hyphenated direct connector: correct+correct -> green,
+        // wrong+wrong -> red, mixed -> red, one pending -> pending.
+        var spans = await pumpCustom('Скажи-ка', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == '-').style?.color,
+          correctColor,
+        );
+
+        spans = await pumpCustom('Скажи-ка', const [
+          (tokenIndex: 0, verdict: WordVerdict.wrong, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.wrong, heard: null),
+        ]);
+        expect(spans.firstWhere((s) => s.text == '-').style?.color, errorColor);
+
+        spans = await pumpCustom('Скажи-ка', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.wrong, heard: null),
+        ]);
+        expect(spans.firstWhere((s) => s.text == '-').style?.color, errorColor);
+
+        spans = await pumpCustom('Скажи-ка', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == '-').style?.color,
+          pendingColor,
+        );
+
+        // Spaced em-dash follows preceding clause when verdicts differ.
+        spans = await pumpCustom('любил — безмолвно', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.wrong, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == ' — ').style?.color,
+          correctColor,
+        );
+
+        spans = await pumpCustom('любил — безмолвно', const [
+          (tokenIndex: 0, verdict: WordVerdict.wrong, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == ' — ').style?.color,
+          errorColor,
+        );
+
+        spans = await pumpCustom('любил — безмолвно', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == ' — ').style?.color,
+          pendingColor,
+        );
+
+        // Line-end dash turns green even while next line is pending or hidden.
+        spans = await pumpCustom(
+          'любил —\nПередо',
+          const [(tokenIndex: 0, verdict: WordVerdict.correct, heard: null)],
+          hidePending: true,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == ' —').style?.color,
+          correctColor,
+        );
+        expect(spans.map((s) => s.text).join(), 'любил —\n____');
+
+        // French spaced punctuation: spaced ' :', opening '« ', tail ' ? »'.
+        spans = await pumpCustom('Dit-il : « Quoi ? »', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 2, verdict: WordVerdict.wrong, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == ' :').style?.color,
+          correctColor,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == '« ').style?.color,
+          errorColor,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == ' ? »').style?.color,
+          errorColor,
+        );
+
+        // Multiline stanza ornament colored when both sides are recited,
+        // masked when hidden.
+        spans = await pumpCustom('First.\n\n* * *\n\nSecond.', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == '\n\n* * *\n\n').style?.color,
+          correctColor,
+        );
+
+        spans = await pumpCustom(
+          'First.\n\n* * *\n\nSecond.',
+          const [(tokenIndex: 0, verdict: WordVerdict.correct, heard: null)],
+          hidePending: true,
+        );
+        expect(spans.map((s) => s.text).join(), 'First.\n\n  \n\n____');
+
+        // Tail spaced punctuation inherits last word color; hidden strips it.
+        spans = await pumpCustom('word —', const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+        ]);
+        expect(
+          spans.firstWhere((s) => s.text == ' —').style?.color,
+          correctColor,
+        );
+
+        spans = await pumpCustom('word —', const [], hidePending: true);
+        expect(spans.map((s) => s.text).join(), '____ ');
+
+        // Punctuation-only text with zero tokens renders without error.
+        spans = await pumpCustom('—', const []);
+        expect(spans.single.text, '—');
+
+        // Closed-book hides leading punctuation at index 0 and reveals
+        // line-start punctuation when starting mid-poem.
+        spans = await pumpCustom(
+          '«First,\n— Second!',
+          const [(tokenIndex: 1, verdict: WordVerdict.correct, heard: null)],
+          hidePending: true,
+        );
+        expect(spans.map((s) => s.text).join(), '____\n— Second!');
+        expect(
+          spans.firstWhere((s) => s.text == '— ').style?.color,
+          correctColor,
+        );
+        expect(
+          spans.firstWhere((s) => s.text == '!').style?.color,
+          correctColor,
+        );
+      },
+    );
+
+    testWidgets(
+      'animates bloom envelope, stagger wave, pair punctuation, underline '
+      'fade-in, and interrupted transitions',
+      (tester) async {
+        final theme = MnemeTheme.light();
+        final twelveWords = List<String>.generate(12, (i) => 'w$i');
+        final text = '${twelveWords.join(' ')}, end — tail.';
+        final normalized = normalizeRecitationText(text);
+
+        Widget buildSubject(
+          List<WordFeedback> feedback, {
+          bool hidePending = false,
+          Duration duration = const Duration(milliseconds: 380),
+          List<PoemTextMatch> searchMatches = const [],
+          int activeSearchMatchIndex = 0,
+        }) => MaterialApp(
+          theme: theme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: RecitationPoemText(
+              normalizedText: normalized,
+              feedback: feedback,
+              hidePending: hidePending,
+              transitionDuration: duration,
+              searchMatches: searchMatches,
+              activeSearchMatchIndex: activeSearchMatchIndex,
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildSubject(const []));
+
+        // Re-pumping with identical feedback hits the no-change fast path.
+        await tester.pumpWidget(buildSubject(const []));
+
+        // Reveal all 12 words + punctuation simultaneously (exceeds cap).
+        await tester.pumpWidget(
+          buildSubject([
+            for (var i = 0; i < 12; i++)
+              (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 12, verdict: WordVerdict.wrong, heard: 'oops'),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+
+        final waveSpans = textSpansOf(tester);
+        final first = waveSpans.firstWhere((s) => s.text == 'w0');
+        final last = waveSpans.firstWhere((s) => s.text == 'w11');
+        // Stagger wave: earlier word blooms while later word has not started.
+        expect(first.style?.backgroundColor?.a, greaterThan(0));
+        expect(last.style?.backgroundColor?.a ?? 0, 0);
+
+        // Wrong word underline fades in smoothly and heard badge translates.
+        final endWord = waveSpans.firstWhere((s) => s.text == 'end');
+        expect(endWord.style?.decorationColor?.a, lessThan(1));
+        expect(find.byType(Transform), findsWidgets);
+
+        // Interrupt mid-transition: flip w0 and w12.
+        await tester.pumpWidget(
+          buildSubject([
+            (tokenIndex: 0, verdict: WordVerdict.wrong, heard: 'bad'),
+            for (var i = 1; i < 13; i++)
+              (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 13, verdict: WordVerdict.correct, heard: null),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+
+        // Interrupt a second time while previous transitions are active.
+        await tester.pumpWidget(
+          buildSubject([
+            for (var i = 0; i < 14; i++)
+              (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+
+        // Pair dash ' — ' should be smoothly tinted mid-transition.
+        final midDash = textSpansOf(tester).firstWhere((s) => s.text == ' — ');
+        expect(midDash.style?.color, isNotNull);
+
+        await tester.pumpAndSettle();
+        final settledSpans = textSpansOf(tester);
+        expect(
+          settledSpans.firstWhere((s) => s.text == ' — ').style?.color,
+          MnemeSemanticColors.light.success,
+        );
+        expect(
+          settledSpans.firstWhere((s) => s.text == 'w0').style?.backgroundColor,
+          isNull,
+        );
+
+        // Transition pair punctuation when only one neighbor animates.
+        await tester.pumpWidget(
+          buildSubject([
+            for (var i = 0; i < 12; i++)
+              (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 12, verdict: WordVerdict.wrong, heard: null),
+            (tokenIndex: 13, verdict: WordVerdict.correct, heard: null),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(
+          textSpansOf(tester).firstWhere((s) => s.text == ' — ').style?.color,
+          isNotNull,
+        );
+        await tester.pumpAndSettle();
+
+        // Transition pair punctuation when only prev animates.
+        await tester.pumpWidget(
+          buildSubject([
+            for (var i = 0; i < 13; i++)
+              (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 13, verdict: WordVerdict.correct, heard: null),
+          ]),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(
+          textSpansOf(tester).firstWhere((s) => s.text == ' — ').style?.color,
+          isNotNull,
+        );
+        await tester.pumpAndSettle();
+
+        // Active and inactive search matches overlay cleanly.
+        await tester.pumpWidget(
+          buildSubject(
+            [
+              for (var i = 0; i < 14; i++)
+                (tokenIndex: i, verdict: WordVerdict.correct, heard: null),
+            ],
+            searchMatches: const [
+              PoemTextMatch(start: 0, end: 2),
+              PoemTextMatch(start: 3, end: 5),
+            ],
+            activeSearchMatchIndex: 1,
+          ),
+        );
+        final searched = textSpansOf(tester);
+        expect(
+          searched.firstWhere((s) => s.text == 'w0').style?.backgroundColor,
+          theme.colorScheme.secondaryContainer.withValues(alpha: 0.7),
+        );
+        expect(
+          searched.firstWhere((s) => s.text == 'w1').style?.backgroundColor,
+          theme.colorScheme.tertiaryContainer,
+        );
+
+        // Pair punctuation transition from hidden -> visible.
+        final hiddenPairText = normalizeRecitationText('a — b');
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: hiddenPairText,
+                feedback: const [],
+                hidePending: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: hiddenPairText,
+                feedback: const [
+                  (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+                  (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+                ],
+                hidePending: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          textSpansOf(tester).firstWhere((s) => s.text == ' — ').style?.color,
+          isNotNull,
+        );
+        await tester.pumpAndSettle();
       },
     );
   });
