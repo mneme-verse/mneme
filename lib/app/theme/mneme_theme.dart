@@ -460,6 +460,36 @@ abstract final class MnemeTheme {
     );
   }
 
+  static SnackBarThemeData _snackBarTheme(
+    Brightness brightness,
+    ColorScheme colorScheme, {
+    required MnemeThemeStyle style,
+  }) {
+    final baseBodyMedium = ThemeData(
+      useMaterial3: true,
+      brightness: brightness,
+      colorScheme: colorScheme,
+    ).textTheme.bodyMedium;
+    final contentTextStyle = Typography.englishLike2021.bodyMedium!
+        .merge(baseBodyMedium)
+        .copyWith(color: colorScheme.onSurface);
+    final radius = style == MnemeThemeStyle.classic ? 10.0 : 12.0;
+    return SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: colorScheme.surfaceContainerHigh,
+      elevation: 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      contentTextStyle: contentTextStyle,
+      actionTextColor: colorScheme.primary,
+      disabledActionTextColor: colorScheme.onSurface.withValues(alpha: 0.38),
+      closeIconColor: colorScheme.onSurfaceVariant,
+      insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+    );
+  }
+
   static ThemeData _build(
     Brightness brightness, {
     required double poemFontSize,
@@ -554,6 +584,7 @@ abstract final class MnemeTheme {
           color: colorScheme.outlineVariant,
           thickness: 1,
         ),
+        snackBarTheme: _snackBarTheme(brightness, colorScheme, style: style),
         extensions: <ThemeExtension<dynamic>>[
           semantics,
           MnemeTypography(
@@ -611,6 +642,7 @@ abstract final class MnemeTheme {
           minimumSize: WidgetStatePropertyAll<Size>(Size(48, 48)),
         ),
       ),
+      snackBarTheme: _snackBarTheme(brightness, colorScheme, style: style),
       extensions: <ThemeExtension<dynamic>>[
         semantics,
         MnemeTypography(poemFontSize: poemFontSize),
