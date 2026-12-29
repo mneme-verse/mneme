@@ -32,13 +32,14 @@ import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/external_url_launcher.dart';
 import 'package:mneme/resources/poem_attribution.dart';
 import 'package:mneme/resources/resource_repository.dart';
 
 /// Distraction-free poem reader. Centered serif reading column with pinned
 /// `Search / recite` bar (with voice recitation targeting the open poem),
-/// action row (`Add to study` or `Practice` + `In study` badge), overflow menu
+/// header `Add to study` or `Practice` action, overflow menu
 /// (`Edit` / `Delete` for custom works and `Remove from study`), and pinned
 /// `FsrsGradeBar` when embedded or opened in review mode.
 class ReaderPage extends StatefulWidget {
@@ -207,6 +208,17 @@ class _ReaderViewState extends State<ReaderView> {
     padding: EdgeInsets.zero,
     shape: const CircleBorder(),
   );
+  static final ButtonStyle _headerTonalActionStyle = FilledButton.styleFrom(
+    visualDensity: VisualDensity.compact,
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    minimumSize: const Size(0, 36),
+  );
+  static final ButtonStyle _headerOutlinedActionStyle =
+      OutlinedButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        minimumSize: const Size(0, 36),
+      );
 
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
@@ -878,6 +890,100 @@ class _ReaderViewState extends State<ReaderView> {
     );
   }
 
+  double _measureStudyActionWidth(BuildContext context, String label) {
+    final style = Theme.of(context).textTheme.labelLarge;
+    final painter = TextPainter(
+      text: TextSpan(text: label, style: style),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    // 18px icon + 8px gap + 24px horizontal padding + 8px safety buffer.
+    return width + 58;
+  }
+
+  Widget _buildStudyAction(
+    BuildContext context,
+    ReaderLoaded loaded, {
+    required bool compact,
+  }) {
+    final l10n = context.l10n;
+    if (loaded.isInStudy) {
+      if (compact) {
+        return IconButton.filledTonal(
+          key: const ValueKey('reader-practice-button'),
+          tooltip: l10n.practice,
+          onPressed: () => unawaited(_practice(context, loaded)),
+          icon: const Icon(Icons.school_outlined, size: 20),
+        );
+      }
+      return FilledButton.tonalIcon(
+        key: const ValueKey('reader-practice-button'),
+        style: _headerTonalActionStyle,
+        onPressed: () => unawaited(_practice(context, loaded)),
+        icon: const Icon(Icons.school_outlined, size: 18),
+        label: Text(l10n.practice, maxLines: 1, softWrap: false),
+      );
+    }
+    if (compact) {
+      return IconButton(
+        key: const ValueKey('reader-study-button'),
+        tooltip: l10n.addToStudy,
+        onPressed: () => unawaited(_addToStudy(context)),
+        icon: const Icon(Icons.bookmark_add_outlined),
+      );
+    }
+    return OutlinedButton.icon(
+      key: const ValueKey('reader-study-button'),
+      style: _headerOutlinedActionStyle,
+      onPressed: () => unawaited(_addToStudy(context)),
+      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+      label: Text(l10n.addToStudy, maxLines: 1, softWrap: false),
+    );
+  }
+
+  Widget _buildAppBarStudyAction(
+    BuildContext context,
+    ReaderLoaded loaded, {
+    required double availableWidth,
+    required bool hasTypography,
+    required bool showOverflow,
+  }) {
+    final leadingWidth =
+        (ModalRoute.of(context)?.impliesAppBarDismissal ?? false) ? 56.0 : 16.0;
+    final trailingWidth =
+        (hasTypography ? 48.0 : 0.0) + (showOverflow ? 48.0 : 0.0);
+    final label = loaded.isInStudy
+        ? context.l10n.practice
+        : context.l10n.addToStudy;
+    final needed = _measureStudyActionWidth(context, label);
+
+    Widget buildFor({required bool hasDownloads}) {
+      final budget =
+          availableWidth -
+          leadingWidth -
+          trailingWidth -
+          (hasDownloads ? 48.0 : 0.0) -
+          24.0;
+      final compact = needed > budget;
+      return Padding(
+        padding: EdgeInsets.only(right: compact ? 0 : 4),
+        child: _buildStudyAction(context, loaded, compact: compact),
+      );
+    }
+
+    final manager = maybeReadDownloadManager(context);
+    if (manager == null) return buildFor(hasDownloads: false);
+    return BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
+      bloc: manager,
+      buildWhen: (prev, curr) => prev.hasVisibleTasks != curr.hasVisibleTasks,
+      builder: (context, state) =>
+          buildFor(hasDownloads: state.hasVisibleTasks),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -910,15 +1016,10 @@ class _ReaderViewState extends State<ReaderView> {
           },
           child: _ReaderBody(
             state: state,
-            reviewMode: reviewMode,
             scrollController: _scrollController,
             bodyKey: _bodyKey,
             matches: _matches,
             activeMatchIndex: _activeMatchIndex,
-            onAddToStudy: () => _addToStudy(context),
-            onPractice: loaded == null
-                ? null
-                : () => _practice(context, loaded),
             onRetry: () => unawaited(context.read<ReaderCubit>().retry()),
             onAuthorTap: onAuthorTap,
           ),
@@ -957,20 +1058,55 @@ class _ReaderViewState extends State<ReaderView> {
               if (!reviewMode)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-                  child: Row(
-                    children: [
-                      Expanded(child: _buildSearchBar(context)),
-                      if (typographyButton != null) ...[
-                        const SizedBox(width: 4),
-                        typographyButton,
-                      ],
-                      if (showOverflow)
-                        _buildOverflowMenu(
-                          context,
-                          loaded,
-                          hasStudy: hasStudy,
-                        ),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final paneWidth = constraints.maxWidth + 32;
+                      final hasQuery = _query.trim().isNotEmpty;
+                      final widthThreshold = hasQuery ? 640.0 : 560.0;
+                      var compact = paneWidth < widthThreshold;
+                      if (loaded != null && !compact) {
+                        final trailingWidth =
+                            (typographyButton != null ? 52.0 : 0.0) +
+                            (showOverflow ? 48.0 : 0.0);
+                        final neededButtonWidth =
+                            _measureStudyActionWidth(
+                              context,
+                              loaded.isInStudy
+                                  ? l10n.practice
+                                  : l10n.addToStudy,
+                            ) +
+                            8.0;
+                        final minSearchWidth = hasQuery ? 300.0 : 220.0;
+                        compact =
+                            constraints.maxWidth -
+                                trailingWidth -
+                                neededButtonWidth <
+                            minSearchWidth;
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: _buildSearchBar(context)),
+                          if (loaded != null) ...[
+                            SizedBox(width: compact ? 4 : 8),
+                            _buildStudyAction(
+                              context,
+                              loaded,
+                              compact: compact,
+                            ),
+                          ],
+                          if (typographyButton != null) ...[
+                            const SizedBox(width: 4),
+                            typographyButton,
+                          ],
+                          if (showOverflow)
+                            _buildOverflowMenu(
+                              context,
+                              loaded,
+                              hasStudy: hasStudy,
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 )
               else if (showOverflow || typographyButton != null)
@@ -995,28 +1131,38 @@ class _ReaderViewState extends State<ReaderView> {
             ],
           );
         } else {
-          content = Scaffold(
-            appBar: AppBar(
-              actions: [
-                const DownloadsActionButton(),
-                ?typographyButton,
-                if (showOverflow)
-                  _buildOverflowMenu(context, loaded, hasStudy: hasStudy),
-              ],
+          content = LayoutBuilder(
+            builder: (context, constraints) => Scaffold(
+              appBar: AppBar(
+                actions: [
+                  if (loaded != null && !reviewMode)
+                    _buildAppBarStudyAction(
+                      context,
+                      loaded,
+                      availableWidth: constraints.maxWidth,
+                      hasTypography: typographyButton != null,
+                      showOverflow: showOverflow,
+                    ),
+                  const DownloadsActionButton(),
+                  ?typographyButton,
+                  if (showOverflow)
+                    _buildOverflowMenu(context, loaded, hasStudy: hasStudy),
+                ],
+              ),
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!reviewMode)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: _buildSearchBar(context),
+                    ),
+                  Expanded(child: body),
+                  ?voiceDock,
+                ],
+              ),
+              bottomNavigationBar: bottomBar,
             ),
-            body: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!reviewMode)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                    child: _buildSearchBar(context),
-                  ),
-                Expanded(child: body),
-                ?voiceDock,
-              ],
-            ),
-            bottomNavigationBar: bottomBar,
           );
         }
 
@@ -1381,25 +1527,19 @@ class _ReaderViewState extends State<ReaderView> {
 class _ReaderBody extends StatelessWidget {
   const _ReaderBody({
     required this.state,
-    required this.reviewMode,
     required this.scrollController,
     required this.bodyKey,
     required this.matches,
     required this.activeMatchIndex,
-    required this.onAddToStudy,
-    required this.onPractice,
     required this.onRetry,
     this.onAuthorTap,
   });
 
   final ReaderState state;
-  final bool reviewMode;
   final ScrollController scrollController;
   final GlobalKey bodyKey;
   final List<PoemTextMatch> matches;
   final int activeMatchIndex;
-  final VoidCallback onAddToStudy;
-  final VoidCallback? onPractice;
   final VoidCallback onRetry;
   final ValueChanged<String>? onAuthorTap;
 
@@ -1478,7 +1618,6 @@ class _ReaderBody extends StatelessWidget {
       ),
       ReaderLoaded(
         :final poem,
-        :final isInStudy,
         :final isEditedCorpus,
         :final userSourceUrl,
       ) =>
@@ -1524,43 +1663,9 @@ class _ReaderBody extends StatelessWidget {
                           ),
                           label: Text(l10n.editedWorkBadge),
                         ),
-                      if (isInStudy && !reviewMode)
-                        Chip(
-                          key: const ValueKey('reader-in-study-chip'),
-                          visualDensity: VisualDensity.compact,
-                          avatar: Icon(
-                            Icons.school_outlined,
-                            size: 16,
-                            color: scheme.primary,
-                          ),
-                          label: Text(l10n.inStudy),
-                        ),
                     ],
                   ),
-                  if (!reviewMode) ...[
-                    const SizedBox(height: 20),
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 10,
-                      children: [
-                        if (isInStudy)
-                          FilledButton.tonalIcon(
-                            key: const ValueKey('reader-practice-button'),
-                            onPressed: onPractice,
-                            icon: const Icon(Icons.school_outlined),
-                            label: Text(l10n.practice),
-                          )
-                        else
-                          OutlinedButton.icon(
-                            key: const ValueKey('reader-study-button'),
-                            onPressed: onAddToStudy,
-                            icon: const Icon(Icons.bookmark_add_outlined),
-                            label: Text(l10n.addToStudy),
-                          ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 20),
                   SelectionArea(
                     child: _buildBodyText(context, poem.body),
                   ),
