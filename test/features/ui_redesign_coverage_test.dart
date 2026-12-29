@@ -1475,7 +1475,7 @@ void main() {
 
   group('RecitationPage coverage', () {
     testWidgets(
-      'desktop 2-col layout, welcome browse, target badge, lang switch',
+      'desktop 2-col layout, welcome browse, targeted header, lang switch',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 800);
         tester.view.devicePixelRatio = 1;
@@ -1521,7 +1521,8 @@ void main() {
           isTrue,
         );
 
-        // Targeted desktop shows target banner with language chip.
+        // Targeted desktop shows poem title once without a duplicate target
+        // banner or language chip.
         await tester.pumpWidget(
           _wrapApp(
             RecitationPage(
@@ -1546,8 +1547,10 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Target Poem'), findsWidgets);
-        expect(find.text('EN'), findsOneWidget);
+        expect(find.text('Target Poem'), findsOneWidget);
+        expect(find.text('Author'), findsOneWidget);
+        expect(find.byIcon(Icons.menu_book_outlined), findsNothing);
+        expect(find.text('EN'), findsNothing);
       },
     );
 
