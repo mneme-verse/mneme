@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
@@ -62,17 +63,21 @@ typedef _ResolvedToken = ({
 /// inline word-level recitation feedback.
 ///
 /// Correctly recited words and their punctuation tint green, unreached words
-/// stay muted (or masked when [hidePending] is true), skipped words highlight
-/// with a dashed error underline, and substituted words highlight with a wavy
-/// error underline followed inline by what was heard. Changes to token states
-/// animate smoothly over [transitionDuration].
+/// stay muted (or masked when [hidePending] is true unless their line index is
+/// in [peekedLines]), skipped words highlight with a dashed error underline,
+/// and substituted words highlight with a wavy error underline followed inline
+/// by what was heard. When [onTogglePeekLine] is provided and [hidePending] is
+/// true, tapping any line with maskable pending words invokes it with that
+/// line's index. Changes to token states animate smoothly over
+/// [transitionDuration].
 class RecitationPoemText extends StatefulWidget {
   const RecitationPoemText({
     required this.normalizedText,
     required this.feedback,
     this.hidePending = false,
     this.deferTrailingError = false,
-    this.revealUpToToken,
+    this.peekedLines = const <int>{},
+    this.onTogglePeekLine,
     this.frontierKey,
     this.transitionDuration = const Duration(milliseconds: 380),
     this.searchMatches = const <PoemTextMatch>[],
@@ -86,8 +91,8 @@ class RecitationPoemText extends StatefulWidget {
   /// Per-word feedback keyed by token index in [normalizedText].
   final List<WordFeedback> feedback;
 
-  /// When true, unreached pending tokens outside the spoken/peeked span are
-  /// masked so recitation stays closed-book.
+  /// When true, unreached pending tokens outside the spoken span are masked
+  /// unless their line index is present in [peekedLines].
   final bool hidePending;
 
   /// When true (during live streaming), treats a trailing substituted word as
@@ -95,9 +100,13 @@ class RecitationPoemText extends StatefulWidget {
   /// partially decoded words like `не` → `нежно` do not flash as errors.
   final bool deferTrailingError;
 
-  /// Optional exclusive token index revealed by user peeks when [hidePending]
-  /// is true.
-  final int? revealUpToToken;
+  /// Line indices whose maskable pending tokens are temporarily revealed when
+  /// [hidePending] is true.
+  final Set<int> peekedLines;
+
+  /// Optional callback invoked with a `RecitationToken.lineIndex` when the user
+  /// taps a line that still has maskable pending tokens.
+  final ValueChanged<int>? onTogglePeekLine;
 
   /// Optional key attached to a zero-width marker at the latest recited token
   /// so scrollable parents can keep the active line in view.
@@ -122,13 +131,15 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
   late String _lastOriginal;
   late Map<int, _TokenVisualState> _previousStates;
   final Map<int, _TokenTransition> _transitions = <int, _TokenTransition>{};
+  final Map<int, TapGestureRecognizer> _lineRecognizers =
+      <int, TapGestureRecognizer>{};
   Duration _elapsed = Duration.zero;
 
   static ({
     Map<int, WordFeedback> feedbackByToken,
     int? firstRecited,
     int? lastRecited,
-    int effectiveFrontier,
+    int spokenFrontier,
   })
   _analyzeFeedback(RecitationPoemText widget) {
     final feedbackByToken = <int, WordFeedback>{
@@ -151,29 +162,24 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final firstRecited = nonPending.isEmpty ? null : nonPending.first;
     final lastRecited = nonPending.isEmpty ? null : nonPending.last;
     final spokenFrontier = lastRecited == null ? 0 : lastRecited + 1;
-    final effectiveFrontier =
-        widget.revealUpToToken != null &&
-            widget.revealUpToToken! > spokenFrontier
-        ? widget.revealUpToToken!
-        : spokenFrontier;
     return (
       feedbackByToken: feedbackByToken,
       firstRecited: firstRecited,
       lastRecited: lastRecited,
-      effectiveFrontier: effectiveFrontier,
+      spokenFrontier: spokenFrontier,
     );
   }
 
-  static bool _isTokenHidden({
+  static bool _isTokenMaskable({
     required bool hidePending,
     required WordVerdict verdict,
     required int index,
-    required int effectiveFrontier,
+    required int spokenFrontier,
     required int? firstRecited,
   }) =>
       hidePending &&
       verdict == WordVerdict.pending &&
-      (index >= effectiveFrontier ||
+      (index >= spokenFrontier ||
           (firstRecited != null && index < firstRecited));
 
   static Map<int, _TokenVisualState> _computeTokenStates(
@@ -186,15 +192,17 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
         i: () {
           final word = info.feedbackByToken[i];
           final verdict = word?.verdict ?? WordVerdict.pending;
+          final isMaskable = _isTokenMaskable(
+            hidePending: widget.hidePending,
+            verdict: verdict,
+            index: i,
+            spokenFrontier: info.spokenFrontier,
+            firstRecited: info.firstRecited,
+          );
           return (
             verdict: verdict,
-            isHidden: _isTokenHidden(
-              hidePending: widget.hidePending,
-              verdict: verdict,
-              index: i,
-              effectiveFrontier: info.effectiveFrontier,
-              firstRecited: info.firstRecited,
-            ),
+            isHidden:
+                isMaskable && !widget.peekedLines.contains(tokens[i].lineIndex),
             hasHeard: word?.heard != null,
           );
         }(),
@@ -391,10 +399,11 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     String text, {
     required bool hide,
     required TextStyle style,
+    GestureRecognizer? recognizer,
   }) {
     final rendered = hide ? text.replaceAll(_maskHiddenChars, '') : text;
     if (rendered.isEmpty) return;
-    spans.add(TextSpan(text: rendered, style: style));
+    spans.add(TextSpan(text: rendered, style: style, recognizer: recognizer));
   }
 
   static void _emitSameLineGap({
@@ -410,6 +419,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     required TextStyle skippedStyle,
     required TextStyle pendingStyle,
     required TextStyle hiddenStyle,
+    GestureRecognizer? recognizer,
   }) {
     final prev = resolved[prevIndex];
     final next = resolved[nextIndex];
@@ -422,6 +432,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
         spacedTrailing.group(0)!,
         hide: prev.state.isHidden,
         style: prev.punctStyle,
+        recognizer: recognizer,
       );
       remaining = remaining.substring(spacedTrailing.end);
     }
@@ -435,7 +446,13 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
 
     if (remaining.isNotEmpty) {
       if (_whitespaceOnly.hasMatch(remaining)) {
-        spans.add(TextSpan(text: remaining, style: pendingStyle));
+        spans.add(
+          TextSpan(
+            text: remaining,
+            style: pendingStyle,
+            recognizer: recognizer,
+          ),
+        );
       } else {
         final isDirectConnector =
             !remaining.startsWith(' ') &&
@@ -459,6 +476,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             pendingStyle: pendingStyle,
             hiddenStyle: hiddenStyle,
           ),
+          recognizer: recognizer,
         );
       }
     }
@@ -469,6 +487,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
         openingText,
         hide: next.state.isHidden,
         style: next.punctStyle,
+        recognizer: recognizer,
       );
     }
   }
@@ -566,6 +585,10 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
 
   @override
   void dispose() {
+    for (final recognizer in _lineRecognizers.values) {
+      recognizer.dispose();
+    }
+    _lineRecognizers.clear();
     _ticker.dispose();
     super.dispose();
   }
@@ -615,8 +638,9 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final feedbackByToken = info.feedbackByToken;
     final firstRecited = info.firstRecited;
     final lastRecited = info.lastRecited;
-    final effectiveFrontier = info.effectiveFrontier;
+    final spokenFrontier = info.spokenFrontier;
     final durationMicros = widget.transitionDuration.inMicroseconds;
+    final tappableLines = <int>{};
 
     final resolved = <_ResolvedToken>[
       for (var i = 0; i < tokens.length; i++)
@@ -624,13 +648,19 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           final word = feedbackByToken[i];
           final verdict = word?.verdict ?? WordVerdict.pending;
           final heard = word?.heard;
-          final isHidden = _isTokenHidden(
+          final isMaskable = _isTokenMaskable(
             hidePending: widget.hidePending,
             verdict: verdict,
             index: i,
-            effectiveFrontier: effectiveFrontier,
+            spokenFrontier: spokenFrontier,
             firstRecited: firstRecited,
           );
+          final lineIndex = tokens[i].lineIndex;
+          if (isMaskable && widget.onTogglePeekLine != null) {
+            tappableLines.add(lineIndex);
+          }
+          final isHidden =
+              isMaskable && !widget.peekedLines.contains(lineIndex);
           final state = (
             verdict: verdict,
             isHidden: isHidden,
@@ -729,12 +759,28 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
         }(),
     ];
 
+    _lineRecognizers.removeWhere((lineIndex, recognizer) {
+      if (tappableLines.contains(lineIndex)) return false;
+      recognizer.dispose();
+      return true;
+    });
+    TapGestureRecognizer? recognizerForLine(int lineIndex) {
+      if (!tappableLines.contains(lineIndex)) return null;
+      return _lineRecognizers.putIfAbsent(
+        lineIndex,
+        () =>
+            TapGestureRecognizer()
+              ..onTap = () => widget.onTogglePeekLine?.call(lineIndex),
+      );
+    }
+
     final spans = <InlineSpan>[];
     var cursor = 0;
 
     for (var i = 0; i < tokens.length; i++) {
       final token = tokens[i];
       final current = resolved[i];
+      final lineRecognizer = recognizerForLine(token.lineIndex);
       if (token.start > cursor) {
         final rawGap = original.substring(cursor, token.start);
         if (i == 0) {
@@ -743,6 +789,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             rawGap,
             hide: current.state.isHidden,
             style: current.punctStyle,
+            recognizer: lineRecognizer,
           );
         } else {
           final firstNl = rawGap.indexOf('\n');
@@ -760,6 +807,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
               skippedStyle: skippedStyle,
               pendingStyle: pendingStyle,
               hiddenStyle: hiddenStyle,
+              recognizer: lineRecognizer,
             );
           } else {
             final lastNl = rawGap.lastIndexOf('\n');
@@ -770,6 +818,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
                 beforeFirstNl,
                 hide: resolved[i - 1].state.isHidden,
                 style: resolved[i - 1].punctStyle,
+                recognizer: recognizerForLine(tokens[i - 1].lineIndex),
               );
             }
             final betweenNl = rawGap.substring(firstNl, lastNl + 1);
@@ -802,6 +851,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
                 afterLastNl,
                 hide: current.state.isHidden,
                 style: current.punctStyle,
+                recognizer: lineRecognizer,
               );
             }
           }
@@ -849,6 +899,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           text: isHidden ? '____' : surface,
           style: tokenStyle,
           semanticsLabel: semanticsLabel,
+          recognizer: lineRecognizer,
         ),
       );
       cursor = token.end;
@@ -865,6 +916,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             TextSpan(
               text: trailing.group(0),
               style: current.punctStyle,
+              recognizer: lineRecognizer,
             ),
           );
           cursor += trailing.end;
@@ -900,6 +952,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           rawTail,
           hide: resolved.last.state.isHidden,
           style: resolved.last.punctStyle,
+          recognizer: recognizerForLine(tokens.last.lineIndex),
         );
       }
     }

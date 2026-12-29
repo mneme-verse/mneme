@@ -152,8 +152,7 @@ class _RecitationPageState extends State<RecitationPage> {
   int _lastScrolledFrontier = -1;
   int _savedCompletedCount = 0;
   int _savedPoemsCount = 0;
-  bool _readAloudMode = false;
-  int _peekedLineEndToken = 0;
+  Set<int> _peekedLines = const <int>{};
   int? _peekedPoemId;
   Future<void> _saveChain = Future<void>.value();
   String? _activeDownloadTaskId;
@@ -501,7 +500,7 @@ class _RecitationPageState extends State<RecitationPage> {
     if (committed == null) return;
     _clearDriverBiasing();
     setState(() {
-      _peekedLineEndToken = 0;
+      _peekedLines = const <int>{};
       _peekedPoemId = null;
     });
     unawaited(_persistCompletedPoems());
@@ -549,7 +548,7 @@ class _RecitationPageState extends State<RecitationPage> {
       _downloadFailed = false;
       _permissionDenied = false;
       _studySummary = null;
-      _peekedLineEndToken = 0;
+      _peekedLines = const <int>{};
       _peekedPoemId = null;
       _prepareProgress = const TranscribePrepareProgress(
         stage: TranscribePrepareStage.loading,
@@ -870,38 +869,15 @@ class _RecitationPageState extends State<RecitationPage> {
     Navigator.of(context).pop(false);
   }
 
-  void _peekNextLine() {
-    final located = _cubit.state.located;
-    if (located == null) return;
-    final tokens = located.normalizedText.tokens;
-    final original = located.normalizedText.original;
-    var lastRecited = -1;
-    for (final item in _cubit.state.feedback) {
-      if (item.verdict != WordVerdict.pending &&
-          item.tokenIndex > lastRecited) {
-        lastRecited = item.tokenIndex;
-      }
-    }
-    final spokenFrontier = lastRecited + 1;
-    final existingPeek = _peekedPoemId == located.poemId
-        ? _peekedLineEndToken
-        : 0;
-    final currentFrontier = existingPeek > spokenFrontier
-        ? existingPeek
-        : spokenFrontier;
-    if (currentFrontier >= tokens.length) return;
-    var end = currentFrontier + 1;
-    while (end < tokens.length) {
-      final between = original.substring(
-        tokens[end - 1].end,
-        tokens[end].start,
-      );
-      if (between.contains('\n')) break;
-      end++;
+  void _togglePeekLine(int poemId, int lineIndex) {
+    unawaited(HapticFeedback.selectionClick());
+    final next = _peekedPoemId == poemId ? Set<int>.of(_peekedLines) : <int>{};
+    if (!next.add(lineIndex)) {
+      next.remove(lineIndex);
     }
     setState(() {
-      _peekedPoemId = located.poemId;
-      _peekedLineEndToken = end;
+      _peekedPoemId = poemId;
+      _peekedLines = Set.unmodifiable(next);
     });
   }
 
@@ -931,12 +907,9 @@ class _RecitationPageState extends State<RecitationPage> {
         onBackToSearch: showBackToSearch
             ? () => unawaited(_returnToSearch())
             : null,
-        readAloudMode: _readAloudMode,
-        peekedLineEndToken: _peekedLineEndToken,
+        peekedLines: _peekedLines,
         peekedPoemId: _peekedPoemId,
-        onToggleReadAloud: () =>
-            setState(() => _readAloudMode = !_readAloudMode),
-        onPeekNextLine: _peekNextLine,
+        onTogglePeekLine: _togglePeekLine,
         scrollController: _scrollController,
         frontierKey: _frontierKey,
         permissionDenied: _permissionDenied,
@@ -966,11 +939,9 @@ class _RecitationView extends StatelessWidget {
     required this.onStop,
     required this.onNextPoem,
     required this.onAuthorTap,
-    required this.readAloudMode,
-    required this.peekedLineEndToken,
+    required this.peekedLines,
     required this.peekedPoemId,
-    required this.onToggleReadAloud,
-    required this.onPeekNextLine,
+    required this.onTogglePeekLine,
     required this.scrollController,
     required this.frontierKey,
     required this.permissionDenied,
@@ -997,11 +968,9 @@ class _RecitationView extends StatelessWidget {
   final VoidCallback onNextPoem;
   final ValueChanged<String> onAuthorTap;
   final VoidCallback? onBackToSearch;
-  final bool readAloudMode;
-  final int peekedLineEndToken;
+  final Set<int> peekedLines;
   final int? peekedPoemId;
-  final VoidCallback onToggleReadAloud;
-  final VoidCallback onPeekNextLine;
+  final void Function(int poemId, int lineIndex) onTogglePeekLine;
   final ScrollController scrollController;
   final GlobalKey frontierKey;
   final bool permissionDenied;
@@ -1198,34 +1167,6 @@ class _RecitationView extends StatelessWidget {
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
-                          if (isListening) ...[
-                            const SizedBox(height: 12),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                FilterChip(
-                                  key: const ValueKey(
-                                    'recitation-read-aloud-toggle',
-                                  ),
-                                  label: Text(l10n.readAloudMode),
-                                  selected: readAloudMode,
-                                  onSelected: (_) => onToggleReadAloud(),
-                                ),
-                                if (!readAloudMode)
-                                  TextButton.icon(
-                                    key: const ValueKey('recitation-peek-line'),
-                                    onPressed: onPeekNextLine,
-                                    icon: const Icon(
-                                      Icons.visibility_outlined,
-                                      size: 18,
-                                    ),
-                                    label: Text(l10n.peekNextLine),
-                                  ),
-                              ],
-                            ),
-                          ],
                           const SizedBox(height: 16),
                           Card(
                             child: Padding(
@@ -1233,12 +1174,16 @@ class _RecitationView extends StatelessWidget {
                               child: RecitationPoemText(
                                 normalizedText: located.normalizedText,
                                 feedback: state.feedback,
-                                hidePending: isListening && !readAloudMode,
+                                hidePending: isListening,
                                 deferTrailingError: isListening,
-                                revealUpToToken:
-                                    peekedPoemId == located.poemId &&
-                                        peekedLineEndToken > 0
-                                    ? peekedLineEndToken
+                                peekedLines: peekedPoemId == located.poemId
+                                    ? peekedLines
+                                    : const <int>{},
+                                onTogglePeekLine: isListening
+                                    ? (lineIndex) => onTogglePeekLine(
+                                        located.poemId,
+                                        lineIndex,
+                                      )
                                     : null,
                                 frontierKey: frontierKey,
                               ),
