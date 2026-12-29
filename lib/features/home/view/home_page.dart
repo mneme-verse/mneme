@@ -7,6 +7,7 @@ import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
+import 'package:mneme/app/widgets/resizable_two_pane.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/import/share_intent_service.dart';
@@ -77,8 +78,9 @@ String resolveSearchPromptLanguage({
 /// clickable author navigation:
 /// - Mobile (`< 840dp`): single column with bottom-sheet pickers and a
 ///   non-modal bottom voice search dock; tapping an author pushes [AuthorPage].
-/// - Desktop/Web (`>= 840dp`): 2-pane split with a `396dp` left column (which
-///   swaps in `AuthorView` with a back button) and a live right preview pane.
+/// - Desktop/Web (`>= 840dp`): 2-pane split with a resizable left column
+///   (`396dp` default, which swaps in `AuthorView` with a back button) and
+///   a live right preview pane.
 class HomePage extends StatelessWidget {
   const HomePage({
     required this.language,
@@ -233,6 +235,7 @@ class _HomeViewState extends State<HomeView> {
   String? _lastAppliedPresetId;
   List<PoemFilterPreset> _localPresets = kDefaultFilterPresets;
   String? _localStartupPresetId;
+  double _localLeftPaneWidth = AppPreferencesCubit.defaultLeftPaneWidth;
   CorpusManifest? _indexManifest;
   bool _indexManifestAttempted = false;
   bool _indexInstalling = false;
@@ -1806,6 +1809,37 @@ class _HomeViewState extends State<HomeView> {
     return (null, const <StudyChunkItem>[], 0, null);
   }
 
+  void _saveLeftPaneWidth(double width) {
+    final prefs = _maybeReadPrefs();
+    if (prefs != null) {
+      unawaited(prefs.setLeftPaneWidth(width));
+    } else {
+      setState(() => _localLeftPaneWidth = width);
+    }
+  }
+
+  Widget _buildResizableDesktopSplit({
+    required Widget left,
+    required Widget right,
+  }) {
+    Widget buildSplit(double width) => ResizableTwoPane(
+      leftPaneKey: const ValueKey('home-left-pane'),
+      handleKey: const ValueKey('home-pane-resize-handle'),
+      width: width,
+      onWidthChangeEnd: _saveLeftPaneWidth,
+      left: left,
+      right: right,
+    );
+
+    if (_maybeReadPrefs() == null) {
+      return buildSplit(_localLeftPaneWidth);
+    }
+    return BlocSelector<AppPreferencesCubit, AppPreferencesState, double>(
+      selector: (state) => state.leftPaneWidth,
+      builder: (context, width) => buildSplit(width),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -1821,79 +1855,71 @@ class _HomeViewState extends State<HomeView> {
           final currentEntry = _desktopAuthorStack.lastOrNull;
           final currentAuthor = currentEntry?.author;
           return Scaffold(
-            body: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: 396,
-                  child: Material(
-                    color: scheme.surfaceContainerLow,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildDesktopTopBar(
-                          context,
-                          currentAuthor: currentAuthor,
-                          theme: theme,
-                          l10n: l10n,
-                        ),
-                        const Divider(height: 1),
-                        Expanded(
-                          child: currentEntry != null
-                              ? AuthorView(
-                                  key: ValueKey(
-                                    'desktop-author-${currentEntry.author}',
-                                  ),
-                                  authorName: currentEntry.author,
-                                  activeLanguages: _activeLanguages,
-                                  embedded: true,
-                                  initialQuery: currentEntry.initialQuery,
-                                  onQueryChanged: (q) {
-                                    if (_desktopAuthorQuery != q) {
-                                      setState(() => _desktopAuthorQuery = q);
-                                    }
-                                  },
-                                  speechModelId: widget.speechModelId,
-                                  voiceDriverFactory: widget.voiceDriverFactory,
-                                  selectedPoemKey: _selectedPoem?.poemKey,
-                                  selectedChunkId:
-                                      _selectedChunks != null &&
-                                          _selectedChunks!.isNotEmpty
-                                      ? _selectedChunks![_selectedChunkIndex
-                                                .clamp(
-                                                  0,
-                                                  _selectedChunks!.length - 1,
-                                                )]
-                                            .chunkId
-                                      : null,
-                                  onSelectPoem: (poem) {
-                                    setState(() {
-                                      _selectedPoem = poem;
-                                      _selectedChunks = null;
-                                    });
-                                  },
-                                  onSelectChunks: (chunks, idx) {
-                                    setState(() {
-                                      _selectedChunks = chunks;
-                                      _selectedChunkIndex = idx;
-                                      _selectedPoem = null;
-                                    });
-                                  },
-                                  onStudyChanged: _refreshAfterChange,
-                                )
-                              : _buildHomeColumn(
-                                  isDesktop: true,
-                                  theme: theme,
-                                  l10n: l10n,
-                                ),
-                        ),
-                      ],
+            body: _buildResizableDesktopSplit(
+              left: Material(
+                color: scheme.surfaceContainerLow,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildDesktopTopBar(
+                      context,
+                      currentAuthor: currentAuthor,
+                      theme: theme,
+                      l10n: l10n,
                     ),
-                  ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: currentEntry != null
+                          ? AuthorView(
+                              key: ValueKey(
+                                'desktop-author-${currentEntry.author}',
+                              ),
+                              authorName: currentEntry.author,
+                              activeLanguages: _activeLanguages,
+                              embedded: true,
+                              initialQuery: currentEntry.initialQuery,
+                              onQueryChanged: (q) {
+                                if (_desktopAuthorQuery != q) {
+                                  setState(() => _desktopAuthorQuery = q);
+                                }
+                              },
+                              speechModelId: widget.speechModelId,
+                              voiceDriverFactory: widget.voiceDriverFactory,
+                              selectedPoemKey: _selectedPoem?.poemKey,
+                              selectedChunkId:
+                                  _selectedChunks != null &&
+                                      _selectedChunks!.isNotEmpty
+                                  ? _selectedChunks![_selectedChunkIndex.clamp(
+                                          0,
+                                          _selectedChunks!.length - 1,
+                                        )]
+                                        .chunkId
+                                  : null,
+                              onSelectPoem: (poem) {
+                                setState(() {
+                                  _selectedPoem = poem;
+                                  _selectedChunks = null;
+                                });
+                              },
+                              onSelectChunks: (chunks, idx) {
+                                setState(() {
+                                  _selectedChunks = chunks;
+                                  _selectedChunkIndex = idx;
+                                  _selectedPoem = null;
+                                });
+                              },
+                              onStudyChanged: _refreshAfterChange,
+                            )
+                          : _buildHomeColumn(
+                              isDesktop: true,
+                              theme: theme,
+                              l10n: l10n,
+                            ),
+                    ),
+                  ],
                 ),
-                VerticalDivider(width: 1, color: scheme.outlineVariant),
-                Expanded(child: _buildDesktopDetailPane()),
-              ],
+              ),
+              right: _buildDesktopDetailPane(),
             ),
           );
         }

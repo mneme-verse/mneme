@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
+import 'package:mneme/app/widgets/resizable_two_pane.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
@@ -595,20 +596,16 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
 
         if (!isMasterDetail || widget.desktopMasterOnly) return queueList;
 
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(width: 380, child: queueList),
-            VerticalDivider(width: 1, color: scheme.outlineVariant),
-            Expanded(
-              child: StudyDetailPane(
-                selection: effectiveSelection,
-                speechModelId: widget.speechModelId,
-                onAuthorTap: widget.onAuthorTap,
-                onCompleted: () => unawaited(context.read<StudyCubit>().load()),
-              ),
-            ),
-          ],
+        return ResizableTwoPane(
+          width: 380,
+          defaultWidth: 380,
+          left: queueList,
+          right: StudyDetailPane(
+            selection: effectiveSelection,
+            speechModelId: widget.speechModelId,
+            onAuthorTap: widget.onAuthorTap,
+            onCompleted: () => unawaited(context.read<StudyCubit>().load()),
+          ),
         );
       },
     );

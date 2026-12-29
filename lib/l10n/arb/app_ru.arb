@@ -415,5 +415,6 @@
     "filterOffline": "Офлайн",
     "filterOfflineOnly": "Только офлайн",
     "noRecentPoemsTitle": "Недавних стихов пока нет",
-    "noRecentPoemsHint": "Открытые стихотворения появятся здесь для быстрого доступа."
+    "noRecentPoemsHint": "Открытые стихотворения появятся здесь для быстрого доступа.",
+    "resizeLeftPanel": "Изменить размер левой панели"
 }

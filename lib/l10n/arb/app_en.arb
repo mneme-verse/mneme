@@ -2099,5 +2099,9 @@
     "noRecentPoemsHint": "Poems you open will appear here for quick access.",
     "@noRecentPoemsHint": {
         "description": "Empty state hint explaining how poems appear in the Recent tab"
+    },
+    "resizeLeftPanel": "Resize left panel",
+    "@resizeLeftPanel": {
+        "description": "Accessibility label for the draggable divider that resizes the left panel"
     }
 }

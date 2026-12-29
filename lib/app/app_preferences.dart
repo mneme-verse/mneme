@@ -74,6 +74,7 @@ class AppPreferencesState {
     this.dailyNewChunkLimit = AppPreferencesCubit.defaultDailyNewChunkLimit,
     this.filterPresets = kDefaultFilterPresets,
     this.startupPresetId,
+    this.leftPaneWidth = AppPreferencesCubit.defaultLeftPaneWidth,
   });
 
   /// Selected Material theme mode.
@@ -115,6 +116,9 @@ class AppPreferencesState {
   /// Explicitly pinned startup preset ID, or `null` for smart default.
   final String? startupPresetId;
 
+  /// Preferred width in logical pixels of the two-pane left panel.
+  final double leftPaneWidth;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
@@ -130,6 +134,7 @@ class AppPreferencesState {
     List<PoemFilterPreset>? filterPresets,
     String? startupPresetId,
     bool clearStartupPreset = false,
+    double? leftPaneWidth,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
@@ -151,6 +156,7 @@ class AppPreferencesState {
       startupPresetId: clearStartupPreset
           ? null
           : (startupPresetId ?? this.startupPresetId),
+      leftPaneWidth: leftPaneWidth ?? this.leftPaneWidth,
     );
   }
 
@@ -181,7 +187,8 @@ class AppPreferencesState {
         other.searchCopyrightHintDismissed == searchCopyrightHintDismissed &&
         other.searchIndexPromptDismissed == searchIndexPromptDismissed &&
         other.dailyNewChunkLimit == dailyNewChunkLimit &&
-        other.startupPresetId == startupPresetId;
+        other.startupPresetId == startupPresetId &&
+        other.leftPaneWidth == leftPaneWidth;
   }
 
   @override
@@ -201,6 +208,7 @@ class AppPreferencesState {
     dailyNewChunkLimit,
     Object.hashAll(filterPresets),
     startupPresetId,
+    leftPaneWidth,
   );
 }
 
@@ -209,7 +217,7 @@ class AppPreferencesState {
 /// `auto_download_policy`, `cellular_auto_download_prompt_shown`,
 /// `search_copyright_hint_dismissed`, `search_index_prompt_dismissed`,
 /// `reader_scroll_offsets`, `daily_new_chunk_limit`, `filter_presets`,
-/// `startup_preset_id`).
+/// `startup_preset_id`, `left_pane_width`).
 class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   AppPreferencesCubit({
     Future<SharedPreferences>? prefs,
@@ -284,6 +292,18 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
 
   /// SharedPreferences key storing the explicitly pinned startup preset ID.
   static const String startupPresetIdKey = 'startup_preset_id';
+
+  /// Default width in logical pixels of the two-pane left panel.
+  static const double defaultLeftPaneWidth = 396;
+
+  /// Minimum width in logical pixels of the two-pane left panel.
+  static const double minLeftPaneWidth = 280;
+
+  /// Maximum width in logical pixels of the two-pane left panel.
+  static const double maxLeftPaneWidth = 720;
+
+  /// SharedPreferences key storing the preferred two-pane left panel width.
+  static const String leftPaneWidthKey = 'left_pane_width';
 
   static const int _filterPresetsSchemaVersion = 1;
 
@@ -370,6 +390,12 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
             presets.any((p) => p.id == rawStartupId && !p.hidden)
         ? rawStartupId
         : null;
+    final rawLeftPaneWidth = prefs.getDouble(leftPaneWidthKey);
+    final leftPaneWidth =
+        (rawLeftPaneWidth != null && rawLeftPaneWidth.isFinite
+                ? rawLeftPaneWidth
+                : defaultLeftPaneWidth)
+            .clamp(minLeftPaneWidth, maxLeftPaneWidth);
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -418,6 +444,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         dailyNewChunkLimit: dailyLimit,
         filterPresets: presets,
         startupPresetId: startupPresetId,
+        leftPaneWidth: leftPaneWidth,
       ),
     );
   }
@@ -702,5 +729,14 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
       ),
     );
     await _persistFilterPresets(restored, startupPresetId: null);
+  }
+
+  /// Clamps, updates, and persists [width] for the two-pane left panel.
+  Future<void> setLeftPaneWidth(double width) async {
+    if (!width.isFinite) return;
+    final clamped = width.clamp(minLeftPaneWidth, maxLeftPaneWidth);
+    emit(state.copyWith(leftPaneWidth: clamped));
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setDouble(leftPaneWidthKey, clamped));
   }
 }
