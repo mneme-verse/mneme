@@ -164,46 +164,6 @@ class StudyPoemGroupTile extends StatelessWidget {
                                 onAuthorTap: onAuthorTap,
                                 keyPrefix: 'group-author-link-${group.poemKey}',
                               ),
-                            if (group.isCustom)
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: scheme.secondaryContainer,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1,
-                                  ),
-                                  child: Text(
-                                    l10n.myWorkBadge,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: scheme.onSecondaryContainer,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else if (group.isEdited)
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: scheme.tertiaryContainer,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1,
-                                  ),
-                                  child: Text(
-                                    l10n.editedWorkBadge,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: scheme.onTertiaryContainer,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ),
                             if (showLangBadge)
                               Text(
                                 group.language.toUpperCase(),

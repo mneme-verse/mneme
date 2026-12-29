@@ -573,53 +573,51 @@ void main() {
       },
     );
 
-    testWidgets('PoemListTile and StudyPoemGroupTile render edited badge', (
-      tester,
-    ) async {
-      final poem = (await poetry.getPoemById(1))!;
-      final group = StudyPoemGroup(
-        poemId: poem.id,
-        poemKey: poem.poemKey,
-        title: poem.title,
-        authorNames: poem.authorNames,
-        language: poem.language,
-        isEdited: true,
-        chunks: const [],
-      );
-      await tester.pumpWidget(
-        wrap(
-          Scaffold(
-            body: ListView(
-              children: [
-                PoemListTile(
-                  poem: poem,
-                  isEdited: true,
-                  onTap: () {},
-                ),
-                StudyPoemGroupTile(
-                  group: group,
-                  statusFilter: PoemStatusFilter.all,
-                  showLangBadge: true,
-                  expanded: false,
-                  onToggleExpanded: () {},
-                  onPoemTap: () {},
-                  onPracticePoem: () {},
-                  onRemovePoem: () {},
-                  onChunkTap: (_, _) {},
-                ),
-              ],
+    testWidgets(
+      'PoemListTile and StudyPoemGroupTile omit edited badges while rendering '
+      'language label',
+      (tester) async {
+        final poem = (await poetry.getPoemById(1))!;
+        final group = StudyPoemGroup(
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          title: poem.title,
+          authorNames: poem.authorNames,
+          language: poem.language,
+          isEdited: true,
+          chunks: const [],
+        );
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: ListView(
+                children: [
+                  PoemListTile(
+                    poem: poem,
+                    onTap: () {},
+                  ),
+                  StudyPoemGroupTile(
+                    group: group,
+                    statusFilter: PoemStatusFilter.all,
+                    showLangBadge: true,
+                    expanded: false,
+                    onToggleExpanded: () {},
+                    onPoemTap: () {},
+                    onPracticePoem: () {},
+                    onRemovePoem: () {},
+                    onChunkTap: (_, _) {},
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(
-        find.byKey(ValueKey('poem-edited-badge-${poem.poemKey}')),
-        findsOneWidget,
-      );
-      expect(find.text('Edited'), findsNWidgets(2));
-    });
+        expect(find.text('Edited'), findsNothing);
+        expect(find.text('EN'), findsOneWidget);
+      },
+    );
 
     testWidgets('StudyPage shows stats, daily limit card, and unlocks more', (
       tester,

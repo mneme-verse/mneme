@@ -15,7 +15,6 @@ class PoemListTile extends StatelessWidget {
     required this.onTap,
     this.showAuthor = true,
     this.inStudy = false,
-    this.isEdited = false,
     this.showLangBadge = false,
     this.selected = false,
     this.onAuthorTap,
@@ -29,7 +28,6 @@ class PoemListTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool showAuthor;
   final bool inStudy;
-  final bool isEdited;
   final bool showLangBadge;
   final bool selected;
   final ValueChanged<String>? onAuthorTap;
@@ -57,9 +55,15 @@ class PoemListTile extends StatelessWidget {
     final hasActions = onEdit != null || onDelete != null || onRevert != null;
 
     final leadingIcon = inStudy
-        ? Icon(Icons.school_outlined, size: 20, color: scheme.primary)
+        ? Tooltip(
+            message: l10n.inStudy,
+            child: Icon(Icons.school_outlined, size: 20, color: scheme.primary),
+          )
         : isCustom
-        ? Icon(Icons.edit_note, size: 20, color: scheme.secondary)
+        ? Tooltip(
+            message: l10n.myWorkBadge,
+            child: Icon(Icons.edit_note, size: 20, color: scheme.secondary),
+          )
         : !poem.bodyDownloaded
         ? Tooltip(
             message: l10n.settingsLangNotDownloaded,
@@ -75,37 +79,6 @@ class PoemListTile extends StatelessWidget {
             color: scheme.onSurfaceVariant,
           );
 
-    final inStudyBadge = inStudy
-        ? _CompactBadge(
-            label: l10n.inStudy,
-            background: scheme.primaryContainer,
-            foreground: scheme.onPrimaryContainer,
-          )
-        : null;
-    final sourceBadge = isCustom
-        ? _CompactBadge(
-            key: ValueKey('poem-my-badge-${poem.poemKey}'),
-            label: l10n.myWorkBadge,
-            background: scheme.secondaryContainer,
-            foreground: scheme.onSecondaryContainer,
-          )
-        : isEdited
-        ? _CompactBadge(
-            key: ValueKey('poem-edited-badge-${poem.poemKey}'),
-            label: l10n.editedWorkBadge,
-            background: scheme.tertiaryContainer,
-            foreground: scheme.onTertiaryContainer,
-          )
-        : null;
-    final primaryStatusBadge = inStudyBadge ?? sourceBadge;
-    final secondaryStatusBadge = inStudyBadge != null ? sourceBadge : null;
-
-    final titleText = Text(
-      poem.title,
-      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-    );
     final metaStyle = theme.textTheme.bodySmall?.copyWith(
       color: scheme.onSurfaceVariant,
     );
@@ -135,17 +108,14 @@ class PoemListTile extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (primaryStatusBadge != null)
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: titleText),
-                              const SizedBox(width: 6),
-                              primaryStatusBadge,
-                            ],
-                          )
-                        else
-                          titleText,
+                        Text(
+                          poem.title,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         if (firstLine != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
@@ -189,7 +159,6 @@ class PoemListTile extends StatelessWidget {
                                     ),
                                 ],
                               ),
-                            ?secondaryStatusBadge,
                             if (showLangBadge)
                               Text(
                                 poem.language.toUpperCase(),
@@ -375,37 +344,6 @@ class _AutoLoadMoreTriggerState extends State<AutoLoadMoreTrigger> {
           width: 20,
           height: 20,
           child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-      ),
-    );
-  }
-}
-
-class _CompactBadge extends StatelessWidget {
-  const _CompactBadge({
-    required this.label,
-    required this.background,
-    required this.foreground,
-    super.key,
-  });
-
-  final String label;
-  final Color background;
-  final Color foreground;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(color: foreground, fontWeight: FontWeight.w600),
         ),
       ),
     );
