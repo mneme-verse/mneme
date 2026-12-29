@@ -932,6 +932,129 @@ void main() {
         await tester.pumpAndSettle();
       },
     );
+
+    testWidgets(
+      'desktop left pane resizes with persistence, handles 840dp and 1280dp '
+      'without overflow, and resets on double-tap',
+      (tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final prefs = await SharedPreferences.getInstance();
+        final prefsCubit = AppPreferencesCubit(prefs: Future.value(prefs));
+        addTearDown(prefsCubit.close);
+        await prefsCubit.load();
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        Widget buildWithPrefs(AppPreferencesCubit cubit, Size size) {
+          return MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<StudyRepository>.value(value: study),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: cubit,
+              child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: MediaQuery(
+                  data: MediaQueryData(size: size),
+                  child: const HomePage(language: 'en', languages: ['en']),
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          buildWithPrefs(prefsCubit, const Size(1280, 800)),
+        );
+        await tester.pumpAndSettle();
+
+        final leftPane = find.byKey(const ValueKey('home-left-pane'));
+        final handle = find.byKey(const ValueKey('home-pane-resize-handle'));
+        expect(tester.getSize(leftPane).width, 396);
+
+        // Widen to ~600dp with ReaderView preview active.
+        await tester.drag(handle, const Offset(204, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(leftPane).width, 600);
+        expect(prefsCubit.state.leftPaneWidth, 600);
+        expect(tester.takeException(), isNull);
+
+        // Open embedded AuthorView in left pane while resized.
+        await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+        await tester.pumpAndSettle();
+        expect(find.byType(AuthorView), findsOneWidget);
+        expect(tester.getSize(leftPane).width, 600);
+        expect(tester.takeException(), isNull);
+
+        // Narrow viewport to 840dp and drag down to minLeftPaneWidth (280dp).
+        tester.view.physicalSize = const Size(840, 800);
+        await tester.pumpWidget(
+          buildWithPrefs(prefsCubit, const Size(840, 800)),
+        );
+        await tester.pumpAndSettle();
+        // Dynamically clamped to 840 - 360 - 1 = 479.
+        expect(tester.getSize(leftPane).width, 479);
+        expect(tester.takeException(), isNull);
+
+        await tester.drag(handle, const Offset(-300, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(leftPane).width, 280);
+        expect(prefsCubit.state.leftPaneWidth, 280);
+        expect(tester.takeException(), isNull);
+
+        // Reload in a fresh AppPreferencesCubit -> persists 280.
+        final reloaded = AppPreferencesCubit(prefs: Future.value(prefs));
+        addTearDown(reloaded.close);
+        await reloaded.load();
+        await tester.pumpWidget(
+          buildWithPrefs(reloaded, const Size(1280, 800)),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getSize(leftPane).width, 280);
+
+        // Double-tap resets back to default 396.
+        await tester.tap(handle);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(handle);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(leftPane).width, 396);
+        expect(reloaded.state.leftPaneWidth, 396);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'desktop left pane resizes locally when AppPreferencesCubit is absent',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          buildSubject(
+            languages: const ['en'],
+            size: const Size(1280, 800),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final leftPane = find.byKey(const ValueKey('home-left-pane'));
+        final handle = find.byKey(const ValueKey('home-pane-resize-handle'));
+        expect(tester.getSize(leftPane).width, 396);
+
+        await tester.drag(handle, const Offset(84, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(leftPane).width, 480);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
 
