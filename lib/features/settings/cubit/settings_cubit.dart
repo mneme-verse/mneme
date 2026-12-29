@@ -357,9 +357,9 @@ class SettingsCubit extends Cubit<SettingsState> {
   ) {
     if (!resources.isModelPresent(modelId)) return false;
     final vad = requiredVadModelFor(modelId);
-    if (vad != null && !resources.isModelPresent(vad.id)) {
+    if (vad != null) {
       // coverage:ignore-start
-      return false;
+      if (!resources.isModelPresent(vad.id)) return false;
       // coverage:ignore-end
     }
     return true;
@@ -1072,16 +1072,18 @@ class SettingsCubit extends Cubit<SettingsState> {
 
     await _resources.uninstallModule(modelId, isModel: true);
     final vad = requiredVadModelFor(modelId);
-    if (vad != null && _resources.isModelPresent(vad.id)) {
+    if (vad != null) {
       // coverage:ignore-start
-      final vadStillNeeded = lockedSpeechModels.any(
-        (m) =>
-            m.id != modelId &&
-            _resources.isModelPresent(m.id) &&
-            requiredVadModelFor(m.id)?.id == vad.id,
-      );
-      if (!vadStillNeeded) {
-        await _resources.uninstallModule(vad.id, isModel: true);
+      if (_resources.isModelPresent(vad.id)) {
+        final vadStillNeeded = lockedSpeechModels.any(
+          (m) =>
+              m.id != modelId &&
+              _resources.isModelPresent(m.id) &&
+              requiredVadModelFor(m.id)?.id == vad.id,
+        );
+        if (!vadStillNeeded) {
+          await _resources.uninstallModule(vad.id, isModel: true);
+        }
       }
       // coverage:ignore-end
     }
