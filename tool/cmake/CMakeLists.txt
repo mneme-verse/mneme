@@ -9,24 +9,38 @@ if(NOT DEFINED TRANSCRIBE_SOURCE_DIR)
     message(FATAL_ERROR "Pass -DTRANSCRIBE_SOURCE_DIR=<transcribe.cpp checkout>")
 endif()
 
-# Apply local GigaAM phrase-boosting patch to a build-local copy so the
-# pinned third_party/transcribe.cpp submodule worktree stays clean.
-set(_mneme_patch "${CMAKE_CURRENT_LIST_DIR}/patches/gigaam-phrase-boost.patch")
+# Apply local patches to a build-local copy so the pinned
+# third_party/transcribe.cpp submodule worktree stays clean.
+# Patch stack:
+#   01-gigaam-v4-streaming-pr313.patch
+#       Upstream https://github.com/handy-computer/transcribe.cpp/pull/313
+#       (head 1ae012053d); delete once merged upstream.
+#   02-gigaam-v4-legacy-gguf-streaming.patch
+#       Enables streaming on locked GigaAM-v4 GGUFs predating PR #313; delete
+#       once handy-computer republishes GGUFs with stt.gigaam.streaming.* keys.
+#   03-gigaam-phrase-boost.patch
+#       Rebased ContextGraph phrase boosting (+ beam search & streaming wiring).
+file(GLOB _mneme_patches "${CMAKE_CURRENT_LIST_DIR}/patches/*.patch")
+list(SORT _mneme_patches)
 set(_mneme_patched_src "${CMAKE_BINARY_DIR}/transcribe-src")
-if(EXISTS "${_mneme_patch}")
+if(_mneme_patches)
     file(REMOVE_RECURSE "${_mneme_patched_src}")
     file(COPY "${TRANSCRIBE_SOURCE_DIR}/"
          DESTINATION "${_mneme_patched_src}"
          PATTERN ".git" EXCLUDE)
     find_program(_patch_exe patch REQUIRED)
-    execute_process(
-        COMMAND "${_patch_exe}" -p1 -i "${_mneme_patch}"
-        WORKING_DIRECTORY "${_mneme_patched_src}"
-        RESULT_VARIABLE _patch_rc
-    )
-    if(NOT _patch_rc EQUAL 0)
-        message(FATAL_ERROR "Failed to apply ${_mneme_patch} (exit ${_patch_rc})")
-    endif()
+    foreach(_mneme_patch IN LISTS _mneme_patches)
+        get_filename_component(_patch_name "${_mneme_patch}" NAME)
+        message(STATUS "mneme: applying patch ${_patch_name}")
+        execute_process(
+            COMMAND "${_patch_exe}" -p1 -i "${_mneme_patch}"
+            WORKING_DIRECTORY "${_mneme_patched_src}"
+            RESULT_VARIABLE _patch_rc
+        )
+        if(NOT _patch_rc EQUAL 0)
+            message(FATAL_ERROR "Failed to apply ${_patch_name} (exit ${_patch_rc})")
+        endif()
+    endforeach()
     set(_transcribe_src "${_mneme_patched_src}")
 else()
     set(_transcribe_src "${TRANSCRIBE_SOURCE_DIR}")

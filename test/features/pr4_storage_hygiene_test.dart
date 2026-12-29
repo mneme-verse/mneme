@@ -308,10 +308,10 @@ void main() {
         await cubit.deleteModel(defaultSpeechModelId);
         expect(resources.isModelPresent(defaultSpeechModelId), isTrue);
         await cubit.deleteModel('unknown-model');
-        // Remove GigaAM and verify Silero VAD is also cleaned up.
+        // Remove GigaAM; Silero VAD is no longer a companion of GigaAM-v4.
         await cubit.deleteModel(russianSpeechModelId);
         expect(resources.isModelPresent(russianSpeechModelId), isFalse);
-        expect(resources.isModelPresent(sileroVadModelId), isFalse);
+        expect(resources.isModelPresent(sileroVadModelId), isTrue);
         // Deleting again (not present) is a no-op.
         await cubit.deleteModel(russianSpeechModelId);
         expect(
@@ -327,6 +327,9 @@ void main() {
     testWidgets(
       'SettingsPage shows delete button only for installed unused models',
       (tester) async {
+        SharedPreferences.setMockInitialValues({
+          selectedSpeechModelPrefKey: defaultSpeechModelId,
+        });
         final prefs = await SharedPreferences.getInstance();
         final prefsCubit = AppPreferencesCubit(prefs: Future.value(prefs));
         addTearDown(prefsCubit.close);
@@ -389,7 +392,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(resources.isModelPresent(russianSpeechModelId), isFalse);
-        expect(resources.isModelPresent(sileroVadModelId), isFalse);
+        expect(resources.isModelPresent(sileroVadModelId), isTrue);
         expect(deleteBtn, findsNothing);
       },
     );

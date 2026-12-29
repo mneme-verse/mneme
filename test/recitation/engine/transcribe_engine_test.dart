@@ -516,7 +516,11 @@ void main() {
       're-decodes capped initial unboosted segments once vocabulary arrives',
       () async {
         when(
-          () => bindings.streamBegin(any()),
+          () => bindings.streamBegin(
+            any(),
+            vocabulary: any(named: 'vocabulary'),
+            language: any(named: 'language'),
+          ),
         ).thenReturn(TranscribeBindings.statusNotImplemented);
         when(
           () => bindings.run(

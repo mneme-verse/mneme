@@ -227,12 +227,20 @@ void main() {
         isWeb: true,
       );
       expect(ruFull, greaterThan(240));
-      expect(ruEnFull, greaterThan(ruFull + 400));
+      expect(ruEnFull, greaterThan(ruFull));
+      expect(ruEnFull, lessThan(800));
+      expect(
+        estimateOnboardingDownloadMb(
+          languages: ['ru', 'fr'],
+          isWeb: false,
+        ),
+        greaterThan(ruFull + 400),
+      );
       expect(ruLive, 100);
     });
 
     test(
-      'installs per-language speech models for multiple languages',
+      'deduplicates shared speech model across Russian and English',
       () async {
         final resources = _MockResourceRepository();
         final manifest = _MockCorpusManifestClient();
@@ -295,10 +303,7 @@ void main() {
         verify(
           () => resources.installSpeechModel(speechModelForLanguage('ru')),
         ).called(1);
-        verify(() => resources.installSpeechModel(sileroVadModel)).called(1);
-        verify(
-          () => resources.installSpeechModel(speechModelForLanguage('en')),
-        ).called(1);
+        verifyNever(() => resources.installSpeechModel(sileroVadModel));
       },
     );
   });

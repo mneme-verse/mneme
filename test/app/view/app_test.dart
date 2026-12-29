@@ -48,9 +48,7 @@ void main() {
     testWidgets('opens the stored language database on relaunch', (
       tester,
     ) async {
-      final model = lockedSpeechModels.firstWhere(
-        (m) => m.id == defaultSpeechModelId,
-      );
+      final model = speechModelForLanguage('en');
       SharedPreferences.setMockInitialValues({
         'onboarding_completed': true,
         'selected_language': 'en',
@@ -395,7 +393,7 @@ void main() {
 
         expect(harness.openedLanguages, ['en']);
         final home = tester.widget<HomePage>(find.byType(HomePage));
-        expect(home.speechModelId, defaultSpeechModelId);
+        expect(home.speechModelId, speechModelIdForLanguage('en'));
       },
     );
     testWidgets('opens default study connection when no opener is supplied', (
@@ -1305,7 +1303,7 @@ class _AppHarness {
   /// Installs still download: placeholders never match a real hash.
   void installGateFiles({required String language, String? modelId}) {
     File(
-      '${modelDir.path}/${modelId ?? defaultSpeechModelId}',
+      '${modelDir.path}/${modelId ?? speechModelIdForLanguage(language)}',
     ).writeAsStringSync('gate');
     File('${corpusDir.path}/$language.db.gz').writeAsStringSync('gate');
   }

@@ -348,29 +348,22 @@ class TranscribeBindings {
   /// Frees a session (and its owned model). Null is a no-op upstream.
   void freeSession(ffi.Pointer<ffi.Void> session) => _sessionFree(session);
 
-  /// Runs offline transcription on 16 kHz mono float32 PCM.
-  ///
-  /// When [vocabulary] or [language] is non-empty, populates
-  /// `transcribe_run_params` (ignored safely by models that do not support
-  /// those features).
-  int run(
-    ffi.Pointer<ffi.Void> session,
-    Float32List pcm, {
-    List<String> vocabulary = const [],
+  /// Runs [body] with a heap-allocated `transcribe_run_params` populated from
+  /// [vocabulary] and [language], or `ffi.nullptr` when both are empty.
+  T _withRunParams<T>(
+    List<String> vocabulary,
     String? language,
-  }) {
+    T Function(ffi.Pointer<ffi.Void> params) body,
+  ) {
     final hasLanguage = language != null && language.isNotEmpty;
-    final ptr = calloc<ffi.Float>(pcm.length);
-    ffi.Pointer<_RunParams>? params;
+    if (vocabulary.isEmpty && !hasLanguage) {
+      return body(ffi.nullptr);
+    }
+    final params = calloc<_RunParams>();
     ffi.Pointer<Utf8>? nativeLanguage;
     ffi.Pointer<ffi.Pointer<Utf8>>? vocabPointers;
     final nativeTerms = <ffi.Pointer<Utf8>>[];
     try {
-      ptr.asTypedList(pcm.length).setAll(0, pcm);
-      if (vocabulary.isEmpty && !hasLanguage) {
-        return _run(session, ptr, pcm.length, ffi.nullptr);
-      }
-      params = calloc<_RunParams>();
       _runParamsInit(params);
       if (hasLanguage) {
         nativeLanguage = language.toNativeUtf8();
@@ -387,12 +380,35 @@ class TranscribeBindings {
           ..vocabulary = vocabPointers
           ..nVocabulary = vocabulary.length;
       }
-      return _run(session, ptr, pcm.length, params.cast());
+      return body(params.cast());
     } finally {
       nativeTerms.forEach(calloc.free);
       if (vocabPointers != null) calloc.free(vocabPointers);
       if (nativeLanguage != null) calloc.free(nativeLanguage);
-      if (params != null) calloc.free(params);
+      calloc.free(params);
+    }
+  }
+
+  /// Runs offline transcription on 16 kHz mono float32 PCM.
+  ///
+  /// When [vocabulary] or [language] is non-empty, populates
+  /// `transcribe_run_params` (ignored safely by models that do not support
+  /// those features).
+  int run(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm, {
+    List<String> vocabulary = const [],
+    String? language,
+  }) {
+    final ptr = calloc<ffi.Float>(pcm.length);
+    try {
+      ptr.asTypedList(pcm.length).setAll(0, pcm);
+      return _withRunParams(
+        vocabulary,
+        language,
+        (params) => _run(session, ptr, pcm.length, params),
+      );
+    } finally {
       calloc.free(ptr);
     }
   }
@@ -404,8 +420,19 @@ class TranscribeBindings {
   }
 
   /// Begins a streaming run with library defaults.
-  int streamBegin(ffi.Pointer<ffi.Void> session) =>
-      _streamBegin(session, ffi.nullptr, ffi.nullptr);
+  ///
+  /// When [vocabulary] or [language] is non-empty, populates
+  /// `transcribe_run_params` (ignored safely by models that do not support
+  /// those features).
+  int streamBegin(
+    ffi.Pointer<ffi.Void> session, {
+    List<String> vocabulary = const [],
+    String? language,
+  }) => _withRunParams(
+    vocabulary,
+    language,
+    (params) => _streamBegin(session, params, ffi.nullptr),
+  );
 
   /// Feeds 16 kHz mono float32 PCM into the active stream.
   int streamFeed(ffi.Pointer<ffi.Void> session, Float32List pcm) {

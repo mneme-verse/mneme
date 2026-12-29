@@ -73,13 +73,14 @@ const Set<String> gigaAmLanguages = {'ru', 'en'};
 /// dedicated override.
 const String defaultSpeechModelId = 'nemotron-3.5-asr-streaming-0.6b-q8_0';
 
-/// The speech model installed for Russian (`ru`).
+/// The speech model installed for Russian (`ru`) and English (`en`).
 const String russianSpeechModelId = 'gigaam-v4-e2e-rnnt-q8_0';
 
 /// Language-specific speech model overrides; unlisted languages fall back
 /// to [defaultSpeechModelId].
 const Map<String, String> speechModelIdsByLanguage = {
   'ru': russianSpeechModelId,
+  'en': russianSpeechModelId,
 };
 
 /// Returns the locked speech model identifier for [language].
@@ -101,10 +102,10 @@ LockedResource? speechModelById(String id) {
 }
 
 /// Returns the companion VAD model required by [modelId], if any.
-LockedResource? requiredVadModelFor(String modelId) {
-  if (modelId == russianSpeechModelId) return sileroVadModel;
-  return null;
-}
+///
+/// GigaAM-v4 streams natively via `tool/cmake/patches/` (PR #313), so no
+/// locked speech model currently requires companion Silero VAD segmentation.
+LockedResource? requiredVadModelFor(String modelId) => null;
 
 /// Returns all selectable speech recognition models for [language], with the
 /// language's default model first.

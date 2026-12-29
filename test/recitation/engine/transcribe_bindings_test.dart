@@ -2,6 +2,7 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/recitation/engine/transcribe_bindings.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
@@ -70,6 +71,24 @@ void main() {
 
       bindings.streamReset(session);
       expect(bindings.streamText(session), 'stub transcript');
+
+      final lastStreamSummary = ffi.DynamicLibrary.open(stubPath)
+          .lookupFunction<
+            ffi.Pointer<Utf8> Function(),
+            ffi.Pointer<Utf8> Function()
+          >('transcribe_last_stream_summary');
+      expect(
+        bindings.streamBegin(
+          session,
+          vocabulary: const ['чудное', 'мгновенье'],
+          language: 'ru',
+        ),
+        TranscribeBindings.statusOk,
+      );
+      expect(
+        lastStreamSummary().toDartString(),
+        'lang:ru:vocab:2:чудное',
+      );
     });
 
     test('candidates probe the platform path first', () {

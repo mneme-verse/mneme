@@ -1617,7 +1617,7 @@ void main() {
             isModel: any(named: 'isModel'),
           ),
         ).thenReturn(false);
-        when(() => harness.resources.isModelPresent(russianSpeechModelId))
+        when(() => harness.resources.isModelPresent(defaultSpeechModelId))
             .thenReturn(false);
 
         await tester.pumpWidget(harness.build());

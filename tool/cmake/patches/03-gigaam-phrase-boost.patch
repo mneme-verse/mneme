@@ -1,6 +1,7 @@
 diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
---- a/src/arch/gigaam/decoder.cpp	2026-12-22 02:50:52.174228154 +0000
-+++ b/src/arch/gigaam/decoder.cpp	2026-12-22 04:57:30.966779546 +0000
+index d4efd64..2ef1c30 100644
+--- a/src/arch/gigaam/decoder.cpp
++++ b/src/arch/gigaam/decoder.cpp
 @@ -28,6 +28,9 @@
  #include <cmath>
  #include <cstdio>
@@ -11,7 +12,7 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -333,6 +336,388 @@
+@@ -333,6 +336,388 @@ static void joint_argmax_span(const HostDecoderWeights & h,
      }
  }
  
@@ -400,19 +401,19 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
  // Run RNN-T greedy decode against the encoder output. `encoded` is a
  // host-side buffer laid out [T_enc * d_model] in T-major order (each
  // contiguous d_model-sized chunk is one time step's encoder vector) —
-@@ -346,7 +731,8 @@
-                                      int                        T_enc,
-                                      int                        max_symbols_per_step,
-                                      std::vector<int> &         out_tokens,
--                                     std::vector<int> &         out_frames) {
-+                                     std::vector<int> &         out_frames,
-+                                     const ContextGraph *       context) {
-     out_tokens.clear();
-     out_frames.clear();
- 
-@@ -356,27 +742,8 @@
-     const int n_class  = hp.joint_n_classes;
-     const int blank_id = n_class - 1;
+@@ -347,7 +732,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+                                          int                        max_symbols_per_step,
+                                          RnntDecodeState &          state,
+                                          std::vector<int> &         out_tokens,
+-                                         std::vector<int> &         out_frames) {
++                                         std::vector<int> &         out_frames,
++                                         const ContextGraph *       context = nullptr) {
+     const int H       = hp.pred_hidden;
+     const int enc_d   = hp.enc_d_model;
+     const int joint_h = hp.joint_hidden;
+@@ -366,27 +752,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+         return TRANSCRIBE_ERR_INVALID_ARG;
+     }
  
 -    // Precompute encoder projection for every frame in one BLAS sgemm
 -    // (or a fallback loop). The joint's enc_w @ f_t + enc_b is independent
@@ -438,79 +439,84 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +    std::vector<float> enc_proj_all;
 +    precompute_enc_proj(host, encoded, T_enc, enc_d, joint_h, enc_proj_all);
  
-     std::vector<float> h_cur(H, 0.0f);
-     std::vector<float> c_cur(H, 0.0f);
-@@ -390,21 +757,13 @@
-     std::vector<float> span_join;
-     std::vector<float> span_logits;
-     std::vector<int>   span_tokens;
-+    std::vector<float> ctx_scratch;
-+    const bool         use_ctx   = (context != nullptr && !context->empty());
-+    int                ctx_state = ContextGraph::root;
+     if (state.h.size() != static_cast<size_t>(H)) {
+         state.h.assign(static_cast<size_t>(H), 0.0f);
+@@ -406,6 +773,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+     std::vector<float>   span_join;
+     std::vector<float>   span_logits;
+     std::vector<int>     span_tokens;
++    std::vector<float>   ctx_scratch;
++    const bool           use_ctx = (context != nullptr && !context->empty());
  
--    bool fresh = true;  // first step uses zero input + zero state (reference predict(None, None))
--
--    // Predictor-dirty cache: on a blank emission `(prev_token, h_cur, c_cur)`
--    // are unchanged, so the next LSTM step would deterministically produce
--    // the same `h_next`. Skip the unroll and reuse `h_next`; recompute on
--    // emit (where state and last_token change). Bit-exact with the
--    // unconditional path.
-+    bool fresh           = true;
-     bool predictor_dirty = true;
+     bool & fresh = state.fresh;  // first step uses zero input + zero state (reference predict(None, None))
  
--    // Speculate over a short span. Consume all leading blank frames, but stop
--    // at the first token because it changes the predictor state. Frames past
--    // the first token are scored for nothing, so the span starts short after
--    // a token and doubles over blank runs (8 -> 32): ~25% less joint work
--    // than a fixed 32 at a token every ~8 frames, identical tokens.
-     constexpr int lookahead_min = 8;
-     constexpr int lookahead_max = 32;
-     int           lookahead     = lookahead_min;
-@@ -437,9 +796,13 @@
-         }
-         lookahead = lookahead_min;
- 
--        // Commit the first token and candidate predictor state at its frame.
+@@ -456,6 +825,12 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+         // Commit the first token and candidate predictor state at its frame.
          t += offset;
          int tok = span_tokens[offset];
 +        if (use_ctx) {
 +            const float * row = span_logits.data() + static_cast<size_t>(offset) * n_class;
-+            tok = biased_argmax_row(row, host.joint_out_b.data(), n_class, blank_id, context, ctx_state, ctx_scratch);
-+            ctx_state = context->next(ctx_state, tok);
++            tok = biased_argmax_row(row, host.joint_out_b.data(), n_class, blank_id, context, state.ctx_state,
++                                    ctx_scratch);
++            state.ctx_state = context->next(state.ctx_state, tok);
 +        }
          out_tokens.push_back(tok);
-         out_frames.push_back(t);
-         h_cur           = h_next;
-@@ -447,8 +810,6 @@
-         fresh           = false;
-         predictor_dirty = true;
- 
--        // A frame may emit more than one token. Continue with scalar scoring
--        // on this frame until blank or max_symbols_per_step advances time.
-         int sym_count = 1;
-         while (max_symbols_per_step <= 0 || sym_count < max_symbols_per_step) {
-             const int prev = out_tokens.back();
-@@ -459,11 +820,12 @@
-             const float * enc_p = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
-             tok                 = joint_argmax(host, enc_p, h_next.data(), H, joint_h, n_class, jh, logits);
-             if (tok == blank_id) {
--                // A blank advances time without committing the candidate
--                // predictor state. The next frame can reuse h_next.
+         out_frames.push_back(state.frame_offset + t);
+         state.prev_token = tok;
+@@ -480,6 +855,11 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+                 // predictor state. The next frame can reuse h_next.
                  break;
              }
--            // A token commits the candidate state and invalidates the cache.
 +            if (use_ctx) {
-+                tok       = biased_argmax_row(logits.data(), nullptr, n_class, blank_id, context, ctx_state, ctx_scratch);
-+                ctx_state = context->next(ctx_state, tok);
++                tok = biased_argmax_row(logits.data(), nullptr, n_class, blank_id, context, state.ctx_state,
++                                        ctx_scratch);
++                state.ctx_state = context->next(state.ctx_state, tok);
 +            }
+             // A token commits the candidate state and invalidates the cache.
              out_tokens.push_back(tok);
-             out_frames.push_back(t);
-             h_cur           = h_next;
-@@ -476,6 +838,369 @@
+             out_frames.push_back(state.frame_offset + t);
+@@ -501,11 +881,12 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+                                      int                        T_enc,
+                                      int                        max_symbols_per_step,
+                                      std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames) {
++                                     std::vector<int> &         out_frames,
++                                     const ContextGraph *       context) {
+     out_tokens.clear();
+     out_frames.clear();
+     RnntDecodeState state;
+-    return decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames);
++    return decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames, context);
+ }
  
+ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+@@ -515,17 +896,20 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+                                      int                        max_symbols_per_step,
+                                      RnntDecodeState &          state,
+                                      std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames) {
++                                     std::vector<int> &         out_frames,
++                                     const ContextGraph *       context) {
+     const size_t            before_tokens = out_tokens.size();
+     const size_t            before_frames = out_frames.size();
++    const int               before_ctx    = state.ctx_state;
+     const transcribe_status st =
+-        decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames);
++        decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames, context);
+     if (st != TRANSCRIBE_OK) {
+         // The only failure today is entry validation, which runs before the
+         // state is touched. Trim a partial pair (if one is ever added) and
+         // leave the frame base where it was, so a retry keeps numbering.
+         out_tokens.resize(before_tokens);
+         out_frames.resize(before_frames);
++        state.ctx_state = before_ctx;
+         return st;
+     }
+     // The caller advances the utterance-relative frame base by the frames it
+@@ -534,6 +918,369 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
      return TRANSCRIBE_OK;
  }
-+
+ 
 +// Time-synchronous modified RNN-T beam search with exact log_softmax scoring,
 +// cached LSTM predictor projections, batched joint evaluation (dot4_f32 /
 +// sgemm), exact blank cutoff pruning, weighted ContextGraph shallow fusion,
@@ -873,12 +879,14 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +
 +    return TRANSCRIBE_OK;
 +}
- 
++
  // CTC greedy decode. The 1×1 Conv1d head is a per-frame linear:
  //   logits[t, :] = ctc_w @ encoded[t, :] + ctc_b
+ // Layout of host.ctc_w after readback: ggml ne=[1, d_model, n_classes]
 diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
---- a/src/arch/gigaam/decoder.h	2026-12-22 02:50:52.174167442 +0000
-+++ b/src/arch/gigaam/decoder.h	2026-12-22 04:56:32.365643027 +0000
+index 4760b59..8ec923b 100644
+--- a/src/arch/gigaam/decoder.h
++++ b/src/arch/gigaam/decoder.h
 @@ -5,6 +5,7 @@
  #include "transcribe.h"
  
@@ -887,7 +895,7 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -42,6 +43,66 @@
+@@ -42,6 +43,66 @@ transcribe_status build_host_decoder_weights(const GigaamWeights & w,
                                               const GigaamHParams & hp,
                                               HostDecoderWeights &  out);
  
@@ -954,7 +962,7 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
  // RNN-T greedy decode. `encoded` is a host buffer laid out
  // [T_enc * d_model] in T-major order — element (t, d) at offset
  // t*d_model + d. Matches the reference's `encoded.transpose(1, 2)`
-@@ -52,7 +113,25 @@
+@@ -52,7 +113,25 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
                                       std::vector<int> &         out_tokens,
@@ -979,14 +987,47 @@ diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
 +                                   float                      ilm_weight = 0.0f,
 +                                   int                        ilm_mode   = 0);
  
+ // Decoder state carried across streaming feeds: the predictor LSTM state and
+ // whether the stream has emitted anything yet. `frame_offset` is the absolute
+@@ -67,6 +146,7 @@ struct RnntDecodeState {
+     // to re-pass the whole token list.
+     int                prev_token   = 0;
+     int                frame_offset = 0;
++    int                ctx_state    = ContextGraph::root;
+ };
+ 
+ // Streaming RNN-T greedy decode. Continues `state` over `encoded`
+@@ -81,7 +161,8 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+                                      int                        max_symbols_per_step,
+                                      RnntDecodeState &          state,
+                                      std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames);
++                                     std::vector<int> &         out_frames,
++                                     const ContextGraph *       context = nullptr);
+ 
  // CTC greedy decode. `encoded` matches the RNN-T layout
  // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
 diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
---- a/src/arch/gigaam/gigaam.h	2026-12-22 02:50:52.174284012 +0000
-+++ b/src/arch/gigaam/gigaam.h	2026-12-22 04:56:33.565748437 +0000
-@@ -73,6 +73,14 @@
-     std::vector<float> mel_win;  // windowed encode: one window's mel slice
-     std::vector<float> enc_host;
+index 87372c2..b96f10d 100644
+--- a/src/arch/gigaam/gigaam.h
++++ b/src/arch/gigaam/gigaam.h
+@@ -87,9 +87,10 @@ struct GigaamStreamState {
+ 
+     std::vector<LayerCache> layers;
+ 
+-    RnntDecodeState  dec;
+-    std::vector<int> tokens;
+-    std::vector<int> frames;
++    RnntDecodeState      dec;
++    const ContextGraph * context = nullptr;
++    std::vector<int>     tokens;
++    std::vector<int>     frames;
+ };
+ 
+ struct GigaamSession final : public transcribe_session {
+@@ -102,6 +103,14 @@ struct GigaamSession final : public transcribe_session {
+ 
+     GigaamStreamState stream;
  
 +    // Cached weighted ContextGraph for the last non-empty vocabulary list.
 +    std::vector<std::string> context_terms;
@@ -1000,9 +1041,10 @@ diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
      ~GigaamSession() override;
      void on_scratch_released() noexcept override;
 diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
---- a/src/arch/gigaam/model.cpp	2026-12-22 02:50:52.174375486 +0000
-+++ b/src/arch/gigaam/model.cpp	2026-12-22 05:11:56.512123605 +0000
-@@ -20,12 +20,14 @@
+index aef1578..bb697ca 100644
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -20,6 +20,7 @@
  #include "transcribe-loader.h"
  #include "transcribe-log.h"
  #include "transcribe-meta.h"
@@ -1010,14 +1052,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
  #include "weights.h"
  
  #include <algorithm>
- #include <atomic>
- #include <cstdint>
- #include <cstdio>
-+#include <cstdlib>
- #include <cstring>
- #include <fstream>
- #include <ios>
-@@ -128,6 +130,9 @@
+@@ -132,6 +133,9 @@ transcribe_status load_header(Loader &                             loader,
          m->caps.supports_language_detect = false;
      }
  
@@ -1027,7 +1062,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      // Long audio is windowed internally (plan_windows): no practical limit.
      m->caps.max_audio_ms = 0;
  
-@@ -499,12 +504,219 @@
+@@ -503,12 +507,219 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
  // `dec.enc_out` dump for the batch parity gate: -1 (single-shot) writes
  // `dec.enc_out`, b >= 0 writes `dec.enc_out.b{b}`. Shared by run() and
  // run_batch_encode().
@@ -1253,7 +1288,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      const int64_t t_dec_start = ggml_time_us();
  
      // Per-utterance encoder-output dump (single-shot == reference; batched ==
-@@ -523,8 +735,11 @@
+@@ -527,8 +738,11 @@ transcribe_status decode_and_populate(GigaamSession * gc,
      std::vector<int> frames;
  
      if (gm->hparams.head_kind == HeadKind::RNNT) {
@@ -1267,7 +1302,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
              st != TRANSCRIBE_OK) {
              return st;
          }
-@@ -656,7 +871,8 @@
+@@ -660,7 +874,8 @@ transcribe_status run(transcribe_session *          session,
                                               static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
                                               "decoder.rnnt.encoded");
          }
@@ -1277,7 +1312,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      }
  
      const int64_t      t_enc_start = ggml_time_us();
-@@ -708,7 +924,8 @@
+@@ -712,7 +927,8 @@ transcribe_status run(transcribe_session *          session,
      gc->t_encode_us = ggml_time_us() - t_enc_start;
      gc->enc_host    = std::move(stitched);
  
@@ -1287,3 +1322,47 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
  }
  
  // Offline batch (transcribe_run_batch): B utterances through ONE Conformer
+@@ -1187,7 +1403,7 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
+     // encoded_len before decoding).
+     const int decode_frames = std::max(1, std::min(chunk, valid_frames));
+     if (auto status = decode_rnnt_stream(gm->host_decoder, gm->hparams, encoded.data(), decode_frames,
+-                                         /*max_symbols=*/10, st.dec, st.tokens, st.frames);
++                                         /*max_symbols=*/10, st.dec, st.tokens, st.frames, st.context);
+         status != TRANSCRIBE_OK) {
+         return status;
+     }
+@@ -1257,7 +1473,7 @@ transcribe_status stream_validate(const transcribe_session * session,
+ }
+ 
+ transcribe_status stream_begin(transcribe_session * session,
+-                               const transcribe_run_params * /*run_params*/,
++                               const transcribe_run_params * run_params,
+                                const transcribe_stream_params * /*stream_params*/) {
+     auto * gc = static_cast<GigaamSession *>(session);
+     auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
+@@ -1271,6 +1487,7 @@ transcribe_status stream_begin(transcribe_session * session,
+     gc->stream = GigaamStreamState{};
+     gc->stream.mel.reset(gm->hparams.fe_num_mels);
+     gc->stream.geom               = geom;
++    gc->stream.context            = vocabulary_context(gc, gm, run_params);
+     gc->stream.active             = true;
+     gc->stream_audio_input_us     = 0;
+     gc->stream_audio_committed_us = 0;
+@@ -1353,7 +1570,8 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
+     std::vector<float>().swap(gc->stream.pcm_tail);
+     std::vector<int>().swap(gc->stream.tokens);
+     std::vector<int>().swap(gc->stream.frames);
+-    gc->stream.active = false;
++    gc->stream.context = nullptr;
++    gc->stream.active  = false;
+     return TRANSCRIBE_OK;
+ }
+ 
+@@ -1366,6 +1584,7 @@ void stream_reset(transcribe_session * session) {
+     // release.
+     auto & st           = gc->stream;
+     st.active           = false;
++    st.context          = nullptr;
+     st.geom             = {};
+     st.position         = 0;
+     st.samples_received = 0;
