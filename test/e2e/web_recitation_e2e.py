@@ -1005,7 +1005,7 @@ def run_e2e(
                 below_header="Poems",
             )
             wait_for_text(page, "Over many a quaint", timeout_s=10)
-            wait_for_text(page, "In study", timeout_s=10)
+            wait_for_text(page, "Practice", timeout_s=10)
             print("  PASS: Free recitation saved 'The Raven' into study")
             click_semantic(page, "Search or recite", role="button", min_x=396)
             # Wait for either the immediate Recite chip (click it) or
