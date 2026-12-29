@@ -502,10 +502,6 @@
     "@recitationListeningPrompt": {
         "description": "Prompt shown on untargeted Recitation screen before speech is heard"
     },
-    "recitingPoem": "Reciting",
-    "@recitingPoem": {
-        "description": "Label above the targeted poem title on the Recitation screen"
-    },
     "verdictCorrect": "{count} correct",
     "@verdictCorrect": {
         "description": "Verdict chip showing correct word count",

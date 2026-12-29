@@ -103,7 +103,6 @@
     "selectItemToReview": "Выберите фрагмент или стихотворение для повторения",
     "studyLegend": "Пунктир = пропущено · Волна = услышано другое слово",
     "recitationListeningPrompt": "Начните читать вслух любое стихотворение.",
-    "recitingPoem": "Наизусть",
     "verdictCorrect": "{count} верно",
     "verdictSkipped": "{count} пропущено",
     "verdictSubstituted": "{count} заменено",

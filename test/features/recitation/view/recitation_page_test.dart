@@ -1005,6 +1005,8 @@ void main() {
         await driver.onTranscript('Once');
         await tester.pumpAndSettle();
 
+        expect(find.text('The Raven'), findsOneWidget);
+        expect(find.byIcon(Icons.menu_book_outlined), findsNothing);
         expect(
           find.byKey(const ValueKey('recitation-peek-line')),
           findsNothing,

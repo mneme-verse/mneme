@@ -1009,11 +1009,11 @@ def run_e2e(
             print("  PASS: Free recitation saved 'The Raven' into study")
             click_semantic(page, "Search or recite", role="button", min_x=396)
             # Wait for either the immediate Recite chip (click it) or
-            # auto-escalation straight into RecitationPage ("Reciting").
+            # auto-escalation straight into RecitationPage ("Search results").
             escalate_deadline = time.monotonic() + 30
             while time.monotonic() < escalate_deadline:
                 labels_now = all_labels(page)
-                if any("Reciting" in s for s in labels_now):
+                if any("Search results" in s for s in labels_now):
                     break
                 if any("Recite «The Raven»" in s for s in labels_now):
                     try:
@@ -1031,7 +1031,7 @@ def run_e2e(
                     except AssertionError:
                         pass
                 page.wait_for_timeout(150)
-            wait_for_text(page, "Reciting", timeout_s=10)
+            wait_for_text(page, "Search results", timeout_s=10)
 
             saw_listening = False
             saw_audio_level = False

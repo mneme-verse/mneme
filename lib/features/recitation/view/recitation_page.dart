@@ -1011,53 +1011,6 @@ class _RecitationView extends StatelessWidget {
             controller: scrollController,
             padding: const EdgeInsets.all(24),
             children: [
-              if (target != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.menu_book_outlined, color: scheme.primary),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                l10n.recitingPoem,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: scheme.onPrimaryContainer,
-                                ),
-                              ),
-                              Text(
-                                target!.poemTitle,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  color: scheme.onPrimaryContainer,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (activeLanguage != null)
-                          Chip(
-                            label: Text(activeLanguage!.toUpperCase()),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
               if (availableLanguages.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16),
