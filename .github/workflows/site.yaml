@@ -1,12 +1,16 @@
-# Website validation and deployment to https://mneme-verse.github.io/.
+# Website validation, screenshot refresh, and deployment to
+# https://mneme-verse.github.io/.
 #
-# Runs automatically on PRs and pushes affecting `site/`, `test/site/`,
-# `tool/capture_site_screenshots.py`, or this workflow, and can also be
-# triggered manually via `workflow_dispatch` (with an optional `deploy` input).
+# Runs automatically:
+# - On PRs and pushes to `main` affecting `site/`, `test/site/`,
+#   `tool/capture_site_screenshots.py`, or this workflow.
+# - After the `web` workflow completes a production deploy on `main`
+#   (`workflow_run`), recapturing the 8 live Classic-theme screenshots.
+# - Manually via `workflow_dispatch` (with `deploy` and `refresh_screenshots`
+#   inputs).
 #
-# On pushes to `main` (or manual dispatch with `deploy: true`), mirrors `site/`
-# into the public `mneme-verse/mneme-verse.github.io` repository when either
-# secret is set:
+# Mirrors `site/` (with refreshed screenshots when enabled) into the public
+# `mneme-verse/mneme-verse.github.io` repository when either secret is set:
 # - SITE_DEPLOY_KEY: SSH deploy key with write access to mneme-verse.github.io
 # - SITE_DEPLOY_TOKEN: fine-grained PAT with `contents: write` on that repo
 name: site
@@ -26,6 +30,13 @@ on:
       - 'test/site/**'
       - 'tool/capture_site_screenshots.py'
       - '.github/workflows/site.yaml'
+  workflow_run:
+    workflows:
+      - web
+    types:
+      - completed
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       deploy:
@@ -33,20 +44,82 @@ on:
         required: false
         default: true
         type: boolean
+      refresh_screenshots:
+        description: 'Recapture site screenshots from the live production web app before deploying'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.event_name == 'pull_request' && format('{0}-{1}-pr', github.workflow, github.ref) || format('{0}-deploy', github.workflow) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate:
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+      )
     runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.trigger.outputs.should_deploy }}
+      refresh_screenshots: ${{ steps.trigger.outputs.refresh_screenshots }}
     steps:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
+
+      - name: 🔎 Evaluate trigger
+        id: trigger
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DEPLOY: ${{ inputs.deploy }}
+          INPUT_REFRESH_SCREENSHOTS: ${{ inputs.refresh_screenshots }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          should_deploy="false"
+          refresh_screenshots="false"
+
+          case "$EVENT_NAME" in
+            pull_request)
+              ;;
+            push)
+              should_deploy="true"
+              refresh_screenshots="true"
+              ;;
+            workflow_dispatch)
+              if [ "${INPUT_DEPLOY:-false}" = "true" ]; then
+                should_deploy="true"
+                if [ "${INPUT_REFRESH_SCREENSHOTS:-false}" = "true" ]; then
+                  refresh_screenshots="true"
+                fi
+              fi
+              ;;
+            workflow_run)
+              deployed_job_id="$(gh api --paginate "repos/${{ github.repository }}/actions/runs/${WORKFLOW_RUN_ID}/jobs" \
+                --jq '.jobs[] | select(.name == "deploy-production" and .conclusion == "success") | .id')"
+              if [ -n "$deployed_job_id" ]; then
+                should_deploy="true"
+                refresh_screenshots="true"
+              else
+                msg="Skipping site deploy: triggering \`web\` run \`${WORKFLOW_RUN_ID}\` did not complete a successful \`deploy-production\` job."
+                echo "::notice::${msg}"
+                echo "### Site deploy skipped" >> "$GITHUB_STEP_SUMMARY"
+                echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+          esac
+
+          echo "should_deploy=${should_deploy}" >> "$GITHUB_OUTPUT"
+          echo "refresh_screenshots=${refresh_screenshots}" >> "$GITHUB_OUTPUT"
+          echo "Trigger=${EVENT_NAME} should_deploy=${should_deploy} refresh_screenshots=${refresh_screenshots}"
 
       - name: 🧪 Validate site files, links, and i18n keys
         run: python3 -m unittest discover -s test/site -p 'test_*.py' -v
@@ -56,13 +129,14 @@ jobs:
 
   deploy:
     needs: validate
-    if: (github.event_name == 'workflow_dispatch' && inputs.deploy) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: needs.validate.outputs.should_deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
-      - name: 🚀 Deploy site/ to mneme-verse/mneme-verse.github.io
+      - name: 🔑 Check deploy credentials
+        id: creds
         env:
           EVENT_NAME: ${{ github.event_name }}
           SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
@@ -70,17 +144,8 @@ jobs:
         run: |
           set -euo pipefail
           TARGET_REPO="mneme-verse/mneme-verse.github.io"
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "$WORK_DIR"' EXIT
-
-          if [ -n "${SITE_DEPLOY_KEY:-}" ]; then
-            KEY_FILE="$WORK_DIR/deploy_key"
-            printf '%s\n' "$SITE_DEPLOY_KEY" > "$KEY_FILE"
-            chmod 600 "$KEY_FILE"
-            export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o StrictHostKeyChecking=accept-new"
-            REMOTE_URL="git@github.com:${TARGET_REPO}.git"
-          elif [ -n "${SITE_DEPLOY_TOKEN:-}" ]; then
-            REMOTE_URL="https://x-access-token:${SITE_DEPLOY_TOKEN}@github.com/${TARGET_REPO}.git"
+          if [ -n "${SITE_DEPLOY_KEY:-}" ] || [ -n "${SITE_DEPLOY_TOKEN:-}" ]; then
+            echo "has_credentials=true" >> "$GITHUB_OUTPUT"
           else
             msg="Skipping site deploy: configure SITE_DEPLOY_KEY or SITE_DEPLOY_TOKEN in repository Secrets to enable automated pushes to ${TARGET_REPO}."
             if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -90,7 +155,72 @@ jobs:
             fi
             echo "### Site deploy skipped" >> "$GITHUB_STEP_SUMMARY"
             echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "has_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 🐍 Detect Python version
+        id: pyver
+        if: steps.creds.outputs.has_credentials == 'true' && needs.validate.outputs.refresh_screenshots == 'true'
+        run: echo "version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
+
+      - name: ⚡ Cache site screenshot venv
+        id: site_venv_cache
+        if: steps.creds.outputs.has_credentials == 'true' && needs.validate.outputs.refresh_screenshots == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/mneme-site-venv
+          key: site-venv-${{ runner.os }}-py${{ steps.pyver.outputs.version }}-playwright-pillow-v1
+
+      - name: 🎭 Setup Playwright & Pillow venv
+        if: steps.creds.outputs.has_credentials == 'true' && needs.validate.outputs.refresh_screenshots == 'true' && steps.site_venv_cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$HOME/.cache/mneme-site-venv"
+          "$HOME/.cache/mneme-site-venv/bin/pip" install --quiet playwright pillow
+
+      - name: 🌐 Ensure browser available
+        if: steps.creds.outputs.has_credentials == 'true' && needs.validate.outputs.refresh_screenshots == 'true'
+        run: |
+          if [ -x /usr/bin/google-chrome ]; then
+            echo "Using preinstalled /usr/bin/google-chrome."
+          else
+            "$HOME/.cache/mneme-site-venv/bin/playwright" install --only-shell chromium
+          fi
+
+      - name: 📸 Capture fresh site screenshots
+        if: steps.creds.outputs.has_credentials == 'true' && needs.validate.outputs.refresh_screenshots == 'true'
+        env:
+          MNEME_WEB_PROD_URL: ${{ vars.MNEME_WEB_PROD_URL }}
+        run: |
+          set -euo pipefail
+          web_prod_url="${MNEME_WEB_PROD_URL:-https://mneme-07u.pages.dev}"
+          "$HOME/.cache/mneme-site-venv/bin/python" -u tool/capture_site_screenshots.py \
+            --url "${web_prod_url%/}/main/" \
+            --out-dir site/assets/screenshots
+
+      - name: 🧪 Re-validate site with refreshed screenshots
+        if: steps.creds.outputs.has_credentials == 'true' && needs.validate.outputs.refresh_screenshots == 'true'
+        run: python3 -m unittest discover -s test/site -p 'test_*.py' -v
+
+      - name: 🚀 Deploy site/ to mneme-verse/mneme-verse.github.io
+        if: steps.creds.outputs.has_credentials == 'true'
+        env:
+          SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
+          SITE_DEPLOY_TOKEN: ${{ secrets.SITE_DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          TARGET_REPO="mneme-verse/mneme-verse.github.io"
+          SOURCE_SHA="$(git rev-parse --short=7 HEAD)"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          if [ -n "${SITE_DEPLOY_KEY:-}" ]; then
+            KEY_FILE="$WORK_DIR/deploy_key"
+            printf '%s\n' "$SITE_DEPLOY_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o StrictHostKeyChecking=accept-new"
+            REMOTE_URL="git@github.com:${TARGET_REPO}.git"
+          else
+            REMOTE_URL="https://x-access-token:${SITE_DEPLOY_TOKEN}@github.com/${TARGET_REPO}.git"
           fi
 
           git clone --depth=1 --branch main "$REMOTE_URL" "$WORK_DIR/pages"
@@ -102,14 +232,14 @@ jobs:
           if [ -z "$(git status --porcelain)" ]; then
             echo "Site is already up to date; nothing to push."
             echo "### Site deploy skipped" >> "$GITHUB_STEP_SUMMARY"
-            echo "Already up to date with \`mneme@${GITHUB_SHA::7}\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "Already up to date with \`mneme@${SOURCE_SHA}\`." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "chore: sync site from mneme@${GITHUB_SHA::7}"
+          git commit -m "chore: sync site from mneme@${SOURCE_SHA}"
           git push origin main
           echo "### Site deployed" >> "$GITHUB_STEP_SUMMARY"
-          echo "Synced \`site/\` from \`mneme@${GITHUB_SHA::7}\` to \`${TARGET_REPO}\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Synced \`site/\` from \`mneme@${SOURCE_SHA}\` to \`${TARGET_REPO}\`." >> "$GITHUB_STEP_SUMMARY"

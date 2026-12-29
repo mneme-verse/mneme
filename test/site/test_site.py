@@ -62,7 +62,7 @@ class SiteValidationTest(unittest.TestCase):
         for shot in screenshots:
             self.assertTrue(shot.exists(), f"Missing screenshot: {shot}")
             size = shot.stat().st_size
-            self.assertGreater(size, 10_000, f"Screenshot too small ({size} bytes): {shot}")
+            self.assertGreater(size, 30_000, f"Screenshot too small ({size} bytes): {shot}")
             self.assertLess(size, 600_000, f"Screenshot too large ({size} bytes): {shot}")
 
         favicon_svg = (SITE / "assets" / "favicon.svg").read_text(encoding="utf-8")
@@ -156,6 +156,42 @@ class SiteValidationTest(unittest.TestCase):
         missing_ru = sorted(used_keys - ru_keys)
         self.assertEqual(missing_en, [], f"Missing EN i18n keys: {missing_en}")
         self.assertEqual(missing_ru, [], f"Missing RU i18n keys: {missing_ru}")
+
+    def test_capture_script_helpers_and_primary_queries(self) -> None:
+        import importlib.util
+
+        script_path = ROOT / "tool" / "capture_site_screenshots.py"
+        spec = importlib.util.spec_from_file_location("capture_site_screenshots", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        cases = [
+            ("Not downloaded\nTHE RAVEN.\nEdgar Allan Poe", "THE RAVEN."),
+            ("Не скачано\nЗимнее утро\nАлександр Сергеевич Пушкин", "Зимнее утро"),
+            ("In study\nThe Raven", "The Raven"),
+            ("На изучении\nЗимнее утро", "Зимнее утро"),
+            ("My\nCustom Poem", "Custom Poem"),
+            ("Моё\nСвоё стихотворение", "Своё стихотворение"),
+            ("THE RAVEN.\nEdgar Allan Poe", "THE RAVEN."),
+            ("Not downloaded", "Not downloaded"),
+            ("", ""),
+        ]
+        for raw, expected in cases:
+            self.assertEqual(module.extract_poem_title_line(raw), expected, f"Failed for {raw!r}")
+
+        self.assertEqual(module.LANG_CONFIG["en"]["poem_attempts"][0][0], "The Raven")
+        self.assertEqual(module.LANG_CONFIG["ru"]["poem_attempts"][0][0], "Зимнее утро")
+
+    def test_site_workflow_refreshes_after_web_deploy(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "site.yaml").read_text(encoding="utf-8")
+        self.assertIn("workflow_run:", workflow)
+        self.assertIn("- web", workflow)
+        self.assertIn("- main", workflow)
+        self.assertIn("actions: read", workflow)
+        self.assertIn("refresh_screenshots:", workflow)
+        self.assertIn("deploy-production", workflow)
+        self.assertIn("tool/capture_site_screenshots.py", workflow)
 
 
 if __name__ == "__main__":

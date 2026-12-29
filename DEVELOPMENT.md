@@ -241,7 +241,7 @@ python3 -m unittest discover -s test/site -p 'test_*.py' -v
 python3 tool/capture_site_screenshots.py
 ```
 
-[`.github/workflows/site.yaml`](.github/workflows/site.yaml) runs automatically on PRs and pushes to `main` touching `site/`, `test/site/`, `tool/capture_site_screenshots.py`, or `.github/workflows/site.yaml`, and can also be run manually via `workflow_dispatch` (with a `deploy` boolean input). To enable automated pushes to `mneme-verse/mneme-verse.github.io`, add either:
+[`.github/workflows/site.yaml`](.github/workflows/site.yaml) runs automatically on PRs and pushes to `main` touching `site/`, `test/site/`, `tool/capture_site_screenshots.py`, or `.github/workflows/site.yaml`, and via `workflow_run` after the `web` workflow completes a production deploy on `main` (it recaptures the 8 screenshots from `${MNEME_WEB_PROD_URL}/main/`, validates `site/`, and mirrors it to `mneme-verse/mneme-verse.github.io`). It can also be run manually via `workflow_dispatch` (with `deploy` and `refresh_screenshots` boolean inputs). To enable automated pushes to `mneme-verse/mneme-verse.github.io`, add either:
 
 - `SITE_DEPLOY_KEY` (an SSH deploy key with write access to `mneme-verse/mneme-verse.github.io`), or
 - `SITE_DEPLOY_TOKEN` (a fine-grained personal access token with `contents: write` on `mneme-verse/mneme-verse.github.io`).
