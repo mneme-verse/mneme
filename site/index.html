@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mneme — Memorize poetry by heart, offline</title>
+  <meta name="description" content="Open-source poetry memorization app for Android and the Web with FSRS spaced repetition and 100% offline voice recitation.">
+  <meta name="theme-color" content="#661B2A">
+  <link rel="canonical" href="https://mneme-verse.github.io/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Mneme — Memorize poetry by heart, offline">
+  <meta property="og:description" content="Open-source poetry memorization app for Android and the Web with FSRS spaced repetition and 100% offline voice recitation.">
+  <meta property="og:url" content="https://mneme-verse.github.io/">
+  <meta property="og:image" content="https://mneme-verse.github.io/assets/icon-512.png">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Mneme — Memorize poetry by heart, offline">
+  <meta name="twitter:description" content="Open-source poetry memorization app with FSRS spaced repetition and 100% offline voice recitation.">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="apple-touch-icon" href="assets/icon-512.png">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('mneme.site.theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body data-page="home">
+  <a class="skip-link" href="#main" data-i18n="skipToContent">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="./" id="brand-home">
+        <img class="brand-mark" src="assets/favicon.svg" alt="Mneme" width="34" height="34">
+        <span class="brand-wordmark">Mneme</span>
+      </a>
+
+      <nav class="header-nav" aria-label="Primary navigation">
+        <a href="#preview" data-i18n="navPreview">Screenshots</a>
+        <a href="#how-it-works" data-i18n="navHowItWorks">How it works</a>
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="privacy/" data-i18n="navPrivacy">Privacy</a>
+      </nav>
+
+      <div class="header-controls">
+        <div class="segmented" role="group" id="lang-toggle" data-i18n-aria="langSwitchAria" aria-label="Language switcher">
+          <button type="button" id="lang-en" aria-pressed="true">EN</button>
+          <button type="button" id="lang-ru" aria-pressed="false">RU</button>
+        </div>
+
+        <button type="button" class="icon-btn" id="theme-toggle" data-i18n-aria="toggleThemeAria" aria-label="Toggle light and dark theme" aria-pressed="false">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>
+          </svg>
+        </button>
+
+        <a class="btn btn-primary btn-sm header-cta" id="header-open-web" href="https://mneme-07u.pages.dev" data-i18n="openWebApp">Open Web App</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 data-i18n="heroTitle">Learn poetry by heart, at your own pace.</h1>
+          <p class="hero-subtitle" data-i18n="heroSubtitle">
+            Distraction-free reading, FSRS spaced repetition, and 100% offline voice recitation. Read aloud — Mneme follows every word right on your device.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" id="hero-open-web" href="https://mneme-07u.pages.dev">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/>
+                <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/>
+              </svg>
+              <span data-i18n="openWebApp">Open Web App</span>
+            </a>
+            <a class="btn btn-secondary" id="hero-download-apk" href="https://github.com/mneme-verse/mneme/releases">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span data-i18n="downloadAndroid">Download Android APK</span>
+            </a>
+          </div>
+          <p class="hero-note" data-i18n="heroNote">Open source (Apache-2.0) · Web &amp; Android APK · Google Play coming soon</p>
+        </div>
+
+        <aside class="folio-card" id="recitation-demo" data-i18n-aria="demoControlAria" aria-label="Interactive recitation demonstration">
+          <div class="folio-header">
+            <div class="folio-meta">
+              <p class="folio-title" data-i18n="demoTitle">The Raven</p>
+              <p class="folio-author" data-i18n="demoAuthor">Edgar Allan Poe · 1845</p>
+            </div>
+            <div class="demo-controls">
+              <button type="button" class="demo-btn" id="demo-play-toggle" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>
+                </svg>
+                <span id="demo-play-label" data-i18n="demoPause">Pause</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="folio-body">
+            <p class="poem-stanza" id="demo-stanza" aria-live="off"></p>
+            <div class="folio-legend">
+              <div class="status-pills">
+                <span class="pill pill-success" id="demo-matched-count">0 matched</span>
+                <span class="pill pill-warning" id="demo-skipped-count">0 skipped</span>
+              </div>
+              <span data-i18n="demoLegend">Dashed = skipped word</span>
+            </div>
+          </div>
+
+          <div class="folio-footer">
+            <span class="fsrs-label" data-i18n="demoFsrsLabel">FSRS rating</span>
+            <div class="fsrs-grades">
+              <span class="fsrs-chip" data-i18n="demoGradeAgain">Again</span>
+              <span class="fsrs-chip" data-i18n="demoGradeHard">Hard</span>
+              <span class="fsrs-chip is-highlighted" data-i18n="demoGradeGood">Good</span>
+              <span class="fsrs-chip" data-i18n="demoGradeEasy">Easy</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section" id="preview">
+      <div class="container">
+        <header class="section-header">
+          <p class="section-eyebrow" data-i18n="previewEyebrow">Inside the app</p>
+          <h2 data-i18n="previewTitle">Two panes on desktop, calm focus on mobile</h2>
+          <p data-i18n="previewLead">Real captures from Mneme in its bookish Classic theme. Toggle EN/RU or Light/Dark above to inspect each view.</p>
+        </header>
+
+        <div class="screenshots-stage">
+          <figure class="shot-card shot-desktop">
+            <div class="shot-desktop-shell">
+              <div class="shot-chrome" aria-hidden="true">
+                <div class="shot-dots"><span></span><span></span><span></span></div>
+                <span class="shot-url">mneme-07u.pages.dev</span>
+              </div>
+              <button type="button" class="shot-trigger" data-lightbox-shot="desktop" data-i18n-aria="previewZoomDesktopAria" aria-label="Enlarge desktop screenshot">
+                <img
+                  id="shot-desktop"
+                  src="assets/screenshots/desktop-en-light.webp"
+                  data-i18n-alt="previewDesktopAlt"
+                  alt="Mneme desktop two-pane view showing search results for The Raven on the left and Edgar Allan Poe's poem in the serif reader on the right"
+                  width="1600"
+                  height="1000"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </button>
+            </div>
+            <figcaption class="shot-caption" data-i18n="previewDesktopCaption">Desktop two-pane workspace: search results beside the distraction-free reader (The Raven, Edgar Allan Poe).</figcaption>
+          </figure>
+
+          <figure class="shot-card shot-mobile">
+            <div class="shot-phone-shell">
+              <button type="button" class="shot-trigger" data-lightbox-shot="mobile" data-i18n-aria="previewZoomMobileAria" aria-label="Enlarge mobile screenshot">
+                <img
+                  id="shot-mobile"
+                  src="assets/screenshots/mobile-en-light.webp"
+                  data-i18n-alt="previewMobileAlt"
+                  alt="Mneme mobile library search showing filter presets and matching poems for The Raven"
+                  width="780"
+                  height="1688"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </button>
+            </div>
+            <figcaption class="shot-caption" data-i18n="previewMobileCaption">Mobile library view: quick filter presets and instant search across downloaded classics.</figcaption>
+          </figure>
+        </div>
+
+        <p class="preview-hint" data-i18n="previewHint">Click any screenshot to inspect at full size. Switches automatically with EN/RU and Light/Dark.</p>
+      </div>
+    </section>
+
+    <section class="section" id="how-it-works">
+      <div class="container">
+        <header class="section-header">
+          <p class="section-eyebrow" data-i18n="howEyebrow">How it works</p>
+          <h2 data-i18n="howTitle">From first reading to effortless recall</h2>
+          <p data-i18n="howLead">No rigid drills or cloud accounts — recite what you love and let spaced repetition guide the rest.</p>
+        </header>
+
+        <div class="steps-grid">
+          <article class="step-item">
+            <div class="step-num" aria-hidden="true">01</div>
+            <h3 data-i18n="step1Title">Pick a poem — or just start reciting</h3>
+            <p data-i18n="step1Body">Choose a classic from the Russian or English library, import your own text, or tap Recite and speak aloud without searching first.</p>
+          </article>
+
+          <article class="step-item">
+            <div class="step-num" aria-hidden="true">02</div>
+            <h3 data-i18n="step2Title">See word-by-word feedback offline</h3>
+            <p data-i18n="step2Body">On-device speech recognition highlights matched, skipped, and substituted words in real time, then lets you replay your recording.</p>
+          </article>
+
+          <article class="step-item">
+            <div class="step-num" aria-hidden="true">03</div>
+            <h3 data-i18n="step3Title">Keep it alive with FSRS</h3>
+            <p data-i18n="step3Body">Stanzas enter your spaced repetition queue automatically. Drill Due reviews, revisit Mistakes, and reveal words only when you need a hint.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <header class="section-header">
+          <p class="section-eyebrow" data-i18n="featuresEyebrow">Capabilities</p>
+          <h2 data-i18n="featuresTitle">Crafted for quiet, focused study</h2>
+          <p data-i18n="featuresLead">Everything needed to build a lasting repertoire — fast on mobile, spacious on desktop, and completely private.</p>
+        </header>
+
+        <div class="features-grid">
+          <article class="feature-entry">
+            <h3 data-i18n="feat1Title">100% Offline Voice Recitation</h3>
+            <p data-i18n="feat1Body">Runs GigaAM v4 or Nemotron 3.5 locally via transcribe.cpp on Android and Linux, and sherpa-onnx WebAssembly in your browser. Includes cross-script phonetic matching for foreign passages.</p>
+          </article>
+
+          <article class="feature-entry">
+            <h3 data-i18n="feat2Title">FSRS Spaced Repetition</h3>
+            <p data-i18n="feat2Body">Learn stanza by stanza or as complete works with customizable daily new-chunk limits, progressive letter concealment, tap-to-peek hints, voice checks, and self-grading.</p>
+          </article>
+
+          <article class="feature-entry">
+            <h3 data-i18n="feat3Title">Modular RU &amp; EN Libraries</h3>
+            <p data-i18n="feat3Body">Start right away with a lightweight authors-and-titles catalog while poem texts download on demand, or save full author collections for offline reading anywhere.</p>
+          </article>
+
+          <article class="feature-entry">
+            <h3 data-i18n="feat4Title">Hybrid &amp; Semantic Search</h3>
+            <p data-i18n="feat4Body">Find poems by title, author, exact quote (offline full-text FTS5 index), or mood and theme (offline semantic search), and save custom filter presets.</p>
+          </article>
+
+          <article class="feature-entry">
+            <h3 data-i18n="feat5Title">Import &amp; Edit Any Poem</h3>
+            <p data-i18n="feat5Body">Add copyrighted or personal works by pasting, picking .txt/.md files, importing from a URL, or sharing from other Android apps. Edit texts anytime without losing progress on unchanged stanzas.</p>
+          </article>
+
+          <article class="feature-entry">
+            <h3 data-i18n="feat6Title">Calm Reading &amp; True Privacy</h3>
+            <p data-i18n="feat6Body">Choose Modern or bookish Classic themes, Light/Dark modes, adjustable serif sizing, English and Russian UI, and a resizable two-pane layout — with no accounts, no ads, and no telemetry.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="demo-video-slot">
+      <!-- Future YouTube recitation demo video embed drops cleanly into this section. -->
+      <div class="container">
+        <div class="showcase-band">
+          <div class="showcase-copy">
+            <h2 data-i18n="showcaseTitle">Try it right now</h2>
+            <p data-i18n="showcaseBody">
+              You can try a demo right in your browser, though for the best results we recommend installing the Android app.
+            </p>
+          </div>
+
+          <div class="showcase-actions">
+            <a class="btn btn-primary" id="showcase-download-apk" href="https://github.com/mneme-verse/mneme/releases" data-i18n="downloadAndroid">Download Android APK</a>
+            <a class="btn btn-secondary" id="showcase-open-web" href="https://mneme-07u.pages.dev" data-i18n="tryWebDemo">Try Web Demo</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="attribution">
+      <div class="container">
+        <header class="section-header">
+          <p class="section-eyebrow" data-i18n="attrEyebrow">Attribution</p>
+          <h2 data-i18n="attrTitle">Built on open poetry corpora</h2>
+        </header>
+        <div class="attribution-box">
+          <p data-i18n="attrPoeTree">
+            Poetry collections draw from the PoeTree corpus (Plecháč et al., 2025) under CC BY-SA 4.0 (Zenodo DOI: 10.5281/zenodo.17414036).
+          </p>
+          <p data-i18n="attrWikisource">
+            Additional public-domain Russian and English poems come from Russian Wikisource and English Wikisource under CC BY-SA 4.0 / Public Domain, accessed via Wikimedia Enterprise.
+          </p>
+          <p data-i18n="attrDisclaimer">
+            Per-poem source attribution is shown directly in the reader. Mneme is an independent project and is not affiliated with or endorsed by the PoeTree team or the Wikimedia Foundation.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© 2026 Mneme · <a href="https://github.com/mneme-verse/mneme/blob/main/LICENSE" data-i18n="footerLicense">Apache-2.0 License</a></span>
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="https://github.com/mneme-verse/mneme" data-i18n="footerGitHub">GitHub</a>
+        <a href="https://github.com/mneme-verse/mneme/releases" data-i18n="footerReleases">Android Releases</a>
+        <a href="privacy/" data-i18n="footerPrivacy">Privacy Policy</a>
+        <a href="mailto:mneme-verse@proton.me" data-i18n="footerContact">mneme-verse@proton.me</a>
+      </nav>
+    </div>
+  </footer>
+
+  <dialog class="lightbox" id="screenshot-lightbox" aria-labelledby="lightbox-caption">
+    <div class="lightbox-inner">
+      <button type="button" class="lightbox-close" id="lightbox-close" data-i18n-aria="lightboxCloseAria" aria-label="Close full-size screenshot">&times;</button>
+      <img id="lightbox-img" src="" alt="">
+      <p class="lightbox-caption" id="lightbox-caption"></p>
+    </div>
+  </dialog>
+
+  <script src="assets/site.js" defer></script>
+</body>
+</html>

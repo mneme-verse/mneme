@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1324,6 +1325,90 @@ void main() {
         ruFtsCompleter.complete(File('/tmp/ru.fts'));
         enFtsCompleter.complete(File('/tmp/en.fts'));
         await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'About section displays Website and Privacy Policy links, supports '
+      'search filtering, opens URLs, and falls back to copying',
+      (tester) async {
+        final openedUrls = <String>[];
+        String? copiedText;
+        var shouldOpen = true;
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+              if (call.method == 'Clipboard.setData') {
+                final args = call.arguments as Map<Object?, Object?>?;
+                copiedText = args?['text'] as String?;
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        tester.view.physicalSize = const Size(1200, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final prefs = await SharedPreferences.getInstance();
+
+        await tester.pumpWidget(
+          RepositoryProvider<ResourceRepository>.value(
+            value: resources,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: SettingsPage(
+                language: 'en',
+                prefs: prefs,
+                onOpenExternalUrl: (url) async {
+                  openedUrls.add(url);
+                  return shouldOpen;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final searchField = find.byKey(const ValueKey('settings-search-field'));
+        await tester.enterText(searchField, 'website');
+        await tester.pumpAndSettle();
+        final websiteTile = find.byKey(const ValueKey('settings-website-link'));
+        expect(websiteTile, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settings-privacy-policy-link')),
+          findsNothing,
+        );
+        await tester.tap(websiteTile);
+        await tester.pumpAndSettle();
+        expect(openedUrls, [mnemeWebsiteUrl]);
+
+        await tester.enterText(searchField, 'privacy');
+        await tester.pumpAndSettle();
+        final privacyTile = find.byKey(
+          const ValueKey('settings-privacy-policy-link'),
+        );
+        expect(privacyTile, findsOneWidget);
+        expect(websiteTile, findsNothing);
+
+        shouldOpen = false;
+        await tester.tap(privacyTile);
+        await tester.pumpAndSettle();
+        expect(openedUrls, [mnemeWebsiteUrl, mnemePrivacyPolicyUrl]);
+        expect(copiedText, mnemePrivacyPolicyUrl);
+        expect(find.text('Link copied'), findsOneWidget);
+
+        // Verify clearing search restores data-sources card alongside links.
+        await tester.tap(find.byKey(const ValueKey('settings-search-clear')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('settings-data-sources')),
+          findsOneWidget,
+        );
       },
     );
   });

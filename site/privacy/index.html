@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — Mneme</title>
+  <meta name="description" content="Privacy Policy for Mneme: no accounts, no ads, no analytics, and 100% on-device speech recognition.">
+  <meta name="theme-color" content="#661B2A">
+  <link rel="canonical" href="https://mneme-verse.github.io/privacy/">
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+  <link rel="apple-touch-icon" href="../assets/icon-512.png">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('mneme.site.theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body data-page="privacy">
+  <a class="skip-link" href="#main" data-i18n="skipToContent">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="../" id="brand-home">
+        <img class="brand-mark" src="../assets/favicon.svg" alt="Mneme" width="34" height="34">
+        <span class="brand-wordmark">Mneme</span>
+      </a>
+
+      <nav class="header-nav" aria-label="Primary navigation">
+        <a href="../" data-i18n="navHome">Overview</a>
+        <a href="./" aria-current="page" data-i18n="navPrivacy">Privacy</a>
+      </nav>
+
+      <div class="header-controls">
+        <div class="segmented" role="group" id="lang-toggle" data-i18n-aria="langSwitchAria" aria-label="Language switcher">
+          <button type="button" id="lang-en" aria-pressed="true">EN</button>
+          <button type="button" id="lang-ru" aria-pressed="false">RU</button>
+        </div>
+
+        <button type="button" class="icon-btn" id="theme-toggle" data-i18n-aria="toggleThemeAria" aria-label="Toggle light and dark theme" aria-pressed="false">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>
+          </svg>
+        </button>
+
+        <a class="btn btn-primary btn-sm header-cta" id="header-open-web" href="https://mneme-07u.pages.dev" data-i18n="openWebApp">Open Web App</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="prose-main">
+    <article class="prose-container">
+      <header class="prose-header">
+        <h1 data-i18n="privacyTitle">Privacy Policy</h1>
+        <p class="prose-meta" data-i18n="privacyUpdated">Effective date: December 29, 2026 · App ID: io.github.mneme_verse.mneme</p>
+      </header>
+
+      <div class="privacy-summary">
+        <strong data-i18n="privacySummaryLabel">The short version</strong>
+        <p data-i18n="privacySummaryBody">
+          Mneme collects, sells, and shares zero personal data. There are no user accounts, no advertising SDKs, and no analytics trackers. Your voice recordings, study progress, and imported poems remain on your device.
+        </p>
+      </div>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv1Title">1. Microphone &amp; Offline Speech Recognition</h2>
+        <p data-i18n="priv1Body1">
+          Mneme requests microphone access (Android permission RECORD_AUDIO or the browser microphone API) solely when you start voice search or recitation checking.
+        </p>
+        <p data-i18n="priv1Body2">
+          All speech recognition runs 100% locally on your device using transcribe.cpp (on Android and desktop) or sherpa-onnx WebAssembly (on the Web). Your audio is never uploaded to any server operated by Mneme or any third party. Optional post-recitation playback recordings remain stored locally on your device and are discarded or overwritten when you finish or clear a session.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv2Title">2. Local Storage &amp; Backups</h2>
+        <p data-i18n="priv2Body">
+          Your study progress, spaced repetition schedule, settings, downloaded corpora, and custom imported poems are stored locally:
+        </p>
+        <ul>
+          <li data-i18n="priv2Item1">
+            Android: stored in app-private storage (study.db and SharedPreferences). Standard Android Auto Backup and device-to-device transfer are enabled for study.db and preferences so your progress can be restored; you can disable backups at any time in Android system settings.
+          </li>
+          <li data-i18n="priv2Item2">
+            Web: stored locally in your browser using OPFS / IndexedDB, Cache Storage, and localStorage.
+          </li>
+        </ul>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv3Title">3. Network Access &amp; Third-Party Downloads</h2>
+        <p data-i18n="priv3Body">
+          Mneme requests INTERNET permission strictly for user-initiated actions and optional resource updates:
+        </p>
+        <ul>
+          <li data-i18n="priv3Item1">
+            Downloading public poetry corpora, search indexes, and on-device speech recognition models from Cloudflare R2, GitHub Releases, or Hugging Face.
+          </li>
+          <li data-i18n="priv3Item2">
+            Fetching a webpage only when you explicitly use the “Import from URL” feature.
+          </li>
+        </ul>
+        <p data-i18n="priv3Body2">
+          When your device fetches these public files or URLs, the hosting providers receive standard HTTP request metadata (such as IP address and User-Agent) under their own privacy policies. Mneme does not operate any backend server that collects user data or profiles.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv4Title">4. Foreground Services &amp; Notifications</h2>
+        <p data-i18n="priv4Body">
+          On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) exclusively to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv5Title">5. Imported Files &amp; Shared Content</h2>
+        <p data-i18n="priv5Body">
+          When you import a .txt or .md file, paste text, or share text to Mneme from another Android app, the content is processed and stored solely on your device for personal study. It is never transmitted elsewhere.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv6Title">6. Children’s Privacy</h2>
+        <p data-i18n="priv6Body">
+          Mneme is a general-audience poetry reader and memorization tool featuring classical literature and user-imported texts. We do not knowingly collect personal information from anyone, including children under 13.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv7Title">7. Data Deletion</h2>
+        <p data-i18n="priv7Body">
+          Because all personal study data lives on your device, you stay in full control. You can delete individual poems or downloaded models inside the app, clear app storage in Android settings, uninstall the app, or clear site data in your browser settings.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv8Title">8. Changes to This Policy</h2>
+        <p data-i18n="priv8Body">
+          If future versions of Mneme introduce optional features that change how data is handled, this Privacy Policy will be updated at https://mneme-verse.github.io/privacy/ with a new effective date.
+        </p>
+      </section>
+
+      <section class="prose-section">
+        <h2 data-i18n="priv9Title">9. Contact</h2>
+        <p>
+          <span data-i18n="priv9Body1">For privacy questions, feedback, or support, contact the maintainer at:</span>
+          <a href="mailto:mneme-verse@proton.me">mneme-verse@proton.me</a>
+        </p>
+        <p>
+          <span data-i18n="priv9IssuesLabel">Or open an issue on GitHub:</span>
+          <a href="https://github.com/mneme-verse/mneme/issues">https://github.com/mneme-verse/mneme/issues</a>
+        </p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© 2026 Mneme · <a href="https://github.com/mneme-verse/mneme/blob/main/LICENSE" data-i18n="footerLicense">Apache-2.0 License</a></span>
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="../" data-i18n="navHome">Overview</a>
+        <a href="https://github.com/mneme-verse/mneme" data-i18n="footerGitHub">GitHub</a>
+        <a href="https://github.com/mneme-verse/mneme/releases" data-i18n="footerReleases">Android Releases</a>
+        <a href="mailto:mneme-verse@proton.me" data-i18n="footerContact">mneme-verse@proton.me</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="../assets/site.js" defer></script>
+</body>
+</html>

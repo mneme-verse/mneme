@@ -39,7 +39,7 @@ class PlatformBackgroundDownloadService implements BackgroundDownloadService {
   final String owner;
 
   static const _channel = MethodChannel(
-    'com.mnemeverse.mneme/download_service',
+    'io.github.mneme_verse.mneme/download_service',
   );
   static final Set<String> _activeOwners = <String>{};
 

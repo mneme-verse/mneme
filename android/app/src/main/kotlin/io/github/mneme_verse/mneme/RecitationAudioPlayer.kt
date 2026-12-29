@@ -1,4 +1,4 @@
-package com.mnemeverse.mneme
+package io.github.mneme_verse.mneme
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer

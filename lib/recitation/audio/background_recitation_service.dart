@@ -25,7 +25,7 @@ class PlatformBackgroundRecitationService
   const PlatformBackgroundRecitationService();
 
   static const _channel = MethodChannel(
-    'com.mnemeverse.mneme/recitation_service',
+    'io.github.mneme_verse.mneme/recitation_service',
   );
 
   bool get _isSupported =>

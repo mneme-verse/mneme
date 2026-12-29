@@ -211,7 +211,7 @@ void main() {
 
     test('default channel dispatches onComplete to matching player', () async {
       const defaultChannel = MethodChannel(
-        'com.mnemeverse.mneme/audio_player',
+        'io.github.mneme_verse.mneme/audio_player',
       );
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(defaultChannel, (call) async {

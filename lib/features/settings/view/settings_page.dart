@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
@@ -20,10 +21,17 @@ import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/download_manager_cubit.dart';
+import 'package:mneme/resources/external_url_launcher.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Public website URL linked from Settings → About.
+const String mnemeWebsiteUrl = 'https://mneme-verse.github.io/';
+
+/// Public privacy policy URL linked from Settings → About.
+const String mnemePrivacyPolicyUrl = 'https://mneme-verse.github.io/privacy/';
 
 /// Settings screen organized into searchable Material 3 category sections:
 /// appearance & reading, study pacing, library & offline data, speech
@@ -39,6 +47,7 @@ class SettingsPage extends StatelessWidget {
     this.onLanguageModelChanged,
     this.onToggleLanguage,
     this.onFtsModuleChanged,
+    this.onOpenExternalUrl,
     this.isWeb = kIsWeb,
     this.platform,
     super.key,
@@ -54,6 +63,7 @@ class SettingsPage extends StatelessWidget {
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
   final Future<void> Function(String language)? onFtsModuleChanged;
+  final Future<bool> Function(String url)? onOpenExternalUrl;
   final bool isWeb;
   final TargetPlatform? platform;
 
@@ -68,6 +78,7 @@ class SettingsPage extends StatelessWidget {
     Future<void> Function(String language, {required bool enabled})?
     onToggleLanguage,
     Future<void> Function(String language)? onFtsModuleChanged,
+    Future<bool> Function(String url)? onOpenExternalUrl,
     bool isWeb = kIsWeb,
     TargetPlatform? platform,
   }) {
@@ -82,6 +93,7 @@ class SettingsPage extends StatelessWidget {
         onLanguageModelChanged: onLanguageModelChanged,
         onToggleLanguage: onToggleLanguage,
         onFtsModuleChanged: onFtsModuleChanged,
+        onOpenExternalUrl: onOpenExternalUrl,
         isWeb: isWeb,
         platform: platform,
       ),
@@ -124,6 +136,7 @@ class SettingsPage extends StatelessWidget {
       },
       child: SettingsView(
         onToggleLanguage: onToggleLanguage,
+        onOpenExternalUrl: onOpenExternalUrl,
         isWeb: isWeb,
         platform: platform,
       ),
@@ -135,6 +148,7 @@ class SettingsPage extends StatelessWidget {
 class SettingsView extends StatefulWidget {
   const SettingsView({
     this.onToggleLanguage,
+    this.onOpenExternalUrl,
     this.isWeb = kIsWeb,
     this.platform,
     super.key,
@@ -142,6 +156,7 @@ class SettingsView extends StatefulWidget {
 
   final Future<void> Function(String language, {required bool enabled})?
   onToggleLanguage;
+  final Future<bool> Function(String url)? onOpenExternalUrl;
   final bool isWeb;
   final TargetPlatform? platform;
 
@@ -250,6 +265,17 @@ class _SettingsViewState extends State<SettingsView> {
         );
       }
     }
+  }
+
+  Future<void> _openExternalLink(BuildContext context, String url) async {
+    final launcher = widget.onOpenExternalUrl ?? openExternalUrl;
+    final opened = await launcher(url);
+    if (opened || !context.mounted) return;
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(context.l10n.linkCopied)));
   }
 
   Widget _cardWithDividers(List<Widget> items, {Key? key}) {
@@ -963,6 +989,44 @@ class _SettingsViewState extends State<SettingsView> {
 
     // 5. About & attribution
     final aboutTitle = l10n.settingsSectionAbout;
+    final aboutItems = <Widget>[];
+    if (_matchesSearch([
+      aboutTitle,
+      l10n.websiteTitle,
+      'website',
+      'сайт',
+      mnemeWebsiteUrl,
+    ])) {
+      aboutItems.add(
+        ListTile(
+          key: const ValueKey('settings-website-link'),
+          leading: const Icon(Icons.public_outlined),
+          title: Text(l10n.websiteTitle),
+          subtitle: const Text(mnemeWebsiteUrl),
+          trailing: const Icon(Icons.open_in_new, size: 18),
+          onTap: () => unawaited(_openExternalLink(context, mnemeWebsiteUrl)),
+        ),
+      );
+    }
+    if (_matchesSearch([
+      aboutTitle,
+      l10n.privacyPolicyTitle,
+      'privacy',
+      'конфиденциальность',
+      mnemePrivacyPolicyUrl,
+    ])) {
+      aboutItems.add(
+        ListTile(
+          key: const ValueKey('settings-privacy-policy-link'),
+          leading: const Icon(Icons.privacy_tip_outlined),
+          title: Text(l10n.privacyPolicyTitle),
+          subtitle: const Text(mnemePrivacyPolicyUrl),
+          trailing: const Icon(Icons.open_in_new, size: 18),
+          onTap: () =>
+              unawaited(_openExternalLink(context, mnemePrivacyPolicyUrl)),
+        ),
+      );
+    }
     if (_matchesSearch([
       aboutTitle,
       l10n.dataSourcesTitle,
@@ -971,56 +1035,59 @@ class _SettingsViewState extends State<SettingsView> {
       l10n.dataSourcesEnglishWikisource,
       l10n.dataSourcesLicenseNote,
     ])) {
-      sections.addAll([
-        _SettingsSectionHeader(icon: Icons.info_outline, title: aboutTitle),
-        Card(
+      aboutItems.add(
+        Padding(
           key: const ValueKey('settings-data-sources'),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: SelectionArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l10n.dataSourcesTitle,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+          padding: const EdgeInsets.all(16),
+          child: SelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l10n.dataSourcesTitle,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    l10n.dataSourcesPoeTree,
-                    style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  l10n.dataSourcesPoeTree,
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  l10n.dataSourcesRussianWikisource,
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  l10n.dataSourcesEnglishWikisource,
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  l10n.dataSourcesLicenseNote,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    l10n.dataSourcesRussianWikisource,
-                    style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  l10n.dataSourcesAffiliationNote,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    l10n.dataSourcesEnglishWikisource,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    l10n.dataSourcesLicenseNote,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    l10n.dataSourcesAffiliationNote,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
+      );
+    }
+    if (aboutItems.isNotEmpty) {
+      sections.addAll([
+        _SettingsSectionHeader(icon: Icons.info_outline, title: aboutTitle),
+        _cardWithDividers(aboutItems),
       ]);
     }
 
