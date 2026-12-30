@@ -339,9 +339,13 @@ Future<String> _decompressAtomicallyAndHash(
       ),
     );
     final hash = await completer.future;
+    // Defensive: only reached if cancel() loses the race with worker 'done';
+    // cancellation during preparing is deterministically covered below.
+    // coverage:ignore-start
     if (cancelToken?.isCanceled ?? false) {
       throw InstallCanceledException(resourceId);
     }
+    // coverage:ignore-end
     onProgress?.call(
       const ExtractionProgress(stage: ExtractionStage.preparing),
     );

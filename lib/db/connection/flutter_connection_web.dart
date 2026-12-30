@@ -177,14 +177,14 @@ Future<void> prepareCorpusDatabase({
     driftWorkerUri: Uri.parse('drift_worker.js'),
     initializeDatabase: () async => bytes,
   );
-  final executor = result.resolvedExecutor;
+  final db = AppDatabase(result.resolvedExecutor);
   try {
-    await executor.ensureOpen(_NoopQueryExecutorUser());
+    await db.customSelect('SELECT 1').get();
     if (probe != null && staleEntries.isNotEmpty) {
       await _carryOverStaleWebCorpus(
         name: name,
         probe: probe,
-        target: executor,
+        targetDb: db,
         staleEntries: staleEntries,
       );
     }
@@ -199,7 +199,7 @@ Future<void> prepareCorpusDatabase({
     }
     writeActiveCorpusDbSync(name, dbName);
   } finally {
-    await executor.close();
+    await db.close();
   }
 }
 
@@ -251,43 +251,49 @@ QueryExecutor openCorpusConnection({
       }
     }
 
-    var result = await WasmDatabase.open(
+    if (!demoMode && alreadyExists && probe != null) {
+      final existingEntry = probe.existingDatabases
+          .where((e) => e.$2 == dbName)
+          .firstOrNull;
+      final existingImpl = existingEntry == null
+          ? null
+          : probe.availableStorages
+                .where((impl) => impl.storageApi == existingEntry.$1)
+                .firstOrNull;
+      if (existingEntry != null && existingImpl != null) {
+        var corrupt = false;
+        QueryExecutor? probeExecutor;
+        try {
+          probeExecutor = await probe.open(
+            existingImpl,
+            existingEntry.$2,
+            enableMigrations: false,
+          );
+          await probeExecutor.ensureOpen(_NoopQueryExecutorUser());
+          await probeExecutor.runSelect('PRAGMA user_version;', []);
+        } on Object catch (e) {
+          debugPrint('Recovering corrupt web corpus DB "$dbName": $e');
+          corrupt = true;
+        } finally {
+          try {
+            await probeExecutor?.close();
+          } on Object catch (_) {}
+        }
+        if (corrupt) {
+          try {
+            await probe.deleteDatabase(existingEntry);
+          } on Object catch (_) {}
+          alreadyExists = false;
+        }
+      }
+    }
+
+    final result = await WasmDatabase.open(
       databaseName: dbName,
       sqlite3Uri: Uri.parse('sqlite3.wasm'),
       driftWorkerUri: Uri.parse('drift_worker.js'),
       initializeDatabase: demoMode ? null : () => _readFirstCorpusBytes(name),
     );
-
-    if (!demoMode && alreadyExists && probe != null) {
-      final existingEntry = probe.existingDatabases
-          .where((e) => e.$2 == dbName)
-          .firstOrNull;
-      if (existingEntry != null) {
-        var corrupt = false;
-        try {
-          await result.resolvedExecutor.ensureOpen(_NoopQueryExecutorUser());
-          await result.resolvedExecutor.runSelect('PRAGMA user_version;', []);
-        } on Object catch (e) {
-          debugPrint('Recovering corrupt web corpus DB "$dbName": $e');
-          corrupt = true;
-        }
-        if (corrupt) {
-          try {
-            await result.resolvedExecutor.close();
-          } on Object catch (_) {}
-          try {
-            await probe.deleteDatabase(existingEntry);
-          } on Object catch (_) {}
-          alreadyExists = false;
-          result = await WasmDatabase.open(
-            databaseName: dbName,
-            sqlite3Uri: Uri.parse('sqlite3.wasm'),
-            driftWorkerUri: Uri.parse('drift_worker.js'),
-            initializeDatabase: () => _readFirstCorpusBytes(name),
-          );
-        }
-      }
-    }
 
     if (result.missingFeatures.isNotEmpty) {
       debugPrint(
@@ -306,10 +312,11 @@ QueryExecutor openCorpusConnection({
     }
 
     if (probe != null && !alreadyExists && staleEntries.isNotEmpty) {
+      // Do not close targetDb: caller owns executor.
       await _carryOverStaleWebCorpus(
         name: name,
         probe: probe,
-        target: executor,
+        targetDb: AppDatabase(executor),
         staleEntries: staleEntries,
       );
     }
@@ -331,7 +338,7 @@ QueryExecutor openCorpusConnection({
 Future<void> _carryOverStaleWebCorpus({
   required String name,
   required WasmProbeResult probe,
-  required QueryExecutor target,
+  required AppDatabase targetDb,
   required List<ExistingDatabase> staleEntries,
 }) async {
   final previousEntry = staleEntries.first;
@@ -347,8 +354,6 @@ Future<void> _carryOverStaleWebCorpus({
       enableMigrations: false,
     );
     prevDb = AppDatabase(prevExecutor);
-    // Do not close targetDb: caller owns target executor.
-    final targetDb = AppDatabase(target);
     final carried = await carryOverDownloadedBodiesBetweenDatabases(
       target: targetDb,
       previous: prevDb,
