@@ -298,4 +298,63 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(_hint), findsNothing);
   });
+
+  testWidgets(
+    'renders extracting and preparing phases from repository stream',
+    (
+      tester,
+    ) async {
+      final pending = Completer<File>();
+      final states = StreamController<ResourceState>.broadcast(sync: true);
+      addTearDown(states.close);
+      when(() => resources.states).thenAnswer((_) => states.stream);
+      stubInstall(() => pending.future);
+
+      await tester.pumpWidget(
+        wrap(
+          VoiceFtsIndexHint(
+            language: 'ru',
+            onInstalled: (_) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(_install));
+      await tester.pump();
+
+      states.add(
+        const ResourceState(
+          id: 'ru.fts.db.gz',
+          phase: ResourcePhase.extracting,
+          receivedBytes: 40,
+          totalBytes: 100,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Extracting…'), findsOneWidget);
+      expect(find.text('40%'), findsOneWidget);
+      expect(find.text('Downloading search index…'), findsNothing);
+
+      states.add(
+        const ResourceState(
+          id: 'ru.fts.db.gz',
+          phase: ResourcePhase.extracting,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Extracting…'), findsOneWidget);
+
+      states.add(
+        const ResourceState(
+          id: 'ru.fts.db.gz',
+          phase: ResourcePhase.preparing,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Preparing…'), findsOneWidget);
+
+      pending.complete(File('/tmp/ru.fts.db.gz'));
+      await tester.pumpAndSettle();
+    },
+  );
 }

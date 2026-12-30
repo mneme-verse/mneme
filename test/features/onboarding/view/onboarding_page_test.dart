@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -179,6 +180,44 @@ void main() {
       await tester.pumpWidget(buildSubject());
       expect(find.text('Downloading speech model'), findsOneWidget);
     });
+
+    testWidgets(
+      'shows extracting and preparing states without download label',
+      (
+        tester,
+      ) async {
+        const extracting = OnboardingState(
+          phase: OnboardingPhase.installing,
+          language: 'ru',
+          resource: OnboardingResource.corpus,
+          resourcePhase: ResourcePhase.extracting,
+          receivedBytes: 25,
+          totalBytes: 100,
+        );
+        final controller = StreamController<OnboardingState>.broadcast();
+        addTearDown(controller.close);
+        whenListen(
+          onboardingCubit,
+          controller.stream,
+          initialState: extracting,
+        );
+        await tester.pumpWidget(buildSubject());
+        expect(find.text('Extracting…'), findsOneWidget);
+        expect(find.text('25%'), findsOneWidget);
+        expect(find.text('Downloading poem corpus'), findsNothing);
+
+        const preparing = OnboardingState(
+          phase: OnboardingPhase.installing,
+          language: 'ru',
+          resource: OnboardingResource.corpus,
+          resourcePhase: ResourcePhase.preparing,
+        );
+        controller.add(preparing);
+        await tester.pump();
+        expect(find.text('Preparing…'), findsOneWidget);
+        expect(find.text('Downloading poem corpus'), findsNothing);
+      },
+    );
 
     testWidgets('shows progress while completing', (tester) async {
       const completed = OnboardingState(

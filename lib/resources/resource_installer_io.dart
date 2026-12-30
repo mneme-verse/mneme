@@ -59,6 +59,14 @@ class ResourceInstaller {
 
     await destinationDir.create(recursive: true);
     final partial = File('${destination.path}.part');
+    if (partial.existsSync() &&
+        (expectedSize == null || _prefixLength(partial) == expectedSize) &&
+        await _fileMatches(partial, expectedSha256)) {
+      if (cancelToken?.isCanceled ?? false) {
+        throw InstallCanceledException(id);
+      }
+      return _promotePartial(id, partial, destination);
+    }
     // Resume interrupted downloads: a surviving `.part` file restarts the
     // transfer where it stalled (app switch, screen lock, Doze, dead zone)
     // instead of from zero. Both release CDNs honor Range; a server that
@@ -211,17 +219,7 @@ class ResourceInstaller {
       // Atomic cutover: rename(2) replaces the destination atomically on
       // the supported POSIX targets (Android, Linux), so a crash can
       // leave the old or the new file behind, never a missing resource.
-      // A stale backup from a previous version is removed if present.
-      final staleBackup = File('${destination.path}.bak');
-      if (staleBackup.existsSync()) {
-        staleBackup.deleteSync();
-      }
-      await partial.rename(destination.path);
-      final staleMarker = _shaMarkerFor(id);
-      if (staleMarker.existsSync()) {
-        staleMarker.deleteSync();
-      }
-      return destination;
+      return await _promotePartial(id, partial, destination);
     } catch (error) {
       await sink.close();
       if (error is HashMismatchException || error is _RestartCleanly) {
@@ -256,6 +254,23 @@ class ResourceInstaller {
   int _prefixLength(File partial) {
     if (!partial.existsSync()) return 0;
     return partial.lengthSync();
+  }
+
+  Future<File> _promotePartial(
+    String id,
+    File partial,
+    File destination,
+  ) async {
+    final staleBackup = File('${destination.path}.bak');
+    if (staleBackup.existsSync()) {
+      staleBackup.deleteSync();
+    }
+    await partial.rename(destination.path);
+    final staleMarker = _shaMarkerFor(id);
+    if (staleMarker.existsSync()) {
+      staleMarker.deleteSync();
+    }
+    return destination;
   }
 
   /// Destination file for [id] without touching the filesystem.

@@ -313,5 +313,47 @@ void main() {
         await showDownloadsSheet(bareContext!);
       },
     );
+
+    testWidgets(
+      'shows unarchive icon and extracting/preparing bars in sheet',
+      (tester) async {
+        final f = _createFixture();
+        f.manager.emit(
+          DownloadManagerState(
+            tasks: {
+              'ru.fts.db.zst': DownloadTask(
+                id: 'ru.fts.db.zst',
+                kind: DownloadTaskKind.fts,
+                language: 'ru',
+                status: DownloadTaskStatus.extracting,
+                priority: DownloadPriority.fts,
+                receivedBytes: 30,
+                totalBytes: 100,
+                createdAt: DateTime(2026),
+              ),
+              'en.catalog.db.zst': DownloadTask(
+                id: 'en.catalog.db.zst',
+                kind: DownloadTaskKind.languageCatalog,
+                language: 'en',
+                status: DownloadTaskStatus.preparing,
+                priority: DownloadPriority.urgent,
+                createdAt: DateTime(2026, 1, 2),
+              ),
+            },
+          ),
+        );
+
+        await tester.pumpWidget(_wrapApp(f.manager));
+        expect(find.byIcon(Icons.unarchive_outlined), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('global-downloads-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.text('Extracting…'), findsOneWidget);
+        expect(find.text('30%'), findsOneWidget);
+        expect(find.text('Preparing…'), findsOneWidget);
+      },
+    );
   });
 }

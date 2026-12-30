@@ -1,6 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
@@ -10,9 +13,102 @@ import 'package:mneme/db/corpus_body_carry_over.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/fts_database.dart';
+import 'package:mneme/resources/resource_types.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+/// Returns the filename of a downloaded corpus archive for [name] that still
+/// needs to be unpacked into `<documentsDir>/<name>.db`, or `null` when none
+/// is pending.
+Future<String?> findPendingCorpusPackId({
+  required String name,
+  required Directory supportDir,
+  Directory? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+}) async {
+  if (demoMode) return null;
+  final dbFolder = await _resolveDocumentsDir(documentsDir);
+  final file = File(p.join(dbFolder.path, '$name.db'));
+  final pack = _findFirstExistingPack(supportDir, corpusPackCandidates(name));
+  if (pack == null || _packInstalled(file, pack)) return null;
+  return p.basename(pack.path);
+}
+
+/// Returns the filename of a downloaded L2 FTS archive for [name] that still
+/// needs to be unpacked into `<documentsDir>/<name>.fts.db`, or `null` when
+/// none is pending.
+Future<String?> findPendingFtsPackId({
+  required String name,
+  required Directory supportDir,
+  Directory? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+}) async {
+  if (demoMode) return null;
+  final dbFolder = await _resolveDocumentsDir(documentsDir);
+  final file = File(p.join(dbFolder.path, '$name.fts.db'));
+  final pack = _findFirstExistingPack(supportDir, ftsPackCandidates(name));
+  if (pack == null || _packInstalled(file, pack)) return null;
+  return p.basename(pack.path);
+}
+
+/// Unpacks any downloaded corpus archive for [name] into
+/// `<documentsDir>/<name>.db`, reporting streaming extraction progress and
+/// honoring cooperative cancellation.
+///
+/// On cancellation, deletes the temporary `.tmp` file and stashes the verified
+/// archive at `<archive>.part` so retrying skips HTTP download.
+Future<void> prepareCorpusDatabase({
+  required String name,
+  required Directory supportDir,
+  Directory? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+  InstallCancelToken? cancelToken,
+  void Function(ExtractionProgress progress)? onProgress,
+}) async {
+  if (demoMode) return;
+  final dbFolder = await _resolveDocumentsDir(documentsDir);
+  final file = File(p.join(dbFolder.path, '$name.db'));
+  final activePack = _findFirstExistingPack(
+    supportDir,
+    corpusPackCandidates(name),
+  );
+
+  // Files below minMigratableCorpusSchemaVersion cannot be migrated in
+  // place: drop them so provisioning reinstalls the current schema.
+  await invalidateStaleCorpusSchema(file);
+
+  if (activePack == null) return;
+  if (!_packInstalled(file, activePack)) {
+    final packId = p.basename(activePack.path);
+    final String sha;
+    try {
+      sha = await _decompressAtomicallyAndHash(
+        activePack,
+        file,
+        resourceId: packId,
+        carryOverFromPrevious: true,
+        cancelToken: cancelToken,
+        onProgress: onProgress,
+      );
+    } on InstallCanceledException {
+      _stashArchiveForRetry(activePack);
+      rethrow;
+    }
+    await _markPackInstalled(file, activePack);
+    await _writePackShaMarker(activePack, sha);
+    debugPrint(
+      'Decompressed installed corpus pack "$packId" for "$name".',
+    );
+  } else {
+    final sha = await _sha256File(activePack);
+    await _writePackShaMarker(activePack, sha);
+  }
+  await _deletePackArchive(activePack);
+}
 
 /// Opens the corpus database for [name] (`ru`, `en`, ...).
 ///
@@ -28,41 +124,15 @@ QueryExecutor openCorpusConnection({
   Directory? documentsDir,
 }) {
   return LazyDatabase(() async {
-    final dbFolder = documentsDir ?? await getApplicationDocumentsDirectory();
+    final dbFolder = await _resolveDocumentsDir(documentsDir);
     final file = File(p.join(dbFolder.path, '$name.db'));
-    final corporaDir = p.join(supportDir.path, 'corpora');
-    File? activePack;
-    for (final candidate in corpusPackCandidates(name)) {
-      final candidateFile = File(p.join(corporaDir, candidate));
-      if (candidateFile.existsSync()) {
-        activePack = candidateFile;
-        break;
-      }
-    }
+    await prepareCorpusDatabase(
+      name: name,
+      supportDir: supportDir,
+      documentsDir: dbFolder,
+    );
 
-    // Files below minMigratableCorpusSchemaVersion cannot be migrated in
-    // place: drop them so provisioning reinstalls the current schema.
-    await invalidateStaleCorpusSchema(file);
-
-    if (activePack != null) {
-      if (!_packInstalled(file, activePack)) {
-        final sha = await _decompressAtomicallyAndHash(
-          activePack,
-          file,
-          carryOverFromPrevious: true,
-        );
-        await _markPackInstalled(file, activePack);
-        await _writePackShaMarker(activePack, sha);
-        debugPrint(
-          'Decompressed installed corpus pack '
-          '"${p.basename(activePack.path)}" for "$name".',
-        );
-      } else {
-        final sha = await _sha256File(activePack);
-        await _writePackShaMarker(activePack, sha);
-      }
-      await _deletePackArchive(activePack);
-    } else if (!file.existsSync()) {
+    if (!file.existsSync()) {
       try {
         // We expect the asset to be at 'assets/database/$name.db'
         final blob = await rootBundle.load('assets/database/$name.db');
@@ -99,19 +169,18 @@ Future<FtsDatabase?> openFtsConnection({
   required String name,
   required Directory supportDir,
   Directory? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+  InstallCancelToken? cancelToken,
+  void Function(ExtractionProgress progress)? onProgress,
 }) async {
+  if (demoMode) return null;
   final corporaDir = p.join(supportDir.path, 'corpora');
   final candidates = [
     for (final id in ftsPackCandidates(name)) File(p.join(corporaDir, id)),
   ];
-  File? pack;
-  for (final candidate in candidates) {
-    if (candidate.existsSync()) {
-      pack = candidate;
-      break;
-    }
-  }
-  final dbFolder = documentsDir ?? await getApplicationDocumentsDirectory();
+  final pack = _findFirstExistingPack(supportDir, ftsPackCandidates(name));
+  final dbFolder = await _resolveDocumentsDir(documentsDir);
   final file = File(p.join(dbFolder.path, '$name.fts.db'));
 
   if (pack == null) {
@@ -128,7 +197,19 @@ Future<FtsDatabase?> openFtsConnection({
   }
 
   if (!_packInstalled(file, pack)) {
-    final sha = await _decompressAtomicallyAndHash(pack, file);
+    final String sha;
+    try {
+      sha = await _decompressAtomicallyAndHash(
+        pack,
+        file,
+        resourceId: p.basename(pack.path),
+        cancelToken: cancelToken,
+        onProgress: onProgress,
+      );
+    } on InstallCanceledException {
+      _stashArchiveForRetry(pack);
+      rethrow;
+    }
     await _markPackInstalled(file, pack);
     await _writePackShaMarker(pack, sha);
     debugPrint('Decompressed installed FTS index pack for "$name".');
@@ -154,43 +235,233 @@ Future<void> deleteFtsDatabaseFiles(File file) async {
   }
 }
 
+File? _findFirstExistingPack(Directory supportDir, List<String> candidates) {
+  final corporaDir = p.join(supportDir.path, 'corpora');
+  for (final candidate in candidates) {
+    final file = File(p.join(corporaDir, candidate));
+    if (file.existsSync()) return file;
+  }
+  return null;
+}
+
+void _stashArchiveForRetry(File pack) {
+  if (!pack.existsSync()) return;
+  final partial = File('${pack.path}.part');
+  if (partial.existsSync()) {
+    partial.deleteSync();
+  }
+  pack.renameSync(partial.path);
+}
+
+Future<Directory> _resolveDocumentsDir(Directory? documentsDir) async =>
+    documentsDir ?? await getApplicationDocumentsDirectory();
+
+Future<int> _carryOverDownloadedBodiesInIsolate(
+  String stagedPath,
+  String previousPath,
+) {
+  return Isolate.run(
+    () => carryOverDownloadedBodies(
+      stagedPath: stagedPath,
+      previousPath: previousPath,
+    ),
+  );
+}
+
 Future<String> _decompressAtomicallyAndHash(
   File pack,
   File destination, {
+  required String resourceId,
   bool carryOverFromPrevious = false,
+  InstallCancelToken? cancelToken,
+  void Function(ExtractionProgress progress)? onProgress,
 }) async {
-  // Decompress to a temporary file and rename atomically, so an interruption
-  // can never leave a truncated live database behind. Compute the SHA-256 of
-  // the compressed archive in the same isolate read before removing it.
-  final packPath = pack.path;
-  final decodeZstd = packPath.endsWith('.zst');
-  final result = await Isolate.run(() {
-    final raw = File(packPath).readAsBytesSync();
-    final hash = sha256.convert(raw).toString();
-    final decompressed = decodeZstd
-        ? decodeZstdBytes(raw)
-        : GZipCodec().decode(raw);
-    return (hash: hash, bytes: decompressed);
-  });
+  if (cancelToken?.isCanceled ?? false) {
+    throw InstallCanceledException(resourceId);
+  }
   final staging = File('${destination.path}.tmp');
-  await staging.writeAsBytes(result.bytes, flush: true);
-  if (carryOverFromPrevious && destination.existsSync()) {
-    // Reuse poem bodies already downloaded into the database being replaced
-    // when their content is unchanged, instead of re-downloading shards.
-    final stagedPath = staging.path;
-    final previousPath = destination.path;
-    final carried = await Isolate.run(
-      () => carryOverDownloadedBodies(
-        stagedPath: stagedPath,
-        previousPath: previousPath,
+  final receivePort = ReceivePort();
+  SendPort? cancelPort;
+  void onCancel() {
+    cancelPort?.send('cancel');
+  }
+
+  cancelToken?.addListener(onCancel);
+  final completer = Completer<String>();
+  late final StreamSubscription<Object?> sub;
+  sub = receivePort.listen((message) {
+    if (message is SendPort) {
+      cancelPort = message;
+      // Defensive: only reached if cancel() races with Isolate.spawn startup.
+      // coverage:ignore-start
+      if (cancelToken?.isCanceled ?? false) {
+        message.send('cancel');
+      }
+      // coverage:ignore-end
+      return;
+    }
+    final parts = message! as List<Object?>;
+    switch (parts[0]) {
+      case 'progress':
+        onProgress?.call(
+          ExtractionProgress(
+            stage: ExtractionStage.extracting,
+            processedBytes: parts[1]! as int,
+            totalBytes: parts[2]! as int,
+          ),
+        );
+      case 'done':
+        if (!completer.isCompleted) {
+          completer.complete(parts[1]! as String);
+        }
+      case 'canceled':
+        if (!completer.isCompleted) {
+          completer.completeError(InstallCanceledException(resourceId));
+        }
+      case 'error':
+        if (!completer.isCompleted) {
+          completer.completeError(
+            parts[1]!,
+            StackTrace.fromString(parts[2]! as String),
+          );
+        }
+    }
+  });
+
+  try {
+    await Isolate.spawn(
+      _decompressWorker,
+      _DecompressRequest(
+        packPath: pack.path,
+        stagingPath: staging.path,
+        decodeZstd: pack.path.endsWith('.zst'),
+        sendPort: receivePort.sendPort,
       ),
     );
-    if (carried > 0) {
-      debugPrint('Carried over $carried downloaded poem bodies.');
+    final hash = await completer.future;
+    if (cancelToken?.isCanceled ?? false) {
+      throw InstallCanceledException(resourceId);
     }
+    onProgress?.call(
+      const ExtractionProgress(stage: ExtractionStage.preparing),
+    );
+    if (carryOverFromPrevious && destination.existsSync()) {
+      // Reuse poem bodies already downloaded into the database being replaced
+      // when their content is unchanged, instead of re-downloading shards.
+      final carried = await _carryOverDownloadedBodiesInIsolate(
+        staging.path,
+        destination.path,
+      );
+      if (carried > 0) {
+        debugPrint('Carried over $carried downloaded poem bodies.');
+      }
+    }
+    if (cancelToken?.isCanceled ?? false) {
+      throw InstallCanceledException(resourceId);
+    }
+    await staging.rename(destination.path);
+    return hash;
+  } catch (_) {
+    if (staging.existsSync()) {
+      staging.deleteSync();
+    }
+    rethrow;
+  } finally {
+    cancelToken?.removeListener(onCancel);
+    await sub.cancel();
+    receivePort.close();
   }
-  await staging.rename(destination.path);
-  return result.hash;
+}
+
+class _DecompressRequest {
+  const _DecompressRequest({
+    required this.packPath,
+    required this.stagingPath,
+    required this.decodeZstd,
+    required this.sendPort,
+  });
+
+  final String packPath;
+  final String stagingPath;
+  final bool decodeZstd;
+  final SendPort sendPort;
+}
+
+class _DigestCollector implements Sink<Digest> {
+  Digest? digest;
+
+  @override
+  void add(Digest data) {
+    digest = data;
+  }
+
+  @override
+  void close() {}
+}
+
+Future<void> _decompressWorker(_DecompressRequest request) async {
+  final controlPort = ReceivePort();
+  var canceled = false;
+  final controlSub = controlPort.listen((_) => canceled = true);
+  request.sendPort.send(controlPort.sendPort);
+
+  final staging = File(request.stagingPath);
+  RandomAccessFile? raf;
+  try {
+    final packFile = File(request.packPath);
+    final total = packFile.lengthSync();
+    raf = staging.openSync(mode: FileMode.write);
+    final outFile = raf;
+
+    final digestSink = _DigestCollector();
+    final hasher = sha256.startChunkedConversion(digestSink);
+    final writeSink = ByteConversionSink.withCallback((bytes) {
+      if (bytes.isNotEmpty) outFile.writeFromSync(bytes);
+    });
+    final decoderSink = request.decodeZstd
+        ? zstdCodec.decoder.startChunkedConversion(writeSink)
+        : gzip.decoder.startChunkedConversion(writeSink);
+
+    var processed = 0;
+    var lastPercent = -1;
+    request.sendPort.send(['progress', 0, total]);
+
+    await for (final chunk in packFile.openRead()) {
+      if (canceled) break;
+      hasher.add(chunk);
+      decoderSink.add(chunk);
+      processed += chunk.length;
+      final percent = total > 0 ? (processed * 100) ~/ total : 100;
+      if (percent > lastPercent) {
+        lastPercent = percent;
+        request.sendPort.send(['progress', processed, total]);
+      }
+    }
+
+    if (canceled) {
+      raf.closeSync();
+      raf = null;
+      if (staging.existsSync()) staging.deleteSync();
+      request.sendPort.send(['canceled']);
+      return;
+    }
+
+    decoderSink.close();
+    hasher.close();
+    raf
+      ..flushSync()
+      ..closeSync();
+    raf = null;
+    request.sendPort.send(['done', digestSink.digest.toString()]);
+  } on Object catch (error, stackTrace) {
+    raf?.closeSync();
+    raf = null;
+    if (staging.existsSync()) staging.deleteSync();
+    request.sendPort.send(['error', error, stackTrace.toString()]);
+  } finally {
+    await controlSub.cancel();
+    controlPort.close();
+  }
 }
 
 Future<String> _sha256File(File pack) {

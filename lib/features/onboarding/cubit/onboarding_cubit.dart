@@ -97,6 +97,7 @@ class OnboardingState {
     this.vectorPackBytes = const <String, int>{},
     this.embeddingModelBytes,
     this.resource,
+    this.resourcePhase = ResourcePhase.downloading,
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.currentStep = 0,
@@ -120,6 +121,7 @@ class OnboardingState {
        language = null,
        installedLanguages = const <String>[],
        resource = null,
+       resourcePhase = ResourcePhase.downloading,
        receivedBytes = 0,
        totalBytes = 0,
        currentStep = 0,
@@ -141,6 +143,7 @@ class OnboardingState {
   final Map<String, int> vectorPackBytes;
   final int? embeddingModelBytes;
   final OnboardingResource? resource;
+  final ResourcePhase resourcePhase;
   final int receivedBytes;
   final int totalBytes;
   final int currentStep;
@@ -167,6 +170,7 @@ class OnboardingState {
     Map<String, int>? vectorPackBytes,
     int? embeddingModelBytes,
     OnboardingResource? resource,
+    ResourcePhase? resourcePhase,
     int? receivedBytes,
     int? totalBytes,
     int? currentStep,
@@ -189,6 +193,7 @@ class OnboardingState {
       vectorPackBytes: vectorPackBytes ?? this.vectorPackBytes,
       embeddingModelBytes: embeddingModelBytes ?? this.embeddingModelBytes,
       resource: resource,
+      resourcePhase: resourcePhase ?? this.resourcePhase,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
       currentStep: currentStep ?? this.currentStep,
@@ -246,6 +251,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   OnboardingCubit({
     required this._resources,
     required this._manifestClient,
+    this._prepareCorpusDatabase,
     LockedResource? speechModel,
     LockedResource? vadModel,
     this._prefs,
@@ -287,6 +293,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
 
   final ResourceRepository _resources;
   final CorpusManifestClient _manifestClient;
+  final Future<void> Function(String language)? _prepareCorpusDatabase;
   final LockedResource? _speechModelOverride;
   final LockedResource _vadModel;
   final SharedPreferences? _prefs;
@@ -301,6 +308,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
   static const _notificationTitle = 'Mneme';
   static const _defaultCorpusNotificationText = 'Downloading poem catalog';
   static const _defaultModelNotificationText = 'Downloading speech model';
+  static const _defaultExtractingNotificationText = 'Extracting…';
   static const _notificationThrottle = Duration(milliseconds: 500);
 
   /// Notification body shown while downloading catalog packs.
@@ -308,6 +316,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
 
   /// Notification body shown while downloading speech recognition models.
   String modelNotificationText = _defaultModelNotificationText;
+
+  /// Notification body shown while extracting downloaded corpus archives.
+  String extractingNotificationText = _defaultExtractingNotificationText;
 
   LockedResource _modelFor(String language) =>
       _speechModelOverride ?? speechModelForLanguage(language);
@@ -561,36 +572,51 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     final run = _run = _OnboardingRun(InstallCancelToken());
     DateTime? lastNotificationUpdate;
     OnboardingResource? lastNotifiedResource;
+    ResourcePhase? lastNotifiedPhase;
     run.subscription = _resources.states.listen((update) {
       if (!identical(_run, run)) return;
       if (state.phase != OnboardingPhase.installing) return;
+      if (update.phase != ResourcePhase.downloading &&
+          update.phase != ResourcePhase.extracting &&
+          update.phase != ResourcePhase.preparing) {
+        return;
+      }
       final isModel =
           update.id == primaryModel.id || update.id == sileroVadModel.id;
       final resource = isModel
           ? OnboardingResource.speechModel
           : OnboardingResource.corpus;
+      final isPreparing = update.phase == ResourcePhase.preparing;
+      final received = isPreparing ? 0 : update.receivedBytes;
+      final total = isPreparing ? 0 : update.totalBytes;
       emit(
         state.copyWith(
           resource: resource,
-          receivedBytes: update.receivedBytes,
-          totalBytes: update.totalBytes,
+          resourcePhase: update.phase,
+          receivedBytes: received,
+          totalBytes: total,
         ),
       );
       final now = DateTime.now();
       final resourceChanged = lastNotifiedResource != resource;
-      final finished =
-          update.totalBytes > 0 && update.receivedBytes >= update.totalBytes;
+      final phaseChanged = lastNotifiedPhase != update.phase;
+      final finished = total > 0 && received >= total;
       final elapsed = lastNotificationUpdate == null
           ? _notificationThrottle
           : now.difference(lastNotificationUpdate!);
-      if (resourceChanged || finished || elapsed >= _notificationThrottle) {
+      if (resourceChanged ||
+          phaseChanged ||
+          finished ||
+          elapsed >= _notificationThrottle) {
         lastNotificationUpdate = now;
         lastNotifiedResource = resource;
+        lastNotifiedPhase = update.phase;
         unawaited(
           _updateBackgroundProgress(
             resource: resource,
-            receivedBytes: update.receivedBytes,
-            totalBytes: update.totalBytes,
+            resourcePhase: update.phase,
+            receivedBytes: received,
+            totalBytes: total,
           ),
         );
       }
@@ -621,7 +647,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     try {
       await _backgroundDownloadService.start(
         title: _notificationTitle,
-        text: _resourceNotificationText(OnboardingResource.corpus),
+        text: _resourceNotificationText(
+          OnboardingResource.corpus,
+          ResourcePhase.downloading,
+        ),
       );
       if (!run.token.isCanceled && identical(_run, run)) {
         _serviceOwner = run;
@@ -657,6 +686,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
           state.copyWith(
             language: lang,
             resource: OnboardingResource.corpus,
+            resourcePhase: ResourcePhase.downloading,
             receivedBytes: 0,
             totalBytes: targetSize,
             currentStep: currentStep,
@@ -678,6 +708,8 @@ class OnboardingCubit extends Cubit<OnboardingState> {
             await _uninstallCorpusPackSafe(otherId);
           }
         }
+        await _prepareCorpusDatabase?.call(lang);
+        if (run.token.isCanceled) throw InstallCanceledException(targetFile);
       }
 
       final prefs = await _resolvePrefs();
@@ -824,20 +856,28 @@ class OnboardingCubit extends Cubit<OnboardingState> {
 
   Future<void> _updateBackgroundProgress({
     required OnboardingResource resource,
+    required ResourcePhase resourcePhase,
     required int receivedBytes,
     required int totalBytes,
   }) async {
     try {
       await _backgroundDownloadService.updateProgress(
         title: _notificationTitle,
-        text: _resourceNotificationText(resource),
+        text: _resourceNotificationText(resource, resourcePhase),
         receivedBytes: receivedBytes,
         totalBytes: totalBytes,
       );
     } on Object catch (_) {}
   }
 
-  String _resourceNotificationText(OnboardingResource resource) {
+  String _resourceNotificationText(
+    OnboardingResource resource,
+    ResourcePhase resourcePhase,
+  ) {
+    if (resourcePhase == ResourcePhase.extracting ||
+        resourcePhase == ResourcePhase.preparing) {
+      return extractingNotificationText;
+    }
     return resource == OnboardingResource.speechModel
         ? modelNotificationText
         : corpusNotificationText;

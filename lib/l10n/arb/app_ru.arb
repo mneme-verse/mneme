@@ -440,5 +440,7 @@
     "downloadAction": "Скачать",
     "moduleIncludedInCorpus": "Включено в офлайн-корпус",
     "websiteTitle": "Сайт",
-    "privacyPolicyTitle": "Политика конфиденциальности"
+    "privacyPolicyTitle": "Политика конфиденциальности",
+    "extractingArchive": "Распаковка…",
+    "preparingDatabase": "Подготовка…"
 }

@@ -1411,5 +1411,134 @@ void main() {
         );
       },
     );
+
+    test(
+      'SettingsCubit tracks extracting and preparing phases for language and '
+      'modules',
+      () async {
+        final manifestClient = MockCorpusManifestClient();
+        when(() => manifestClient.fetchManifest(retry: false)).thenAnswer(
+          (_) async => const CorpusManifest(
+            packs: {
+              'ru': CorpusPackInfo(
+                language: 'ru',
+                file: 'ru.catalog.db.zst',
+                sha256: 'cat',
+                sizeBytes: 1000,
+                version: '1.0+16',
+                modules: CorpusModulesInfo(
+                  fts: ResourceFileInfo(
+                    file: 'ru.fts.db.zst',
+                    sha256: 'fts',
+                    sizeBytes: 2000,
+                  ),
+                ),
+              ),
+              'en': CorpusPackInfo(
+                language: 'en',
+                file: 'en.catalog.db.zst',
+                sha256: 'cat-en',
+                sizeBytes: 1000,
+                version: '1.0+16',
+              ),
+            },
+          ),
+        );
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) =>
+              Uri.parse('https://example.test/${inv.positionalArguments[0]}'),
+        );
+        when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
+
+        final langGate = Completer<void>();
+        final modGate = Completer<File>();
+        when(
+          () => resources.installModule(
+            'ru.fts.db.zst',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => modGate.future);
+
+        final prefs = await SharedPreferences.getInstance();
+        final cubit = SettingsCubit(
+          language: 'ru',
+          languages: const ['ru'],
+          resources: resources,
+          prefs: prefs,
+          manifestClient: manifestClient,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+
+        // Language install extracting & preparing.
+        final langFuture = cubit.toggleLanguage(
+          'en',
+          enabled: true,
+          onToggleLanguage: (lang, {required enabled}) => langGate.future,
+        );
+        statesController.add(
+          const ResourceState(
+            id: 'en.catalog.db.zst',
+            phase: ResourcePhase.extracting,
+            receivedBytes: 300,
+            totalBytes: 1000,
+          ),
+        );
+        expect(cubit.state.languagePhase, ResourcePhase.extracting);
+        expect(cubit.state.languageReceivedBytes, 300);
+        expect(cubit.state.languageTotalBytes, 1000);
+
+        statesController.add(
+          const ResourceState(
+            id: 'en.catalog.db.zst',
+            phase: ResourcePhase.preparing,
+          ),
+        );
+        expect(cubit.state.languagePhase, ResourcePhase.preparing);
+        expect(cubit.state.languageReceivedBytes, 0);
+        expect(cubit.state.languageTotalBytes, 0);
+
+        langGate.complete();
+        await langFuture;
+        expect(cubit.state.languagePhase, ResourcePhase.downloading);
+
+        // Module install extracting & preparing.
+        final modFuture = cubit.installFtsModule('ru');
+        statesController.add(
+          const ResourceState(
+            id: 'ru.fts.db.zst',
+            phase: ResourcePhase.extracting,
+            receivedBytes: 500,
+            totalBytes: 2000,
+          ),
+        );
+        expect(
+          cubit.state.activeModules['ru.fts.db.zst']?.phase,
+          ResourcePhase.extracting,
+        );
+        expect(
+          cubit.state.activeModules['ru.fts.db.zst']?.receivedBytes,
+          500,
+        );
+
+        statesController.add(
+          const ResourceState(
+            id: 'ru.fts.db.zst',
+            phase: ResourcePhase.preparing,
+          ),
+        );
+        expect(
+          cubit.state.activeModules['ru.fts.db.zst']?.phase,
+          ResourcePhase.preparing,
+        );
+
+        modGate.complete(File('/tmp/ru.fts.db.zst'));
+        await modFuture;
+      },
+    );
   });
 }

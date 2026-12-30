@@ -11,6 +11,198 @@ import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/fts_database.dart';
 import 'package:mneme/resources/resource_installer_web.dart';
 
+String _corpusDbName({
+  required String name,
+  required bool demoMode,
+  String? corpusVersion,
+}) {
+  final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
+    RegExp('[^A-Za-z0-9]'),
+    '_',
+  );
+  final activeSha = demoMode ? null : _readFirstCorpusShaSync(name);
+  final shaTag = activeSha != null && activeSha.length >= 8
+      ? '_${activeSha.substring(0, 8)}'
+      : '';
+  return demoMode ? 'corpus_demo_$name' : 'corpus_${name}_v$versionSlug$shaTag';
+}
+
+/// Returns the filename of a cached corpus archive for [name] that still needs
+/// to be unpacked into browser storage, or `null` when none is pending.
+Future<String?> findPendingCorpusPackId({
+  required String name,
+  Object? supportDir,
+  Object? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+}) async {
+  if (demoMode) return null;
+  String? candidateId;
+  for (final candidate in corpusPackCandidates(name)) {
+    if (readCachedCorpusShaSync(candidate) != null) {
+      candidateId = candidate;
+      break;
+    }
+  }
+  if (candidateId == null) return null;
+  final dbName = _corpusDbName(
+    name: name,
+    demoMode: false,
+    corpusVersion: corpusVersion,
+  );
+  try {
+    final probe = await WasmDatabase.probe(
+      sqlite3Uri: Uri.parse('sqlite3.wasm'),
+      driftWorkerUri: Uri.parse('drift_worker.js'),
+      databaseName: dbName,
+    );
+    if (probe.existingDatabases.any((e) => e.$2 == dbName)) return null;
+  } on Object catch (_) {}
+  return candidateId;
+}
+
+/// Returns the filename of a cached L2 FTS archive for [name] that still needs
+/// to be unpacked into browser storage, or `null` when none is pending.
+Future<String?> findPendingFtsPackId({
+  required String name,
+  Object? supportDir,
+  Object? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+}) async {
+  if (demoMode) return null;
+  String? ftsId;
+  for (final candidate in ftsPackCandidates(name)) {
+    if (readCachedCorpusShaSync(candidate) != null) {
+      ftsId = candidate;
+      break;
+    }
+  }
+  if (ftsId == null) return null;
+  final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
+    RegExp('[^A-Za-z0-9]'),
+    '_',
+  );
+  final ftsSha = readCachedCorpusShaSync(ftsId);
+  final shaTag = ftsSha != null && ftsSha.length >= 8
+      ? '_${ftsSha.substring(0, 8)}'
+      : '';
+  final ftsDbName = 'fts_${name}_v$versionSlug$shaTag';
+  try {
+    final probe = await WasmDatabase.probe(
+      sqlite3Uri: Uri.parse('sqlite3.wasm'),
+      driftWorkerUri: Uri.parse('drift_worker.js'),
+      databaseName: ftsDbName,
+    );
+    if (probe.existingDatabases.any((e) => e.$2 == ftsDbName)) return null;
+  } on Object catch (_) {}
+  return ftsId;
+}
+
+/// Decompresses the cached corpus pack for [name] and initializes the browser
+/// database in OPFS/IndexedDB, reporting extraction and preparation progress.
+Future<void> prepareCorpusDatabase({
+  required String name,
+  Object? supportDir,
+  Object? documentsDir,
+  bool demoMode = false,
+  String? corpusVersion,
+  InstallCancelToken? cancelToken,
+  void Function(ExtractionProgress progress)? onProgress,
+}) async {
+  if (demoMode) return;
+  final dbName = _corpusDbName(
+    name: name,
+    demoMode: false,
+    corpusVersion: corpusVersion,
+  );
+  WasmProbeResult? probe;
+  final staleEntries = <ExistingDatabase>[];
+  try {
+    probe = await WasmDatabase.probe(
+      sqlite3Uri: Uri.parse('sqlite3.wasm'),
+      driftWorkerUri: Uri.parse('drift_worker.js'),
+      databaseName: dbName,
+    );
+    if (probe.existingDatabases.any((e) => e.$2 == dbName)) return;
+    final recordedPrev = readActiveCorpusDbSync(name);
+    final prefix = 'corpus_${name}_v';
+    for (final entry in probe.existingDatabases) {
+      if (entry.$2 == dbName) continue;
+      if (entry.$2 == recordedPrev) {
+        staleEntries.insert(0, entry);
+      } else if (entry.$2.startsWith(prefix)) {
+        staleEntries.add(entry);
+      }
+    }
+  } on Object catch (e) {
+    debugPrint('Corpus DB probe skipped for "$name": $e');
+  }
+
+  String? activeCandidate;
+  Uint8List? bytes;
+  for (final candidate in corpusPackCandidates(name)) {
+    if (readCachedCorpusShaSync(candidate) == null) continue;
+    activeCandidate = candidate;
+    try {
+      bytes = await readCachedCorpusBytes(
+        candidate,
+        cancelToken: cancelToken,
+        onProgress: (processed, total) {
+          onProgress?.call(
+            ExtractionProgress(
+              stage: ExtractionStage.extracting,
+              processedBytes: processed,
+              totalBytes: total,
+            ),
+          );
+        },
+      );
+    } on InstallCanceledException {
+      unmarkReadyCachedResource('corpora', candidate);
+      rethrow;
+    }
+    break;
+  }
+  if (bytes == null || activeCandidate == null) return;
+  if (cancelToken?.isCanceled ?? false) {
+    unmarkReadyCachedResource('corpora', activeCandidate);
+    throw InstallCanceledException(activeCandidate);
+  }
+
+  onProgress?.call(const ExtractionProgress(stage: ExtractionStage.preparing));
+  final result = await WasmDatabase.open(
+    databaseName: dbName,
+    sqlite3Uri: Uri.parse('sqlite3.wasm'),
+    driftWorkerUri: Uri.parse('drift_worker.js'),
+    initializeDatabase: () async => bytes,
+  );
+  final executor = result.resolvedExecutor;
+  try {
+    await executor.ensureOpen(_NoopQueryExecutorUser());
+    if (probe != null && staleEntries.isNotEmpty) {
+      await _carryOverStaleWebCorpus(
+        name: name,
+        probe: probe,
+        target: executor,
+        staleEntries: staleEntries,
+      );
+    }
+    if (probe != null) {
+      for (final stale in staleEntries) {
+        try {
+          await probe.deleteDatabase(stale);
+        } on Object catch (e) {
+          debugPrint('Failed to delete stale corpus DB "${stale.$2}": $e');
+        }
+      }
+    }
+    writeActiveCorpusDbSync(name, dbName);
+  } finally {
+    await executor.close();
+  }
+}
+
 /// Opens the corpus database for [name] in browser storage (OPFS / IndexedDB).
 ///
 /// When [demoMode] is false, initializes the database from the cached
@@ -26,17 +218,11 @@ QueryExecutor openCorpusConnection({
   bool demoMode = false,
   String? corpusVersion,
 }) {
-  final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
-    RegExp('[^A-Za-z0-9]'),
-    '_',
+  final dbName = _corpusDbName(
+    name: name,
+    demoMode: demoMode,
+    corpusVersion: corpusVersion,
   );
-  final activeSha = demoMode ? null : _readFirstCorpusShaSync(name);
-  final shaTag = activeSha != null && activeSha.length >= 8
-      ? '_${activeSha.substring(0, 8)}'
-      : '';
-  final dbName = demoMode
-      ? 'corpus_demo_$name'
-      : 'corpus_${name}_v$versionSlug$shaTag';
 
   return LazyDatabase(() async {
     WasmProbeResult? probe;
@@ -120,36 +306,12 @@ QueryExecutor openCorpusConnection({
     }
 
     if (probe != null && !alreadyExists && staleEntries.isNotEmpty) {
-      final previousEntry = staleEntries.first;
-      final prevImpl = probe.availableStorages
-          .where((impl) => impl.storageApi == previousEntry.$1)
-          .firstOrNull;
-      if (prevImpl != null) {
-        AppDatabase? prevDb;
-        try {
-          final prevExecutor = await probe.open(
-            prevImpl,
-            previousEntry.$2,
-            enableMigrations: false,
-          );
-          prevDb = AppDatabase(prevExecutor);
-          // Do not close targetDb: executor is returned to the caller.
-          final targetDb = AppDatabase(executor);
-          final carried = await carryOverDownloadedBodiesBetweenDatabases(
-            target: targetDb,
-            previous: prevDb,
-          );
-          if (carried > 0) {
-            debugPrint(
-              'Carried over $carried downloaded poem bodies for "$name".',
-            );
-          }
-        } on Object catch (e) {
-          debugPrint('Corpus body carry-over skipped for "$name": $e');
-        } finally {
-          await prevDb?.close();
-        }
-      }
+      await _carryOverStaleWebCorpus(
+        name: name,
+        probe: probe,
+        target: executor,
+        staleEntries: staleEntries,
+      );
     }
 
     if (probe != null) {
@@ -166,6 +328,43 @@ QueryExecutor openCorpusConnection({
   });
 }
 
+Future<void> _carryOverStaleWebCorpus({
+  required String name,
+  required WasmProbeResult probe,
+  required QueryExecutor target,
+  required List<ExistingDatabase> staleEntries,
+}) async {
+  final previousEntry = staleEntries.first;
+  final prevImpl = probe.availableStorages
+      .where((impl) => impl.storageApi == previousEntry.$1)
+      .firstOrNull;
+  if (prevImpl == null) return;
+  AppDatabase? prevDb;
+  try {
+    final prevExecutor = await probe.open(
+      prevImpl,
+      previousEntry.$2,
+      enableMigrations: false,
+    );
+    prevDb = AppDatabase(prevExecutor);
+    // Do not close targetDb: caller owns target executor.
+    final targetDb = AppDatabase(target);
+    final carried = await carryOverDownloadedBodiesBetweenDatabases(
+      target: targetDb,
+      previous: prevDb,
+    );
+    if (carried > 0) {
+      debugPrint(
+        'Carried over $carried downloaded poem bodies for "$name".',
+      );
+    }
+  } on Object catch (e) {
+    debugPrint('Corpus body carry-over skipped for "$name": $e');
+  } finally {
+    await prevDb?.close();
+  }
+}
+
 /// Opens the optional L2 full-text index database for [name] in browser
 /// storage when `<name>.fts.db.{zst,gz}` is cached.
 ///
@@ -176,20 +375,42 @@ Future<FtsDatabase?> openFtsConnection({
   Object? documentsDir,
   bool demoMode = false,
   String? corpusVersion,
+  InstallCancelToken? cancelToken,
+  void Function(ExtractionProgress progress)? onProgress,
 }) async {
   if (demoMode) return null;
   String? ftsId;
   Uint8List? bytes;
   for (final candidate in ftsPackCandidates(name)) {
-    final loaded = await readCachedCorpusBytes(candidate);
-    if (loaded != null) {
-      ftsId = candidate;
-      bytes = loaded;
-      break;
+    if (readCachedCorpusShaSync(candidate) == null) continue;
+    ftsId = candidate;
+    try {
+      bytes = await readCachedCorpusBytes(
+        candidate,
+        cancelToken: cancelToken,
+        onProgress: (processed, total) {
+          onProgress?.call(
+            ExtractionProgress(
+              stage: ExtractionStage.extracting,
+              processedBytes: processed,
+              totalBytes: total,
+            ),
+          );
+        },
+      );
+    } on InstallCanceledException {
+      unmarkReadyCachedResource('corpora', candidate);
+      rethrow;
     }
+    if (bytes != null) break;
   }
   if (bytes == null || ftsId == null) return null;
+  if (cancelToken?.isCanceled ?? false) {
+    unmarkReadyCachedResource('corpora', ftsId);
+    throw InstallCanceledException(ftsId);
+  }
 
+  onProgress?.call(const ExtractionProgress(stage: ExtractionStage.preparing));
   final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
     RegExp('[^A-Za-z0-9]'),
     '_',

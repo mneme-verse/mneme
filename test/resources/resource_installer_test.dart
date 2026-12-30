@@ -949,6 +949,163 @@ void main() {
       expect(pendingService.starts, 1);
       expect(pendingService.stops, greaterThanOrEqualTo(1));
     });
+
+    test(
+      'ResourceInstaller promotes verified complete .part without HTTP',
+      () async {
+        var httpCalls = 0;
+        final dir = Directory('${tempDir.path}/promote-part')..createSync();
+        final installer = ResourceInstaller(
+          destinationDir: dir,
+          client: _ScriptedClient((_) async {
+            httpCalls++;
+            return _bytesResponse(payload);
+          }),
+        );
+        final partial = File('${dir.path}/cached.zst.part')
+          ..writeAsBytesSync(payload);
+        final bak = File('${dir.path}/cached.zst.bak')..writeAsStringSync('x');
+        final shaMarker = File('${dir.path}/cached.zst.sha256')
+          ..writeAsStringSync('old');
+
+        final canceled = InstallCancelToken()..cancel();
+        await expectLater(
+          () => installer.install(
+            'cached.zst',
+            Uri.parse(packUrl('cached.zst')),
+            shaOf(payload),
+            expectedSize: payload.length,
+            cancelToken: canceled,
+          ),
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(partial.existsSync(), isTrue);
+
+        final installed = await installer.install(
+          'cached.zst',
+          Uri.parse(packUrl('cached.zst')),
+          shaOf(payload),
+          expectedSize: payload.length,
+        );
+        expect(httpCalls, 0);
+        expect(installed.readAsBytesSync(), payload);
+        expect(partial.existsSync(), isFalse);
+        expect(bak.existsSync(), isFalse);
+        expect(shaMarker.existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'runExtraction emits extracting/preparing/installed, updates foreground '
+      'service, handles cancel and errors',
+      () async {
+        final service = _RecordingBackgroundDownloadService();
+        final repo = ResourceRepository(
+          modelDir: Directory('${tempDir.path}/ext-models'),
+          corpusDir: Directory('${tempDir.path}/ext-corpora'),
+          backgroundDownloadService: service,
+          notificationThrottle: Duration.zero,
+          client: _ScriptedClient((_) async => _bytesResponse(payload)),
+        )..backgroundExtractionNotificationText = 'Распаковка…';
+        addTearDown(repo.dispose);
+
+        final phases = <ResourceState>[];
+        final sub = repo.states.listen(phases.add);
+        addTearDown(sub.cancel);
+
+        final result = await repo.runExtraction<String>(
+          'ru.fts.db.zst',
+          (token, onProgress) async {
+            onProgress(
+              const ExtractionProgress(
+                stage: ExtractionStage.extracting,
+                processedBytes: 50,
+                totalBytes: 100,
+              ),
+            );
+            onProgress(
+              const ExtractionProgress(
+                stage: ExtractionStage.extracting,
+                processedBytes: 100,
+                totalBytes: 100,
+              ),
+            );
+            onProgress(
+              const ExtractionProgress(stage: ExtractionStage.preparing),
+            );
+            return 'ok';
+          },
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result, 'ok');
+        expect(
+          phases.map((s) => s.phase).toList(),
+          [
+            ResourcePhase.extracting,
+            ResourcePhase.extracting,
+            ResourcePhase.extracting,
+            ResourcePhase.preparing,
+            ResourcePhase.installed,
+          ],
+        );
+        expect(phases.last.totalBytes, 100);
+        expect(service.starts, 1);
+        expect(service.lastText, 'Распаковка…');
+        expect(service.stops, 1);
+
+        // Starting extraction while another extraction is active reuses FGS.
+        final gate = Completer<void>();
+        final first = repo.runExtraction<void>(
+          'first.fts.db.zst',
+          (token, onProgress) => gate.future,
+        );
+        final ext = repo.runExtraction<void>(
+          'en.fts.db.zst',
+          (token, onProgress) async {
+            onProgress(
+              const ExtractionProgress(
+                stage: ExtractionStage.extracting,
+                processedBytes: 10,
+                totalBytes: 20,
+              ),
+            );
+            await gate.future;
+          },
+        );
+        gate.complete();
+        await Future.wait([first, ext]);
+
+        // Canceling via repo.cancel emits notInstalled and rethrows.
+        final cancelFuture = repo.runExtraction<void>(
+          'cancel.fts.db.zst',
+          (token, onProgress) async {
+            repo.cancel('cancel.fts.db.zst');
+            if (token.isCanceled) {
+              throw const InstallCanceledException('cancel.fts.db.zst');
+            }
+          },
+        );
+        await expectLater(
+          cancelFuture,
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(
+          repo.stateOf('cancel.fts.db.zst').phase,
+          ResourcePhase.notInstalled,
+        );
+
+        // Errors emit failed and rethrow.
+        await expectLater(
+          () => repo.runExtraction<void>(
+            'fail.fts.db.zst',
+            (token, onProgress) async => throw const FormatException('corrupt'),
+          ),
+          throwsA(isA<FormatException>()),
+        );
+        expect(repo.stateOf('fail.fts.db.zst').phase, ResourcePhase.failed);
+      },
+    );
   });
 }
 

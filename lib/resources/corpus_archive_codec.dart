@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:mneme/resources/resource_types.dart';
 
 /// Ordered archive filename candidates for a full corpus database pack
 /// (Zstandard preferred, legacy gzip fallback).
@@ -60,6 +62,66 @@ bool isGzipBytes(Uint8List bytes) =>
 /// Decompresses a Zstandard frame using the pure-Dart RFC 8878 decoder.
 Uint8List decodeZstdBytes(Uint8List raw) =>
     Uint8List.fromList(ZstdDecoder().decodeBytes(raw));
+
+/// Decompresses a Zstandard archive in chunks, reporting compressed-byte
+/// progress, honoring cooperative cancellation, and yielding to the event loop
+/// so UI frames and cancel taps stay responsive (notably on web).
+Future<Uint8List> decodeZstdBytesAsync(
+  Uint8List raw, {
+  void Function(int processedBytes, int totalBytes)? onProgress,
+  bool Function()? isCanceled,
+  String resourceId = 'zstd',
+  int chunkSize = 65536,
+}) async {
+  final total = raw.length;
+  final effectiveChunkSize = chunkSize > 0 ? chunkSize : 65536;
+  final output = BytesBuilder(copy: false);
+  final outSink = ByteConversionSink.withCallback((bytes) {
+    if (bytes.isNotEmpty) output.add(bytes);
+  });
+  final decoderSink = zstdCodec.decoder.startChunkedConversion(outSink);
+  final watch = Stopwatch()..start();
+  var lastReportMs = 0;
+  var lastPercent = -1;
+  var lastYieldMs = 0;
+
+  void report(int processed, {bool force = false}) {
+    if (onProgress == null) return;
+    final percent = total > 0 ? (processed * 100) ~/ total : 100;
+    final nowMs = watch.elapsedMilliseconds;
+    if (force || percent > lastPercent || nowMs - lastReportMs >= 50) {
+      lastPercent = percent;
+      lastReportMs = nowMs;
+      onProgress(processed, total);
+    }
+  }
+
+  report(0, force: true);
+  var offset = 0;
+  while (offset < total) {
+    if (isCanceled?.call() ?? false) {
+      throw InstallCanceledException(resourceId);
+    }
+    final end = offset + effectiveChunkSize < total
+        ? offset + effectiveChunkSize
+        : total;
+    decoderSink.add(Uint8List.sublistView(raw, offset, end));
+    offset = end;
+    report(offset, force: offset == total);
+    if (isCanceled?.call() ?? false) {
+      throw InstallCanceledException(resourceId);
+    }
+    if (offset < total && watch.elapsedMilliseconds - lastYieldMs >= 16) {
+      lastYieldMs = watch.elapsedMilliseconds;
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+  decoderSink.close();
+  if (isCanceled?.call() ?? false) {
+    throw InstallCanceledException(resourceId);
+  }
+  return output.takeBytes();
+}
 
 /// Decompresses [raw] according to [filename] extension or magic header.
 Uint8List decodeCorpusArchiveBytes(Uint8List raw, {String filename = ''}) {

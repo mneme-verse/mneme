@@ -58,6 +58,12 @@ enum DownloadTaskStatus {
   /// Actively transferring bytes / shards.
   downloading,
 
+  /// Decompressing a verified archive on disk / in browser storage.
+  extracting,
+
+  /// Finalizing the extracted database (carry-over, rename, OPFS write).
+  preparing,
+
   /// Finished successfully.
   completed,
 
@@ -145,11 +151,15 @@ class DownloadTask {
   /// Whether global SnackBar notification should fire on completion.
   final bool notifyOnComplete;
 
-  bool get isActive =>
-      status == DownloadTaskStatus.downloading ||
-      status == DownloadTaskStatus.queued;
+  bool get isBusyPhase => isDownloading || isExtracting || isPreparing;
+
+  bool get isActive => isBusyPhase || isQueued;
 
   bool get isDownloading => status == DownloadTaskStatus.downloading;
+
+  bool get isExtracting => status == DownloadTaskStatus.extracting;
+
+  bool get isPreparing => status == DownloadTaskStatus.preparing;
 
   bool get isQueued => status == DownloadTaskStatus.queued;
 
@@ -157,6 +167,12 @@ class DownloadTask {
 
   /// Normalized progress in `0.0..1.0`, or `null` when indeterminate.
   double? get progress {
+    if (isPreparing) return null;
+    if (isExtracting) {
+      return totalBytes > 0
+          ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+          : null;
+    }
     if (totalCount > 0 && kind == DownloadTaskKind.authorPoems) {
       return (completedCount / totalCount).clamp(0.0, 1.0);
     }
@@ -233,12 +249,12 @@ class DownloadManagerState {
 
   DownloadTask? taskFor(String id) => tasks[id];
 
-  /// Active tasks sorted with downloading first, then priority, then FIFO.
+  /// Active tasks sorted with running tasks first, then priority, then FIFO.
   List<DownloadTask> get activeTasks {
     final list = tasks.values.where((t) => t.isActive).toList()
       ..sort((a, b) {
-        if (a.isDownloading != b.isDownloading) {
-          return a.isDownloading ? -1 : 1;
+        if (a.isBusyPhase != b.isBusyPhase) {
+          return a.isBusyPhase ? -1 : 1;
         }
         final prio = a.priority.index.compareTo(b.priority.index);
         if (prio != 0) return prio;
@@ -253,6 +269,9 @@ class DownloadManagerState {
 
   bool get hasActiveDownloads => tasks.values.any((t) => t.isActive);
 
+  bool get hasExtractingTasks =>
+      tasks.values.any((t) => t.isExtracting || t.isPreparing);
+
   bool get hasFailedDownloads => tasks.values.any((t) => t.isFailed);
 
   bool get hasVisibleTasks => hasActiveDownloads || hasFailedDownloads;
@@ -261,9 +280,14 @@ class DownloadManagerState {
   double? get aggregateProgress {
     final active = tasks.values.where((t) => t.isActive).toList();
     if (active.isEmpty) return null;
+    if (active.any((t) => t.isPreparing) &&
+        !active.any((t) => t.isDownloading || t.isExtracting)) {
+      return null;
+    }
     var byteTotal = 0;
     var byteReceived = 0;
     for (final task in active) {
+      if (task.isPreparing) continue;
       if (task.totalBytes > 0) {
         byteTotal += task.totalBytes;
         byteReceived += task.receivedBytes.clamp(0, task.totalBytes);
@@ -927,17 +951,37 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     onToggleLanguage,
   ) async {
     entry.subscription = resources.states.listen((update) {
-      if (isClosed ||
-          entry.canceled ||
-          update.phase != ResourcePhase.downloading) {
-        return;
-      }
+      if (isClosed || entry.canceled) return;
       if (!corpusPackCandidates(language).contains(update.id)) {
         return;
       }
+      if (update.phase == ResourcePhase.extracting) {
+        _updateTask(
+          entry,
+          entry.task.copyWith(
+            status: DownloadTaskStatus.extracting,
+            receivedBytes: update.receivedBytes,
+            totalBytes: update.totalBytes,
+          ),
+        );
+        return;
+      }
+      if (update.phase == ResourcePhase.preparing) {
+        _updateTask(
+          entry,
+          entry.task.copyWith(
+            status: DownloadTaskStatus.preparing,
+            receivedBytes: 0,
+            totalBytes: 0,
+          ),
+        );
+        return;
+      }
+      if (update.phase != ResourcePhase.downloading) return;
       _updateTask(
         entry,
         entry.task.copyWith(
+          status: DownloadTaskStatus.downloading,
           receivedBytes: update.receivedBytes,
           totalBytes: update.totalBytes > 0
               ? update.totalBytes
@@ -993,17 +1037,39 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       ),
     );
     entry.subscription = resources.states.listen((update) {
-      if (isClosed ||
-          entry.canceled ||
-          update.id != activeId ||
-          update.phase != ResourcePhase.downloading) {
+      if (isClosed || entry.canceled || update.id != activeId) return;
+      if (update.phase == ResourcePhase.extracting) {
+        _updateTask(
+          entry,
+          entry.task.copyWith(
+            status: DownloadTaskStatus.extracting,
+            receivedBytes: update.receivedBytes,
+            totalBytes: update.totalBytes,
+          ),
+        );
         return;
       }
+      if (update.phase == ResourcePhase.preparing) {
+        _updateTask(
+          entry,
+          entry.task.copyWith(
+            status: DownloadTaskStatus.preparing,
+            receivedBytes: 0,
+            totalBytes: 0,
+          ),
+        );
+        return;
+      }
+      if (update.phase != ResourcePhase.downloading) return;
       final raw = completedBytes + update.receivedBytes;
       final received = totalBytes > 0 ? raw.clamp(0, totalBytes) : raw;
       _updateTask(
         entry,
-        entry.task.copyWith(receivedBytes: received, totalBytes: totalBytes),
+        entry.task.copyWith(
+          status: DownloadTaskStatus.downloading,
+          receivedBytes: received,
+          totalBytes: totalBytes,
+        ),
       );
     });
     for (final item in items) {

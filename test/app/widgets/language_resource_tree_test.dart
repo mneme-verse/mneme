@@ -187,5 +187,72 @@ void main() {
         expect(find.byIcon(Icons.expand_more), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'management mode renders extracting and preparing progress for catalog '
+      'and modules',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrap(
+            const LanguageResourceTreeCard.management(
+              language: 'ru',
+              label: 'Русский',
+              isInstalled: false,
+              isActive: false,
+              isCatalogExtracting: true,
+              catalogReceivedBytes: 40,
+              catalogTotalBytes: 100,
+              catalogBytes: 11 * 1024 * 1024,
+              managedModules: [],
+            ),
+          ),
+        );
+        expect(find.text('Extracting…'), findsOneWidget);
+        expect(find.text('40%'), findsOneWidget);
+        expect(find.textContaining('Downloading Русский'), findsNothing);
+
+        await tester.pumpWidget(
+          _wrap(
+            const LanguageResourceTreeCard.management(
+              language: 'ru',
+              label: 'Русский',
+              isInstalled: true,
+              isActive: true,
+              initiallyExpanded: true,
+              catalogBytes: 11 * 1024 * 1024,
+              managedModules: [
+                ManagedModuleRowData(
+                  key: ValueKey('mod-fts-ext'),
+                  title: 'FTS',
+                  description: 'Index',
+                  isInstalled: false,
+                  isDownloading: false,
+                  isExtracting: true,
+                  isQueued: false,
+                  isBusy: true,
+                  receivedBytes: 60,
+                  totalBytes: 100,
+                ),
+                ManagedModuleRowData(
+                  key: ValueKey('mod-fts-prep'),
+                  title: 'FTS 2',
+                  description: 'Index 2',
+                  isInstalled: false,
+                  isDownloading: false,
+                  isPreparing: true,
+                  isQueued: false,
+                  isBusy: true,
+                  receivedBytes: 0,
+                  totalBytes: 0,
+                ),
+              ],
+            ),
+          ),
+        );
+        expect(find.text('Extracting…'), findsOneWidget);
+        expect(find.text('60%'), findsOneWidget);
+        expect(find.text('Preparing…'), findsOneWidget);
+      },
+    );
   });
 }

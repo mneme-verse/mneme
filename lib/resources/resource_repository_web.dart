@@ -29,6 +29,9 @@ class ResourceRepository {
   /// Localized notification text used on native platforms while downloading.
   String backgroundNotificationText = 'Downloading offline resources…';
 
+  /// Localized notification text used on native platforms while extracting.
+  String backgroundExtractionNotificationText = 'Extracting offline resources…';
+
   final _statesController = StreamController<ResourceState>.broadcast(
     sync: true,
   );
@@ -356,6 +359,60 @@ class ResourceRepository {
     _cancelTokens[id]?.cancel();
     _corpora.abort(id);
     _models.abort(id);
+  }
+
+  /// Runs archive extraction for [id], emitting [ResourcePhase.extracting] /
+  /// [ResourcePhase.preparing] updates on [states] and honoring [cancel].
+  Future<T> runExtraction<T>(
+    String id,
+    Future<T> Function(
+      InstallCancelToken cancelToken,
+      void Function(ExtractionProgress progress) onProgress,
+    )
+    run,
+  ) async {
+    final token = InstallCancelToken();
+    _cancelTokens[id] = token;
+    var lastTotalBytes = 0;
+    _emit(ResourceState(id: id, phase: ResourcePhase.extracting));
+    try {
+      final result = await run(token, (progress) {
+        final preparing = progress.stage == ExtractionStage.preparing;
+        if (progress.totalBytes > 0) lastTotalBytes = progress.totalBytes;
+        _emit(
+          ResourceState(
+            id: id,
+            phase: preparing
+                ? ResourcePhase.preparing
+                : ResourcePhase.extracting,
+            receivedBytes: preparing ? 0 : progress.processedBytes,
+            totalBytes: preparing ? 0 : progress.totalBytes,
+          ),
+        );
+      });
+      _emit(
+        ResourceState(
+          id: id,
+          phase: ResourcePhase.installed,
+          receivedBytes: lastTotalBytes,
+          totalBytes: lastTotalBytes,
+        ),
+      );
+      return result;
+    } on InstallCanceledException {
+      _emit(ResourceState.notInstalled(id));
+      rethrow;
+    } catch (error) {
+      _emit(
+        ResourceState.notInstalled(id).copyWith(
+          phase: ResourcePhase.failed,
+          error: error,
+        ),
+      );
+      rethrow;
+    } finally {
+      _cancelTokens.remove(id);
+    }
   }
 
   Future<ResourceHandle> _runInstall(

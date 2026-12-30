@@ -125,6 +125,8 @@ class ManagedModuleRowData {
     required this.isBusy,
     required this.receivedBytes,
     required this.totalBytes,
+    this.isExtracting = false,
+    this.isPreparing = false,
     this.sizeBytes,
     this.includedInCorpus = false,
     this.error,
@@ -143,6 +145,8 @@ class ManagedModuleRowData {
   final bool isInstalled;
   final bool includedInCorpus;
   final bool isDownloading;
+  final bool isExtracting;
+  final bool isPreparing;
   final bool isQueued;
   final bool isBusy;
   final int receivedBytes;
@@ -177,6 +181,8 @@ class LanguageResourceTreeCard extends StatefulWidget {
        isActive = false,
        isCatalogBusy = false,
        isCatalogDownloading = false,
+       isCatalogExtracting = false,
+       isCatalogPreparing = false,
        isCatalogQueued = false,
        catalogReceivedBytes = 0,
        catalogTotalBytes = 0,
@@ -198,6 +204,8 @@ class LanguageResourceTreeCard extends StatefulWidget {
     required this.managedModules,
     this.isCatalogBusy = false,
     this.isCatalogDownloading = false,
+    this.isCatalogExtracting = false,
+    this.isCatalogPreparing = false,
     this.isCatalogQueued = false,
     this.catalogReceivedBytes = 0,
     this.catalogTotalBytes = 0,
@@ -240,6 +248,8 @@ class LanguageResourceTreeCard extends StatefulWidget {
   final bool isActive;
   final bool isCatalogBusy;
   final bool isCatalogDownloading;
+  final bool isCatalogExtracting;
+  final bool isCatalogPreparing;
   final bool isCatalogQueued;
   final int catalogReceivedBytes;
   final int catalogTotalBytes;
@@ -501,6 +511,8 @@ class _LanguageResourceTreeCardState extends State<LanguageResourceTreeCard> {
                   onPressed:
                       widget.isCatalogBusy ||
                           widget.isCatalogDownloading ||
+                          widget.isCatalogExtracting ||
+                          widget.isCatalogPreparing ||
                           widget.isCatalogQueued
                       ? null
                       : widget.onInstallCatalog,
@@ -515,15 +527,22 @@ class _LanguageResourceTreeCardState extends State<LanguageResourceTreeCard> {
                 ),
             ],
           ),
-          if (widget.isCatalogDownloading || widget.isCatalogQueued) ...[
+          if (widget.isCatalogDownloading ||
+              widget.isCatalogExtracting ||
+              widget.isCatalogPreparing ||
+              widget.isCatalogQueued) ...[
             const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: DownloadProgressBar(
-                label: l10n.downloadingLanguageCatalog(widget.label),
+                label: (widget.isCatalogExtracting || widget.isCatalogPreparing)
+                    ? null
+                    : l10n.downloadingLanguageCatalog(widget.label),
                 receivedBytes: widget.catalogReceivedBytes,
                 totalBytes: widget.catalogTotalBytes,
                 isQueued: widget.isCatalogQueued,
+                isExtracting: widget.isCatalogExtracting,
+                isPreparing: widget.isCatalogPreparing,
                 compact: true,
                 onCancel: widget.onCancelCatalog,
                 cancelKey: ValueKey('settings-lang-cancel-${widget.language}'),
@@ -733,19 +752,27 @@ class _ManagedModuleTile extends StatelessWidget {
                   onPressed: data.isBusy ? null : data.onRemove,
                   child: Text(l10n.removeModule),
                 )
-              else if (!data.isDownloading && !data.isQueued)
+              else if (!data.isDownloading &&
+                  !data.isExtracting &&
+                  !data.isPreparing &&
+                  !data.isQueued)
                 FilledButton.tonal(
                   onPressed: data.isBusy ? null : data.onInstall,
                   child: Text(l10n.downloadAction),
                 ),
             ],
           ),
-          if (data.isDownloading || data.isQueued) ...[
+          if (data.isDownloading ||
+              data.isExtracting ||
+              data.isPreparing ||
+              data.isQueued) ...[
             const SizedBox(height: 6),
             DownloadProgressBar(
               receivedBytes: data.receivedBytes,
               totalBytes: data.totalBytes,
               isQueued: data.isQueued,
+              isExtracting: data.isExtracting,
+              isPreparing: data.isPreparing,
               compact: true,
               onCancel: data.onCancel,
               cancelKey: data.cancelKey,

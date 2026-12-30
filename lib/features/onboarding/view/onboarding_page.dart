@@ -23,6 +23,7 @@ class OnboardingPage extends StatelessWidget {
   const OnboardingPage({
     required this.resources,
     required this.manifestClient,
+    this.prepareCorpusDatabase,
     this.speechModel,
     this.onCompleted,
     this.onLanguagesCompleted,
@@ -32,6 +33,7 @@ class OnboardingPage extends StatelessWidget {
 
   final ResourceRepository resources;
   final CorpusManifestClient manifestClient;
+  final Future<void> Function(String language)? prepareCorpusDatabase;
   final LockedResource? speechModel;
   final void Function(String language)? onCompleted;
   final void Function(List<String> languages)? onLanguagesCompleted;
@@ -40,6 +42,7 @@ class OnboardingPage extends StatelessWidget {
   static Route<void> route({
     required ResourceRepository resources,
     required CorpusManifestClient manifestClient,
+    Future<void> Function(String language)? prepareCorpusDatabase,
     LockedResource? speechModel,
     void Function(String language)? onCompleted,
     void Function(List<String> languages)? onLanguagesCompleted,
@@ -48,6 +51,7 @@ class OnboardingPage extends StatelessWidget {
       builder: (_) => OnboardingPage(
         resources: resources,
         manifestClient: manifestClient,
+        prepareCorpusDatabase: prepareCorpusDatabase,
         speechModel: speechModel,
         onCompleted: onCompleted,
         onLanguagesCompleted: onLanguagesCompleted,
@@ -67,6 +71,7 @@ class OnboardingPage extends StatelessWidget {
         final cubit = OnboardingCubit(
           resources: resources,
           manifestClient: manifestClient,
+          prepareCorpusDatabase: prepareCorpusDatabase,
           speechModel: speechModel,
           initialSelectedLanguages: initialLanguages,
           isWeb: effectiveIsWeb,
@@ -334,7 +339,8 @@ class _LanguageSelector extends StatelessWidget {
               : () {
                   cubit
                     ..corpusNotificationText = l10n.installingCorpus
-                    ..modelNotificationText = l10n.installingModel;
+                    ..modelNotificationText = l10n.installingModel
+                    ..extractingNotificationText = l10n.extractingArchive;
                   cubit.installLanguages(selected).ignore();
                 },
           child: Text(
@@ -432,9 +438,13 @@ class _InstallProgress extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final label = state.resource == OnboardingResource.speechModel
-        ? l10n.installingModel
-        : l10n.installingCorpus;
+    final isExtracting = state.resourcePhase == ResourcePhase.extracting;
+    final isPreparing = state.resourcePhase == ResourcePhase.preparing;
+    final label = (isExtracting || isPreparing)
+        ? null
+        : (state.resource == OnboardingResource.speechModel
+              ? l10n.installingModel
+              : l10n.installingCorpus);
     final showStep = state.totalSteps > 1 && state.currentStep > 0;
 
     return Column(
@@ -462,6 +472,8 @@ class _InstallProgress extends StatelessWidget {
           label: label,
           receivedBytes: state.receivedBytes,
           totalBytes: state.totalBytes,
+          isExtracting: isExtracting,
+          isPreparing: isPreparing,
           onCancel: context.read<OnboardingCubit>().cancel,
           centered: true,
         ),
@@ -511,7 +523,8 @@ class _InstallFailure extends StatelessWidget {
             if (langs.isNotEmpty) {
               cubit
                 ..corpusNotificationText = l10n.installingCorpus
-                ..modelNotificationText = l10n.installingModel;
+                ..modelNotificationText = l10n.installingModel
+                ..extractingNotificationText = l10n.extractingArchive;
               cubit.installLanguages(langs).ignore();
             }
           },

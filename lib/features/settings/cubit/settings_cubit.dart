@@ -68,10 +68,12 @@ class ModuleDownloadProgress {
   const ModuleDownloadProgress({
     this.receivedBytes = 0,
     this.totalBytes = 0,
+    this.phase = ResourcePhase.downloading,
   });
 
   final int receivedBytes;
   final int totalBytes;
+  final ResourcePhase phase;
 }
 
 /// State of the Settings screen.
@@ -98,6 +100,7 @@ class SettingsState {
     this.moduleErrors = const <String, Object>{},
     this.installedLanguages = const <String, bool>{},
     this.installingLanguage,
+    this.languagePhase = ResourcePhase.downloading,
     this.languageReceivedBytes = 0,
     this.languageTotalBytes = 0,
   }) : languages = languages ?? const <String>[],
@@ -127,6 +130,7 @@ class SettingsState {
   final Map<String, Object> moduleErrors;
   final Map<String, bool> installedLanguages;
   final String? installingLanguage;
+  final ResourcePhase languagePhase;
   final int languageReceivedBytes;
   final int languageTotalBytes;
 
@@ -176,6 +180,7 @@ class SettingsState {
     Map<String, bool>? installedLanguages,
     String? installingLanguage,
     bool clearInstallingLanguage = false,
+    ResourcePhase? languagePhase,
     int? languageReceivedBytes,
     int? languageTotalBytes,
   }) {
@@ -211,6 +216,7 @@ class SettingsState {
       installingLanguage: clearInstallingLanguage
           ? null
           : (installingLanguage ?? this.installingLanguage),
+      languagePhase: languagePhase ?? this.languagePhase,
       languageReceivedBytes:
           languageReceivedBytes ?? this.languageReceivedBytes,
       languageTotalBytes: languageTotalBytes ?? this.languageTotalBytes,
@@ -536,20 +542,28 @@ class SettingsCubit extends Cubit<SettingsState> {
         : 0;
 
     _languageSubscription = _resources.states.listen((update) {
-      if (isClosed ||
-          state.installingLanguage != language ||
-          update.phase != ResourcePhase.downloading) {
+      if (isClosed || state.installingLanguage != language) return;
+      if (update.phase != ResourcePhase.downloading &&
+          update.phase != ResourcePhase.extracting &&
+          update.phase != ResourcePhase.preparing) {
         return;
       }
       if (!isCorpusPackIdForLanguage(update.id, language)) {
         return;
       }
+      final isPreparing = update.phase == ResourcePhase.preparing;
+      final isExtracting = update.phase == ResourcePhase.extracting;
       emit(
         state.copyWith(
-          languageReceivedBytes: update.receivedBytes,
-          languageTotalBytes: update.totalBytes > 0
-              ? update.totalBytes
-              : state.languageTotalBytes,
+          languagePhase: update.phase,
+          languageReceivedBytes: isPreparing ? 0 : update.receivedBytes,
+          languageTotalBytes: isPreparing
+              ? 0
+              : (isExtracting
+                    ? update.totalBytes
+                    : (update.totalBytes > 0
+                          ? update.totalBytes
+                          : state.languageTotalBytes)),
         ),
       );
     });
@@ -557,6 +571,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     emit(
       state.copyWith(
         installingLanguage: language,
+        languagePhase: ResourcePhase.downloading,
         languageReceivedBytes: 0,
         languageTotalBytes: expectedTotal,
       ),
@@ -587,6 +602,7 @@ class SettingsCubit extends Cubit<SettingsState> {
           ftsInstalledByLanguage: _buildFtsPresence(),
           vectorsInstalledByLanguage: _buildVectorPresence(),
           clearInstallingLanguage: true,
+          languagePhase: ResourcePhase.downloading,
           languageReceivedBytes: 0,
           languageTotalBytes: 0,
         ),
@@ -597,6 +613,7 @@ class SettingsCubit extends Cubit<SettingsState> {
           state.copyWith(
             installedLanguages: _buildInstalledLanguages(),
             clearInstallingLanguage: true,
+            languagePhase: ResourcePhase.downloading,
             languageReceivedBytes: 0,
             languageTotalBytes: 0,
           ),
@@ -608,6 +625,7 @@ class SettingsCubit extends Cubit<SettingsState> {
           state.copyWith(
             installedLanguages: _buildInstalledLanguages(),
             clearInstallingLanguage: true,
+            languagePhase: ResourcePhase.downloading,
             languageReceivedBytes: 0,
             languageTotalBytes: 0,
           ),
@@ -775,10 +793,38 @@ class SettingsCubit extends Cubit<SettingsState> {
       if (isClosed ||
           run.canceled ||
           !identical(_activeModuleRuns[activeKey], run) ||
-          update.id != run.currentItemId ||
-          update.phase != ResourcePhase.downloading) {
+          update.id != run.currentItemId) {
         return;
       }
+      if (update.phase == ResourcePhase.extracting) {
+        emit(
+          state.copyWith(
+            activeModules: {
+              ...state.activeModules,
+              activeKey: ModuleDownloadProgress(
+                receivedBytes: update.receivedBytes,
+                totalBytes: update.totalBytes,
+                phase: ResourcePhase.extracting,
+              ),
+            },
+          ),
+        );
+        return;
+      }
+      if (update.phase == ResourcePhase.preparing) {
+        emit(
+          state.copyWith(
+            activeModules: {
+              ...state.activeModules,
+              activeKey: const ModuleDownloadProgress(
+                phase: ResourcePhase.preparing,
+              ),
+            },
+          ),
+        );
+        return;
+      }
+      if (update.phase != ResourcePhase.downloading) return;
       final rawReceived = run.completedBytes + update.receivedBytes;
       final received = totalBytes > 0
           ? rawReceived.clamp(0, totalBytes)

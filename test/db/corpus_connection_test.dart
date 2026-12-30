@@ -1,12 +1,14 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:archive/archive.dart';
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/db/connection/flutter_connection.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/resources/resource_types.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -327,6 +329,255 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMessageHandler('flutter/assets', (message) async => null);
       expect(await readTitlesWithoutDir('en'), isEmpty);
+    });
+  });
+
+  group('extraction progress and cancellation', () {
+    test(
+      'findPendingCorpusPackId and findPendingFtsPackId detect pending packs',
+      () async {
+        expect(
+          await findPendingCorpusPackId(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+            demoMode: true,
+          ),
+          isNull,
+        );
+        expect(
+          await findPendingCorpusPackId(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+          ),
+          isNull,
+        );
+        expect(
+          await findPendingFtsPackId(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+            demoMode: true,
+          ),
+          isNull,
+        );
+        expect(
+          await findPendingFtsPackId(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+          ),
+          isNull,
+        );
+
+        final source = File(p.join(supportDir.path, 'src.db'));
+        await insertPoem(source, 'Pending poem');
+        final packDir = Directory(p.join(supportDir.path, 'corpora'))
+          ..createSync();
+        File(
+          p.join(packDir.path, 'ru.catalog.db.zst'),
+        ).writeAsBytesSync(ZstdEncoder().encodeBytes(source.readAsBytesSync()));
+        File(
+          p.join(packDir.path, 'ru.fts.db.gz'),
+        ).writeAsBytesSync(GZipCodec().encode(source.readAsBytesSync()));
+
+        expect(
+          await findPendingCorpusPackId(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+          ),
+          'ru.catalog.db.zst',
+        );
+        expect(
+          await findPendingFtsPackId(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+          ),
+          'ru.fts.db.gz',
+        );
+      },
+    );
+
+    test(
+      'prepareCorpusDatabase reports extracting/preparing and handles demoMode',
+      () async {
+        await prepareCorpusDatabase(
+          name: 'ru',
+          supportDir: supportDir,
+          documentsDir: docsDir,
+          demoMode: true,
+        );
+
+        final source = File(p.join(supportDir.path, 'src_prog.db'));
+        await insertPoem(source, 'Progress poem');
+        final packDir = Directory(p.join(supportDir.path, 'corpora'))
+          ..createSync();
+        final pack = File(p.join(packDir.path, 'ru.catalog.db.zst'))
+          ..writeAsBytesSync(
+            ZstdEncoder().encodeBytes(source.readAsBytesSync()),
+          );
+
+        final events = <ExtractionProgress>[];
+        await prepareCorpusDatabase(
+          name: 'ru',
+          supportDir: supportDir,
+          documentsDir: docsDir,
+          onProgress: events.add,
+        );
+
+        expect(pack.existsSync(), isFalse);
+        expect(events.first.stage, ExtractionStage.extracting);
+        expect(events.first.processedBytes, 0);
+        expect(
+          events.any(
+            (e) =>
+                e.stage == ExtractionStage.extracting &&
+                e.totalBytes > 0 &&
+                e.processedBytes == e.totalBytes,
+          ),
+          isTrue,
+        );
+        expect(events.last.stage, ExtractionStage.preparing);
+        expect(await readTitles('ru'), ['Progress poem']);
+      },
+    );
+
+    test(
+      'cancellation deletes .tmp and stashes archive to .part for retry',
+      () async {
+        final source = File(p.join(supportDir.path, 'src_cancel.db'));
+        await insertPoem(source, 'Cancel poem');
+        final packDir = Directory(p.join(supportDir.path, 'corpora'))
+          ..createSync();
+        final pack = File(p.join(packDir.path, 'ru.catalog.db.gz'))
+          ..writeAsBytesSync(GZipCodec().encode(source.readAsBytesSync()));
+        final archiveBytes = pack.readAsBytesSync();
+        File('${pack.path}.part').writeAsStringSync('stale');
+
+        // Pre-canceled token fails before spawning worker.
+        final preCanceled = InstallCancelToken()..cancel();
+        await expectLater(
+          () => prepareCorpusDatabase(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+            cancelToken: preCanceled,
+          ),
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(File('${pack.path}.part').readAsBytesSync(), archiveBytes);
+        expect(pack.existsSync(), isFalse);
+        expect(File(p.join(docsDir.path, 'ru.db.tmp')).existsSync(), isFalse);
+
+        // Restore archive and cancel cooperatively mid-extraction (random bytes
+        // stay multi-chunk after gzip so the worker observes cancellation).
+        File('${pack.path}.part').renameSync(pack.path);
+        final rng = Random(42);
+        final bigPlain = Uint8List(4 * 1024 * 1024);
+        for (var i = 0; i < bigPlain.length; i++) {
+          bigPlain[i] = rng.nextInt(256);
+        }
+        final bigPack = File(p.join(packDir.path, 'ru.fts.db.gz'))
+          ..writeAsBytesSync(GZipCodec().encode(bigPlain));
+        final token = InstallCancelToken();
+        await expectLater(
+          () => openFtsConnection(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+            cancelToken: token,
+            onProgress: (p) {
+              if (p.stage == ExtractionStage.extracting) {
+                token.cancel();
+              }
+            },
+          ),
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(File('${bigPack.path}.part').existsSync(), isTrue);
+        expect(bigPack.existsSync(), isFalse);
+        expect(
+          File(p.join(docsDir.path, 'ru.fts.db.tmp')).existsSync(),
+          isFalse,
+        );
+
+        // Cancel right after final extracting chunk (after worker sends done).
+        final postWorkerToken = InstallCancelToken();
+        await expectLater(
+          () => prepareCorpusDatabase(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+            cancelToken: postWorkerToken,
+            onProgress: (p) {
+              if (p.stage == ExtractionStage.extracting &&
+                  p.processedBytes > 0 &&
+                  p.processedBytes == p.totalBytes) {
+                postWorkerToken.cancel();
+              }
+            },
+          ),
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(File('${pack.path}.part').existsSync(), isTrue);
+        expect(File(p.join(docsDir.path, 'ru.db.tmp')).existsSync(), isFalse);
+
+        // Restore archive and cancel during preparing stage.
+        File('${pack.path}.part').renameSync(pack.path);
+        final prepToken = InstallCancelToken();
+        await expectLater(
+          () => prepareCorpusDatabase(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+            cancelToken: prepToken,
+            onProgress: (p) {
+              if (p.stage == ExtractionStage.preparing) {
+                prepToken.cancel();
+              }
+            },
+          ),
+          throwsA(isA<InstallCanceledException>()),
+        );
+        expect(File('${pack.path}.part').existsSync(), isTrue);
+        expect(File(p.join(docsDir.path, 'ru.db.tmp')).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'corrupt archive deletes .tmp and propagates error from worker isolate',
+      () async {
+        final packDir = Directory(p.join(supportDir.path, 'corpora'))
+          ..createSync();
+        File(
+          p.join(packDir.path, 'ru.catalog.db.zst'),
+        ).writeAsBytesSync([0x28, 0xB5, 0x2F, 0xFD, 0xFF, 0xFF]);
+
+        await expectLater(
+          () => prepareCorpusDatabase(
+            name: 'ru',
+            supportDir: supportDir,
+            documentsDir: docsDir,
+          ),
+          throwsA(isA<Object>()),
+        );
+        expect(File(p.join(docsDir.path, 'ru.db.tmp')).existsSync(), isFalse);
+      },
+    );
+
+    test('openFtsConnection returns null in demoMode', () async {
+      expect(
+        await openFtsConnection(
+          name: 'ru',
+          supportDir: supportDir,
+          documentsDir: docsDir,
+          demoMode: true,
+        ),
+        isNull,
+      );
     });
   });
 }

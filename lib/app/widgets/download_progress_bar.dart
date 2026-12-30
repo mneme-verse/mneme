@@ -51,6 +51,8 @@ class DownloadProgressBar extends StatelessWidget {
     this.centered = false,
     this.compact = false,
     this.isQueued = false,
+    this.isExtracting = false,
+    this.isPreparing = false,
     this.color,
     super.key,
   });
@@ -89,6 +91,12 @@ class DownloadProgressBar extends StatelessWidget {
   /// Whether the download is waiting in the queue rather than transferring.
   final bool isQueued;
 
+  /// Whether the verified archive is being decompressed (shows % without MB).
+  final bool isExtracting;
+
+  /// Whether the extracted database is being finalized (indeterminate bar).
+  final bool isPreparing;
+
   /// Optional progress bar color override.
   final Color? color;
 
@@ -98,28 +106,49 @@ class DownloadProgressBar extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    final fraction = isQueued
-        ? 0.0
-        : (progress != null
-              ? progress!.clamp(0.0, 1.0)
-              : (totalBytes > 0 && receivedBytes > 0
-                    ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+    final double? fraction;
+    final String? bytesText;
+    final String? percentText;
+    if (isPreparing) {
+      fraction = null;
+      bytesText = detailText ?? l10n.preparingDatabase;
+      percentText = null;
+    } else if (isExtracting) {
+      fraction = progress != null
+          ? progress!.clamp(0.0, 1.0)
+          : (totalBytes > 0
+                ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+                : null);
+      bytesText = detailText ?? l10n.extractingArchive;
+      percentText = fraction != null ? '${(fraction * 100).round()}%' : null;
+    } else {
+      fraction = isQueued
+          ? 0.0
+          : (progress != null
+                ? progress!.clamp(0.0, 1.0)
+                : (totalBytes > 0 && receivedBytes > 0
+                      ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+                      : null));
+      final mbPair = (!isQueued && totalBytes > 0 && receivedBytes > 0)
+          ? formatDownloadProgressMb(receivedBytes, totalBytes)
+          : null;
+      bytesText =
+          detailText ??
+          (isQueued
+              ? l10n.downloadsQueued
+              : (mbPair != null
+                    ? l10n.downloadProgress(mbPair.received, mbPair.total)
                     : null));
-    final mbPair = (!isQueued && totalBytes > 0 && receivedBytes > 0)
-        ? formatDownloadProgressMb(receivedBytes, totalBytes)
-        : null;
-    final bytesText =
-        detailText ??
-        (isQueued
-            ? l10n.downloadsQueued
-            : (mbPair != null
-                  ? l10n.downloadProgress(mbPair.received, mbPair.total)
-                  : null));
-    final percentText = (!isQueued && fraction != null)
-        ? '${(fraction * 100).round()}%'
-        : null;
+      percentText = (!isQueued && fraction != null)
+          ? '${(fraction * 100).round()}%'
+          : null;
+    }
     final footerText = bytesText ?? label;
-    final showTopLabel = label != null && (centered || bytesText != null);
+    final showTopLabel =
+        label != null &&
+        !isExtracting &&
+        !isPreparing &&
+        (centered || bytesText != null);
     final barHeight = compact ? 4.0 : 6.0;
     final topGap = centered ? 14.0 : (compact ? 4.0 : 6.0);
     final bottomGap = centered ? 12.0 : (compact ? 4.0 : 6.0);

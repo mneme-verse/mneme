@@ -52,6 +52,7 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
   bool _installing = false;
   bool _canceled = false;
   Object? _error;
+  ResourcePhase _phase = ResourcePhase.downloading;
   int _receivedBytes = 0;
   int _totalBytes = 0;
   StreamSubscription<ResourceState>? _progressSub;
@@ -105,15 +106,28 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     setState(() {
       _installing = true;
       _error = null;
+      _phase = ResourcePhase.downloading;
       _receivedBytes = 0;
       _totalBytes = info.sizeBytes;
     });
     _progressSub = resources.states
         .where(
-          (s) => s.id == info.file && s.phase == ResourcePhase.downloading,
+          (s) =>
+              s.id == info.file &&
+              (s.phase == ResourcePhase.downloading ||
+                  s.phase == ResourcePhase.extracting ||
+                  s.phase == ResourcePhase.preparing),
         )
         .listen((s) {
-          if (mounted) setState(() => _receivedBytes = s.receivedBytes);
+          if (!mounted) return;
+          final isPreparing = s.phase == ResourcePhase.preparing;
+          setState(() {
+            _phase = s.phase;
+            _receivedBytes = isPreparing ? 0 : s.receivedBytes;
+            _totalBytes = isPreparing
+                ? 0
+                : (s.totalBytes > 0 ? s.totalBytes : _totalBytes);
+          });
         });
     Object? failure;
     try {
@@ -136,6 +150,7 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     if (!mounted) return;
     setState(() {
       _installing = false;
+      _phase = ResourcePhase.downloading;
       _error = failure;
     });
   }
@@ -167,6 +182,8 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
         info: info,
         isInstalling: _installing,
         isQueued: false,
+        isExtracting: _phase == ResourcePhase.extracting,
+        isPreparing: _phase == ResourcePhase.preparing,
         receivedBytes: _receivedBytes,
         totalBytes: _totalBytes,
         error: _error,
@@ -184,6 +201,8 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
           info: info,
           isInstalling: task?.isActive ?? false,
           isQueued: task?.isQueued ?? false,
+          isExtracting: task?.isExtracting ?? false,
+          isPreparing: task?.isPreparing ?? false,
           receivedBytes: task?.receivedBytes ?? 0,
           totalBytes: task?.totalBytes ?? info.sizeBytes,
           error: task?.isFailed == true ? task!.error : null,
@@ -197,6 +216,8 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     required ResourceFileInfo info,
     required bool isInstalling,
     required bool isQueued,
+    required bool isExtracting,
+    required bool isPreparing,
     required int receivedBytes,
     required int totalBytes,
     required Object? error,
@@ -230,10 +251,14 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
           if (isInstalling)
             DownloadProgressBar(
               key: const ValueKey('voice-search-fts-progress'),
-              label: l10n.installingSearchIndex,
+              label: (isExtracting || isPreparing)
+                  ? null
+                  : l10n.installingSearchIndex,
               receivedBytes: receivedBytes,
               totalBytes: totalBytes,
               isQueued: isQueued,
+              isExtracting: isExtracting,
+              isPreparing: isPreparing,
               compact: true,
               onCancel: () => _cancel(info),
               cancelKey: const ValueKey('voice-search-fts-cancel'),
