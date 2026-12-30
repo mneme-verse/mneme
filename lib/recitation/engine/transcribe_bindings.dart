@@ -132,6 +132,11 @@ class TranscribeBindings {
           ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>),
           int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>)
         >('transcribe_stream_get_text');
+    _streamSetVocabulary = _lib
+        .lookupFunction<
+          ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Void>),
+          int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Void>)
+        >('transcribe_stream_set_vocabulary');
     _modelLoadFile = _lib
         .lookupFunction<
           ffi.Int32 Function(
@@ -252,6 +257,8 @@ class TranscribeBindings {
   late final void Function(ffi.Pointer<_StreamText>) _streamTextInit;
   late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_StreamText>)
   _streamGetText;
+  late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Void>)
+  _streamSetVocabulary;
   late final int Function(
     ffi.Pointer<Utf8>,
     ffi.Pointer<ffi.Void>,
@@ -451,6 +458,18 @@ class TranscribeBindings {
 
   /// Abandons the stream and returns the session to idle.
   void streamReset(ffi.Pointer<ffi.Void> session) => _streamReset(session);
+
+  /// Replaces the active stream's hotword/vocabulary biasing terms without
+  /// resetting encoder or decoder state.
+  int streamSetVocabulary(
+    ffi.Pointer<ffi.Void> session, {
+    List<String> vocabulary = const [],
+    String? language,
+  }) => _withRunParams(
+    vocabulary,
+    language,
+    (params) => _streamSetVocabulary(session, params),
+  );
 
   /// Monotonic snapshot revision; re-read text when it advances.
   int streamRevision(ffi.Pointer<ffi.Void> session) => _streamRevision(session);

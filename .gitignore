@@ -139,3 +139,8 @@ tool/wikisource_extractor/target/
 
 # Wikimedia pageviews dumps
 .wikimedia_dumps/
+
+# Boosting benchmark work artifacts and venv
+tool/boosting/work/
+tool/boosting/.venv/
+

@@ -472,14 +472,23 @@ class TranscribeEngine {
   }
 
   /// Updates reference-text vocabulary terms used for phrase boosting on
-  /// subsequent offline utterances.
+  /// active native streams and subsequent offline utterances.
   ///
   /// When non-empty vocabulary arrives for the first time mid-take during
-  /// free recitation, re-decodes the capped initial unboosted segments once
-  /// in-place and immediately releases their retained PCM buffers.
+  /// free recitation with an offline-only model, re-decodes the capped initial
+  /// unboosted segments once in-place and immediately releases their retained
+  /// PCM buffers.
   void setVocabulary(List<String> vocabulary) {
     final wasEmpty = _vocabulary.isEmpty;
     _vocabulary = List<String>.unmodifiable(vocabulary);
+    if (_active && !_buffered && !_disposed) {
+      _bindings.streamSetVocabulary(
+        _session,
+        vocabulary: _vocabulary,
+        language: _language,
+      );
+      return;
+    }
     if (wasEmpty &&
         _vocabulary.isNotEmpty &&
         _active &&

@@ -89,6 +89,33 @@ void main() {
         lastStreamSummary().toDartString(),
         'lang:ru:vocab:2:чудное',
       );
+      expect(
+        bindings.streamSetVocabulary(
+          session,
+          vocabulary: const ['буря', 'мглою'],
+          language: 'ru',
+        ),
+        TranscribeBindings.statusOk,
+      );
+      expect(
+        lastStreamSummary().toDartString(),
+        'lang:ru:vocab:2:буря',
+      );
+      expect(
+        bindings.streamSetVocabulary(session),
+        TranscribeBindings.statusOk,
+      );
+      expect(lastStreamSummary().toDartString(), isEmpty);
+      final (offSt, offSession) = bindings.openSession('offline.gguf');
+      expect(offSt, TranscribeBindings.statusOk);
+      addTearDown(() => bindings.freeSession(offSession));
+      expect(
+        bindings.streamSetVocabulary(
+          offSession,
+          vocabulary: const ['тест'],
+        ),
+        TranscribeBindings.statusNotImplemented,
+      );
     });
 
     test('candidates probe the platform path first', () {

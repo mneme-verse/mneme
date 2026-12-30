@@ -134,6 +134,9 @@ class RecitationOfflineConfig {
     this.maxUnboostedSamples = defaultMaxUnboostedSamples,
     this.beamSize = defaultBeamSize,
     this.hotwordsScore = defaultHotwordsScore,
+    this.hotwordsWordScore = defaultHotwordsWordScore,
+    this.hotwordsPrepScore = defaultHotwordsPrepScore,
+    this.hotwordsPhraseScore = defaultHotwordsPhraseScore,
   });
 
   /// Maximum pre-locate unboosted segments retained for one-shot re-decoding
@@ -146,8 +149,19 @@ class RecitationOfflineConfig {
   /// Default beam width for modified beam search hotword decoding.
   static const int defaultBeamSize = 4;
 
-  /// Default hotwords boosting score for `sherpa-onnx` biasing.
-  static const double defaultHotwordsScore = 1.5;
+  /// Default hotwords boosting score for `sherpa-onnx` biasing (calibrated
+  /// on the 1,040-clip RU/EN corpus; see `docs/boosting-calibration.md`).
+  static const double defaultHotwordsScore = 0.8;
+
+  /// Default per-phrase `:score` override for single content words.
+  static const double defaultHotwordsWordScore = defaultHotwordsScore;
+
+  /// Default per-phrase `:score` override for multi-word phrases containing
+  /// a single-character word (e.g. Russian/English 1-char prepositions).
+  static const double defaultHotwordsPrepScore = defaultHotwordsScore;
+
+  /// Default per-phrase `:score` override for multi-word content phrases.
+  static const double defaultHotwordsPhraseScore = defaultHotwordsScore;
 
   /// Default shared offline configuration.
   static const RecitationOfflineConfig defaults = RecitationOfflineConfig();
@@ -161,8 +175,18 @@ class RecitationOfflineConfig {
   /// Beam width for modified beam search.
   final int beamSize;
 
-  /// Hotword boosting score.
+  /// Global hotword boosting score (must be > 0 for `sherpa-onnx` v2.0.4
+  /// per-phrase `:score` overrides to take effect).
   final double hotwordsScore;
+
+  /// Per-phrase `:score` override for single content words.
+  final double hotwordsWordScore;
+
+  /// Per-phrase `:score` override for phrases containing a 1-char word.
+  final double hotwordsPrepScore;
+
+  /// Per-phrase `:score` override for multi-word content phrases.
+  final double hotwordsPhraseScore;
 
   /// Serializes this configuration for JS Web Workers.
   Map<String, Object> toJson() => {
@@ -170,5 +194,8 @@ class RecitationOfflineConfig {
     'maxUnboostedSamples': maxUnboostedSamples,
     'beamSize': beamSize,
     'hotwordsScore': hotwordsScore,
+    'hotwordsWordScore': hotwordsWordScore,
+    'hotwordsPrepScore': hotwordsPrepScore,
+    'hotwordsPhraseScore': hotwordsPhraseScore,
   };
 }

@@ -1,0 +1,142 @@
+name: Boosting calibration benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      languages:
+        description: 'Comma-separated language codes (e.g. ru,en)'
+        required: true
+        default: 'ru,en'
+      clips_per_lang:
+        description: 'Target total clips per language (Layer 1 + Layer 2)'
+        required: true
+        default: '520'
+      n_trials:
+        description: 'Optuna trials per gating ablation arm'
+        required: true
+        default: '80'
+      run_web_sherpa:
+        description: 'Run Web sherpa-onnx calibration sweep'
+        type: boolean
+        default: true
+      use_r2_cache:
+        description: 'Restore cached corpus bundle from private R2 if present'
+        type: boolean
+        default: true
+      upload_r2_cache:
+        description: 'Upload freshly built corpus bundle to private R2'
+        type: boolean
+        default: false
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Init transcribe.cpp submodule
+        run: git submodule update --init third_party/transcribe.cpp
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build ffmpeg ccache
+
+      - name: Install Python benchmark deps
+        run: |
+          python3 -m venv tool/boosting/.venv
+          tool/boosting/.venv/bin/pip install --upgrade pip
+          tool/boosting/.venv/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch>=2.2,<3" "torchaudio>=2.2,<3"
+          tool/boosting/.venv/bin/pip install -r tool/boosting/requirements.txt
+
+      - name: Build native GigaAM-v4 libraries and mneme_gigaam_eval
+        run: |
+          cmake -S tool/cmake -B /tmp/mneme-bench-build \
+            -DTRANSCRIBE_SOURCE_DIR="$PWD/third_party/transcribe.cpp" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTRANSCRIBE_BUILD_SHARED=ON \
+            -DTRANSCRIBE_BUILD_TESTS=OFF \
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF \
+            -DTRANSCRIBE_BUILD_TOOLS=OFF \
+            -DMNEME_BUILD_BENCH_TOOLS=OFF \
+            -G Ninja
+          cmake --build /tmp/mneme-bench-build --target transcribe -j 4
+          cmake -S tool/cmake -B /tmp/mneme-bench-eval \
+            -DTRANSCRIBE_SOURCE_DIR="$PWD/third_party/transcribe.cpp" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTRANSCRIBE_BUILD_SHARED=OFF \
+            -DTRANSCRIBE_BUILD_TESTS=OFF \
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF \
+            -DTRANSCRIBE_BUILD_TOOLS=OFF \
+            -DMNEME_BUILD_BENCH_TOOLS=ON \
+            -G Ninja
+          cmake --build /tmp/mneme-bench-eval --target mneme_gigaam_eval -j 4
+
+      - name: Download locked GigaAM-v4 GGUF model
+        run: |
+          mkdir -p tool/boosting/work/models
+          curl -fsSL \
+            "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf" \
+            -o tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf
+          echo "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29  tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf" | sha256sum -c -
+
+      - name: Restore or build corpus dataset
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          PY=tool/boosting/.venv/bin/python
+          CORPUS_DIR=tool/boosting/work/corpus
+          RESTORED=0
+          if [ "${{ inputs.use_r2_cache }}" = "true" ] && [ -n "${CLOUDFLARE_R2_CACHE_BUCKET:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            if "$PY" tool/boosting/r2_dataset_cache.py download --corpus-dir "$CORPUS_DIR"; then
+              RESTORED=1
+            fi
+          fi
+          if [ "$RESTORED" -eq 0 ]; then
+            "$PY" tool/boosting/build_corpus.py \
+              --languages "${{ inputs.languages }}" \
+              --clips-per-lang "${{ inputs.clips_per_lang }}" \
+              --out-dir "$CORPUS_DIR"
+            if [ "${{ inputs.upload_r2_cache }}" = "true" ] && [ -n "${CLOUDFLARE_R2_CACHE_BUCKET:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+              "$PY" tool/boosting/r2_dataset_cache.py upload --corpus-dir "$CORPUS_DIR"
+            fi
+          fi
+
+      - name: Run calibration optimizer
+        run: |
+          PY=tool/boosting/.venv/bin/python
+          EXTRA_ARGS=""
+          if [ "${{ inputs.run_web_sherpa }}" = "true" ]; then
+            EXTRA_ARGS="--run-web-sherpa"
+          fi
+          "$PY" tool/boosting/optimize.py \
+            --corpus-dir tool/boosting/work/corpus \
+            --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+            --eval-bin /tmp/mneme-bench-eval/mneme_gigaam_eval \
+            --lib /tmp/mneme-bench-build/transcribe/src/libtranscribe.so \
+            --work-dir tool/boosting/work/results \
+            --n-trials "${{ inputs.n_trials }}" \
+            --threads 4 \
+            $EXTRA_ARGS
+
+      - name: Upload benchmark report artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: boosting-calibration-report
+          path: |
+            tool/boosting/work/results/*.json
+            tool/boosting/work/results/*.md
+            tool/boosting/work/corpus/manifest_summary.json
+          retention-days: 30

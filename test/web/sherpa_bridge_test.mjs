@@ -616,7 +616,7 @@ test('SentencePiece hotwords pre-tokenize cleanly and fall back to greedy_search
   const sHw = await hw.bridge.prepare(cfgWithVocab);
   assert.equal(hw.recognizerConfigs[0].cfg.decodingMethod, 'modified_beam_search');
   assert.equal(hw.recognizerConfigs[0].cfg.maxActivePaths, 4);
-  assert.equal(hw.recognizerConfigs[0].cfg.hotwordsScore, 1.5);
+  assert.equal(hw.recognizerConfigs[0].cfg.hotwordsScore, 0.8);
 
   hw.bridge.begin(sHw);
   hw.bridge.feed(sHw, new Float32Array(512).fill(0.8));
@@ -746,3 +746,86 @@ test('prepare fetches model files sequentially to limit peak RAM', async () => {
     'https://r2.test/tokens.txt',
   ]);
 });
+
+test('per-phrase :score overrides apply by term type and honor hotwordsScore=0', async () => {
+  const tokens = [
+    '<unk> 0',
+    '▁вер 1',
+    'ую 2',
+    '▁у 3',
+    '▁мой 4',
+    '▁дя 5',
+    'дя 6',
+    '<blk> 7',
+  ].join('\n');
+
+  const hw = createHarness({
+    withVad: true,
+    withHotwords: true,
+    tokensText: tokens,
+  });
+  const cfg = JSON.stringify({
+    ...JSON.parse(hw.offlineConfig),
+    offline: {
+      hotwordsScore: 1.5,
+      hotwordsWordScore: 1.5,
+      hotwordsPrepScore: 0.4,
+      hotwordsPhraseScore: 1.2,
+    },
+    vocabulary: ['верую', 'у верую', 'мой дядя'],
+  });
+  const s1 = await hw.bridge.prepare(cfg);
+  hw.bridge.begin(s1);
+  hw.bridge.feed(s1, new Float32Array(512).fill(0.8));
+  hw.bridge.feed(s1, new Float32Array(512).fill(0.0));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hw.hotwordCalls.length, 1);
+  assert.equal(
+    hw.hotwordCalls[0].hotwords,
+    '▁вер ую\n▁у ▁вер ую :0.40\n▁мой ▁дя дя :1.20',
+  );
+  await hw.bridge.finalize(s1);
+  hw.bridge.dispose(s1);
+
+  // prepScore <= 0 omits 1-char preposition phrases completely (never emits :0.00).
+  const cfgSkipPrep = JSON.stringify({
+    ...JSON.parse(hw.offlineConfig),
+    offline: {
+      hotwordsScore: 1.5,
+      hotwordsWordScore: 1.0,
+      hotwordsPrepScore: 0.0,
+      hotwordsPhraseScore: 1.5,
+    },
+    vocabulary: ['верую', 'у верую', 'мой дядя'],
+  });
+  const s2 = await hw.bridge.prepare(cfgSkipPrep);
+  hw.bridge.begin(s2);
+  hw.bridge.feed(s2, new Float32Array(512).fill(0.8));
+  hw.bridge.feed(s2, new Float32Array(512).fill(0.0));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hw.hotwordCalls.length, 2);
+  assert.equal(hw.hotwordCalls[1].hotwords, '▁вер ую :1.00\n▁мой ▁дя дя');
+  await hw.bridge.finalize(s2);
+  hw.bridge.dispose(s2);
+
+  // hotwordsScore <= 0 disables hotwords entirely (matching sherpa-onnx v2.0.4).
+  const cfgZero = JSON.stringify({
+    ...JSON.parse(hw.offlineConfig),
+    offline: {
+      hotwordsScore: 0.0,
+      hotwordsWordScore: 1.5,
+      hotwordsPrepScore: 1.5,
+      hotwordsPhraseScore: 1.5,
+    },
+    vocabulary: ['верую', 'у верую', 'мой дядя'],
+  });
+  const s3 = await hw.bridge.prepare(cfgZero);
+  hw.bridge.begin(s3);
+  hw.bridge.feed(s3, new Float32Array(512).fill(0.8));
+  hw.bridge.feed(s3, new Float32Array(512).fill(0.0));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hw.hotwordCalls.length, 2);
+  await hw.bridge.finalize(s3);
+  hw.bridge.dispose(s3);
+});
+

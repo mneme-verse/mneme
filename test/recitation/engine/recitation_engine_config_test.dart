@@ -49,12 +49,18 @@ void main() {
       expect(cfg.maxUnboostedSegments, 3);
       expect(cfg.maxUnboostedSamples, 45 * 16000);
       expect(cfg.beamSize, 4);
-      expect(cfg.hotwordsScore, 1.5);
+      expect(cfg.hotwordsScore, 0.8);
+      expect(cfg.hotwordsWordScore, 0.8);
+      expect(cfg.hotwordsPrepScore, 0.8);
+      expect(cfg.hotwordsPhraseScore, 0.8);
       expect(cfg.toJson(), {
         'maxUnboostedSegments': 3,
         'maxUnboostedSamples': 720000,
         'beamSize': 4,
-        'hotwordsScore': 1.5,
+        'hotwordsScore': 0.8,
+        'hotwordsWordScore': 0.8,
+        'hotwordsPrepScore': 0.8,
+        'hotwordsPhraseScore': 0.8,
       });
     });
   });
