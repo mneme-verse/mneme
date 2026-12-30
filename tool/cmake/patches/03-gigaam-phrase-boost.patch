@@ -23,7 +23,7 @@ index f9e3e92..98f6e62 100644
   * Current stream lifecycle state. Returns TRANSCRIBE_STREAM_IDLE if
   * session is NULL.
 diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
-index d4efd64..61436ff 100644
+index d4efd64..d0116a0 100644
 --- a/src/arch/gigaam/decoder.cpp
 +++ b/src/arch/gigaam/decoder.cpp
 @@ -28,6 +28,9 @@
@@ -36,7 +36,7 @@ index d4efd64..61436ff 100644
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -333,6 +336,423 @@ static void joint_argmax_span(const HostDecoderWeights & h,
+@@ -333,6 +336,452 @@ static void joint_argmax_span(const HostDecoderWeights & h,
      }
  }
  
@@ -350,12 +350,16 @@ index d4efd64..61436ff 100644
 +        end[static_cast<size_t>(state)] = true;
 +    }
 +
-+    std::deque<int> queue;
++    std::deque<int>  queue;
++    std::vector<int> bfs_order;
++    bfs_order.reserve(nodes_.size());
++    bfs_order.push_back(root);
 +    for (const auto & [token, c] : nodes_[root].children) {
 +        nodes_[static_cast<size_t>(c)].fail = root;
 +        nodes_[static_cast<size_t>(c)].locked =
 +            end[static_cast<size_t>(c)] ? nodes_[static_cast<size_t>(c)].earned : 0.0f;
 +        queue.push_back(c);
++        bfs_order.push_back(c);
 +    }
 +    while (!queue.empty()) {
 +        const int u = queue.front();
@@ -371,32 +375,57 @@ index d4efd64..61436ff 100644
 +                                                        ? nodes_[static_cast<size_t>(v)].earned
 +                                                        : nodes_[static_cast<size_t>(u)].locked;
 +            queue.push_back(v);
++            bfs_order.push_back(v);
 +        }
 +    }
 +
++    // Build sorted edge tables in BFS order via a two-pointer merge of each
++    // node's sorted children with its already-built failure state's edges.
 +    edges_.assign(nodes_.size(), {});
-+    for (size_t s = 0; s < nodes_.size(); ++s) {
-+        nodes_[s].is_end = end[s];
-+        const Node &        from = nodes_[s];
-+        std::vector<Edge> & out  = edges_[s];
-+        for (int f = static_cast<int>(s);; f = nodes_[static_cast<size_t>(f)].fail) {
-+            for (const auto & [token, target] : nodes_[static_cast<size_t>(f)].children) {
-+                const auto at = std::lower_bound(out.begin(), out.end(), token, edge_by_token);
-+                if (at != out.end() && at->token == token) {
-+                    continue;
-+                }
-+                const bool  extends    = f == static_cast<int>(s);
-+                const float step_score = extends ? (nodes_[static_cast<size_t>(target)].earned - from.earned)
-+                                                 : nodes_[static_cast<size_t>(target)].earned;
-+                const float d =
-+                    nodes_[static_cast<size_t>(target)].earned - from.earned + (extends ? 0.0f : from.locked);
++    for (const int s : bfs_order) {
++        Node &              from = nodes_[static_cast<size_t>(s)];
++        from.is_end              = end[static_cast<size_t>(s)];
++        const auto &        ch   = from.children;
++        std::vector<Edge> & out  = edges_[static_cast<size_t>(s)];
++        if (s == root) {
++            out.reserve(ch.size());
++            for (const auto & [token, target] : ch) {
++                const float step_score = nodes_[static_cast<size_t>(target)].earned - from.earned;
 +                if (step_score > max_edge_bonus_) {
 +                    max_edge_bonus_ = step_score;
 +                }
-+                out.insert(at, Edge{ token, target, d, step_score, extends });
++                out.push_back(Edge{ token, target, step_score, step_score, true });
 +            }
-+            if (f == root) {
-+                break;
++            continue;
++        }
++        const auto & fe = edges_[static_cast<size_t>(from.fail)];
++        out.reserve(ch.size() + fe.size());
++        size_t i = 0;
++        size_t j = 0;
++        while (i < ch.size() || j < fe.size()) {
++            if (i < ch.size() && (j >= fe.size() || ch[i].first <= fe[j].token)) {
++                const int32_t token      = ch[i].first;
++                const int     target     = ch[i].second;
++                const float   step_score = nodes_[static_cast<size_t>(target)].earned - from.earned;
++                if (step_score > max_edge_bonus_) {
++                    max_edge_bonus_ = step_score;
++                }
++                out.push_back(Edge{ token, target, step_score, step_score, true });
++                if (j < fe.size() && fe[j].token == token) {
++                    ++j;
++                }
++                ++i;
++            } else {
++                const int32_t token         = fe[j].token;
++                const int     target        = fe[j].target;
++                const float   target_earned = nodes_[static_cast<size_t>(target)].earned;
++                const float   step_score    = target_earned;
++                const float   d             = target_earned - from.earned + from.locked;
++                if (step_score > max_edge_bonus_) {
++                    max_edge_bonus_ = step_score;
++                }
++                out.push_back(Edge{ token, target, d, step_score, false });
++                ++j;
 +            }
 +        }
 +    }
@@ -460,7 +489,7 @@ index d4efd64..61436ff 100644
  // Run RNN-T greedy decode against the encoder output. `encoded` is a
  // host-side buffer laid out [T_enc * d_model] in T-major order (each
  // contiguous d_model-sized chunk is one time step's encoder vector) —
-@@ -347,7 +767,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -347,7 +796,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
                                           int                        max_symbols_per_step,
                                           RnntDecodeState &          state,
                                           std::vector<int> &         out_tokens,
@@ -470,7 +499,7 @@ index d4efd64..61436ff 100644
      const int H       = hp.pred_hidden;
      const int enc_d   = hp.enc_d_model;
      const int joint_h = hp.joint_hidden;
-@@ -366,27 +787,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -366,27 +816,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
          return TRANSCRIBE_ERR_INVALID_ARG;
      }
  
@@ -500,7 +529,7 @@ index d4efd64..61436ff 100644
  
      if (state.h.size() != static_cast<size_t>(H)) {
          state.h.assign(static_cast<size_t>(H), 0.0f);
-@@ -406,6 +808,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -406,6 +837,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
      std::vector<float>   span_join;
      std::vector<float>   span_logits;
      std::vector<int>     span_tokens;
@@ -509,7 +538,7 @@ index d4efd64..61436ff 100644
  
      bool & fresh = state.fresh;  // first step uses zero input + zero state (reference predict(None, None))
  
-@@ -456,6 +860,12 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -456,6 +889,12 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
          // Commit the first token and candidate predictor state at its frame.
          t += offset;
          int tok = span_tokens[offset];
@@ -522,7 +551,7 @@ index d4efd64..61436ff 100644
          out_tokens.push_back(tok);
          out_frames.push_back(state.frame_offset + t);
          state.prev_token = tok;
-@@ -480,6 +890,11 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -480,6 +919,11 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
                  // predictor state. The next frame can reuse h_next.
                  break;
              }
@@ -534,7 +563,7 @@ index d4efd64..61436ff 100644
              // A token commits the candidate state and invalidates the cache.
              out_tokens.push_back(tok);
              out_frames.push_back(state.frame_offset + t);
-@@ -501,11 +916,12 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+@@ -501,11 +945,12 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
                                       std::vector<int> &         out_tokens,
@@ -549,7 +578,7 @@ index d4efd64..61436ff 100644
  }
  
  transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
-@@ -515,17 +931,20 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+@@ -515,17 +960,20 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
                                       int                        max_symbols_per_step,
                                       RnntDecodeState &          state,
                                       std::vector<int> &         out_tokens,
@@ -572,7 +601,7 @@ index d4efd64..61436ff 100644
          return st;
      }
      // The caller advances the utterance-relative frame base by the frames it
-@@ -534,6 +953,565 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+@@ -534,6 +982,565 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
      return TRANSCRIBE_OK;
  }
  
@@ -1967,6 +1996,126 @@ index 179914d..a46a1a1 100644
  extern "C" int transcribe_tokenize(const struct transcribe_model * model,
                                     const char *                    text,
                                     int32_t *                       tokens,
+diff --git a/src/transcribe-tokenizer.cpp b/src/transcribe-tokenizer.cpp
+index df44330..da74ae7 100644
+--- a/src/transcribe-tokenizer.cpp
++++ b/src/transcribe-tokenizer.cpp
+@@ -566,27 +566,36 @@ transcribe_status Tokenizer::encode_sentencepiece_bpe(const std::string &    tex
+     // Mergeable pieces in range; a lower id is a higher merge priority (a
+     // SentencePiece BPE score is minus the merge rank, and pieces are stored
+     // in rank order). Control / unknown pieces never match text.
+-    constexpr int32_t                        k_type_unknown = 2;
+-    constexpr int32_t                        k_type_control = 3;
+-    std::unordered_map<std::string, int32_t> pieces;
+-    int32_t                                  unk = -1;
+-    for (int id = lo; id < hi; ++id) {
+-        const std::string & piece = tokens_[static_cast<size_t>(id)];
+-        const int32_t       type  = token_type_.empty() ? 1 : token_type_[static_cast<size_t>(id)];
+-        if (type == k_type_unknown || piece == "<unk>") {
+-            unk = unk < 0 ? id : unk;
+-            continue;
++    std::unordered_map<std::string, int32_t>         local_pieces;
++    const std::unordered_map<std::string, int32_t> * pieces_ptr = nullptr;
++    int32_t                                          unk        = -1;
++    if (lo == 0 && hi == n_vocab && (!sp_bpe_pieces_.empty() || sp_bpe_unk_ >= 0)) {
++        pieces_ptr = &sp_bpe_pieces_;
++        unk        = sp_bpe_unk_;
++    } else {
++        constexpr int32_t k_type_unknown = 2;
++        constexpr int32_t k_type_control = 3;
++        local_pieces.reserve(static_cast<size_t>(std::max(hi - lo, 0)));
++        for (int id = lo; id < hi; ++id) {
++            const std::string & piece = tokens_[static_cast<size_t>(id)];
++            const int32_t       type  = token_type_.empty() ? 1 : token_type_[static_cast<size_t>(id)];
++            if (type == k_type_unknown || piece == "<unk>") {
++                unk = unk < 0 ? id : unk;
++                continue;
++            }
++            if (type != k_type_control && !piece.empty()) {
++                local_pieces.emplace(piece, id);
++            }
+         }
+-        if (type != k_type_control && !piece.empty()) {
+-            pieces.emplace(piece, id);
++        if (unk < 0) {
++            unk = unk_id_;
+         }
+-    }
+-    if (unk < 0) {
+-        unk = unk_id_;
++        pieces_ptr = &local_pieces;
+     }
+     if (unk < 0) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
++    const auto & pieces = *pieces_ptr;
+ 
+     // Greedy merges: the highest-priority adjacent pair, leftmost on ties.
+     for (;;) {
+@@ -980,6 +989,28 @@ transcribe_status Tokenizer::load(const gguf_context * gguf) {
+         return st;
+     }
+ 
++    sp_bpe_pieces_.clear();
++    sp_bpe_unk_ = -1;
++    if (model_ == "unigram" || model_ == "bpe") {
++        constexpr int32_t k_type_unknown = 2;
++        constexpr int32_t k_type_control = 3;
++        sp_bpe_pieces_.reserve(tokens_.size() * 2);
++        for (int id = 0; id < static_cast<int>(tokens_.size()); ++id) {
++            const std::string & piece = tokens_[static_cast<size_t>(id)];
++            const int32_t       type  = token_type_.empty() ? 1 : token_type_[static_cast<size_t>(id)];
++            if (type == k_type_unknown || piece == "<unk>") {
++                sp_bpe_unk_ = sp_bpe_unk_ < 0 ? id : sp_bpe_unk_;
++                continue;
++            }
++            if (type != k_type_control && !piece.empty()) {
++                sp_bpe_pieces_.emplace(piece, id);
++            }
++        }
++        if (sp_bpe_unk_ < 0) {
++            sp_bpe_unk_ = unk_id_;
++        }
++    }
++
+     return TRANSCRIBE_OK;
+ }
+ 
+@@ -1025,6 +1056,8 @@ transcribe_status Tokenizer::load_decode_only_gpt2(std::vector<std::string>   to
+     token_type_.clear();
+     merge_rank_.clear();
+     special_pieces_.clear();
++    sp_bpe_pieces_.clear();
++    sp_bpe_unk_ = -1;
+ 
+     unk_id_   = specials.unk_id;
+     bos_id_   = specials.bos_id;
+@@ -1046,6 +1079,8 @@ transcribe_status Tokenizer::load_decode_only_raw_bytes(std::vector<std::string>
+     token_type_.clear();
+     merge_rank_.clear();
+     special_pieces_.clear();
++    sp_bpe_pieces_.clear();
++    sp_bpe_unk_ = -1;
+ 
+     unk_id_   = specials.unk_id;
+     bos_id_   = specials.bos_id;
+diff --git a/src/transcribe-tokenizer.h b/src/transcribe-tokenizer.h
+index d3ac914..2c2ee26 100644
+--- a/src/transcribe-tokenizer.h
++++ b/src/transcribe-tokenizer.h
+@@ -296,6 +296,12 @@ class Tokenizer {
+     // impossible.
+     std::unordered_map<std::string, int32_t> merge_rank_;
+ 
++    // Cached full-vocabulary SentencePiece BPE lookup (built at load time for
++    // model_ == "unigram" / "bpe") so repeated phrase-boost encodes avoid
++    // rebuilding the hash map on every word.
++    std::unordered_map<std::string, int32_t> sp_bpe_pieces_;
++    int32_t                                  sp_bpe_unk_ = -1;
++
+     int unk_id_   = -1;
+     int bos_id_   = -1;
+     int eos_id_   = -1;
 diff --git a/tests/gigaam_rnnt_stream_unit.cpp b/tests/gigaam_rnnt_stream_unit.cpp
 index 8541996..d63f18e 100644
 --- a/tests/gigaam_rnnt_stream_unit.cpp

@@ -18,6 +18,8 @@ class PcmStreamNormalizer {
     this.maxChunkGap = const Duration(seconds: 1),
     this.minIntervals = 3,
     this.confirmationsRequired = 2,
+    this.minConfirmationInterval = const Duration(milliseconds: 150),
+    this.maxWindowJitterRatio = 2.5,
     this.declaredDeadband = 0.18,
     this.snapTolerance = 0.04,
     this.nonStandardChangeThreshold = 0.06,
@@ -27,6 +29,9 @@ class PcmStreamNormalizer {
        _activeInputRate = initialSampleRate.toDouble(),
        _numChannels = initialNumChannels,
        _stopwatch = stopwatch ?? Stopwatch();
+
+  static const _minPlausibleInstantRate = 3000.0;
+  static const _maxPlausibleInstantRate = 200000.0;
 
   static const _standardRates = <int>[
     8000,
@@ -61,6 +66,14 @@ class PcmStreamNormalizer {
   /// Consecutive agreeing rate estimates required to switch active rate.
   final int confirmationsRequired;
 
+  /// Minimum wall-clock separation required between consecutive rate
+  /// confirmations so queued chunk bursts cannot trigger a switch.
+  final Duration minConfirmationInterval;
+
+  /// Maximum allowed `maxInstantRate / minInstantRate` ratio across the active
+  /// timing window before suppressing rate updates as stall/burst jitter.
+  final double maxWindowJitterRatio;
+
   /// Relative deadband around [declaredSampleRate] to prevent jitter switching.
   final double declaredDeadband;
 
@@ -88,6 +101,7 @@ class PcmStreamNormalizer {
 
   double? _pendingRate;
   int _pendingConsecutive = 0;
+  int? _pendingTimestampUs;
 
   int _prevSample = 0;
   bool _hasPrevSample = false;
@@ -132,6 +146,7 @@ class PcmStreamNormalizer {
     _lastTimestampUs = null;
     _pendingConsecutive = 0;
     _pendingRate = null;
+    _pendingTimestampUs = null;
   }
 
   /// Normalizes one incoming little-endian PCM16 [chunk] to mono PCM16 at
@@ -268,14 +283,29 @@ class PcmStreamNormalizer {
       _lastTimestampUs = nowUs;
       return;
     }
-    if (nowUs - _lastTimestampUs! > maxChunkGap.inMicroseconds) {
+    final dtUs = nowUs - _lastTimestampUs!;
+    if (dtUs <= 0 || dtUs > maxChunkGap.inMicroseconds) {
+      resetTiming();
+      _anchorTimestampUs = nowUs;
+      _lastTimestampUs = nowUs;
+      return;
+    }
+    final instantRate = frameCount * 1e6 / dtUs;
+    if (instantRate < _minPlausibleInstantRate ||
+        instantRate > _maxPlausibleInstantRate) {
       resetTiming();
       _anchorTimestampUs = nowUs;
       _lastTimestampUs = nowUs;
       return;
     }
 
-    _window.addLast(_RateSample(timestampUs: nowUs, frames: frameCount));
+    _window.addLast(
+      _RateSample(
+        timestampUs: nowUs,
+        frames: frameCount,
+        instantRate: instantRate,
+      ),
+    );
     _windowFrames += frameCount;
     _lastTimestampUs = nowUs;
 
@@ -291,7 +321,20 @@ class PcmStreamNormalizer {
 
     final spanUs = nowUs - _anchorTimestampUs!;
     if (spanUs >= minWindowUs && _window.length >= minIntervals) {
-      _maybeUpdateRate(_windowFrames * 1e6 / spanUs);
+      var minRate = _window.first.instantRate;
+      var maxRate = minRate;
+      for (final sample in _window.skip(1)) {
+        final rate = sample.instantRate;
+        if (rate < minRate) minRate = rate;
+        if (rate > maxRate) maxRate = rate;
+      }
+      if (maxRate > minRate * maxWindowJitterRatio) {
+        _pendingConsecutive = 0;
+        _pendingRate = null;
+        _pendingTimestampUs = null;
+        return;
+      }
+      _maybeUpdateRate(_windowFrames * 1e6 / spanUs, nowUs);
     }
   }
 
@@ -315,7 +358,7 @@ class PcmStreamNormalizer {
     return (clamped, false);
   }
 
-  void _maybeUpdateRate(double measuredRate) {
+  void _maybeUpdateRate(double measuredRate, int nowUs) {
     final (candidate, snapped) = _selectTargetRate(measuredRate);
     final differs = snapped
         ? candidate != _activeInputRate
@@ -323,19 +366,27 @@ class PcmStreamNormalizer {
     if (!differs) {
       _pendingConsecutive = 0;
       _pendingRate = null;
+      _pendingTimestampUs = null;
       return;
     }
     final pending = _pendingRate;
     if (pending != null &&
         (candidate / pending - 1).abs() <= nonStandardChangeThreshold) {
+      if (nowUs - _pendingTimestampUs! <
+          minConfirmationInterval.inMicroseconds) {
+        return;
+      }
       _pendingConsecutive++;
+      _pendingTimestampUs = nowUs;
     } else {
       _pendingRate = candidate;
       _pendingConsecutive = 1;
+      _pendingTimestampUs = nowUs;
     }
     if (_pendingConsecutive >= confirmationsRequired) {
       _pendingConsecutive = 0;
       _pendingRate = null;
+      _pendingTimestampUs = null;
       _setActiveRate(candidate);
     }
   }
@@ -355,8 +406,13 @@ class PcmStreamNormalizer {
 }
 
 class _RateSample {
-  const _RateSample({required this.timestampUs, required this.frames});
+  const _RateSample({
+    required this.timestampUs,
+    required this.frames,
+    required this.instantRate,
+  });
 
   final int timestampUs;
   final int frames;
+  final double instantRate;
 }
