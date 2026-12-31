@@ -187,18 +187,13 @@ class ResourceInstaller {
       throw InstallCanceledException(id);
     }
 
-    final progressFn = ((JSNumber received, JSNumber total) {
-      if (cancelToken?.isCanceled ?? false) {
-        _jsAbort(namespace.toJS, id.toJS);
-        return;
-      }
-      onProgress?.call(
-        InstallProgress(
-          receivedBytes: received.toDartInt,
-          totalBytes: total.toDartInt,
-        ),
-      );
-    }).toJS;
+    void onCancel() => _jsAbort(namespace.toJS, id.toJS);
+    cancelToken?.addListener(onCancel);
+    final progressFn = _buildProgressCallback(
+      id,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+    );
 
     try {
       final actualSha = (await _jsDownloadAndStore(
@@ -218,21 +213,10 @@ class ResourceInstaller {
         throw HashMismatchException(id, actualSha);
       }
       return pathFor(id);
-    } on Object catch (error) {
-      if (cancelToken?.isCanceled ?? false) {
-        throw InstallCanceledException(id);
-      }
-      final message = '$error';
-      if (message.contains('MNEME_CANCELED')) {
-        throw InstallCanceledException(id);
-      }
-      if (message.startsWith('MNEME_HASH_MISMATCH:')) {
-        throw HashMismatchException(
-          id,
-          message.substring('MNEME_HASH_MISMATCH:'.length),
-        );
-      }
-      rethrow;
+    } on Object catch (error, stackTrace) {
+      _rethrowMappedError(id, error, stackTrace, cancelToken: cancelToken);
+    } finally {
+      cancelToken?.removeListener(onCancel);
     }
   }
 
@@ -252,6 +236,8 @@ class ResourceInstaller {
       throw InstallCanceledException(id);
     }
 
+    void onCancel() => _jsAbort(namespace.toJS, id.toJS);
+    cancelToken?.addListener(onCancel);
     final progressFn = _buildProgressCallback(
       id,
       cancelToken: cancelToken,
@@ -277,6 +263,8 @@ class ResourceInstaller {
       return id.endsWith('.zst') ? decodeZstdBytes(bytes) : bytes;
     } on Object catch (error, stackTrace) {
       _rethrowMappedError(id, error, stackTrace, cancelToken: cancelToken);
+    } finally {
+      cancelToken?.removeListener(onCancel);
     }
   }
 
@@ -312,10 +300,12 @@ class ResourceInstaller {
     if (message.contains('MNEME_CANCELED')) {
       throw InstallCanceledException(id);
     }
-    if (message.startsWith('MNEME_HASH_MISMATCH:')) {
+    const mismatchPrefix = 'MNEME_HASH_MISMATCH:';
+    final mismatchIndex = message.indexOf(mismatchPrefix);
+    if (mismatchIndex >= 0) {
       throw HashMismatchException(
         id,
-        message.substring('MNEME_HASH_MISMATCH:'.length),
+        message.substring(mismatchIndex + mismatchPrefix.length).trim(),
       );
     }
     Error.throwWithStackTrace(error, stackTrace);
