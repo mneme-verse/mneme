@@ -59,6 +59,7 @@ flutter:
   assets:
     - assets/images/
     - assets/database/
+    - assets/rbnf/
 
   fonts:
     - family: CormorantGaramond

@@ -46,12 +46,14 @@ class LocatedPassage {
     required this.endToken,
     this.poemKey = '',
     this.poemAuthorNames = '',
+    this.language = '',
   });
 
   final int poemId;
   final String poemKey;
   final String poemTitle;
   final String poemAuthorNames;
+  final String language;
   final NormalizedText normalizedText;
   final int startToken;
   final int endToken;
@@ -69,6 +71,7 @@ class RecitationTarget {
     required this.poemTitle,
     required this.poemBody,
     this.poemAuthorNames = '',
+    this.language = '',
     this.startToken,
     this.endToken,
   });
@@ -77,6 +80,7 @@ class RecitationTarget {
   final String poemKey;
   final String poemTitle;
   final String poemAuthorNames;
+  final String language;
   final String poemBody;
   final int? startToken;
   final int? endToken;
@@ -176,6 +180,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     required this._poetryRepository,
     this._target,
     this._phonemizer,
+    this._numberNormalizer,
     this.autoDownloadGuard,
     this.onCellularAutoDownloadBlocked,
     String? languageFilter,
@@ -204,6 +209,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;
   final Phonemizer? _phonemizer;
+  final NumberNormalizer? _numberNormalizer;
   final AutoDownloadGuard? autoDownloadGuard;
   final void Function(VoidCallback onAllowAlways)?
   onCellularAutoDownloadBlocked;
@@ -370,8 +376,33 @@ class RecitationCubit extends Cubit<RecitationState> {
         );
         return;
       }
-      _attempt++;
+      final attempt = ++_attempt;
       _pendingText = null;
+      final normalized = _normalizedFor(
+        target.poemId,
+        target.poemKey,
+        target.poemBody,
+      );
+      final start = (target.startToken ?? 0).clamp(0, normalized.tokens.length);
+      final end = (target.endToken ?? normalized.tokens.length).clamp(
+        start,
+        normalized.tokens.length,
+      );
+      final expectedKeys = [
+        for (var i = start; i < end; i++) normalized.tokens[i].key,
+      ];
+      final lang = target.language.isNotEmpty
+          ? target.language
+          : _languageFilter;
+      final toLoad = _unloadedNumberLanguages(
+        hypothesisKeys: fullKeys,
+        expectedKeys: expectedKeys,
+        language: lang,
+      );
+      if (toLoad.isNotEmpty &&
+          !await _ensureNumberLanguagesLoaded(toLoad, attempt)) {
+        return;
+      }
       final located = _alignTarget(target, fullKeys);
       emit(
         state.copyWith(
@@ -546,6 +577,15 @@ class RecitationCubit extends Cubit<RecitationState> {
                   valid = false;
                   break;
                 }
+                final toLoad = _unloadedNumberLanguagesForCandidates(
+                  candidates,
+                  window.keys,
+                );
+                if (toLoad.isNotEmpty &&
+                    !await _ensureNumberLanguagesLoaded(toLoad, attempt)) {
+                  valid = false;
+                  break;
+                }
                 final next = _locateBest(candidates, window.keys);
                 if (_shouldTransition(
                   current: currentLocated,
@@ -602,6 +642,14 @@ class RecitationCubit extends Cubit<RecitationState> {
           if (!isClosed &&
               attempt == _attempt &&
               state.phase == RecitationPhase.listening) {
+            final toLoad = _unloadedNumberLanguagesForCandidates(
+              candidates,
+              activeKeys,
+            );
+            if (toLoad.isNotEmpty &&
+                !await _ensureNumberLanguagesLoaded(toLoad, attempt)) {
+              break;
+            }
             final located = _locateBest(candidates, activeKeys);
             final displayHypothesis = _displayHypothesis(
               fullNormalized,
@@ -886,6 +934,81 @@ class RecitationCubit extends Cubit<RecitationState> {
     return aligned;
   }
 
+  List<String> _unloadedNumberLanguages({
+    required List<String> hypothesisKeys,
+    required List<String> expectedKeys,
+    required String? language,
+  }) {
+    final normalizer = _numberNormalizer;
+    if (normalizer == null) return const [];
+    final hypHasDigits = hasDigitStartingToken(hypothesisKeys);
+    final expHasDigits = hasDigitStartingToken(expectedKeys);
+    if (!hypHasDigits && !expHasDigits) return const [];
+    final toLoad = <String>{};
+    if (hypHasDigits) {
+      for (final lang in normalizer.languagesToPreload(
+        language: language,
+        tokens: expectedKeys,
+      )) {
+        if (!normalizer.isLoaded(lang)) toLoad.add(lang);
+      }
+    }
+    if (expHasDigits) {
+      for (final lang in normalizer.languagesToPreload(
+        language: language,
+        tokens: hypothesisKeys,
+      )) {
+        if (!normalizer.isLoaded(lang)) toLoad.add(lang);
+      }
+    }
+    return toLoad.toList();
+  }
+
+  List<String> _unloadedNumberLanguagesForCandidates(
+    List<RecitationCandidate> candidates,
+    List<String> hypothesisKeys,
+  ) {
+    final normalizer = _numberNormalizer;
+    if (normalizer == null || candidates.isEmpty) return const [];
+    final toLoad = <String>{};
+    for (final candidate in candidates) {
+      final normalized = _normalizedFor(
+        candidate.poemId,
+        candidate.poemKey,
+        candidate.poemBody,
+      );
+      final start = candidate.startToken.clamp(0, normalized.tokens.length);
+      final end = candidate.endToken.clamp(start, normalized.tokens.length);
+      final expectedKeys = [
+        for (var i = start; i < end; i++) normalized.tokens[i].key,
+      ];
+      final lang = candidate.language.isNotEmpty
+          ? candidate.language
+          : _languageFilter;
+      toLoad.addAll(
+        _unloadedNumberLanguages(
+          hypothesisKeys: hypothesisKeys,
+          expectedKeys: expectedKeys,
+          language: lang,
+        ),
+      );
+    }
+    return toLoad.toList();
+  }
+
+  Future<bool> _ensureNumberLanguagesLoaded(
+    List<String> languages,
+    int attempt,
+  ) async {
+    final normalizer = _numberNormalizer!;
+    for (final lang in languages) {
+      await normalizer.preload(lang);
+    }
+    return !isClosed &&
+        attempt == _attempt &&
+        state.phase == RecitationPhase.listening;
+  }
+
   /// Aligns [hypothesisKeys] directly against a fixed [RecitationTarget].
   _Located _alignTarget(
     RecitationTarget target,
@@ -906,6 +1029,7 @@ class RecitationCubit extends Cubit<RecitationState> {
       poemKey: target.poemKey,
       poemTitle: target.poemTitle,
       poemAuthorNames: target.poemAuthorNames,
+      language: target.language,
       normalizedText: normalized,
       startToken: start,
       endToken: end,
@@ -936,6 +1060,8 @@ class RecitationCubit extends Cubit<RecitationState> {
       expectedKeys: expectedKeys,
       hypothesisKeys: hypothesisKeys,
       phonemizer: _phonemizer,
+      numberNormalizer: _numberNormalizer,
+      language: base.language.isNotEmpty ? base.language : _languageFilter,
     );
     final span = expectedKeys.isEmpty
         ? hypothesisKeys.length
@@ -952,6 +1078,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         poemKey: base.poemKey,
         poemTitle: base.poemTitle,
         poemAuthorNames: base.poemAuthorNames,
+        language: base.language,
         normalizedText: normalized,
         startToken: clampedStart,
         endToken: clampedEnd,
@@ -1226,6 +1353,10 @@ class RecitationCubit extends Cubit<RecitationState> {
           expectedKeys: expectedKeys,
           hypothesisKeys: hypothesisKeys,
           phonemizer: _phonemizer,
+          numberNormalizer: _numberNormalizer,
+          language: candidate.language.isNotEmpty
+              ? candidate.language
+              : _languageFilter,
         );
         // Precision against the window being aligned: a transcript
         // longer than the window scores its best window-sized span, so
@@ -1261,6 +1392,7 @@ class RecitationCubit extends Cubit<RecitationState> {
             poemKey: candidate.poemKey,
             poemTitle: candidate.poemTitle,
             poemAuthorNames: candidate.poemAuthorNames,
+            language: candidate.language,
             normalizedText: normalized,
             startToken: offset,
             endToken: end,

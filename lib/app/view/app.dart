@@ -20,6 +20,7 @@ import 'package:mneme/features/search/voice/voice_search_controller.dart'
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/cross_script_phonetics.dart';
+import 'package:mneme/recitation/number_normalizer.dart';
 import 'package:mneme/recitation/phonetics/uccharan_phonemizer.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
@@ -56,6 +57,9 @@ typedef StudyDatabaseOpener = StudyDatabase Function();
 /// the returned instance and disposes it when disposed.
 typedef PhonemizerOpener = Phonemizer? Function();
 
+/// Factory that creates a [NumberNormalizer] for recitation alignment.
+typedef NumberNormalizerOpener = NumberNormalizer Function();
+
 /// Root widget. Owns the open corpus databases for active languages and the
 /// repositories derived from them.
 class App extends StatefulWidget {
@@ -69,6 +73,7 @@ class App extends StatefulWidget {
     this.prefs,
     this.speechModel,
     this.phonemizerOpener,
+    this.numberNormalizerOpener,
     this.shareIntentService,
     this.webSession,
     this.autoDownloadGuard,
@@ -93,6 +98,10 @@ class App extends StatefulWidget {
   /// Optional factory for the G2P phonemizer; defaults to
   /// [UccharanPhonemizer.tryCreate].
   final PhonemizerOpener? phonemizerOpener;
+
+  /// Optional factory for the CLDR RBNF number normalizer; defaults to
+  /// [CldrNumberNormalizer.new].
+  final NumberNormalizerOpener? numberNormalizerOpener;
 
   /// Optional share-intent bridge for Android `ACTION_SEND` / `ACTION_VIEW`.
   final ShareIntentService? shareIntentService;
@@ -125,6 +134,7 @@ class _AppState extends State<App> {
   StreamSubscription<DownloadManagerState>? _downloadBusySub;
   StreamSubscription<DownloadCompletionEvent>? _downloadEventsSub;
   late final Phonemizer? _phonemizer;
+  late final NumberNormalizer _numberNormalizer;
   late final ShareIntentService _shareIntentService;
   late final bool _ownsShareService;
   late final WebSessionController _webSession;
@@ -189,6 +199,8 @@ class _AppState extends State<App> {
     if (_phonemizer case final phonemizer?) {
       unawaited(phonemizer.prepare());
     }
+    _numberNormalizer =
+        (widget.numberNormalizerOpener ?? CldrNumberNormalizer.new)();
     _ownsShareService = widget.shareIntentService == null;
     _shareIntentService = widget.shareIntentService ?? ShareIntentService();
     _shareSubscription = _shareIntentService.shares.listen(_onIncomingShare);
@@ -828,6 +840,7 @@ class _AppState extends State<App> {
         RepositoryProvider.value(value: FtsModuleReloader(_reloadFtsDatabase)),
         if (_phonemizer case final phonemizer?)
           RepositoryProvider<Phonemizer>.value(value: phonemizer),
+        RepositoryProvider<NumberNormalizer>.value(value: _numberNormalizer),
       ],
       child: withPreferences,
     );

@@ -286,6 +286,7 @@ class _ReaderViewState extends State<ReaderView> {
       resources: _maybeRead<ResourceRepository>(context),
       downloadManager: maybeReadDownloadManager(context),
       phonemizer: maybeReadPhonemizer(context),
+      numberNormalizer: maybeReadNumberNormalizer(context),
       autoDownloadGuard: _maybeRead<AutoDownloadGuard>(context),
       driverFactory: widget.voiceDriverFactory,
       onTranscriptChanged: _setQueryFromVoice,
@@ -306,6 +307,7 @@ class _ReaderViewState extends State<ReaderView> {
       poemKey: poem.poemKey,
       poemTitle: poem.title,
       poemAuthorNames: poem.authorNames,
+      language: poem.language,
       poemBody: poem.body,
     );
   }
@@ -1391,6 +1393,7 @@ class _ReaderViewState extends State<ReaderView> {
           poemKey: poem.poemKey,
           poemTitle: poem.title,
           poemAuthorNames: poem.authorNames,
+          language: poem.language,
           poemBody: poem.body,
         ),
         onAuthorTap: onAuthorTap,

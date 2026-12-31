@@ -10,8 +10,10 @@ library;
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/cross_script_phonetics.dart';
+import 'package:mneme/recitation/number_normalizer.dart';
 
 export 'package:mneme/recitation/cross_script_phonetics.dart';
+export 'package:mneme/recitation/number_normalizer.dart';
 
 /// Verdict for one expected word.
 enum WordVerdict {
@@ -88,15 +90,19 @@ const minLocatedScore = 0.5;
 const _costExact = 0;
 const _costCompoundExact = 1;
 const _costCrossScript = 1;
+const _costNumber = 1;
 const _costResegmentExact = 2;
 const _costCrossScriptCompound = 2;
+const _costNumberCompound = 2;
 const _costDelete = 10;
 const _costInsert = 10;
 const _costSubstitute = 10;
 
 const _maxCrossScriptSpan = 3;
-const int _ringSize = _maxCrossScriptSpan + 1;
+const int _maxNumberSpan = maxNumberSpan;
+const int _ringSize = _maxNumberSpan + 1;
 const _opCrossScriptBase = 16;
+const _opNumberBase = 32;
 
 /// Aligns [hypothesisKeys] against [expectedKeys] with word edit distance.
 ///
@@ -115,6 +121,12 @@ const _opCrossScriptBase = 16;
 /// Cyrillic↔Latin) are matched via `any_ascii` romanization and Double
 /// Metaphone phonetic codes across 1:1 and multi-token spans up to length 3.
 ///
+/// When [allowNumberNormalization] is `true` (default) and [numberNormalizer]
+/// is supplied, digit expressions (integers, grouped thousands, and short
+/// attached or separated suffixes) match equivalent CLDR RBNF word numbers
+/// across spans up to [maxNumberSpan] tokens using [language] (or script
+/// fallback when omitted). Word-to-word mismatches remain errors.
+///
 /// Substitutions cost the same as delete or insert (`10`) and win ties, so a
 /// misrecognized word reports what was heard instead of skipping ahead to
 /// cherry-pick isolated words. Insertions (repeated or restarted words) never
@@ -127,13 +139,19 @@ AlignmentResult alignRecitation({
   required List<String> expectedKeys,
   required List<String> hypothesisKeys,
   bool allowCrossScript = true,
+  bool allowNumberNormalization = true,
   Phonemizer? phonemizer,
+  NumberNormalizer? numberNormalizer,
+  String? language,
 }) {
   final operations = _computeAlignment(
     expectedKeys,
     hypothesisKeys,
     allowCrossScript: allowCrossScript,
+    allowNumberNormalization: allowNumberNormalization,
     phonemizer: phonemizer,
+    numberNormalizer: numberNormalizer,
+    language: language,
   );
 
   var lastHeardOp = -1;
@@ -198,6 +216,7 @@ AlignmentResult alignRecitation({
           ));
         tokenIndex += 2;
       case _OpType.crossScript:
+      case _OpType.numberMatch:
         final hypStart = op.hypothesisIndex - op.hypLen + 1;
         if (firstMatchedHyp < 0) firstMatchedHyp = hypStart;
         lastMatchedHyp = op.hypothesisIndex;
@@ -262,14 +281,20 @@ double scoreRecitation({
   required List<String> expectedKeys,
   required List<String> hypothesisKeys,
   bool allowCrossScript = true,
+  bool allowNumberNormalization = true,
   Phonemizer? phonemizer,
+  NumberNormalizer? numberNormalizer,
+  String? language,
 }) {
   if (hypothesisKeys.isEmpty) return 0;
   final matched = alignRecitation(
     expectedKeys: expectedKeys,
     hypothesisKeys: hypothesisKeys,
     allowCrossScript: allowCrossScript,
+    allowNumberNormalization: allowNumberNormalization,
     phonemizer: phonemizer,
+    numberNormalizer: numberNormalizer,
+    language: language,
   ).matchedWords;
   return (matched / hypothesisKeys.length).clamp(0.0, 1.0);
 }
@@ -287,14 +312,29 @@ enum _OpType {
   delete,
   insert,
   crossScript,
+  numberMatch,
 }
 
 int _encodeCrossScriptOp(int expLen, int hypLen) =>
     _opCrossScriptBase + (expLen - 1) * _maxCrossScriptSpan + (hypLen - 1);
 
+int _encodeNumberOp(int expLen, int hypLen) =>
+    _opNumberBase + (expLen - 1) * _maxNumberSpan + (hypLen - 1);
+
 typedef _Op = ({_OpType type, int hypothesisIndex, int expLen, int hypLen});
 
 _Op _decodeOp(int opCode, int j) {
+  if (opCode >= _opNumberBase) {
+    final encoded = opCode - _opNumberBase;
+    final expLen = (encoded ~/ _maxNumberSpan) + 1;
+    final hypLen = (encoded % _maxNumberSpan) + 1;
+    return (
+      type: _OpType.numberMatch,
+      hypothesisIndex: j - 1,
+      expLen: expLen,
+      hypLen: hypLen,
+    );
+  }
   if (opCode >= _opCrossScriptBase) {
     final encoded = opCode - _opCrossScriptBase;
     final expLen = (encoded ~/ _maxCrossScriptSpan) + 1;
@@ -308,8 +348,13 @@ _Op _decodeOp(int opCode, int j) {
   }
   final type = _OpType.values[opCode];
   return switch (type) {
-    _OpType.match || _OpType.substitute || _OpType.crossScript => (
-      type: type == _OpType.crossScript ? _OpType.substitute : type,
+    _OpType.match ||
+    _OpType.substitute ||
+    _OpType.crossScript ||
+    _OpType.numberMatch => (
+      type: type == _OpType.crossScript || type == _OpType.numberMatch
+          ? _OpType.substitute
+          : type,
       hypothesisIndex: j - 1,
       expLen: 1,
       hypLen: 1,
@@ -541,6 +586,34 @@ class _CrossScriptContext {
   }
 }
 
+class _NumberMatchContext {
+  _NumberMatchContext._(this.matchesByExpectedEnd);
+
+  final List<Map<int, List<NumericMatch>>?> matchesByExpectedEnd;
+
+  static _NumberMatchContext? tryBuild({
+    required List<String> expectedKeys,
+    required List<String> hypothesisKeys,
+    required bool allowNumberNormalization,
+    required NumberNormalizer? numberNormalizer,
+    required String? language,
+  }) {
+    if (!allowNumberNormalization ||
+        numberNormalizer == null ||
+        expectedKeys.isEmpty ||
+        hypothesisKeys.isEmpty) {
+      return null;
+    }
+    final table = buildNumericMatchTable(
+      expectedKeys: expectedKeys,
+      hypothesisKeys: hypothesisKeys,
+      normalizer: numberNormalizer,
+      language: language,
+    );
+    return table == null ? null : _NumberMatchContext._(table);
+  }
+}
+
 const _bandedThreshold = 250000;
 const _initialBand = 128;
 const _maxBand = 1024;
@@ -550,13 +623,23 @@ List<_Op> _computeAlignment(
   List<String> expectedKeys,
   List<String> hypothesisKeys, {
   required bool allowCrossScript,
+  required bool allowNumberNormalization,
   required Phonemizer? phonemizer,
+  required NumberNormalizer? numberNormalizer,
+  required String? language,
 }) {
   final context = _CrossScriptContext.tryBuild(
     expectedKeys: expectedKeys,
     hypothesisKeys: hypothesisKeys,
     allowCrossScript: allowCrossScript,
     phonemizer: phonemizer,
+  );
+  final numberContext = _NumberMatchContext.tryBuild(
+    expectedKeys: expectedKeys,
+    hypothesisKeys: hypothesisKeys,
+    allowNumberNormalization: allowNumberNormalization,
+    numberNormalizer: numberNormalizer,
+    language: language,
   );
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
@@ -567,11 +650,17 @@ List<_Op> _computeAlignment(
         hypothesisKeys,
         band,
         context,
+        numberContext,
       );
       if (!touchedEdge) return ops;
     }
   }
-  return _computeFullAlignment(expectedKeys, hypothesisKeys, context);
+  return _computeFullAlignment(
+    expectedKeys,
+    hypothesisKeys,
+    context,
+    numberContext,
+  );
 }
 
 (List<_Op>, bool) _computeBandedAlignment(
@@ -579,6 +668,7 @@ List<_Op> _computeAlignment(
   List<String> hypothesisKeys,
   int band,
   _CrossScriptContext? context,
+  _NumberMatchContext? numberContext,
 ) {
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
@@ -608,6 +698,7 @@ List<_Op> _computeAlignment(
     final expRun = context?.expectedRunLen[i - 1] ?? 0;
     final expAscii = context?.expectedAscii[i - 1] ?? '';
     final expCodes = context?.expectedCodes[i - 1] ?? const {};
+    final expNumMatches = numberContext?.matchesByExpectedEnd[i];
     final jLow = i - band > 0 ? i - band : 0;
     final jHigh = i + band < m ? i + band : m;
 
@@ -738,6 +829,27 @@ List<_Op> _computeAlignment(
         }
       }
 
+      // Numeric span matches (digits <-> CLDR RBNF word numbers).
+      final numPairs = expNumMatches?[j];
+      if (numPairs != null) {
+        for (final pair in numPairs) {
+          final expLen = pair.expLen;
+          final hypLen = pair.hypLen;
+          final prevCol = col + expLen - hypLen;
+          if (prevCol < 0 || prevCol >= stride) continue;
+          final prevCost = rows[(i - expLen) % _ringSize][prevCol];
+          if (prevCost >= _infCost) continue;
+          final cost = (expLen == 1 && hypLen == 1)
+              ? _costNumber
+              : _costNumberCompound;
+          final candidate = prevCost + cost;
+          if (candidate < best) {
+            best = candidate;
+            bestOpCode = _encodeNumberOp(expLen, hypLen);
+          }
+        }
+      }
+
       curr[col] = best;
       ops[rowOffset + col] = bestOpCode;
     }
@@ -788,6 +900,7 @@ List<_Op> _computeFullAlignment(
   List<String> expectedKeys,
   List<String> hypothesisKeys,
   _CrossScriptContext? context,
+  _NumberMatchContext? numberContext,
 ) {
   final n = expectedKeys.length;
   final m = hypothesisKeys.length;
@@ -813,6 +926,7 @@ List<_Op> _computeFullAlignment(
     final expRun = context?.expectedRunLen[i - 1] ?? 0;
     final expAscii = context?.expectedAscii[i - 1] ?? '';
     final expCodes = context?.expectedCodes[i - 1] ?? const {};
+    final expNumMatches = numberContext?.matchesByExpectedEnd[i];
 
     curr[0] = i * _costDelete;
     ops[rowOffset] = _OpType.delete.index;
@@ -928,6 +1042,23 @@ List<_Op> _computeFullAlignment(
               best = candidate;
               bestOpCode = _encodeCrossScriptOp(expLen, hypLen);
             }
+          }
+        }
+      }
+
+      // Numeric span matches (digits <-> CLDR RBNF word numbers).
+      final numPairs = expNumMatches?[j];
+      if (numPairs != null) {
+        for (final pair in numPairs) {
+          final expLen = pair.expLen;
+          final hypLen = pair.hypLen;
+          final cost = (expLen == 1 && hypLen == 1)
+              ? _costNumber
+              : _costNumberCompound;
+          final candidate = rows[(i - expLen) % _ringSize][j - hypLen] + cost;
+          if (candidate < best) {
+            best = candidate;
+            bestOpCode = _encodeNumberOp(expLen, hypLen);
           }
         }
       }

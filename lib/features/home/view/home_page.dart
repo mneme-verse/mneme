@@ -415,6 +415,7 @@ class _HomeViewState extends State<HomeView> {
                 poemKey: resolvedPoem.poemKey,
                 poemTitle: resolvedPoem.title,
                 poemAuthorNames: resolvedPoem.authorNames,
+                language: resolvedPoem.language,
                 poemBody: resolvedPoem.body,
                 startToken: saved.startToken,
                 endToken: saved.endToken,
@@ -1317,6 +1318,7 @@ class _HomeViewState extends State<HomeView> {
         resources: _maybeReadResources(),
         downloadManager: maybeReadDownloadManager(context),
         phonemizer: maybeReadPhonemizer(context),
+        numberNormalizer: maybeReadNumberNormalizer(context),
         autoDownloadGuard: guard,
         onCellularAutoDownloadBlocked: (onAllowAlways) {
           if (!mounted) return;

@@ -42,6 +42,15 @@ Phonemizer? maybeReadPhonemizer(BuildContext context) {
   }
 }
 
+/// Reads an optional [NumberNormalizer] provided by the widget tree.
+NumberNormalizer? maybeReadNumberNormalizer(BuildContext context) {
+  try {
+    return context.read<NumberNormalizer>();
+  } on ProviderNotFoundException {
+    return null;
+  }
+}
+
 /// Live recitation resources handed off seamlessly from voice search so the
 /// microphone, engine session, recorded PCM buffer, and located state stay
 /// uninterrupted during escalation.
@@ -203,6 +212,7 @@ class _RecitationPageState extends State<RecitationPage> {
           poetryRepository: context.read<PoetryRepository>(),
           target: widget.target,
           phonemizer: _maybeReadPhonemizer(context),
+          numberNormalizer: maybeReadNumberNormalizer(context),
           autoDownloadGuard: guard,
           onCellularAutoDownloadBlocked: (onAllowAlways) {
             if (!mounted) return;

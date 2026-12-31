@@ -508,6 +508,7 @@ class _AuthorViewState extends State<AuthorView> {
       resources: _maybeReadResources(),
       downloadManager: maybeReadDownloadManager(context),
       phonemizer: maybeReadPhonemizer(context),
+      numberNormalizer: maybeReadNumberNormalizer(context),
       autoDownloadGuard: guard,
       onCellularAutoDownloadBlocked: _onCellularAutoDownloadBlocked,
       driverFactory: widget.voiceDriverFactory,
