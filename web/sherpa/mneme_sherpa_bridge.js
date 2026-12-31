@@ -9,7 +9,7 @@
   var sharedWorker = null;
   var pending = new Map();
   var activeSessionId = null;
-  var activePrepareProgress = null;
+  var prepareProgressListeners = [];
 
   function workerUrl() {
     var base = (global.document && global.document.baseURI) || 'http://localhost/';
@@ -54,16 +54,18 @@
         return;
       }
       if (msg.type === 'progress') {
-        if (activePrepareProgress) {
-          try {
-            activePrepareProgress(
-              JSON.stringify({
-                stage: msg.stage || 'downloading',
-                receivedBytes: msg.receivedBytes || 0,
-                totalBytes: msg.totalBytes || 0,
-              })
-            );
-          } catch (_) {}
+        if (prepareProgressListeners.length > 0) {
+          var payload = JSON.stringify({
+            stage: msg.stage || 'downloading',
+            receivedBytes: msg.receivedBytes || 0,
+            totalBytes: msg.totalBytes || 0,
+          });
+          var listeners = prepareProgressListeners.slice();
+          for (var i = 0; i < listeners.length; i++) {
+            try {
+              listeners[i](payload);
+            } catch (_) {}
+          }
         }
         return;
       }
@@ -83,9 +85,11 @@
         entry.reject(err);
       });
       pending.clear();
-      sessions.forEach(function (_session, sid) {
+      sessions.forEach(function (session, sid) {
+        session.dead = true;
         reportSessionError(sid, err);
       });
+      activeSessionId = null;
       sharedWorker = null;
     };
     return sharedWorker;
@@ -110,11 +114,17 @@
     // Resolve relative wasmBaseUrl against the document base href so subpaths
     // like /main/ and /v0.4.0/ locate their own sherpa/ runtime assets.
     config.wasmBaseUrl = new URL(config.wasmBaseUrl || 'sherpa/', base).toString();
-    activePrepareProgress = typeof onProgress === 'function' ? onProgress : null;
+    var listener = typeof onProgress === 'function' ? onProgress : null;
+    if (listener) {
+      prepareProgressListeners.push(listener);
+    }
     try {
       await request({ type: 'prepare', config: config });
     } finally {
-      activePrepareProgress = null;
+      if (listener) {
+        var idx = prepareProgressListeners.indexOf(listener);
+        if (idx >= 0) prepareProgressListeners.splice(idx, 1);
+      }
     }
     var sessionId = 'sherpa-' + nextSessionId++;
     sessions.set(sessionId, {

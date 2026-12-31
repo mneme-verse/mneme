@@ -27,6 +27,7 @@ function createHarness({
   tokensText = '',
   throwOnFeed = false,
   throwOnDecode = false,
+  fetchOverride = null,
 } = {}) {
   const createdStreams = [];
   const freedStreams = [];
@@ -267,6 +268,10 @@ function createHarness({
       try {
         if (fetchDelayMs > 0) {
           await new Promise((r) => setTimeout(r, fetchDelayMs));
+        }
+        if (fetchOverride) {
+          const override = await fetchOverride(url);
+          if (override !== undefined) return override;
         }
         return {
           ok: true,
@@ -828,4 +833,93 @@ test('per-phrase :score overrides apply by term type and honor hotwordsScore=0',
   await hw.bridge.finalize(s3);
   hw.bridge.dispose(s3);
 });
+
+test('setVocabulary for a prepared session is retained until begin() while another session is active', async () => {
+  const tokens = ['<unk> 0', '▁вер 1', 'ую 2', '<blk> 3'].join('\n');
+  const hw = createHarness({
+    withVad: true,
+    withHotwords: true,
+    tokensText: tokens,
+  });
+  const cfg = JSON.stringify({
+    ...JSON.parse(hw.offlineConfig),
+    offline: {
+      hotwordsScore: 1.5,
+      hotwordsWordScore: 1.5,
+      hotwordsPrepScore: 0.4,
+      hotwordsPhraseScore: 1.2,
+    },
+  });
+  const s1 = await hw.bridge.prepare(cfg);
+  hw.bridge.begin(s1);
+  const s2 = await hw.bridge.prepare(cfg);
+  // Push vocabulary for s2 while s1 is still the active session in the worker.
+  hw.bridge.setVocabulary(s2, JSON.stringify(['верую']));
+  await new Promise((r) => setTimeout(r, 10));
+
+  await hw.bridge.finalize(s1);
+  hw.bridge.dispose(s1);
+
+  hw.bridge.begin(s2);
+  hw.bridge.feed(s2, new Float32Array(512).fill(0.8));
+  hw.bridge.feed(s2, new Float32Array(512).fill(0.0));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(hw.hotwordCalls.length >= 1);
+  assert.match(hw.hotwordCalls[hw.hotwordCalls.length - 1].hotwords, /▁вер ую/);
+  await hw.bridge.finalize(s2);
+  hw.bridge.dispose(s2);
+});
+
+test('concurrent prepare calls keep progress listeners active until both finish', async () => {
+  const h = createHarness({ prepareDelayMs: 25 });
+  const eventsA = [];
+  const eventsB = [];
+  await Promise.all([
+    h.bridge.prepare(h.config, (raw) => eventsA.push(JSON.parse(raw))),
+    h.bridge.prepare(h.config, (raw) => eventsB.push(JSON.parse(raw))),
+  ]);
+  assert.ok(eventsA.some((e) => e.stage === 'loading'));
+  assert.ok(eventsB.some((e) => e.stage === 'loading'));
+});
+
+test('prepare retries Silero VAD download after a transient fetch failure', async () => {
+  let vadAttempts = 0;
+  const h = createHarness({
+    withVad: true,
+    fetchOverride: async (url) => {
+      if (url.endsWith('silero_vad.onnx')) {
+        vadAttempts++;
+        if (vadAttempts === 1) {
+          return { ok: false, status: 404 };
+        }
+      }
+      return undefined;
+    },
+  });
+  const s1 = await h.bridge.prepare(h.offlineConfig);
+  assert.equal(vadAttempts, 1);
+  assert.equal(h.vadStats.configs.length, 0);
+  h.bridge.dispose(s1);
+
+  const s2 = await h.bridge.prepare(h.offlineConfig);
+  assert.equal(vadAttempts, 2);
+  assert.equal(h.vadStats.configs.length, 1);
+  h.bridge.dispose(s2);
+});
+
+test('fetchCachedBytes does not amplify non-retryable HTTP errors into 16 requests', async () => {
+  let encoderAttempts = 0;
+  const h = createHarness({
+    fetchOverride: async (url) => {
+      if (url.endsWith('encoder.onnx')) {
+        encoderAttempts++;
+        return { ok: false, status: 404 };
+      }
+      return undefined;
+    },
+  });
+  await assert.rejects(() => h.bridge.prepare(h.config), /HTTP 404/);
+  assert.equal(encoderAttempts, 1);
+});
+
 

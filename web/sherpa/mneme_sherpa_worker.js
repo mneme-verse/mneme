@@ -46,6 +46,7 @@ var energyVad = null;
 var activeVadConfig = Object.assign({}, DEFAULT_VAD_CONFIG);
 var activeOfflineConfig = Object.assign({}, DEFAULT_OFFLINE_CONFIG);
 var activeVocabulary = [];
+var sessionVocabularies = new Map();
 var encodedHotwords = '';
 var loadedModelId = null;
 var loadedMode = 'online';
@@ -664,47 +665,23 @@ async function fetchCachedBytes(url, onProgress) {
       }
       return cachedBytes;
     }
-    for (var attempt = 0; ; attempt++) {
-      try {
-        var response = await fetchResponseWithRetry(url);
-        var bytes = await readResponseBytes(response, onProgress);
-        try {
-          await cache.put(
-            url,
-            new Response(bytes, {
-              status: 200,
-              headers: { 'content-type': 'application/octet-stream' },
-            })
-          );
-        } catch (_) {
-          // Continue even if Cache Storage quota is full.
-        }
-        return bytes;
-      } catch (err) {
-        if (
-          (err && err.message && err.message.indexOf('Failed to fetch ') === 0) ||
-          attempt >= MAX_FETCH_RETRIES
-        ) {
-          throw err;
-        }
-        await delayMs(1000 * Math.pow(2, attempt));
-      }
-    }
-  }
-  for (var fallbackAttempt = 0; ; fallbackAttempt++) {
+    var response = await fetchResponseWithRetry(url);
+    var bytes = await readResponseBytes(response, onProgress);
     try {
-      var fallback = await fetchResponseWithRetry(url);
-      return await readResponseBytes(fallback, onProgress);
-    } catch (err) {
-      if (
-        (err && err.message && err.message.indexOf('Failed to fetch ') === 0) ||
-        fallbackAttempt >= MAX_FETCH_RETRIES
-      ) {
-        throw err;
-      }
-      await delayMs(1000 * Math.pow(2, fallbackAttempt));
+      await cache.put(
+        url,
+        new Response(bytes, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        })
+      );
+    } catch (_) {
+      // Continue even if Cache Storage quota is full.
     }
+    return bytes;
   }
+  var fallback = await fetchResponseWithRetry(url);
+  return readResponseBytes(fallback, onProgress);
 }
 
 function ensureDir(FS, path) {
@@ -975,7 +952,7 @@ async function prepareVad(Module, vadModelUrl, vadCfg, onProgress) {
   } catch (err) {
     console.warn('Silero VAD init failed, falling back to energy VAD:', err);
     freeVad();
-    vadAttemptedUrl = vadModelUrl;
+    vadAttemptedUrl = null;
   }
 }
 
@@ -1165,6 +1142,14 @@ function beginStream(sessionId) {
     throw new Error('Recognizer not prepared');
   }
   clearActiveStream();
+  if (sessionId && sessionVocabularies.has(sessionId)) {
+    activeVocabulary = sessionVocabularies.get(sessionId);
+    encodedHotwords = encodeVocabularyHotwords(
+      activeVocabulary,
+      loadedTokenTable,
+      activeOfflineConfig
+    );
+  }
   energyVad = createEnergyVad(activeVadConfig);
   if (loadedMode === 'online') {
     stream = createOnlineStreamWithHotwords(encodedHotwords);
@@ -1174,11 +1159,15 @@ function beginStream(sessionId) {
 }
 
 function setVocabulary(sessionId, vocabulary) {
+  var normalized = normalizeVocabulary(vocabulary);
+  if (sessionId) {
+    sessionVocabularies.set(sessionId, normalized);
+  }
   if (sessionId && activeSessionId && sessionId !== activeSessionId) {
     return;
   }
   var wasEmpty = activeVocabulary.length === 0;
-  activeVocabulary = normalizeVocabulary(vocabulary);
+  activeVocabulary = normalized;
   encodedHotwords = encodeVocabularyHotwords(
     activeVocabulary,
     loadedTokenTable,
@@ -1317,6 +1306,9 @@ function finalizeStream(sessionId) {
 }
 
 function disposeStream(sessionId) {
+  if (sessionId) {
+    sessionVocabularies.delete(sessionId);
+  }
   if (sessionId && activeSessionId && sessionId !== activeSessionId) {
     // Late dispose from an older take: never tear down the active session.
     return;
