@@ -20,7 +20,8 @@
 | `patches/russian_normaliser.patch` | Патч для `neuphonic/neutts` (регистрация `language="ru"` в C++ `LightNormaliser` для офлайн-инференса на Android/Web, сохранение `\u0301`, числа/даты/аббревиатуры, безопасный AVX2 check). |
 | `benchmarks/ru_poetry_prompts.jsonl` | 60 промптов для оценки: 20 классических строф, 15 коротких подсказок, 15 омографов с `\u0301` и 10 тех же омографов без ударений. |
 | `eval_ru_poetry.py` | Автооценка: WER/CER (`faster-whisper`), тишина/обрывы, F0 gender-flips, speaker cosine similarity, CPU RTF и вердикт Go/No-Go. |
-| `run_pipeline.sh` | Пошаговый оркестратор всех этапов (`RUNORM_MODEL=base`, `uroman` для `MMS_FA`). |
+| `Containerfile` | Образ `docker.io/nvidia/cuda:12.6.3-devel-ubuntu24.04` с преднастроенными системными утилитами для запуска обучения в **Podman** с RTX 4090. |
+| `run_pipeline.sh` | Пошаговый оркестратор всех этапов (`RUNORM_MODEL=base`, `uroman` для `MMS_FA`, автоопределение `podman`/`native` для сборки wheel). |
 | `requirements-ru.txt` | Python-зависимости (`runorm[ml,download]`, `ruaccent`, `uroman` и др.). |
 | `test_ru_text.py` | Юнит-тесты для `ru_text.py`, JSONL-бенчмарка и целостности C++-патча. |
 
@@ -31,11 +32,67 @@
 1. **Linux + NVIDIA RTX 4090 (24 GB VRAM)** и CUDA (для `train_minitts.py` хватает < 6 GB VRAM в BF16; 24 GB нужны главным образом для быстрого `Qwen3-TTS` на этапе `synth` и больших батчей).
 2. **~150–200 GB свободного места на NVMe SSD** (при использовании `AUDIO_FORMAT=flac` и стриминга/лимитов на `common_voice` / `balalaika_longform`).
    - Если рабочую папку лучше держать на другом диске, задай `export WORK_DIR=/mnt/nvme/neutts_ru`.
-3. **Системные утилиты:** `git`, `python3` (3.10+), `ffmpeg`, `docker` (для сборки manylinux-wheel в `patch-runtime`), `cmake`, `ninja`.
+3. **Системные утилиты:** `podman` + `nvidia-container-toolkit` (CDI: `nvidia.com/gpu=all`). При запуске через `tool/tts_train/Containerfile` утилиты `git`, `python3`, `ffmpeg`, `cmake`, `ninja` уже предустановлены внутри образа (при нативном запуске на хосте поставь их отдельно).
 4. **Доступ к Hugging Face:**
    - Прими лицензионные условия **NeuTTS Open License v1.1** на странице [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1).
    - Выполни авторизацию: `hf auth login` (или экспортируй `HF_TOKEN`).
 5. **Лицензионный статус:** базовые веса `neutts-mini-1` и производный чекпоинт подчиняются **NeuTTS Open License v1.1** (бесплатно для исследований и коммерции до \$1M/год). Не добавляйте NC/ND-веса в `docs/model-lock.json` без явного обновления политики лицензий Mneme.
+
+---
+
+## Запуск в Podman (RTX 4090)
+
+1. **Один раз настроить NVIDIA CDI и проверить GPU в Podman:**
+   ```bash
+   sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+   podman run --rm --device nvidia.com/gpu=all --security-opt=label=disable \
+     docker.io/nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi
+   ```
+
+2. **Собрать образ:**
+   ```bash
+   podman build -t mneme-tts-train -f tool/tts_train/Containerfile tool/tts_train
+   ```
+
+3. **Создать и запустить постоянный контейнер с RTX 4090:**
+   ```bash
+   export MNEME_REPO="$HOME/mneme"          # путь к локальному клону mneme
+   export TTS_WORK="/mnt/nvme/tts_work"     # каталог на NVMe SSD (~150-200 GB свободно)
+   mkdir -p "$TTS_WORK/home"
+
+   podman run -d --name mneme-tts \
+     --device nvidia.com/gpu=all \
+     --security-opt=label=disable \
+     --shm-size=16g \
+     --userns=keep-id \
+     -v "$MNEME_REPO:/workspace/mneme" \
+     -v "$TTS_WORK:/work" \
+     -w /workspace/mneme \
+     -e HOME=/work/home \
+     -e WORK_DIR=/work \
+     -e HF_HOME=/work/hf_cache \
+     -e PIP_CACHE_DIR=/work/pip_cache \
+     -e HF_TOKEN="${HF_TOKEN:-}" \
+     mneme-tts-train sleep infinity
+   ```
+   *(Если запускаешь через rootful `sudo podman`, убери флаг `--userns=keep-id`.)*
+
+4. **Запуск этапов внутри контейнера и управление:**
+   ```bash
+   # Интерактивная оболочка внутри контейнера (все этапы из раздела ниже можно гонять прямо там)
+   podman exec -it mneme-tts bash
+
+   # Или напрямую с хоста:
+   podman exec mneme-tts tool/tts_train/run_pipeline.sh setup
+   podman exec mneme-tts /work/venv/bin/pip install qwen-tts
+   podman exec -d mneme-tts tool/tts_train/run_pipeline.sh prepare   # долгий этап в фоне
+
+   # Управление жизненным циклом
+   podman ps
+   podman stop mneme-tts
+   podman start mneme-tts
+   podman rm -f mneme-tts
+   ```
 
 ---
 
@@ -123,6 +180,7 @@ tool/tts_train/run_pipeline.sh soup
 ```bash
 tool/tts_train/run_pipeline.sh patch-runtime
 ```
+Внутри Podman-контейнера wheel собирается нативно автоматически; на хосте по умолчанию используется `podman` (переопределяется через `WHEEL_BUILD_MODE=auto|native|podman|docker`).
 
 ### 10. Запекание встроенных голосов (`voices`)
 Создаёт постоянные `.mtv` файлы (~150 KB каждый) для Masha / Dima / Sveta:

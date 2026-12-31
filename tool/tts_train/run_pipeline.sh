@@ -28,6 +28,10 @@
 #   BATCH_SIZE=32 GRAD_ACCUM=1        RTX 4090 (24 GB VRAM) defaults (< 6 GB for BF16 37M)
 #   R1_STEPS=30000 R2_STEPS=3000      Training steps for Round 1 & Round 2 polish
 #   HF_REPO=""                        Optional private HF repo for checkpoint backups
+#   WHEEL_BUILD_MODE=auto             Wheel build mode: auto | native | podman | docker
+#   CONTAINER_ENGINE=""               Optional engine override when auto (defaults to podman, then docker)
+#   MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64
+#   PYTHON_TAG=cp312-cp312
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -62,6 +66,10 @@ CFG_STEPS="${CFG_STEPS:-6}"
 CFG_TEMP="${CFG_TEMP:-0.2}"
 CFG_VOICE="${CFG_VOICE:-0.3}"
 HF_REPO="${HF_REPO:-}"
+WHEEL_BUILD_MODE="${WHEEL_BUILD_MODE:-auto}"
+CONTAINER_ENGINE="${CONTAINER_ENGINE:-}"
+MANYLINUX_IMAGE="${MANYLINUX_IMAGE:-quay.io/pypa/manylinux_2_28_x86_64}"
+PYTHON_TAG="${PYTHON_TAG:-cp312-cp312}"
 RUNORM_MODEL="${RUNORM_MODEL:-base}"
 export RUNORM_MODEL
 SKIP_RUACCENT="${SKIP_RUACCENT:-0}"
@@ -309,7 +317,64 @@ stage_patch_runtime() {
       echo "[patch-runtime] Applied russian_normaliser.patch cleanly."
     fi
   )
-  "${FINETUNE_DIR}/scripts/build_linux_wheel.sh" "${NEUTTS_DIR}" "${WHEELS_DIR}"
+  mkdir -p "${WHEELS_DIR}"
+  rm -f "${WHEELS_DIR}"/neutts-*.whl
+
+  local mode="${WHEEL_BUILD_MODE}"
+  if [ "${mode}" = "auto" ]; then
+    if [ -f /run/.containerenv ] || [ -f /.dockerenv ]; then
+      mode="native"
+    elif [ -n "${CONTAINER_ENGINE}" ]; then
+      mode="${CONTAINER_ENGINE}"
+    elif command -v podman >/dev/null 2>&1; then
+      mode="podman"
+    elif command -v docker >/dev/null 2>&1; then
+      mode="docker"
+    else
+      mode="native"
+    fi
+  fi
+
+  case "${mode}" in
+    native)
+      echo "[patch-runtime] Building neutts wheel natively in current environment..."
+      python3 -m pip install --no-cache-dir scikit-build-core cmake ninja
+      python3 -m pip wheel --no-build-isolation --no-deps -w "${WHEELS_DIR}" "${NEUTTS_DIR}"
+      ;;
+    podman)
+      echo "[patch-runtime] Building neutts wheel with Podman (${MANYLINUX_IMAGE})..."
+      local podman_user_args=()
+      if [ "$(id -u)" != "0" ]; then
+        podman_user_args+=(--userns=keep-id)
+      fi
+      podman run --rm \
+        "${podman_user_args[@]}" \
+        --security-opt=label=disable \
+        -e HOME=/tmp \
+        -e PIP_CACHE_DIR=/tmp/pip-cache \
+        -e PY_TAG="${PYTHON_TAG}" \
+        -v "${NEUTTS_DIR}:/src/neutts" \
+        -v "${WHEELS_DIR}:/out/wheels" \
+        "${MANYLINUX_IMAGE}" \
+        bash -lc '
+          set -euo pipefail
+          PY="/opt/python/${PY_TAG}/bin/python"
+          "${PY}" -m pip install --no-cache-dir --user scikit-build-core cmake ninja
+          export PATH="/tmp/.local/bin:${PATH}"
+          "${PY}" -m pip wheel --no-build-isolation --no-deps -w /out/wheels /src/neutts
+          ls -lh /out/wheels/neutts-*.whl
+        '
+      ;;
+    docker)
+      echo "[patch-runtime] Building neutts wheel with Docker..."
+      "${FINETUNE_DIR}/scripts/build_linux_wheel.sh" "${NEUTTS_DIR}" "${WHEELS_DIR}"
+      ;;
+    *)
+      echo "ERROR: Invalid WHEEL_BUILD_MODE='${mode}'. Expected auto|native|podman|docker." >&2
+      exit 1
+      ;;
+  esac
+
   pip install --force-reinstall "${WHEELS_DIR}"/neutts-*.whl
   echo "[patch-runtime] Installed patched neutts wheel with language='ru'."
 }
