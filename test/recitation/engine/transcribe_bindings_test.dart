@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
@@ -88,6 +89,33 @@ void main() {
       expect(
         lastStreamSummary().toDartString(),
         'lang:ru:vocab:2:чудное',
+      );
+      expect(
+        bindings.streamSetVocabulary(
+          session,
+          vocabulary: const ['буря', 'мглою'],
+          language: 'ru',
+        ),
+        TranscribeBindings.statusOk,
+      );
+      expect(
+        lastStreamSummary().toDartString(),
+        'lang:ru:vocab:2:буря',
+      );
+      expect(
+        bindings.streamSetVocabulary(session),
+        TranscribeBindings.statusOk,
+      );
+      expect(lastStreamSummary().toDartString(), isEmpty);
+      final (offSt, offSession) = bindings.openSession('offline.gguf');
+      expect(offSt, TranscribeBindings.statusOk);
+      addTearDown(() => bindings.freeSession(offSession));
+      expect(
+        bindings.streamSetVocabulary(
+          offSession,
+          vocabulary: const ['тест'],
+        ),
+        TranscribeBindings.statusNotImplemented,
       );
     });
 
@@ -348,5 +376,193 @@ void main() {
       expect(sResErr, 8);
       expect(pResErr, isEmpty);
     });
+
+    test(
+      'OfflineTranscribeWorker runs native streaming ops off-thread',
+      () async {
+        final (status, session) = bindings.openSession('model.gguf');
+        expect(status, TranscribeBindings.statusOk);
+        addTearDown(() => bindings.freeSession(session));
+        expect(bindings.streamBegin(session), TranscribeBindings.statusOk);
+
+        final lastStreamSummary = ffi.DynamicLibrary.open(stubPath)
+            .lookupFunction<
+              ffi.Pointer<Utf8> Function(),
+              ffi.Pointer<Utf8> Function()
+            >('transcribe_last_stream_summary');
+
+        final worker = await OfflineTranscribeWorker.spawn(
+          libraryPath: stubPath,
+        );
+        addTearDown(worker.close);
+
+        expect(
+          await worker.streamFeed(session, Float32List(160)),
+          'stub transcript',
+        );
+        await worker.streamSetVocabulary(
+          session,
+          vocabulary: const ['мороз', 'солнце'],
+          language: 'ru',
+        );
+        expect(lastStreamSummary().toDartString(), 'lang:ru:vocab:2:мороз');
+        expect(await worker.streamFinalize(session), 'stub transcript');
+
+        await expectLater(
+          worker.streamFeed(ffi.nullptr, Float32List(160)),
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot feed stream'),
+            ),
+          ),
+        );
+        await expectLater(
+          worker.streamFinalize(ffi.nullptr),
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot finalize stream'),
+            ),
+          ),
+        );
+
+        worker.close();
+        await expectLater(
+          worker.streamFeed(session, Float32List(16)),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+        await expectLater(
+          worker.streamSetVocabulary(session, vocabulary: const ['a']),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+        await expectLater(
+          worker.streamFinalize(session),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+      },
+    );
+
+    test(
+      'TranscribeEngine offloads native streaming and offline to worker',
+      () async {
+        final lastStreamSummary = ffi.DynamicLibrary.open(stubPath)
+            .lookupFunction<
+              ffi.Pointer<Utf8> Function(),
+              ffi.Pointer<Utf8> Function()
+            >('transcribe_last_stream_summary');
+        final pushed = <String>[];
+        final engine = TranscribeEngine(
+          'model.gguf',
+          language: 'ru',
+          open: () => bindings,
+          spawnWorker: () =>
+              OfflineTranscribeWorker.spawn(libraryPath: stubPath),
+        )..onText = pushed.add;
+
+        await engine.prepare();
+        engine.begin();
+        expect(engine.text(), isEmpty);
+
+        // Rapid back-to-back feeds coalesce onto the serialized worker queue.
+        engine
+          ..feed(Float32List(80))
+          ..feed(Float32List(80))
+          ..feed(Float32List(80))
+          ..setVocabulary(const ['буря', 'мглою'])
+          ..setVocabulary(const ['буря', 'мглою']) // deduped no-op
+          ..setVocabulary(const [
+            'вихри',
+            'снежные',
+          ]); // supersedes stale queued
+        // Wait for worker responses while active so onText and text() update.
+        for (var i = 0; i < 50 && pushed.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(pushed, ['stub transcript']);
+        expect(engine.text(), 'stub transcript');
+        expect(await engine.finalize(), 'stub transcript');
+        expect(lastStreamSummary().toDartString(), 'lang:ru:vocab:2:вихри');
+        engine.dispose();
+
+        // Offline mode with worker isolate exercises _runInOfflineWorker.
+        final offlineEngine =
+            TranscribeEngine(
+                'offline.gguf',
+                language: 'ru',
+                open: () => bindings,
+                spawnWorker: () =>
+                    OfflineTranscribeWorker.spawn(libraryPath: stubPath),
+              )
+              ..begin()
+              ..feed(Float32List.fromList([0.25, -0.25]));
+        expect(await offlineEngine.finalize(), 'lang:ru');
+        offlineEngine.dispose();
+      },
+    );
+
+    test(
+      'TranscribeEngine surfaces worker streaming errors and handles dispose',
+      () async {
+        final errors = <Object>[];
+        final failingEngine =
+            TranscribeEngine(
+                'bad-text.gguf',
+                open: () => bindings,
+                spawnWorker: () =>
+                    OfflineTranscribeWorker.spawn(libraryPath: stubPath),
+              )
+              ..onError = errors.add
+              ..begin()
+              ..feed(Float32List(16));
+        // Allow background worker call to fail and populate _offlineError.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(errors, hasLength(1));
+        expect(
+          () => failingEngine.feed(Float32List(16)),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+        failingEngine
+          ..feed(Float32List(16))
+          ..begin() // clear error via fresh take
+          ..feed(Float32List(16));
+        await expectLater(
+          failingEngine.finalize(),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+        failingEngine.dispose();
+
+        // Disposing while spawnWorker is still pending closes the late worker
+        // instead of leaking the isolate.
+        final pendingWorker = Completer<OfflineTranscribeWorker>();
+        final disposingEngine = TranscribeEngine(
+          'model.gguf',
+          open: () => bindings,
+          spawnWorker: () => pendingWorker.future,
+        );
+        final prepareFuture = disposingEngine.prepare();
+        disposingEngine.dispose();
+        final lateWorker = await OfflineTranscribeWorker.spawn(
+          libraryPath: stubPath,
+        );
+        pendingWorker.complete(lateWorker);
+        await expectLater(
+          prepareFuture,
+          throwsA(
+            isA<TranscribeEngineException>().having(
+              (e) => e.message,
+              'message',
+              contains('disposed'),
+            ),
+          ),
+        );
+        await expectLater(
+          lateWorker.streamFinalize(ffi.nullptr),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+      },
+    );
   });
 }

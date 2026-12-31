@@ -142,6 +142,13 @@ void main() {
       () => bindings.openSession(any()),
     ).thenReturn((0, ffi.Pointer<ffi.Void>.fromAddress(1)));
     when(() => bindings.streamBegin(any())).thenReturn(0);
+    when(
+      () => bindings.streamSetVocabulary(
+        any(),
+        vocabulary: any(named: 'vocabulary'),
+        language: any(named: 'language'),
+      ),
+    ).thenReturn(0);
     when(() => bindings.streamFeed(any(), any())).thenReturn(0);
     when(() => bindings.streamFinalize(any())).thenReturn(0);
     when(() => bindings.streamText(any())).thenReturn('Alpha beta gamma');

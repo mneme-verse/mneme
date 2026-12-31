@@ -27,6 +27,13 @@ void main() {
     ).thenReturn(0);
     when(() => bindings.streamFinalize(any())).thenReturn(0);
     when(() => bindings.streamText(any())).thenReturn('hello world');
+    when(
+      () => bindings.streamSetVocabulary(
+        any(),
+        vocabulary: any(named: 'vocabulary'),
+        language: any(named: 'language'),
+      ),
+    ).thenReturn(0);
   });
 
   TranscribeEngine openEngine({
@@ -684,6 +691,54 @@ void main() {
         engine.dispose();
         expect(engine.onText, isNull);
         expect(engine.onError, isNull);
+      },
+    );
+
+    test(
+      'setVocabulary forwards live updates to active native streams only',
+      () {
+        final engine = TranscribeEngine(
+          'model.gguf',
+          language: 'ru',
+          open: () => bindings,
+        );
+        when(
+          () => bindings.streamBegin(
+            any(),
+            vocabulary: any(named: 'vocabulary'),
+            language: any(named: 'language'),
+          ),
+        ).thenReturn(0);
+
+        engine.setVocabulary(const ['до']);
+        verifyNever(
+          () => bindings.streamSetVocabulary(
+            any(),
+            vocabulary: any(named: 'vocabulary'),
+            language: any(named: 'language'),
+          ),
+        );
+
+        engine
+          ..begin()
+          ..setVocabulary(const ['чудное', 'мгновенье']);
+        verify(
+          () => bindings.streamSetVocabulary(
+            any(),
+            vocabulary: const ['чудное', 'мгновенье'],
+            language: 'ru',
+          ),
+        ).called(1);
+
+        engine.setVocabulary(const []);
+        verify(
+          () => bindings.streamSetVocabulary(
+            any(),
+            language: 'ru',
+          ),
+        ).called(1);
+
+        engine.dispose();
       },
     );
   });

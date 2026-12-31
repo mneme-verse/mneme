@@ -1,0 +1,16 @@
+# Dev-only dependencies for offline boosting calibration and dataset generation.
+# Never added to pubspec.yaml or app builds.
+numpy>=1.26,<3
+scipy>=1.11,<2
+soundfile>=0.12,<1
+optuna>=3.6,<5
+huggingface_hub>=0.23,<2
+pyarrow>=15,<22
+requests>=2.31,<3
+zstandard>=0.22,<1
+piper-tts>=1.2,<2
+kokoro-onnx>=0.4,<1
+sherpa-onnx>=2.0.4,<3
+torch>=2.2,<3
+torchaudio>=2.2,<3
+omegaconf>=2.3,<3

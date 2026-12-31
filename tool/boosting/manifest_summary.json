@@ -1,0 +1,85 @@
+{
+  "seed": 20261229,
+  "corpus_release_tag": "data-v1.0+17",
+  "total_clips": 1040,
+  "by_language": {
+    "ru": {
+      "clips": 520,
+      "duration_min": 95.59,
+      "human_speakers": 171,
+      "mneme_poems": 131,
+      "splits": {
+        "train": 321,
+        "test": 97,
+        "val": 102
+      },
+      "layers": {
+        "human": 260,
+        "tts": 260
+      },
+      "sources": {
+        "fleurs_ru": 66,
+        "golos_crowd": 72,
+        "rulibrispeech": 122,
+        "piper:ru_RU-denis-medium": 29,
+        "piper:ru_RU-dmitri-medium": 27,
+        "piper:ru_RU-natasha-medium": 26,
+        "piper:ru_RU-ruslan-medium": 26,
+        "silero:aidar": 25,
+        "silero:baya": 25,
+        "silero:kseniya": 26,
+        "silero:xenia": 25,
+        "silero:eugene": 25,
+        "piper:ru_RU-irina-medium": 26
+      },
+      "error_types": {
+        "clean": 390,
+        "substitution_phonetic": 27,
+        "substitution_random": 27,
+        "preposition_delete": 24,
+        "word_skip": 27,
+        "stumble_restart": 25
+      },
+      "perturbations": 1039
+    },
+    "en": {
+      "clips": 520,
+      "duration_min": 96.92,
+      "human_speakers": 172,
+      "mneme_poems": 131,
+      "splits": {
+        "train": 309,
+        "val": 97,
+        "test": 114
+      },
+      "layers": {
+        "human": 260,
+        "tts": 260
+      },
+      "sources": {
+        "fleurs_en": 50,
+        "librispeech_other": 71,
+        "librispeech_clean": 81,
+        "fleurs_en_val": 58,
+        "piper:en_US-lessac-medium": 46,
+        "piper:en_US-amy-medium": 45,
+        "kokoro:af_heart": 18,
+        "piper:en_GB-alan-medium": 46,
+        "piper:en_GB-alba-medium": 46,
+        "kokoro:af_bella": 17,
+        "kokoro:am_michael": 14,
+        "kokoro:bf_emma": 14,
+        "kokoro:bm_george": 14
+      },
+      "error_types": {
+        "clean": 391,
+        "substitution_random": 26,
+        "preposition_delete": 26,
+        "word_skip": 26,
+        "stumble_restart": 25,
+        "substitution_phonetic": 26
+      },
+      "perturbations": 1042
+    }
+  }
+}

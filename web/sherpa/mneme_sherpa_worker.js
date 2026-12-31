@@ -30,7 +30,10 @@ var DEFAULT_OFFLINE_CONFIG = {
   maxUnboostedSegments: 3,
   maxUnboostedSamples: 45 * 16000,
   beamSize: 4,
-  hotwordsScore: 1.5,
+  hotwordsScore: 0.8,
+  hotwordsWordScore: 0.8,
+  hotwordsPrepScore: 0.8,
+  hotwordsPhraseScore: 0.8,
 };
 var wasmModule = null;
 var wasmLoadedFrom = null;
@@ -143,6 +146,10 @@ function vadConfigKey(cfg) {
 
 function resolveOfflineConfig(raw) {
   var src = raw && typeof raw === 'object' ? raw : {};
+  var hotwordsScore = finiteOr(
+    src.hotwordsScore,
+    DEFAULT_OFFLINE_CONFIG.hotwordsScore
+  );
   return {
     maxUnboostedSegments: Math.max(
       0,
@@ -166,10 +173,10 @@ function resolveOfflineConfig(raw) {
       1,
       Math.round(finiteOr(src.beamSize, DEFAULT_OFFLINE_CONFIG.beamSize))
     ),
-    hotwordsScore: finiteOr(
-      src.hotwordsScore,
-      DEFAULT_OFFLINE_CONFIG.hotwordsScore
-    ),
+    hotwordsScore: hotwordsScore,
+    hotwordsWordScore: finiteOr(src.hotwordsWordScore, hotwordsScore),
+    hotwordsPrepScore: finiteOr(src.hotwordsPrepScore, hotwordsScore),
+    hotwordsPhraseScore: finiteOr(src.hotwordsPhraseScore, hotwordsScore),
   };
 }
 
@@ -424,7 +431,29 @@ function tokenizeWordToPieces(word, table) {
   return pieces;
 }
 
-function encodePhraseToHotwordLine(term, table) {
+function resolveTermHotwordScore(words, offlineCfg) {
+  if (!offlineCfg) return null;
+  var globalScore = finiteOr(
+    offlineCfg.hotwordsScore,
+    DEFAULT_OFFLINE_CONFIG.hotwordsScore
+  );
+  if (globalScore <= 0) return 0;
+  var hasSingleChar = false;
+  for (var i = 0; i < words.length; i++) {
+    if (words[i].length === 1) {
+      hasSingleChar = true;
+      break;
+    }
+  }
+  if (words.length > 1) {
+    return hasSingleChar
+      ? finiteOr(offlineCfg.hotwordsPrepScore, globalScore)
+      : finiteOr(offlineCfg.hotwordsPhraseScore, globalScore);
+  }
+  return finiteOr(offlineCfg.hotwordsWordScore, globalScore);
+}
+
+function encodePhraseToHotwordLine(term, table, offlineCfg) {
   var words = term.split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
   var allPieces = [];
@@ -446,15 +475,35 @@ function encodePhraseToHotwordLine(term, table) {
   if (allPieces.length < 2 || allPieces[0].charAt(0) !== '\u2581') {
     return null;
   }
-  return allPieces.join(' ');
+  var line = allPieces.join(' ');
+  if (offlineCfg) {
+    var targetScore = resolveTermHotwordScore(words, offlineCfg);
+    if (targetScore === null || targetScore <= 0) {
+      return null;
+    }
+    var globalScore = finiteOr(
+      offlineCfg.hotwordsScore,
+      DEFAULT_OFFLINE_CONFIG.hotwordsScore
+    );
+    if (Math.abs(targetScore - globalScore) > 1e-6) {
+      line += ' :' + targetScore.toFixed(2);
+    }
+  }
+  return line;
 }
 
-function encodeVocabularyHotwords(vocabulary, table) {
+function encodeVocabularyHotwords(vocabulary, table, offlineCfg) {
   if (
     !table ||
     !table.hasWordStartMarker ||
     !Array.isArray(vocabulary) ||
     vocabulary.length === 0
+  ) {
+    return '';
+  }
+  if (
+    offlineCfg &&
+    finiteOr(offlineCfg.hotwordsScore, DEFAULT_OFFLINE_CONFIG.hotwordsScore) <= 0
   ) {
     return '';
   }
@@ -478,7 +527,7 @@ function encodeVocabularyHotwords(vocabulary, table) {
       }
     }
     for (var v = 0; v < variants.length; v++) {
-      var line = encodePhraseToHotwordLine(variants[v], table);
+      var line = encodePhraseToHotwordLine(variants[v], table, offlineCfg);
       if (line && !seen.has(line)) {
         seen.add(line);
         lines.push(line);
@@ -947,7 +996,8 @@ async function prepareRecognizer(config) {
   ) {
     encodedHotwords = encodeVocabularyHotwords(
       activeVocabulary,
-      loadedTokenTable
+      loadedTokenTable,
+      activeOfflineConfig
     );
     if (
       mode === 'offline' &&
@@ -1007,7 +1057,11 @@ async function prepareRecognizer(config) {
 
   loadedModule = Module;
   loadedTokenTable = parseTokensTable(tokensBytes);
-  encodedHotwords = encodeVocabularyHotwords(activeVocabulary, loadedTokenTable);
+  encodedHotwords = encodeVocabularyHotwords(
+    activeVocabulary,
+    loadedTokenTable,
+    activeOfflineConfig
+  );
 
   var featureDim = Number(config.featureDim) || 80;
   var modelType = config.modelType || '';
@@ -1125,7 +1179,11 @@ function setVocabulary(sessionId, vocabulary) {
   }
   var wasEmpty = activeVocabulary.length === 0;
   activeVocabulary = normalizeVocabulary(vocabulary);
-  encodedHotwords = encodeVocabularyHotwords(activeVocabulary, loadedTokenTable);
+  encodedHotwords = encodeVocabularyHotwords(
+    activeVocabulary,
+    loadedTokenTable,
+    activeOfflineConfig
+  );
   if (
     wasEmpty &&
     activeVocabulary.length > 0 &&

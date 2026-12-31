@@ -49,11 +49,13 @@ Future<String> runOfflineInIsolate(
   });
 }
 
-/// Long-lived worker isolate for offline `transcribe_run` calls.
+/// Long-lived worker isolate for offline `transcribe_run` and native streaming
+/// (`transcribe_stream_feed`, `transcribe_stream_set_vocabulary`,
+/// `transcribe_stream_finalize`) calls.
 ///
 /// Reuses one isolate and one loaded `DynamicLibrary` handle across an entire
-/// recitation take so multi-stanza readings avoid per-segment isolate spawn
-/// overhead.
+/// recitation take so inference and vocabulary graph rebuilds never block the
+/// UI or microphone capture isolate.
 class OfflineTranscribeWorker {
   OfflineTranscribeWorker._(this._isolate, this._requests, this._responses) {
     _responseSub = _responses.listen((message) {
@@ -90,13 +92,7 @@ class OfflineTranscribeWorker {
     return OfflineTranscribeWorker._(isolate, requestPort, responsePort);
   }
 
-  /// Runs one serialized offline transcription request on the worker isolate.
-  Future<String> run(
-    ffi.Pointer<ffi.Void> session,
-    Float32List pcm, {
-    List<String> vocabulary = const [],
-    String? language,
-  }) {
+  Future<String> _send(Object request) {
     if (_closed) {
       return Future<String>.error(
         const TranscribeEngineException('offline worker is closed'),
@@ -104,14 +100,54 @@ class OfflineTranscribeWorker {
     }
     final completer = Completer<String>();
     _pending = completer;
-    _requests.send((
+    _requests.send(request);
+    return completer.future;
+  }
+
+  /// Runs one serialized offline transcription request on the worker isolate.
+  Future<String> run(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm, {
+    List<String> vocabulary = const [],
+    String? language,
+  }) => _send((
+    'run',
+    session.address,
+    TransferableTypedData.fromList([pcm]),
+    List<String>.unmodifiable(vocabulary),
+    language,
+  ));
+
+  /// Feeds one PCM16-converted float32 chunk to an active native stream and
+  /// returns the latest transcript snapshot.
+  Future<String> streamFeed(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm,
+  ) => _send((
+    'stream_feed',
+    session.address,
+    TransferableTypedData.fromList([pcm]),
+  ));
+
+  /// Replaces the active native stream's vocabulary terms on the worker
+  /// isolate.
+  Future<void> streamSetVocabulary(
+    ffi.Pointer<ffi.Void> session, {
+    List<String> vocabulary = const [],
+    String? language,
+  }) async {
+    await _send((
+      'stream_set_vocab',
       session.address,
-      TransferableTypedData.fromList([pcm]),
       List<String>.unmodifiable(vocabulary),
       language,
     ));
-    return completer.future;
   }
+
+  /// Finalizes an active native stream on the worker isolate and returns the
+  /// final transcript snapshot.
+  Future<String> streamFinalize(ffi.Pointer<ffi.Void> session) =>
+      _send(('stream_finalize', session.address));
 
   /// Stops the worker isolate and releases its receive port. Idempotent.
   void close() {
@@ -148,33 +184,82 @@ class OfflineTranscribeWorker {
       }
       // coverage:ignore-end
       final out = replyPort;
-      if (out == null ||
-          message is! (int, TransferableTypedData, List<String>, String?)) {
-        return;
-      }
+      if (out == null) return;
       try {
-        bindings ??= libraryPath == null
+        TranscribeBindings resolveBindings() => bindings ??= libraryPath == null
             ? TranscribeBindings()
             : TranscribeBindings.fromLibrary(
                 ffi.DynamicLibrary.open(libraryPath),
               );
-        final (address, transferred, terms, language) = message;
-        final samples = transferred.materialize().asFloat32List();
-        final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
-        final status = bindings!.run(
-          ptr,
-          samples,
-          vocabulary: terms,
-          language: language,
-        );
-        if (status != TranscribeBindings.statusOk) {
-          out.send((
-            'error',
-            'cannot transcribe audio: ${bindings!.statusString(status)}',
-          ));
-          return;
+        switch (message) {
+          case (
+            'run',
+            final int address,
+            final TransferableTypedData transferred,
+            final List<String> terms,
+            final String? language,
+          ):
+            final lib = resolveBindings();
+            final samples = transferred.materialize().asFloat32List();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final status = lib.run(
+              ptr,
+              samples,
+              vocabulary: terms,
+              language: language,
+            );
+            if (status != TranscribeBindings.statusOk) {
+              out.send((
+                'error',
+                'cannot transcribe audio: ${lib.statusString(status)}',
+              ));
+              return;
+            }
+            out.send(lib.fullText(ptr));
+          case (
+            'stream_feed',
+            final int address,
+            final TransferableTypedData transferred,
+          ):
+            final lib = resolveBindings();
+            final samples = transferred.materialize().asFloat32List();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final status = lib.streamFeed(ptr, samples);
+            if (status != TranscribeBindings.statusOk) {
+              out.send((
+                'error',
+                'cannot feed stream: ${lib.statusString(status)}',
+              ));
+              return;
+            }
+            out.send(lib.streamText(ptr));
+          case (
+            'stream_set_vocab',
+            final int address,
+            final List<String> terms,
+            final String? language,
+          ):
+            final lib = resolveBindings();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            lib.streamSetVocabulary(
+              ptr,
+              vocabulary: terms,
+              language: language,
+            );
+            out.send('');
+          case ('stream_finalize', final int address):
+            final lib = resolveBindings();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final status = lib.streamFinalize(ptr);
+            if (status != TranscribeBindings.statusOk) {
+              out.send((
+                'error',
+                'cannot finalize stream: ${lib.statusString(status)}',
+              ));
+              return;
+            }
+            out.send(lib.streamText(ptr));
         }
-        out.send(bindings!.fullText(ptr));
       } on Object catch (error) {
         out.send(('error', '$error'));
       }
@@ -192,14 +277,16 @@ class TranscribeEngine {
   /// Opens [modelPath] and starts a session. [open] injects the bindings
   /// constructor (tests pass fakes without native code). [runOffline]
   /// overrides how offline-only models run `transcribe_run`; production
-  /// runs offline inference on a persistent worker isolate via
-  /// [OfflineTranscribeWorker].
+  /// runs offline inference and native streaming calls on a persistent worker
+  /// isolate via [OfflineTranscribeWorker]. [spawnWorker] overrides worker
+  /// isolate creation for tests.
   /// [vadModelPath] optionally points to a `transcribe.cpp` VAD GGUF model
   /// (such as Silero VAD v6.2); when present and loadable, offline-only
   /// models use native neural VAD probabilities, falling back to adaptive
   /// energy detection otherwise. [vad] overrides the detector in tests.
   /// [vocabulary] optionally supplies reference-text terms for model-side
-  /// phrase boosting during offline `transcribe_run` calls.
+  /// phrase boosting during offline `transcribe_run` and native streaming
+  /// calls.
   /// [nThreads] optionally overrides CPU thread count; production defaults
   /// to `Platform.numberOfProcessors.clamp(1, 4)` to avoid Android big.LITTLE
   /// barrier contention.
@@ -212,10 +299,15 @@ class TranscribeEngine {
     TranscribeBindings Function()? open,
     Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
     runOffline,
+    Future<OfflineTranscribeWorker> Function()? spawnWorker,
     VoiceActivityDetector? vad,
   }) : _open = open ?? TranscribeBindings.new,
        _runOfflineOverride = runOffline,
-       _useIsolateOffline = runOffline == null && open == null,
+       _spawnWorker =
+           spawnWorker ?? (open == null ? OfflineTranscribeWorker.spawn : null),
+       _useIsolateOffline =
+           runOffline == null && (spawnWorker != null || open == null),
+       _useIsolateStreaming = spawnWorker != null || open == null,
        _language = (language == null || language.trim().isEmpty)
            ? null
            : language.trim(),
@@ -253,7 +345,9 @@ class TranscribeEngine {
   final TranscribeBindings Function() _open;
   final Future<String> Function(ffi.Pointer<ffi.Void> session, Float32List pcm)?
   _runOfflineOverride;
+  final Future<OfflineTranscribeWorker> Function()? _spawnWorker;
   final bool _useIsolateOffline;
+  final bool _useIsolateStreaming;
   final String? _language;
   List<String> _vocabulary;
   late final VoiceActivityDetector _vad;
@@ -273,21 +367,25 @@ class TranscribeEngine {
   static const int maxUnboostedSamples =
       RecitationOfflineConfig.defaultMaxUnboostedSamples;
 
-  /// Optional push callback invoked when background offline decoding or
-  /// post-locate re-decoding updates the transcript snapshot.
+  /// Optional push callback invoked when background offline decoding,
+  /// streaming updates, or post-locate re-decoding updates the transcript
+  /// snapshot.
   void Function(String text)? onText;
 
-  /// Optional push callback invoked when a background offline job fails while
-  /// the take is still active.
+  /// Optional push callback invoked when a background job fails while the take
+  /// is still active.
   void Function(Object error)? onError;
 
   final List<String> _committedSegments = [];
   final List<(int slotIndex, Float32List pcm)> _unboostedSegments = [];
+  final List<Float32List> _pendingStreamChunks = [];
   var _unboostedSamples = 0;
   var _takeEpoch = 0;
   Future<void> _offlineQueue = Future<void>.value();
   var _inFlightJobs = 0;
   (Object, StackTrace)? _offlineError;
+  var _streamText = '';
+  var _streamFeedQueued = false;
   var _active = false;
   var _buffered = false;
   var _disposePending = false;
@@ -319,10 +417,14 @@ class TranscribeEngine {
   String get version => _bindings.version();
 
   /// Prepares asynchronous runtime assets before streaming begins.
-  /// Native FFI sessions are ready at construction time.
+  /// Pre-spawns the native worker isolate when running with a real library.
   Future<void> prepare({
     void Function(TranscribePrepareProgress progress)? onProgress,
-  }) async {}
+  }) async {
+    if (_spawnWorker != null && !_disposed) {
+      await _ensureOfflineWorker();
+    }
+  }
 
   /// Begins a transcription run with library defaults.
   ///
@@ -350,6 +452,9 @@ class TranscribeEngine {
     _takeEpoch++;
     _committedSegments.clear();
     _clearUnboostedBuffer();
+    _pendingStreamChunks.clear();
+    _streamFeedQueued = false;
+    _streamText = '';
     _offlineError = null;
     _active = true;
   }
@@ -367,6 +472,30 @@ class TranscribeEngine {
       _vad.accept(pcm).forEach(_enqueueOfflineSegment);
       return;
     }
+    if (_useIsolateStreaming) {
+      final pendingError = _offlineError;
+      if (pendingError != null) {
+        _offlineError = null;
+        Error.throwWithStackTrace(pendingError.$1, pendingError.$2);
+      }
+      _pendingStreamChunks.add(Float32List.fromList(pcm));
+      if (!_streamFeedQueued) {
+        _streamFeedQueued = true;
+        final epoch = _takeEpoch;
+        _enqueueJob(() async {
+          final merged = _takePendingStreamPcm();
+          if (_disposed || epoch != _takeEpoch || merged.isEmpty) return;
+          final worker = await _ensureOfflineWorker();
+          final text = await worker.streamFeed(_session, merged);
+          if (_disposed || epoch != _takeEpoch) return;
+          if (text != _streamText) {
+            _streamText = text;
+            if (_active && !_disposed) onText?.call(_streamText);
+          }
+        });
+      }
+      return;
+    }
     final status = _bindings.streamFeed(_session, pcm);
     if (status != TranscribeBindings.statusOk) {
       throw TranscribeEngineException(
@@ -375,14 +504,36 @@ class TranscribeEngine {
     }
   }
 
+  Float32List _takePendingStreamPcm() {
+    _streamFeedQueued = false;
+    if (_pendingStreamChunks.isEmpty) return Float32List(0);
+    if (_pendingStreamChunks.length == 1) {
+      return _pendingStreamChunks.removeAt(0);
+    }
+    var total = 0;
+    for (final chunk in _pendingStreamChunks) {
+      total += chunk.length;
+    }
+    final merged = Float32List(total);
+    var offset = 0;
+    for (final chunk in _pendingStreamChunks) {
+      merged.setRange(offset, offset + chunk.length, chunk);
+      offset += chunk.length;
+    }
+    _pendingStreamChunks.clear();
+    return merged;
+  }
+
   /// Current authoritative transcript snapshot.
   ///
   /// For offline-only models, returns all VAD-segmented utterances decoded so
-  /// far during the take.
+  /// far during the take. For worker-backed native streams, returns the latest
+  /// snapshot published by the worker isolate without touching native state.
   String text() {
     _requireLive();
     if (!_active) return '';
     if (_buffered) return _joinCommittedSegments();
+    if (_useIsolateStreaming) return _streamText;
     return _bindings.streamText(_session);
   }
 
@@ -408,6 +559,23 @@ class TranscribeEngine {
       _committedSegments.clear();
       if (error != null) Error.throwWithStackTrace(error.$1, error.$2);
       return result;
+    }
+    if (_useIsolateStreaming) {
+      final epoch = _takeEpoch;
+      var finalText = _streamText;
+      _enqueueJob(() async {
+        if (epoch != _takeEpoch || _offlineError != null) return;
+        final worker = await _ensureOfflineWorker();
+        finalText = await worker.streamFinalize(_session);
+      });
+      await _offlineQueue;
+      final error = _offlineError;
+      _offlineError = null;
+      _pendingStreamChunks.clear();
+      _streamFeedQueued = false;
+      _streamText = '';
+      if (error != null) Error.throwWithStackTrace(error.$1, error.$2);
+      return finalText;
     }
     final status = _bindings.streamFinalize(_session);
     if (status != TranscribeBindings.statusOk) {
@@ -471,15 +639,52 @@ class TranscribeEngine {
     });
   }
 
+  static bool _stringListsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   /// Updates reference-text vocabulary terms used for phrase boosting on
-  /// subsequent offline utterances.
+  /// active native streams and subsequent offline utterances.
   ///
   /// When non-empty vocabulary arrives for the first time mid-take during
-  /// free recitation, re-decodes the capped initial unboosted segments once
-  /// in-place and immediately releases their retained PCM buffers.
+  /// free recitation with an offline-only model, re-decodes the capped initial
+  /// unboosted segments once in-place and immediately releases their retained
+  /// PCM buffers.
   void setVocabulary(List<String> vocabulary) {
+    if (_stringListsEqual(_vocabulary, vocabulary)) return;
     final wasEmpty = _vocabulary.isEmpty;
     _vocabulary = List<String>.unmodifiable(vocabulary);
+    if (_active && !_buffered && !_disposed) {
+      if (_useIsolateStreaming) {
+        final epoch = _takeEpoch;
+        final terms = _vocabulary;
+        _enqueueJob(() async {
+          if (_disposed ||
+              !_active ||
+              epoch != _takeEpoch ||
+              !identical(terms, _vocabulary)) {
+            return;
+          }
+          final worker = await _ensureOfflineWorker();
+          await worker.streamSetVocabulary(
+            _session,
+            vocabulary: terms,
+            language: _language,
+          );
+        });
+        return;
+      }
+      _bindings.streamSetVocabulary(
+        _session,
+        vocabulary: _vocabulary,
+        language: _language,
+      );
+      return;
+    }
     if (wasEmpty &&
         _vocabulary.isNotEmpty &&
         _active &&
@@ -502,14 +707,16 @@ class TranscribeEngine {
     }
   }
 
-  // Production-only native library path; OfflineTranscribeWorker is covered
-  // directly in transcribe_bindings_test.dart.
-  // coverage:ignore-start
   Future<OfflineTranscribeWorker> _ensureOfflineWorker() async {
     final existing = _offlineWorker;
     if (existing != null) return existing;
-    final pending = _offlineWorkerInit ??= OfflineTranscribeWorker.spawn();
+    final spawn = _spawnWorker!;
+    final pending = _offlineWorkerInit ??= spawn();
     final worker = await pending;
+    if (_disposed) {
+      worker.close();
+      throw const TranscribeEngineException('engine is disposed');
+    }
     _offlineWorker = worker;
     return worker;
   }
@@ -523,7 +730,6 @@ class TranscribeEngine {
       language: _language,
     );
   }
-  // coverage:ignore-end
 
   Future<String> _transcribeOfflineSegment(Float32List segment) async {
     final override = _runOfflineOverride;
@@ -531,9 +737,7 @@ class TranscribeEngine {
       return override(_session, segment);
     }
     if (_useIsolateOffline) {
-      // coverage:ignore-start
       return _runInOfflineWorker(segment);
-      // coverage:ignore-end
     }
     final status = _bindings.run(
       _session,
@@ -551,8 +755,8 @@ class TranscribeEngine {
 
   /// Frees the session and its owned model. Idempotent.
   ///
-  /// If an offline inference call is still running on a worker isolate,
-  /// defers native teardown until that call completes.
+  /// If an offline or streaming inference call is still running on a worker
+  /// isolate, defers native teardown until that call completes.
   void dispose() {
     onText = null;
     onError = null;
@@ -562,6 +766,9 @@ class TranscribeEngine {
     _buffered = false;
     _vad.reset();
     _clearUnboostedBuffer();
+    _pendingStreamChunks.clear();
+    _streamFeedQueued = false;
+    _streamText = '';
     if (_inFlightJobs > 0) {
       _disposePending = true;
       return;

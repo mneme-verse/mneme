@@ -463,5 +463,131 @@ void main() {
       expect(rateChanges, isEmpty);
       expect(normalizer.effectiveSampleRate, 16000);
     });
+
+    test('ignores periodic UI stalls followed by queued chunk bursts', () {
+      final clock = _FakeStopwatch();
+      final rateChanges = <double>[];
+      final normalizer = PcmStreamNormalizer(
+        stopwatch: clock,
+        onRateChanged: rateChanges.add,
+      );
+      final chunk = _encodePcm16(List<int>.generate(1600, (i) => i % 500));
+
+      // Anchor chunk.
+      normalizer.process(chunk);
+      for (var round = 0; round < 6; round++) {
+        // Stall of 600 ms (instantRate ~2,667 Hz < 3,000 Hz).
+        clock.now += const Duration(milliseconds: 600);
+        final afterStall = normalizer.process(chunk);
+        expect(afterStall, chunk);
+        // Queued burst draining 2 ms apart (instantRate ~800 kHz > 200 kHz).
+        for (var b = 0; b < 4; b++) {
+          clock.now += const Duration(milliseconds: 2);
+          final burstOut = normalizer.process(chunk);
+          expect(burstOut, chunk);
+        }
+      }
+      expect(normalizer.effectiveSampleRate, 16000);
+      expect(rateChanges, isEmpty);
+    });
+
+    test(
+      'rejects moderate stall-and-burst jitter via maxWindowJitterRatio',
+      () {
+        final clock = _FakeStopwatch();
+        final rateChanges = <double>[];
+        final normalizer = PcmStreamNormalizer(
+          stopwatch: clock,
+          onRateChanged: rateChanges.add,
+        );
+        // 3200 frames in 400 ms = 8,000 Hz; 3200 frames in 80 ms = 40,000 Hz.
+        // Both are inside [3000, 200000] Hz, but ratio is 5.0 > 2.5.
+        final chunk = _encodePcm16(List<int>.filled(3200, 42));
+        normalizer.process(chunk);
+        for (var i = 0; i < 6; i++) {
+          clock.now += Duration(milliseconds: i.isEven ? 400 : 80);
+          expect(normalizer.process(chunk), chunk);
+        }
+        expect(normalizer.effectiveSampleRate, 16000);
+        expect(rateChanges, isEmpty);
+      },
+    );
+
+    test('requires minConfirmationInterval between agreeing confirmations', () {
+      final clock = _FakeStopwatch();
+      final rateChanges = <double>[];
+      final normalizer = PcmStreamNormalizer(
+        stopwatch: clock,
+        onRateChanged: rateChanges.add,
+      );
+      // Reach 600 ms window at 48 kHz -> pending = 1.
+      _feedTimedChunks(
+        normalizer: normalizer,
+        clock: clock,
+        chunkFrames: 9600,
+        chunkInterval: const Duration(milliseconds: 200),
+        count: 4,
+      );
+      expect(rateChanges, isEmpty);
+
+      // Chunk arriving 80 ms later at 48 kHz (3840 frames) still cannot
+      // confirm because 80 ms < 150 ms minConfirmationInterval.
+      clock.now += const Duration(milliseconds: 80);
+      normalizer.process(_encodePcm16(List<int>.filled(3840, 0)));
+      expect(rateChanges, isEmpty);
+
+      // After another 100 ms (total 180 ms >= 150 ms), confirmation completes.
+      clock.now += const Duration(milliseconds: 100);
+      normalizer.process(_encodePcm16(List<int>.filled(4800, 0)));
+      expect(rateChanges, [48000]);
+    });
+
+    test('resets pending candidate when a valid disagreeing rate arrives', () {
+      final clock = _FakeStopwatch();
+      final rateChanges = <double>[];
+      final normalizer = PcmStreamNormalizer(
+        minWindow: const Duration(milliseconds: 300),
+        windowDuration: const Duration(milliseconds: 600),
+        minIntervals: 2,
+        stopwatch: clock,
+        onRateChanged: rateChanges.add,
+      );
+      // Anchor + two 200 ms chunks at 48 kHz -> pending = 48 kHz (count = 1).
+      _feedTimedChunks(
+        normalizer: normalizer,
+        clock: clock,
+        chunkFrames: 9600,
+        chunkInterval: const Duration(milliseconds: 200),
+        count: 3,
+      );
+      expect(rateChanges, isEmpty);
+
+      // Shift to 24 kHz cadence with consistent instant rates so the window
+      // trims onto 24 kHz without violating maxWindowJitterRatio.
+      _feedTimedChunks(
+        normalizer: normalizer,
+        clock: clock,
+        chunkFrames: 4800,
+        chunkInterval: const Duration(milliseconds: 200),
+        count: 4,
+      );
+      expect(rateChanges, [24000]);
+      expect(normalizer.effectiveSampleRate, 24000);
+    });
+
+    test('resets timing cleanly when chunk interval is zero or negative', () {
+      final clock = _FakeStopwatch();
+      final rateChanges = <double>[];
+      final normalizer = PcmStreamNormalizer(
+        stopwatch: clock,
+        onRateChanged: rateChanges.add,
+      );
+      final chunk = _encodePcm16(List<int>.filled(3200, 10));
+      normalizer
+        ..process(chunk)
+        ..process(chunk); // dtUs == 0
+      expect(normalizer.effectiveSampleRate, 16000);
+      expect(rateChanges, isEmpty);
+    });
   });
 }
