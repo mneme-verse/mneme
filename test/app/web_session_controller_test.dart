@@ -153,6 +153,34 @@ void main() {
     controller.dispose();
   });
 
+  test('pre-restore registerRoute does not overwrite saved routes', () {
+    const initial = WebSessionState(
+      home: HomeSessionState(searchQuery: 'raven'),
+      routes: [SavedSettingsRoute()],
+    );
+    final bridge = _FakeWebSessionBridge(stored: initial.encode());
+    final controller = WebSessionController(bridge: bridge);
+
+    final writesBefore = bridge.writeCount;
+    controller.registerRoute(
+      const SavedReaderRoute(poemId: 1, poemKey: 'en:1', language: 'en'),
+    );
+    expect(bridge.writeCount, writesBefore);
+    expect(controller.state.routes, const [SavedSettingsRoute()]);
+    expect(controller.peekPendingRestore()?.routes, const [
+      SavedSettingsRoute(),
+    ]);
+
+    controller
+      ..beginRestore()
+      ..finishRestore();
+    expect(
+      WebSessionState.tryDecode(bridge.stored)?.routes,
+      const [SavedSettingsRoute()],
+    );
+    controller.dispose();
+  });
+
   test('refcounts busy reasons and clears on dispose', () {
     final bridge = _FakeWebSessionBridge();
     final controller = WebSessionController(bridge: bridge)

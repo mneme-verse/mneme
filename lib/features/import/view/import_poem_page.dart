@@ -159,7 +159,9 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     title: _titleController.text,
     author: _authorController.text,
     year: _yearController.text,
-    body: _bodyController.text,
+    body: _editorMode == _EditorMode.blocks
+        ? joinBlocksIntoBody(_blockTexts())
+        : _bodyController.text,
     editorMode: _editorMode == _EditorMode.blocks ? 'blocks' : 'text',
     language: _language,
     languageManuallySet: _languageManuallySet,

@@ -480,7 +480,9 @@ class SavedImportPoemRoute extends SavedRouteState {
       year: _asString(json['year']) ?? '',
       body: _asString(json['body']) ?? '',
       editorMode: rawMode == 'blocks' ? 'blocks' : 'text',
-      language: rawLang == 'en' ? 'en' : 'ru',
+      language: (rawLang != null && rawLang.trim().isNotEmpty)
+          ? rawLang.trim()
+          : 'ru',
       languageManuallySet: _asBool(json['languageManuallySet']) ?? false,
       addToStudy: _asBool(json['addToStudy']) ?? true,
       sourceUrl: _asNullableString(json['sourceUrl']),
