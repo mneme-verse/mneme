@@ -289,18 +289,31 @@ AlignmentResult alignRecitation({
         final word = words[k];
         final heard = word.heard;
         if (word.verdict != WordVerdict.wrong || heard == null) continue;
-        final hasContext = k == 0
+        final isBracketed = k == 0
             ? wasCorrect[1]
             : (k == lastSpokenIndex
                   ? wasCorrect[k - 1]
                   : wasCorrect[k - 1] && wasCorrect[k + 1]);
-        if (!hasContext) continue;
-        if (isSameScriptPhoneticallyClose(
+        var hasNearbyCorrect = isBracketed;
+        if (!hasNearbyCorrect) {
+          final lo = k - 2 < 0 ? 0 : k - 2;
+          final hi = k + 2 > lastSpokenIndex ? lastSpokenIndex : k + 2;
+          for (var j = lo; j <= hi; j++) {
+            if (j != k && wasCorrect[j]) {
+              hasNearbyCorrect = true;
+              break;
+            }
+          }
+        }
+        if (!hasNearbyCorrect) continue;
+        final match = classifySameScriptPhonetics(
           expectedKeys[k],
           heard,
           phonemizer: phonemizer,
           language: language,
-        )) {
+        );
+        if (match == SameScriptPhoneticMatch.exactHomophone ||
+            (match == SameScriptPhoneticMatch.close && isBracketed)) {
           words[k] = (
             tokenIndex: word.tokenIndex,
             verdict: WordVerdict.unclear,

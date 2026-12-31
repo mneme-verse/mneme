@@ -1213,6 +1213,75 @@ void main() {
         0.75,
       );
     });
+
+    test('promotes adjacent exact IPA homophones even beside a skip', () {
+      const phonemizer = _FakePhonemizer({
+        ('мосье', 'ru'): 'mɐsʲjˈe',
+        ('масье', 'ru'): 'mɐsʲjˈe',
+        ('трике', 'ru'): 'trʲɪkʲˈe',
+        ('треке', 'ru'): 'trʲɪkʲˈe',
+      });
+      final result = alignRecitation(
+        expectedKeys: const [
+          'а',
+          'на',
+          'полу',
+          'мосье',
+          'трике',
+          'в',
+          'фуфайке',
+          'в',
+          'старом',
+          'колпаке',
+        ],
+        hypothesisKeys: const [
+          'а',
+          'на',
+          'полу',
+          'масье',
+          'треке',
+          'в',
+          'фуфайке',
+          'старом',
+          'колпаке',
+        ],
+        phonemizer: phonemizer,
+        language: 'ru',
+      );
+      expect(result.words[3].verdict, WordVerdict.unclear);
+      expect(result.words[3].heard, 'масье');
+      expect(result.words[4].verdict, WordVerdict.unclear);
+      expect(result.words[4].heard, 'треке');
+      expect(result.words[5].verdict, WordVerdict.correct);
+      expect(result.words[7].verdict, WordVerdict.wrong);
+      expect(result.words[7].heard, isNull);
+    });
+
+    test('promotes bracketed vowel-elision close matches via IPA', () {
+      const phonemizer = _FakePhonemizer({
+        ('драгой', 'ru'): 'drɐɡˈoj',
+        ('дорогой', 'ru'): 'dərɐɡˈoj',
+        ('осклабя', 'ru'): 'ɐskɫˈabʲə',
+        ('склабе', 'ru'): 'skɫˈabʲɪ',
+      });
+      final dragoy = alignRecitation(
+        expectedKeys: const ['в', 'плен', 'драгой', 'залог'],
+        hypothesisKeys: const ['в', 'плен', 'дорогой', 'залог'],
+        phonemizer: phonemizer,
+        language: 'ru',
+      );
+      expect(dragoy.words[2].verdict, WordVerdict.unclear);
+      expect(dragoy.words[2].heard, 'дорогой');
+
+      final osklabya = alignRecitation(
+        expectedKeys: const ['онегину', 'осклабя', 'взор'],
+        hypothesisKeys: const ['онегину', 'склабе', 'взор'],
+        phonemizer: phonemizer,
+        language: 'ru',
+      );
+      expect(osklabya.words[1].verdict, WordVerdict.unclear);
+      expect(osklabya.words[1].heard, 'склабе');
+    });
   });
 }
 

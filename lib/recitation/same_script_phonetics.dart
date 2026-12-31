@@ -143,6 +143,18 @@ String universalRomanizedKey(String token) {
   return _collapseDuplicateRunes(ascii);
 }
 
+/// Granularity of a same-script phonetic similarity match.
+enum SameScriptPhoneticMatch {
+  /// Tokens are not phonetically close.
+  none,
+
+  /// Normalized phonetic keys are identical (indistinguishable by sound).
+  exactHomophone,
+
+  /// Tokens differ slightly within the length-scaled articulatory threshold.
+  close,
+}
+
 /// Articulatory weighted Levenshtein distance between [a] and [b] over Unicode
 /// runes (full edit = `2`).
 ///
@@ -151,7 +163,8 @@ String universalRomanizedKey(String token) {
 ///   (including word-final): cost `1`.
 /// - Word-initial voicing contrast: cost `2`.
 /// - Vowel-to-vowel substitution: cost `1`.
-/// - Any other substitution, insertion, or deletion: cost `2`.
+/// - Vowel insertion or deletion (unstressed elision/epenthesis): cost `1`.
+/// - Any other substitution, or consonant insertion/deletion: cost `2`.
 int weightedPhoneticDistance(
   String a,
   String b, {
@@ -159,16 +172,34 @@ int weightedPhoneticDistance(
 }) {
   final ra = a.runes.toList(growable: false);
   final rb = b.runes.toList(growable: false);
-  if (ra.isEmpty) return rb.length * 2;
-  if (rb.isEmpty) return ra.length * 2;
-
   final vowels = isIpa ? _ipaVowelRunes : _asciiVowelRunes;
-  final prev = List<int>.generate(rb.length + 1, (j) => j * 2);
+  int indelCost(int rune) => vowels.contains(rune) ? 1 : 2;
+
+  if (ra.isEmpty) {
+    var total = 0;
+    for (final rune in rb) {
+      total += indelCost(rune);
+    }
+    return total;
+  }
+  if (rb.isEmpty) {
+    var total = 0;
+    for (final rune in ra) {
+      total += indelCost(rune);
+    }
+    return total;
+  }
+
+  final prev = List<int>.filled(rb.length + 1, 0);
+  for (var j = 1; j <= rb.length; j++) {
+    prev[j] = prev[j - 1] + indelCost(rb[j - 1]);
+  }
   final curr = List<int>.filled(rb.length + 1, 0);
 
   for (var i = 1; i <= ra.length; i++) {
-    curr[0] = i * 2;
     final ca = ra[i - 1];
+    final delCost = indelCost(ca);
+    curr[0] = prev[0] + delCost;
     for (var j = 1; j <= rb.length; j++) {
       final cb = rb[j - 1];
       final int subCost;
@@ -181,8 +212,8 @@ int weightedPhoneticDistance(
       } else {
         subCost = 2;
       }
-      final del = prev[j] + 2;
-      final ins = curr[j - 1] + 2;
+      final del = prev[j] + delCost;
+      final ins = curr[j - 1] + indelCost(cb);
       final sub = prev[j - 1] + subCost;
       curr[j] = math.min(del, math.min(ins, sub));
     }
@@ -193,27 +224,41 @@ int weightedPhoneticDistance(
   return prev[rb.length];
 }
 
-/// Whether normalized phonetic keys [a] and [b] are close enough for a soft
-/// `WordVerdict.unclear` match under universal length-scaled thresholds.
-bool isPhoneticKeyClose(
+/// Classifies normalized phonetic keys [a] and [b] under universal
+/// length-scaled thresholds.
+SameScriptPhoneticMatch classifyPhoneticKeyMatch(
   String a,
   String b, {
   required bool isIpa,
 }) {
   final aLen = a.runes.length;
   final bLen = b.runes.length;
-  if (math.min(aLen, bLen) < 3) return false;
+  if (math.min(aLen, bLen) < 3) return SameScriptPhoneticMatch.none;
+  if (a == b) return SameScriptPhoneticMatch.exactHomophone;
 
   final maxLen = math.max(aLen, bLen);
   final maxCost = maxLen >= 9 ? 4 : (maxLen >= 5 ? 2 : 0);
-  if ((aLen - bLen).abs() * 2 > maxCost) return false;
-  if (maxCost == 0) return a == b;
-  return weightedPhoneticDistance(a, b, isIpa: isIpa) <= maxCost;
+  if (maxCost == 0 || (aLen - bLen).abs() > maxCost) {
+    return SameScriptPhoneticMatch.none;
+  }
+  return weightedPhoneticDistance(a, b, isIpa: isIpa) <= maxCost
+      ? SameScriptPhoneticMatch.close
+      : SameScriptPhoneticMatch.none;
 }
 
-/// Returns `true` when distinct same-script tokens [expected] and [hypothesis]
-/// are phonetically close enough to treat as `WordVerdict.unclear` when
-/// bracketed by correct neighbors.
+/// Whether normalized phonetic keys [a] and [b] are close enough for a soft
+/// `WordVerdict.unclear` match under universal length-scaled thresholds.
+bool isPhoneticKeyClose(
+  String a,
+  String b, {
+  required bool isIpa,
+}) =>
+    classifyPhoneticKeyMatch(a, b, isIpa: isIpa) !=
+    SameScriptPhoneticMatch.none;
+
+/// Classifies distinct same-script tokens [expected] and [hypothesis] as
+/// [SameScriptPhoneticMatch.exactHomophone], [SameScriptPhoneticMatch.close],
+/// or [SameScriptPhoneticMatch.none].
 ///
 /// Uses a universal two-layer strategy:
 /// 1. When [phonemizer] produces non-empty normalized IPA for both tokens under
@@ -221,27 +266,30 @@ bool isPhoneticKeyClose(
 ///    exclusively and does not fall back to spelling similarity.
 /// 2. Otherwise falls back to [universalRomanizedKey] with the same
 ///    articulatory weighted distance metric.
-bool isSameScriptPhoneticallyClose(
+SameScriptPhoneticMatch classifySameScriptPhonetics(
   String expected,
   String hypothesis, {
   Phonemizer? phonemizer,
   String? language,
 }) {
   if (expected.isEmpty || hypothesis.isEmpty || expected == hypothesis) {
-    return false;
+    return SameScriptPhoneticMatch.none;
   }
   if (_asciiDigit.hasMatch(expected) || _asciiDigit.hasMatch(hypothesis)) {
-    return false;
+    return SameScriptPhoneticMatch.none;
   }
 
   final expScript = detectTextScript(expected);
-  if (expScript == null) return false;
+  if (expScript == null) return SameScriptPhoneticMatch.none;
   final hypScript = detectTextScript(hypothesis);
-  if (hypScript == null || expScript != hypScript) return false;
+  if (hypScript == null || expScript != hypScript) {
+    return SameScriptPhoneticMatch.none;
+  }
 
   // Layer 1: Primary IPA comparison via phonemizer (e.g. uccharan).
   if (phonemizer != null && phonemizer.isAvailable) {
     var anyIpaCompared = false;
+    var best = SameScriptPhoneticMatch.none;
     final langs = resolvePhonemizerLangs(
       expScript,
       preferredLanguage: language,
@@ -259,15 +307,32 @@ bool isSameScriptPhoneticallyClose(
       final hypNorm = normalizeIpaForDistance(hypIpa);
       if (expNorm.isEmpty || hypNorm.isEmpty) continue;
       anyIpaCompared = true;
-      if (isPhoneticKeyClose(expNorm, hypNorm, isIpa: true)) {
-        return true;
-      }
+      final match = classifyPhoneticKeyMatch(expNorm, hypNorm, isIpa: true);
+      if (match == SameScriptPhoneticMatch.exactHomophone) return match;
+      if (match == SameScriptPhoneticMatch.close) best = match;
     }
-    if (anyIpaCompared) return false;
+    if (anyIpaCompared) return best;
   }
 
   // Layer 2: Script-agnostic romanized fallback when IPA is unavailable.
   final expKey = universalRomanizedKey(expected);
   final hypKey = universalRomanizedKey(hypothesis);
-  return isPhoneticKeyClose(expKey, hypKey, isIpa: false);
+  return classifyPhoneticKeyMatch(expKey, hypKey, isIpa: false);
 }
+
+/// Returns `true` when distinct same-script tokens [expected] and [hypothesis]
+/// are phonetically close enough to treat as `WordVerdict.unclear` when
+/// bracketed by correct neighbors.
+bool isSameScriptPhoneticallyClose(
+  String expected,
+  String hypothesis, {
+  Phonemizer? phonemizer,
+  String? language,
+}) =>
+    classifySameScriptPhonetics(
+      expected,
+      hypothesis,
+      phonemizer: phonemizer,
+      language: language,
+    ) !=
+    SameScriptPhoneticMatch.none;

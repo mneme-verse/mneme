@@ -87,12 +87,14 @@ void main() {
       // Word-initial voicing contrast costs 2.
       expect(weightedPhoneticDistance('dom', 'tom', isIpa: false), 2);
       expect(weightedPhoneticDistance('pat', 'bat', isIpa: true), 2);
-      // Vowel-to-vowel substitution costs 1.
+      // Vowel-to-vowel substitution and vowel insertion/deletion cost 1.
       expect(weightedPhoneticDistance('lisa', 'lesa', isIpa: true), 1);
-      // Unrelated substitution/insertion/deletion costs 2.
+      expect(weightedPhoneticDistance('dragoj', 'dorogoj', isIpa: false), 2);
+      expect(weightedPhoneticDistance('ab', 'aba', isIpa: false), 1);
+      // Unrelated substitution or consonant insertion/deletion costs 2.
       expect(weightedPhoneticDistance('cat', 'car', isIpa: false), 2);
       expect(weightedPhoneticDistance('ab', 'abc', isIpa: false), 2);
-      expect(weightedPhoneticDistance('', 'abc', isIpa: false), 6);
+      expect(weightedPhoneticDistance('', 'abc', isIpa: false), 5);
     });
   });
 
@@ -363,5 +365,107 @@ void main() {
         }
       },
     );
+  });
+
+  group('classifySameScriptPhonetics and vowel elision', () {
+    test('distinguishes exactHomophone, close, and none across languages', () {
+      const phonemizer = _FakePhonemizer({
+        ('мосье', 'ru'): 'mɐsʲjˈe',
+        ('масье', 'ru'): 'mɐsʲjˈe',
+        ('трике', 'ru'): 'trʲɪkʲˈe',
+        ('треке', 'ru'): 'trʲɪkʲˈe',
+        ('рассчетливо', 'ru'): 'rɐɕːˈɵtlʲɪvə',
+        ('расчетливо', 'ru'): 'rɐɕːˈɵtlʲɪvə',
+        ('нимало', 'ru'): 'nʲɪmˈaɫə',
+        ('немало', 'ru'): 'nʲɪmˈaɫə',
+        ('драгой', 'ru'): 'drɐɡˈoj',
+        ('дорогой', 'ru'): 'dərɐɡˈoj',
+        ('осклабя', 'ru'): 'ɐskɫˈabʲə',
+        ('склабе', 'ru'): 'skɫˈabʲɪ',
+        ('златой', 'ru'): 'zɫɐtˈoj',
+        ('золотой', 'ru'): 'zəɫɐtˈoj',
+        ('младой', 'ru'): 'mɫɐdˈoj',
+        ('молодой', 'ru'): 'məɫɐdˈoj',
+        ('исторья', 'ru'): 'ɪstˈorʲjə',
+        ('история', 'ru'): 'ɪstˈorʲɪjə',
+        ('дом', 'ru'): 'dˈom',
+        ('дома', 'ru'): 'dˈomə',
+        ('чести', 'ru'): 'tɕˈesʲtʲɪ',
+        ('их', 'ru'): 'ˈix',
+        ('и', 'ru'): 'ˈi',
+        ('knight', 'en-us'): 'nˈaɪt',
+        ('night', 'en-us'): 'nˈaɪt',
+        ('camera', 'en-us'): 'kˈæmrə',
+        ('camera_full', 'en-us'): 'kˈæmərə',
+        ('memory', 'en-us'): 'mˈɛmri',
+        ('memory_full', 'en-us'): 'mˈɛməri',
+        ('bad', 'en-us'): 'bˈæd',
+        ('bat', 'en-us'): 'bˈæt',
+        ('rough', 'en-us'): 'ɹˈʌf',
+        ('bough', 'en-us'): 'bˈaʊ',
+      });
+
+      // Exact homophones
+      for (final (a, b, lang) in [
+        ('мосье', 'масье', 'ru'),
+        ('трике', 'треке', 'ru'),
+        ('рассчетливо', 'расчетливо', 'ru'),
+        ('нимало', 'немало', 'ru'),
+        ('knight', 'night', 'en'),
+      ]) {
+        expect(
+          classifySameScriptPhonetics(
+            a,
+            b,
+            phonemizer: phonemizer,
+            language: lang,
+          ),
+          SameScriptPhoneticMatch.exactHomophone,
+          reason: '$a vs $b',
+        );
+      }
+
+      // Close vowel-elision matches
+      for (final (a, b, lang) in [
+        ('драгой', 'дорогой', 'ru'),
+        ('осклабя', 'склабе', 'ru'),
+        ('златой', 'золотой', 'ru'),
+        ('младой', 'молодой', 'ru'),
+        ('исторья', 'история', 'ru'),
+        ('camera', 'camera_full', 'en'),
+        ('memory', 'memory_full', 'en'),
+      ]) {
+        expect(
+          classifySameScriptPhonetics(
+            a,
+            b,
+            phonemizer: phonemizer,
+            language: lang,
+          ),
+          SameScriptPhoneticMatch.close,
+          reason: '$a vs $b',
+        );
+      }
+
+      // Non-matches
+      for (final (a, b, lang) in [
+        ('дом', 'дома', 'ru'),
+        ('чести', 'и', 'ru'),
+        ('их', 'и', 'ru'),
+        ('bad', 'bat', 'en'),
+        ('rough', 'bough', 'en'),
+      ]) {
+        expect(
+          classifySameScriptPhonetics(
+            a,
+            b,
+            phonemizer: phonemizer,
+            language: lang,
+          ),
+          SameScriptPhoneticMatch.none,
+          reason: '$a vs $b',
+        );
+      }
+    });
   });
 }
