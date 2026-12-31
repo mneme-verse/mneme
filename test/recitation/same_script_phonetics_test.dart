@@ -95,6 +95,9 @@ void main() {
       expect(weightedPhoneticDistance('cat', 'car', isIpa: false), 2);
       expect(weightedPhoneticDistance('ab', 'abc', isIpa: false), 2);
       expect(weightedPhoneticDistance('', 'abc', isIpa: false), 5);
+      expect(weightedPhoneticDistance('abc', '', isIpa: false), 5);
+      expect(isPhoneticKeyClose('dragoj', 'dorogoj', isIpa: false), isTrue);
+      expect(isPhoneticKeyClose('bad', 'bat', isIpa: false), isFalse);
     });
   });
 
