@@ -216,6 +216,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   bool _hasPendingVoiceTake = false;
   List<SavedWordMistake>? _pendingVoiceMistakes;
   double? _pendingVoiceScore;
+  int _pendingVoiceUnclearCount = 0;
   fsrs.Rating? _suggestedRating;
   TranscribePrepareProgress? _prepareProgress;
   Map<fsrs.Rating, Duration> _intervalDurations =
@@ -241,6 +242,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _hasPendingVoiceTake = false;
     _pendingVoiceMistakes = null;
     _pendingVoiceScore = null;
+    _pendingVoiceUnclearCount = 0;
     _suggestedRating = null;
   }
 
@@ -896,6 +898,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         _hasPendingVoiceTake = true;
         _pendingVoiceMistakes = const <SavedWordMistake>[];
         _pendingVoiceScore = 0;
+        _pendingVoiceUnclearCount = 0;
         _suggestedRating = null;
       });
       return;
@@ -919,10 +922,12 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       if (eval == null || !eval.wasAttempted) {
         _pendingVoiceMistakes = null;
         _pendingVoiceScore = 0;
+        _pendingVoiceUnclearCount = 0;
         _suggestedRating = null;
       } else {
         _pendingVoiceMistakes = eval.mistakes;
         _pendingVoiceScore = eval.score;
+        _pendingVoiceUnclearCount = eval.unclearWords;
         _suggestedRating = eval.status == StudyChunkStatus.mastered
             ? fsrs.Rating.good
             : fsrs.Rating.again;
@@ -1589,6 +1594,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                             _ChunkVoiceResultBanner(
                               score: _pendingVoiceScore ?? 0,
                               mistakesCount: activeMistakes.length,
+                              unclearCount: _pendingVoiceUnclearCount,
                               suggestedRating: _suggestedRating,
                               onDiscard: () => unawaited(_discardVoiceTake()),
                             ),
@@ -2235,10 +2241,12 @@ class _ChunkVoiceResultBanner extends StatelessWidget {
     required this.mistakesCount,
     required this.suggestedRating,
     required this.onDiscard,
+    this.unclearCount = 0,
   });
 
   final double score;
   final int mistakesCount;
+  final int unclearCount;
   final fsrs.Rating? suggestedRating;
   final VoidCallback onDiscard;
 
@@ -2251,7 +2259,7 @@ class _ChunkVoiceResultBanner extends StatelessWidget {
     final hasMistakes = mistakesCount > 0;
     final isPartial =
         !noWords && !hasMistakes && suggestedRating == fsrs.Rating.again;
-    final label = noWords
+    final baseLabel = noWords
         ? l10n.voiceCheckNoWords
         : (isPartial
               ? '${(score * 100).round()}%'
@@ -2259,6 +2267,9 @@ class _ChunkVoiceResultBanner extends StatelessWidget {
                   mistakesCount,
                   (score * 100).round(),
                 ));
+    final label = !noWords && !isPartial && unclearCount > 0
+        ? '$baseLabel · ${l10n.verdictUnclear(unclearCount)}'
+        : baseLabel;
     final background = noWords
         ? theme.colorScheme.surfaceContainerHighest
         : (hasMistakes

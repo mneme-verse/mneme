@@ -922,14 +922,15 @@ class RecitationCubit extends Cubit<RecitationState> {
   }
 
   static bool _isNearPoemEnd(_Located located) {
-    var lastCorrect = -1;
+    var lastReached = -1;
     for (final word in located.feedback) {
-      if (word.verdict == WordVerdict.correct &&
-          word.tokenIndex > lastCorrect) {
-        lastCorrect = word.tokenIndex;
+      if ((word.verdict == WordVerdict.correct ||
+              word.verdict == WordVerdict.unclear) &&
+          word.tokenIndex > lastReached) {
+        lastReached = word.tokenIndex;
       }
     }
-    return lastCorrect >= located.passage.normalizedText.tokens.length - 2;
+    return lastReached >= located.passage.normalizedText.tokens.length - 2;
   }
 
   static bool _shouldTransition({
@@ -1113,18 +1114,21 @@ class RecitationCubit extends Cubit<RecitationState> {
     required int expectedLength,
     required int hypothesisLength,
     required int wrongWords,
+    bool includeUnclear = false,
   }) {
     if (expectedLength == 0 || hypothesisLength == 0) return 0;
+    final unclear = includeUnclear ? alignment.unclearWords : 0;
+    final acceptedExpected = alignment.matchedWords + unclear;
     if (hypothesisLength < expectedLength) {
-      final hypPrecision = alignment.matchedHypothesisWords / hypothesisLength;
-      final covered = alignment.matchedWords + wrongWords;
-      final coveredAccuracy = covered == 0
-          ? 0.0
-          : alignment.matchedWords / covered;
+      final acceptedHyp = alignment.matchedHypothesisWords + unclear;
+      final hypPrecision = acceptedHyp / hypothesisLength;
+      final covered =
+          alignment.matchedWords + alignment.unclearWords + wrongWords;
+      final coveredAccuracy = covered == 0 ? 0.0 : acceptedExpected / covered;
       return (hypPrecision < coveredAccuracy ? hypPrecision : coveredAccuracy)
           .clamp(0.0, 1.0);
     }
-    return (alignment.matchedWords / expectedLength).clamp(0.0, 1.0);
+    return (acceptedExpected / expectedLength).clamp(0.0, 1.0);
   }
 
   _Located _alignSpan({
@@ -1155,6 +1159,7 @@ class RecitationCubit extends Cubit<RecitationState> {
       expectedLength: expectedKeys.length,
       hypothesisLength: hypothesisKeys.length,
       wrongWords: wrongWords,
+      includeUnclear: true,
     );
     return _Located(
       passage: LocatedPassage(
@@ -1448,13 +1453,16 @@ class RecitationCubit extends Cubit<RecitationState> {
         // Precision against the window being aligned: a transcript
         // longer than the window scores its best window-sized span, so
         // long recitations still locate. Short transcripts are unchanged.
-        final score = _alignmentScore(
+        final locateScore = _alignmentScore(
           alignment: alignment,
           expectedLength: expectedKeys.length,
           hypothesisLength: hypothesisKeys.length,
           wrongWords: wrongWords,
         );
-        if (!isLocated(matchedWords: alignment.matchedWords, score: score)) {
+        if (!isLocated(
+          matchedWords: alignment.matchedWords,
+          score: locateScore,
+        )) {
           continue;
         }
         if (best != null &&
@@ -1465,13 +1473,20 @@ class RecitationCubit extends Cubit<RecitationState> {
               matchedRunCount: alignment.matchedRunCount,
               isolatedMatches: alignment.isolatedMatches,
               startToken: offset,
-              score: score,
+              score: locateScore,
               poemId: candidate.poemId,
               passageId: candidate.passageId,
               best: best,
             )) {
           continue;
         }
+        final displayScore = _alignmentScore(
+          alignment: alignment,
+          expectedLength: expectedKeys.length,
+          hypothesisLength: hypothesisKeys.length,
+          wrongWords: wrongWords,
+          includeUnclear: true,
+        );
         best = _Located(
           passage: LocatedPassage(
             poemId: candidate.poemId,
@@ -1492,7 +1507,7 @@ class RecitationCubit extends Cubit<RecitationState> {
               ),
           ],
           extraWords: alignment.extraWords,
-          score: score,
+          score: displayScore,
           matchedWords: alignment.matchedWords,
           wrongWords: wrongWords,
           poemId: candidate.poemId,

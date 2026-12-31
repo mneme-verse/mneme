@@ -1988,6 +1988,7 @@ class _FeedbackSummary extends StatelessWidget {
       deferTrailingError: deferTrailingError,
     );
     var correct = 0;
+    var unclear = 0;
     var skipped = 0;
     var substituted = 0;
     for (final word in feedback) {
@@ -1995,6 +1996,8 @@ class _FeedbackSummary extends StatelessWidget {
       switch (word.verdict) {
         case WordVerdict.correct:
           correct++;
+        case WordVerdict.unclear:
+          unclear++;
         case WordVerdict.wrong when word.heard != null:
           substituted++;
         case WordVerdict.wrong:
@@ -2003,10 +2006,11 @@ class _FeedbackSummary extends StatelessWidget {
           break;
       }
     }
-    final evaluated = correct + skipped + substituted;
+    final accepted = correct + unclear;
+    final evaluated = accepted + skipped + substituted;
     final effectiveScore = deferredToken == null
         ? score
-        : (evaluated == 0 ? 0.0 : (correct / evaluated).clamp(0.0, 1.0));
+        : (evaluated == 0 ? 0.0 : (accepted / evaluated).clamp(0.0, 1.0));
     return AnimatedSize(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
@@ -2036,6 +2040,14 @@ class _FeedbackSummary extends StatelessWidget {
             background: semantics.successContainer,
             foreground: semantics.onSuccessContainer,
           ),
+          if (unclear > 0)
+            _VerdictChip(
+              key: const ValueKey('tally-unclear'),
+              icon: Icons.help_outline,
+              label: l10n.verdictUnclear(unclear),
+              background: semantics.warningContainer,
+              foreground: semantics.onWarningContainer,
+            ),
           if (skipped > 0)
             _VerdictChip(
               key: const ValueKey('tally-skipped'),

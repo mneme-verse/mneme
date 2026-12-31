@@ -2369,6 +2369,46 @@ void main() {
         expect(driver.isListening, isFalse);
       },
     );
+
+    testWidgets(
+      'voice check banner displays unclear count without penalizing mastery',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-unclear-ru',
+          title: 'Unclear Test',
+          body: 'Там зелёный луг шумит',
+        );
+        when(
+          () => bindings.streamText(any()),
+        ).thenReturn('Там зелёный лук шумит');
+
+        await pumpApp(
+          tester,
+          ChunkReviewPage(chunks: items, recitationDriver: makeDriver()),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(8));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('chunk-voice-result')),
+          findsOneWidget,
+        );
+        expect(find.text('Perfect · 100% · 1 unclear'), findsOneWidget);
+      },
+    );
   });
 }
 

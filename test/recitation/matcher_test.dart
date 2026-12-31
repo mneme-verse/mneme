@@ -1105,6 +1105,84 @@ void main() {
       },
     );
   });
+
+  group('same-script phonetic unclear verdict', () {
+    test('promotes bracketed interior, leading, and trailing close words', () {
+      final interior = alignRecitation(
+        expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
+        hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+      );
+      expect(interior.matchedWords, 3);
+      expect(interior.unclearWords, 1);
+      expect(interior.words[2].verdict, WordVerdict.unclear);
+      expect(interior.words[2].heard, 'лук');
+
+      final leading = alignRecitation(
+        expectedKeys: const ['луг', 'тихий', 'спит'],
+        hypothesisKeys: const ['лук', 'тихий', 'спит'],
+      );
+      expect(leading.words[0].verdict, WordVerdict.unclear);
+      expect(leading.words[0].heard, 'лук');
+
+      final trailing = alignRecitation(
+        expectedKeys: const ['тихий', 'спит', 'луг'],
+        hypothesisKeys: const ['тихий', 'спит', 'лук'],
+      );
+      expect(trailing.words[2].verdict, WordVerdict.unclear);
+      expect(trailing.words[2].heard, 'лук');
+    });
+
+    test(
+      'never promotes consecutive mismatches or chain-promotes neighbors',
+      () {
+        final consecutive = alignRecitation(
+          expectedKeys: const ['я', 'помню', 'чудное', 'мгновенье'],
+          hypothesisKeys: const ['я', 'помню', 'чудная', 'мгновение'],
+        );
+        expect(consecutive.unclearWords, 0);
+        expect(consecutive.words[2].verdict, WordVerdict.wrong);
+        expect(consecutive.words[3].verdict, WordVerdict.wrong);
+      },
+    );
+
+    test('never promotes single-word target or omitted words', () {
+      final single = alignRecitation(
+        expectedKeys: const ['луг'],
+        hypothesisKeys: const ['лук'],
+      );
+      expect(single.unclearWords, 0);
+      expect(single.words[0].verdict, WordVerdict.wrong);
+
+      final omitted = alignRecitation(
+        expectedKeys: const ['там', 'луг', 'шумит'],
+        hypothesisKeys: const ['там', 'шумит'],
+      );
+      expect(omitted.unclearWords, 0);
+      expect(omitted.words[1].verdict, WordVerdict.wrong);
+      expect(omitted.words[1].heard, isNull);
+    });
+
+    test('respects allowSameScriptPhonetic: false', () {
+      final strict = alignRecitation(
+        expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
+        hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+        allowSameScriptPhonetic: false,
+      );
+      expect(strict.unclearWords, 0);
+      expect(strict.words[2].verdict, WordVerdict.wrong);
+      expect(strict.words[2].heard, 'лук');
+    });
+
+    test('keeps scoreRecitation counting strictly WordVerdict.correct', () {
+      expect(
+        scoreRecitation(
+          expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
+          hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+        ),
+        0.75,
+      );
+    });
+  });
 }
 
 class _FakePhonemizer implements Phonemizer {

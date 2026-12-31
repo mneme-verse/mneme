@@ -11,14 +11,20 @@ import 'dart:typed_data';
 
 import 'package:mneme/recitation/cross_script_phonetics.dart';
 import 'package:mneme/recitation/number_normalizer.dart';
+import 'package:mneme/recitation/same_script_phonetics.dart';
 
 export 'package:mneme/recitation/cross_script_phonetics.dart';
 export 'package:mneme/recitation/number_normalizer.dart';
+export 'package:mneme/recitation/same_script_phonetics.dart';
 
 /// Verdict for one expected word.
 enum WordVerdict {
   /// The recognizer produced the expected word.
   correct,
+
+  /// A different same-script word was heard, phonetically close to the
+  /// expected word while bracketed by correct neighbors.
+  unclear,
 
   /// The word was skipped or a different word was heard.
   wrong,
@@ -79,6 +85,11 @@ class AlignmentResult {
   /// Expected words the recognizer produced.
   int get matchedWords =>
       words.where((word) => word.verdict == WordVerdict.correct).length;
+
+  /// Expected words promoted to [WordVerdict.unclear] via same-script
+  /// phonetic proximity.
+  int get unclearWords =>
+      words.where((word) => word.verdict == WordVerdict.unclear).length;
 }
 
 /// Minimum hypothesis words that must match before a passage locates.
@@ -131,6 +142,11 @@ const _opNumberBase = 32;
 /// across spans up to [maxNumberSpan] tokens using [language] (or script
 /// fallback when omitted). Word-to-word mismatches remain errors.
 ///
+/// When [allowSameScriptPhonetic] is `true` (default), substituted same-script
+/// words that are phonetically close to the expected word and bracketed by
+/// [WordVerdict.correct] neighbors are promoted to [WordVerdict.unclear].
+/// Omissions (skips) and consecutive mismatches are never promoted.
+///
 /// Substitutions cost the same as delete or insert (`10`) and win ties, so a
 /// misrecognized word reports what was heard instead of skipping ahead to
 /// cherry-pick isolated words. Insertions (repeated or restarted words) never
@@ -144,6 +160,7 @@ AlignmentResult alignRecitation({
   required List<String> hypothesisKeys,
   bool allowCrossScript = true,
   bool allowNumberNormalization = true,
+  bool allowSameScriptPhonetic = true,
   Phonemizer? phonemizer,
   NumberNormalizer? numberNormalizer,
   String? language,
@@ -256,6 +273,42 @@ AlignmentResult alignRecitation({
         extraWords++;
     }
   }
+  if (allowSameScriptPhonetic) {
+    var lastSpokenIndex = -1;
+    for (var k = words.length - 1; k >= 0; k--) {
+      if (words[k].verdict != WordVerdict.pending) {
+        lastSpokenIndex = k;
+        break;
+      }
+    }
+    if (lastSpokenIndex > 0) {
+      final wasCorrect = [
+        for (final word in words) word.verdict == WordVerdict.correct,
+      ];
+      for (var k = 0; k <= lastSpokenIndex; k++) {
+        final word = words[k];
+        final heard = word.heard;
+        if (word.verdict != WordVerdict.wrong || heard == null) continue;
+        final hasContext = k == 0
+            ? wasCorrect[1]
+            : (k == lastSpokenIndex
+                  ? wasCorrect[k - 1]
+                  : wasCorrect[k - 1] && wasCorrect[k + 1]);
+        if (!hasContext) continue;
+        if (isSameScriptPhoneticallyClose(
+          expectedKeys[k],
+          heard,
+          phonemizer: phonemizer,
+        )) {
+          words[k] = (
+            tokenIndex: word.tokenIndex,
+            verdict: WordVerdict.unclear,
+            heard: heard,
+          );
+        }
+      }
+    }
+  }
   var longestCorrectRun = 0;
   var matchedRunCount = 0;
   var isolatedMatches = 0;
@@ -293,6 +346,7 @@ double scoreRecitation({
   required List<String> hypothesisKeys,
   bool allowCrossScript = true,
   bool allowNumberNormalization = true,
+  bool allowSameScriptPhonetic = true,
   Phonemizer? phonemizer,
   NumberNormalizer? numberNormalizer,
   String? language,
@@ -303,6 +357,7 @@ double scoreRecitation({
     hypothesisKeys: hypothesisKeys,
     allowCrossScript: allowCrossScript,
     allowNumberNormalization: allowNumberNormalization,
+    allowSameScriptPhonetic: allowSameScriptPhonetic,
     phonemizer: phonemizer,
     numberNormalizer: numberNormalizer,
     language: language,

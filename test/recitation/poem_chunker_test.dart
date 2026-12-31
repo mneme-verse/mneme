@@ -374,5 +374,27 @@ void main() {
       expect(window.totalBefore, 1);
       expect(window.totalAfter, 1);
     });
+
+    test('treats unclear words as mastered without mistakes', () {
+      final normalized = normalizeRecitationText('Там зелёный луг шумит');
+      final evals = evaluateRecitationChunks(
+        normalized: normalized,
+        feedback: const [
+          (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+          (tokenIndex: 2, verdict: WordVerdict.unclear, heard: 'лук'),
+          (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+        ],
+      );
+      expect(evals, hasLength(1));
+      final eval = evals.first;
+      expect(eval.status, StudyChunkStatus.mastered);
+      expect(eval.correctWords, 3);
+      expect(eval.unclearWords, 1);
+      expect(eval.wrongWords, 0);
+      expect(eval.mistakes, isEmpty);
+      expect(eval.score, 1.0);
+      expect(eval.wasAttempted, isTrue);
+    });
   });
 }

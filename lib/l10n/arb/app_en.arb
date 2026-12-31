@@ -134,6 +134,18 @@
             }
         }
     },
+    "wordUnclear": "{expected}, unclear (heard {heard})",
+    "@wordUnclear": {
+        "description": "Screen-reader label for a poem word heard indistinctly during recitation",
+        "placeholders": {
+            "expected": {
+                "type": "String"
+            },
+            "heard": {
+                "type": "String"
+            }
+        }
+    },
     "addToStudy": "Add to study",
     "@addToStudy": {
         "description": "Action to add a poem to spaced repetition"
@@ -523,6 +535,15 @@
     "verdictSubstituted": "{count} substituted",
     "@verdictSubstituted": {
         "description": "Verdict chip showing substituted word count",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "verdictUnclear": "{count} unclear",
+    "@verdictUnclear": {
+        "description": "Verdict chip showing unclear word count",
         "placeholders": {
             "count": {
                 "type": "int"

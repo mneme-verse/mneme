@@ -77,11 +77,13 @@ class ChunkRecitationEvaluation {
     required this.score,
     required this.mistakes,
     required this.wasAttempted,
+    this.unclearWords = 0,
   });
 
   final PoemChunk chunk;
   final StudyChunkStatus status;
   final int correctWords;
+  final int unclearWords;
   final int wrongWords;
   final int pendingWords;
   final double score;
@@ -174,6 +176,7 @@ List<ChunkRecitationEvaluation> evaluateRecitationChunks({
   final evaluations = <ChunkRecitationEvaluation>[];
   for (final chunk in chunks) {
     var correct = 0;
+    var unclear = 0;
     var wrong = 0;
     var pending = 0;
     final mistakes = <SavedWordMistake>[];
@@ -183,6 +186,8 @@ List<ChunkRecitationEvaluation> evaluateRecitationChunks({
       switch (verdict) {
         case WordVerdict.correct:
           correct++;
+        case WordVerdict.unclear:
+          unclear++;
         case WordVerdict.wrong:
           wrong++;
           mistakes.add((tokenIndex: t, heard: item?.heard));
@@ -190,13 +195,14 @@ List<ChunkRecitationEvaluation> evaluateRecitationChunks({
           pending++;
       }
     }
+    final accepted = correct + unclear;
     final total = chunk.tokenCount;
-    final score = total == 0 ? 0.0 : correct / total;
-    final wasAttempted = correct > 0 || wrong > 0;
+    final score = total == 0 ? 0.0 : accepted / total;
+    final wasAttempted = accepted > 0 || wrong > 0;
     final StudyChunkStatus status;
     if (wrong > 0) {
       status = StudyChunkStatus.mistake;
-    } else if (pending == 0 && correct > 0) {
+    } else if (pending == 0 && accepted > 0) {
       status = StudyChunkStatus.mastered;
     } else {
       status = StudyChunkStatus.unlearned;
@@ -206,6 +212,7 @@ List<ChunkRecitationEvaluation> evaluateRecitationChunks({
         chunk: chunk,
         status: status,
         correctWords: correct,
+        unclearWords: unclear,
         wrongWords: wrong,
         pendingWords: pending,
         score: score,

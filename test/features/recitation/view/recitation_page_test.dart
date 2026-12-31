@@ -302,6 +302,25 @@ void main() {
       },
     );
 
+    testWidgets('an unclear word renders the unclear tally without error', (
+      tester,
+    ) async {
+      final driver = openDriver();
+      addTearDown(driver.dispose);
+      await pumpPage(tester, driver);
+      await tester.pump();
+      await tester.pump();
+      when(
+        () => bindings.streamText(any()),
+      ).thenReturn('Once upon a midnights dreary');
+      audio.pushChunk(pcm16(1600));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tally-unclear')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tally-substituted')), findsNothing);
+      expect(find.text('1 unclear'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+    });
+
     testWidgets('a take locates the poem and reports feedback', (
       tester,
     ) async {

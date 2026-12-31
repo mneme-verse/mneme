@@ -1136,5 +1136,84 @@ void main() {
         await tester.pumpAndSettle();
       },
     );
+
+    testWidgets(
+      'renders unclear words with warning dotted underline and heard pill',
+      (tester) async {
+        final theme = MnemeTheme.light();
+        const semantics = MnemeSemanticColors.light;
+        final text = normalizeRecitationText('Там тихий луг шумит');
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: text,
+                feedback: const [
+                  (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+                  (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+                  (tokenIndex: 2, verdict: WordVerdict.unclear, heard: 'лук'),
+                  (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+                ],
+                transitionDuration: Duration.zero,
+              ),
+            ),
+          ),
+        );
+        final unclearSpan = textSpansOf(
+          tester,
+        ).firstWhere((s) => s.text == 'луг');
+        expect(unclearSpan.style?.color, semantics.warning);
+        expect(
+          unclearSpan.style?.decorationStyle,
+          TextDecorationStyle.dotted,
+        );
+        expect(unclearSpan.semanticsLabel, 'луг, unclear (heard лук)');
+
+        final pillFinder = find.byKey(const ValueKey('heard-2'));
+        expect(pillFinder, findsOneWidget);
+        final pillText = tester.widget<Text>(
+          find.descendant(of: pillFinder, matching: find.byType(Text)),
+        );
+        expect(pillText.data, 'лук');
+        expect(pillText.style?.color, semantics.warning);
+        expect(pillText.style?.decoration, isNot(TextDecoration.lineThrough));
+      },
+    );
+
+    testWidgets(
+      'defers trailing unclear word when deferTrailingError is true',
+      (tester) async {
+        final theme = MnemeTheme.light();
+        const semantics = MnemeSemanticColors.light;
+        final text = normalizeRecitationText('Там тихий луг');
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: RecitationPoemText(
+                normalizedText: text,
+                feedback: const [
+                  (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+                  (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+                  (tokenIndex: 2, verdict: WordVerdict.unclear, heard: 'лук'),
+                ],
+                deferTrailingError: true,
+                transitionDuration: Duration.zero,
+              ),
+            ),
+          ),
+        );
+        final trailingSpan = textSpansOf(
+          tester,
+        ).firstWhere((s) => s.text == 'луг');
+        expect(trailingSpan.style?.color, isNot(semantics.warning));
+        expect(find.byKey(const ValueKey('heard-2')), findsNothing);
+      },
+    );
   });
 }

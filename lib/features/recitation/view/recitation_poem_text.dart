@@ -59,9 +59,9 @@ typedef _ResolvedToken = ({
   _TokenTransition? transition,
 });
 
-/// Returns the token index of a trailing substituted word in [feedback]
-/// that should be deferred while live streaming so half-recognized words
-/// do not flash as errors, or `null` if none should be deferred.
+/// Returns the token index of a trailing substituted or unclear word in
+/// [feedback] that should be deferred while live streaming so half-recognized
+/// words do not flash as errors, or `null` if none should be deferred.
 int? deferredTrailingErrorToken(
   List<WordFeedback> feedback, {
   required bool deferTrailingError,
@@ -70,7 +70,9 @@ int? deferredTrailingErrorToken(
   for (var i = feedback.length - 1; i >= 0; i--) {
     final item = feedback[i];
     if (item.verdict == WordVerdict.pending) continue;
-    return item.verdict == WordVerdict.wrong && item.heard != null
+    return (item.verdict == WordVerdict.wrong ||
+                item.verdict == WordVerdict.unclear) &&
+            item.heard != null
         ? item.tokenIndex
         : null;
   }
@@ -234,6 +236,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     required WordVerdict verdict,
     required bool isHidden,
     required TextStyle correctStyle,
+    required TextStyle unclearStyle,
     required TextStyle skippedStyle,
     required TextStyle pendingStyle,
     required TextStyle hiddenStyle,
@@ -241,6 +244,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     if (isHidden) return hiddenStyle.color;
     return switch (verdict) {
       WordVerdict.correct => correctStyle.color,
+      WordVerdict.unclear => unclearStyle.color,
       WordVerdict.wrong => skippedStyle.color,
       WordVerdict.pending => pendingStyle.color,
     };
@@ -256,12 +260,17 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
       return WordVerdict.pending;
     }
     if (prev.verdict == next.verdict) return prev.verdict;
-    return isDirectConnector ? WordVerdict.wrong : prev.verdict;
+    if (!isDirectConnector) return prev.verdict;
+    return prev.verdict == WordVerdict.wrong ||
+            next.verdict == WordVerdict.wrong
+        ? WordVerdict.wrong
+        : WordVerdict.unclear;
   }
 
   static TextStyle _styleForState({
     required _TokenVisualState state,
     required TextStyle correctStyle,
+    required TextStyle unclearStyle,
     required TextStyle substitutedStyle,
     required TextStyle skippedStyle,
     required TextStyle pendingStyle,
@@ -270,6 +279,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     if (state.isHidden) return hiddenStyle;
     return switch (state.verdict) {
       WordVerdict.correct => correctStyle,
+      WordVerdict.unclear => unclearStyle,
       WordVerdict.wrong when state.hasHeard => substitutedStyle,
       WordVerdict.wrong => skippedStyle,
       WordVerdict.pending => pendingStyle,
@@ -318,6 +328,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
   static _BlendedVisual _snapshotForState({
     required _TokenVisualState state,
     required TextStyle correctStyle,
+    required TextStyle unclearStyle,
     required TextStyle substitutedStyle,
     required TextStyle skippedStyle,
     required TextStyle pendingStyle,
@@ -326,6 +337,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final style = _styleForState(
       state: state,
       correctStyle: correctStyle,
+      unclearStyle: unclearStyle,
       substitutedStyle: substitutedStyle,
       skippedStyle: skippedStyle,
       pendingStyle: pendingStyle,
@@ -337,6 +349,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
         verdict: state.verdict,
         isHidden: state.isHidden,
         correctStyle: correctStyle,
+        unclearStyle: unclearStyle,
         skippedStyle: skippedStyle,
         pendingStyle: pendingStyle,
         hiddenStyle: hiddenStyle,
@@ -355,6 +368,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     required int durationMicros,
     required TextStyle baseStyle,
     required TextStyle correctStyle,
+    required TextStyle unclearStyle,
     required TextStyle skippedStyle,
     required TextStyle pendingStyle,
     required TextStyle hiddenStyle,
@@ -369,6 +383,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
       ),
       isHidden: prev.state.isHidden || next.state.isHidden,
       correctStyle: correctStyle,
+      unclearStyle: unclearStyle,
       skippedStyle: skippedStyle,
       pendingStyle: pendingStyle,
       hiddenStyle: hiddenStyle,
@@ -401,6 +416,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             ),
             isHidden: false,
             correctStyle: correctStyle,
+            unclearStyle: unclearStyle,
             skippedStyle: skippedStyle,
             pendingStyle: pendingStyle,
             hiddenStyle: hiddenStyle,
@@ -430,6 +446,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     required int durationMicros,
     required TextStyle baseStyle,
     required TextStyle correctStyle,
+    required TextStyle unclearStyle,
     required TextStyle skippedStyle,
     required TextStyle pendingStyle,
     required TextStyle hiddenStyle,
@@ -486,6 +503,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             durationMicros: durationMicros,
             baseStyle: baseStyle,
             correctStyle: correctStyle,
+            unclearStyle: unclearStyle,
             skippedStyle: skippedStyle,
             pendingStyle: pendingStyle,
             hiddenStyle: hiddenStyle,
@@ -615,6 +633,14 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     final semantics = MnemeSemanticColors.of(context);
     final baseStyle = MnemeTypography.poemStyle(context);
     final correctStyle = baseStyle.copyWith(color: semantics.success);
+    final unclearStyle = baseStyle.copyWith(
+      color: semantics.warning,
+      backgroundColor: semantics.warningContainer.withValues(alpha: 0.36),
+      decoration: TextDecoration.underline,
+      decorationStyle: TextDecorationStyle.dotted,
+      decorationColor: semantics.warning.withValues(alpha: 0.85),
+      decorationThickness: 1.35,
+    );
     final pendingStyle = baseStyle.copyWith(
       color: colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
     );
@@ -642,6 +668,11 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
       color: colorScheme.error,
       decoration: TextDecoration.lineThrough,
       decorationColor: colorScheme.error.withValues(alpha: 0.72),
+      fontWeight: FontWeight.w500,
+      height: 1.15,
+    );
+    final unclearHeardStyle = theme.textTheme.labelMedium!.copyWith(
+      color: semantics.warning,
       fontWeight: FontWeight.w500,
       height: 1.15,
     );
@@ -683,6 +714,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           final targetStyle = _styleForState(
             state: state,
             correctStyle: correctStyle,
+            unclearStyle: unclearStyle,
             substitutedStyle: substitutedStyle,
             skippedStyle: skippedStyle,
             pendingStyle: pendingStyle,
@@ -694,6 +726,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             verdict: verdict,
             isHidden: isHidden,
             correctStyle: correctStyle,
+            unclearStyle: unclearStyle,
             skippedStyle: skippedStyle,
             pendingStyle: pendingStyle,
             hiddenStyle: hiddenStyle,
@@ -707,6 +740,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
             final fromBase = _snapshotForState(
               state: transition.from,
               correctStyle: correctStyle,
+              unclearStyle: unclearStyle,
               substitutedStyle: substitutedStyle,
               skippedStyle: skippedStyle,
               pendingStyle: pendingStyle,
@@ -727,6 +761,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
                 target: _snapshotForState(
                   state: midTarget,
                   correctStyle: correctStyle,
+                  unclearStyle: unclearStyle,
                   substitutedStyle: substitutedStyle,
                   skippedStyle: skippedStyle,
                   pendingStyle: pendingStyle,
@@ -818,6 +853,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
               durationMicros: durationMicros,
               baseStyle: baseStyle,
               correctStyle: correctStyle,
+              unclearStyle: unclearStyle,
               skippedStyle: skippedStyle,
               pendingStyle: pendingStyle,
               hiddenStyle: hiddenStyle,
@@ -852,6 +888,7 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
                   durationMicros: durationMicros,
                   baseStyle: baseStyle,
                   correctStyle: correctStyle,
+                  unclearStyle: unclearStyle,
                   skippedStyle: skippedStyle,
                   pendingStyle: pendingStyle,
                   hiddenStyle: hiddenStyle,
@@ -901,12 +938,18 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
         );
       }
       final semanticsLabel = switch (verdict) {
+        WordVerdict.unclear when heard != null => l10n.wordUnclear(
+          surface,
+          heard,
+        ),
         WordVerdict.wrong when heard != null => l10n.wordSubstituted(
           surface,
           heard,
         ),
         WordVerdict.wrong => l10n.wordSkipped(surface),
-        WordVerdict.correct || WordVerdict.pending => null,
+        WordVerdict.correct ||
+        WordVerdict.unclear ||
+        WordVerdict.pending => null,
       };
       spans.add(
         TextSpan(
@@ -935,13 +978,20 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
           );
           cursor += trailing.end;
         }
-        if (verdict == WordVerdict.wrong && heard != null) {
+        if ((verdict == WordVerdict.wrong || verdict == WordVerdict.unclear) &&
+            heard != null) {
+          final isUnclear = verdict == WordVerdict.unclear;
           spans.add(
             _heardSpan(
               tokenIndex: i,
               heard: heard,
-              colorScheme: colorScheme,
-              style: heardStyle,
+              backgroundColor: isUnclear
+                  ? semantics.warningContainer.withValues(alpha: 0.6)
+                  : colorScheme.errorContainer.withValues(alpha: 0.6),
+              borderColor: isUnclear
+                  ? semantics.warning.withValues(alpha: 0.32)
+                  : colorScheme.error.withValues(alpha: 0.28),
+              style: isUnclear ? unclearHeardStyle : heardStyle,
               opacity: current.heardOpacity,
             ),
           );
@@ -980,18 +1030,17 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
   InlineSpan _heardSpan({
     required int tokenIndex,
     required String heard,
-    required ColorScheme colorScheme,
+    required Color backgroundColor,
+    required Color borderColor,
     required TextStyle style,
     double opacity = 1,
   }) {
     Widget badge = DecoratedBox(
       key: ValueKey('heard-$tokenIndex'),
       decoration: BoxDecoration(
-        color: colorScheme.errorContainer.withValues(alpha: 0.6),
+        color: backgroundColor,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: colorScheme.error.withValues(alpha: 0.28),
-        ),
+        border: Border.all(color: borderColor),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
