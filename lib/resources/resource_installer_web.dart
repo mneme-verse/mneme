@@ -55,11 +55,15 @@ external void _jsMarkReadySync(
   JSString sha256,
 );
 
+@JS('MnemeWebStorage.unmarkReadySync')
+external void _jsUnmarkReadySync(JSString namespace, JSString id);
+
 @JS('MnemeWebStorage.readGunzipped')
 external JSPromise<JSUint8Array?> _jsReadGunzipped(
   JSString namespace,
-  JSString id,
-);
+  JSString id, [
+  JSFunction? onProgress,
+]);
 
 @JS('MnemeWebStorage.remove')
 external JSPromise<JSAny?> _jsRemove(JSString namespace, JSString id);
@@ -89,19 +93,75 @@ String? readCachedResourceShaSync(String namespace, String id) =>
 String? readCachedCorpusShaSync(String id) =>
     readCachedResourceShaSync('corpora', id);
 
+/// Removes only the sync presence marker for [id] while preserving its
+/// verified blob in Cache Storage so retries skip network transfer.
+void unmarkReadyCachedResource(String namespace, String id) =>
+    _jsUnmarkReadySync(namespace.toJS, id.toJS);
+
 /// Reads and decompresses a cached corpus/module archive from browser storage.
-Future<Uint8List?> readCachedResourceBytes(String namespace, String id) async {
-  final result = await _jsReadGunzipped(namespace.toJS, id.toJS).toDart;
-  final bytes = result?.toDart;
-  if (bytes == null) return null;
-  return (id.endsWith('.zst') || isZstdBytes(bytes))
-      ? decodeZstdBytes(bytes)
-      : bytes;
+Future<Uint8List?> readCachedResourceBytes(
+  String namespace,
+  String id, {
+  InstallCancelToken? cancelToken,
+  void Function(int processedBytes, int totalBytes)? onProgress,
+}) async {
+  if (cancelToken?.isCanceled ?? false) {
+    throw InstallCanceledException(id);
+  }
+  void onCancel() => _jsAbort(namespace.toJS, id.toJS);
+  cancelToken?.addListener(onCancel);
+  try {
+    final progressFn = (onProgress != null && id.endsWith('.gz'))
+        ? ((JSNumber processed, JSNumber total) {
+            if (cancelToken?.isCanceled ?? false) {
+              _jsAbort(namespace.toJS, id.toJS);
+              return;
+            }
+            onProgress(processed.toDartInt, total.toDartInt);
+          }).toJS
+        : null;
+    final result = progressFn != null
+        ? await _jsReadGunzipped(namespace.toJS, id.toJS, progressFn).toDart
+        : await _jsReadGunzipped(namespace.toJS, id.toJS).toDart;
+    if (cancelToken?.isCanceled ?? false) {
+      throw InstallCanceledException(id);
+    }
+    final bytes = result?.toDart;
+    if (bytes == null) return null;
+    if (id.endsWith('.zst') || isZstdBytes(bytes)) {
+      if (onProgress != null || cancelToken != null) {
+        return await decodeZstdBytesAsync(
+          bytes,
+          onProgress: onProgress,
+          isCanceled: () => cancelToken?.isCanceled ?? false,
+          resourceId: id,
+        );
+      }
+      return decodeZstdBytes(bytes);
+    }
+    return bytes;
+  } on Object catch (error) {
+    if ((cancelToken?.isCanceled ?? false) ||
+        '$error'.contains('MNEME_CANCELED')) {
+      throw InstallCanceledException(id);
+    }
+    rethrow;
+  } finally {
+    cancelToken?.removeListener(onCancel);
+  }
 }
 
-/// Reads and decompresses a cached gzipped corpus pack from browser storage.
-Future<Uint8List?> readCachedCorpusBytes(String id) =>
-    readCachedResourceBytes('corpora', id);
+/// Reads and decompresses a cached corpus pack from browser storage.
+Future<Uint8List?> readCachedCorpusBytes(
+  String id, {
+  InstallCancelToken? cancelToken,
+  void Function(int processedBytes, int totalBytes)? onProgress,
+}) => readCachedResourceBytes(
+  'corpora',
+  id,
+  cancelToken: cancelToken,
+  onProgress: onProgress,
+);
 
 /// Browser-backed [ResourceInstaller] storing verified packs in Cache Storage.
 class ResourceInstaller {

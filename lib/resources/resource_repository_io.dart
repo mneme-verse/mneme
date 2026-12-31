@@ -51,6 +51,9 @@ class ResourceRepository {
   /// Localized notification body shown on Android while downloads are active.
   String backgroundNotificationText = 'Downloading offline resources…';
 
+  /// Localized notification body shown on Android while extracting archives.
+  String backgroundExtractionNotificationText = 'Extracting offline resources…';
+
   // Synchronous delivery: progress states reach listeners in emission
   // order, so install markers never overtake the install they describe.
   final _statesController = StreamController<ResourceState>.broadcast(
@@ -59,6 +62,8 @@ class ResourceRepository {
   final _states = <String, ResourceState>{};
   final _cancelTokens = <String, InstallCancelToken>{};
   final _activeDownloads = <String, ({int receivedBytes, int totalBytes})>{};
+  final _activeExtractions =
+      <String, ({int processedBytes, int totalBytes, bool preparing})>{};
   DateTime? _lastNotificationUpdate;
   bool _backgroundRunning = false;
 
@@ -370,7 +375,99 @@ class ResourceRepository {
     } finally {
       _cancelTokens.remove(resource.id);
       _activeDownloads.remove(resource.id);
-      if (_activeDownloads.isEmpty && _backgroundRunning) {
+      if (_activeDownloads.isEmpty &&
+          _activeExtractions.isEmpty &&
+          _backgroundRunning) {
+        _backgroundRunning = false;
+        unawaited(_stopBackgroundDownload());
+      }
+    }
+  }
+
+  /// Runs archive extraction for [id], emitting [ResourcePhase.extracting] /
+  /// [ResourcePhase.preparing] updates on [states], honoring [cancel], and
+  /// keeping the Android foreground notification alive until finished.
+  Future<T> runExtraction<T>(
+    String id,
+    Future<T> Function(
+      InstallCancelToken cancelToken,
+      void Function(ExtractionProgress progress) onProgress,
+    )
+    run,
+  ) async {
+    final token = InstallCancelToken();
+    _cancelTokens[id] = token;
+    var lastTotalBytes = 0;
+    _activeExtractions[id] = (
+      processedBytes: 0,
+      totalBytes: 0,
+      preparing: false,
+    );
+    if (!_backgroundRunning) {
+      _backgroundRunning = true;
+      _lastNotificationUpdate = null;
+      unawaited(_syncBackgroundDownload(starting: true));
+    } else {
+      unawaited(_syncBackgroundDownload(starting: false));
+    }
+    _emit(ResourceState(id: id, phase: ResourcePhase.extracting));
+    try {
+      final result = await run(token, (progress) {
+        final preparing = progress.stage == ExtractionStage.preparing;
+        if (progress.totalBytes > 0) lastTotalBytes = progress.totalBytes;
+        _activeExtractions[id] = (
+          processedBytes: progress.processedBytes,
+          totalBytes: progress.totalBytes,
+          preparing: preparing,
+        );
+        final now = DateTime.now();
+        final finished =
+            progress.totalBytes > 0 &&
+            progress.processedBytes >= progress.totalBytes;
+        final elapsed = _lastNotificationUpdate == null
+            ? _notificationThrottle
+            : now.difference(_lastNotificationUpdate!);
+        if (preparing || finished || elapsed >= _notificationThrottle) {
+          _lastNotificationUpdate = now;
+          unawaited(_syncBackgroundDownload(starting: false));
+        }
+        _emit(
+          ResourceState(
+            id: id,
+            phase: preparing
+                ? ResourcePhase.preparing
+                : ResourcePhase.extracting,
+            receivedBytes: preparing ? 0 : progress.processedBytes,
+            totalBytes: preparing ? 0 : progress.totalBytes,
+          ),
+        );
+      });
+      _emit(
+        ResourceState(
+          id: id,
+          phase: ResourcePhase.installed,
+          receivedBytes: lastTotalBytes,
+          totalBytes: lastTotalBytes,
+        ),
+      );
+      return result;
+    } on InstallCanceledException {
+      _emit(ResourceState.notInstalled(id));
+      rethrow;
+    } catch (error) {
+      _emit(
+        ResourceState.notInstalled(id).copyWith(
+          phase: ResourcePhase.failed,
+          error: error,
+        ),
+      );
+      rethrow;
+    } finally {
+      _cancelTokens.remove(id);
+      _activeExtractions.remove(id);
+      if (_activeDownloads.isEmpty &&
+          _activeExtractions.isEmpty &&
+          _backgroundRunning) {
         _backgroundRunning = false;
         unawaited(_stopBackgroundDownload());
       }
@@ -380,22 +477,34 @@ class ResourceRepository {
   Future<void> _syncBackgroundDownload({required bool starting}) async {
     var receivedBytes = 0;
     var totalBytes = 0;
-    for (final entry in _activeDownloads.values) {
-      receivedBytes += entry.receivedBytes;
-      totalBytes += entry.totalBytes;
+    final String text;
+    if (_activeDownloads.isNotEmpty) {
+      text = backgroundNotificationText;
+      for (final entry in _activeDownloads.values) {
+        receivedBytes += entry.receivedBytes;
+        totalBytes += entry.totalBytes;
+      }
+    } else {
+      text = backgroundExtractionNotificationText;
+      for (final entry in _activeExtractions.values) {
+        if (!entry.preparing) {
+          receivedBytes += entry.processedBytes;
+          totalBytes += entry.totalBytes;
+        }
+      }
     }
     try {
       if (starting) {
         await _backgroundDownloadService.start(
           title: 'Mneme',
-          text: backgroundNotificationText,
+          text: text,
           receivedBytes: receivedBytes,
           totalBytes: totalBytes,
         );
       } else {
         await _backgroundDownloadService.updateProgress(
           title: 'Mneme',
-          text: backgroundNotificationText,
+          text: text,
           receivedBytes: receivedBytes,
           totalBytes: totalBytes,
         );
@@ -422,6 +531,7 @@ class ResourceRepository {
       token.cancel();
     }
     _activeDownloads.clear();
+    _activeExtractions.clear();
     if (_backgroundRunning) {
       _backgroundRunning = false;
       await _stopBackgroundDownload();

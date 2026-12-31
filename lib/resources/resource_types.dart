@@ -19,13 +19,38 @@ class HashMismatchException implements Exception {
   String toString() => 'HashMismatchException($resourceId, $actualSha256)';
 }
 
-/// Cooperative cancellation for installs.
+/// Cooperative cancellation for installs and archive extractions.
 class InstallCancelToken {
   bool _canceled = false;
+  final List<void Function()> _listeners = <void Function()>[];
 
   bool get isCanceled => _canceled;
 
-  void cancel() => _canceled = true;
+  /// Registers [listener] to be called when [cancel] runs.
+  ///
+  /// If already canceled, [listener] is invoked immediately.
+  void addListener(void Function() listener) {
+    if (_canceled) {
+      listener();
+      return;
+    }
+    _listeners.add(listener);
+  }
+
+  /// Unregisters a previously added [listener].
+  void removeListener(void Function() listener) {
+    _listeners.remove(listener);
+  }
+
+  void cancel() {
+    if (_canceled) return;
+    _canceled = true;
+    final listeners = List<void Function()>.from(_listeners);
+    _listeners.clear();
+    for (final listener in listeners) {
+      listener();
+    }
+  }
 }
 
 /// Progress of an in-flight download.
@@ -42,6 +67,28 @@ class InstallProgress {
   final int totalBytes;
 }
 
+/// Stage within archive extraction and database preparation.
+enum ExtractionStage {
+  /// Decompressing archive bytes (progress reported in compressed bytes).
+  extracting,
+
+  /// Finalizing the extracted database (body carry-over, rename, OPFS write).
+  preparing,
+}
+
+/// Progress update emitted while unpacking a compressed database archive.
+class ExtractionProgress {
+  const ExtractionProgress({
+    required this.stage,
+    this.processedBytes = 0,
+    this.totalBytes = 0,
+  });
+
+  final ExtractionStage stage;
+  final int processedBytes;
+  final int totalBytes;
+}
+
 /// Lifecycle of one offline resource.
 enum ResourcePhase {
   /// No install attempted yet.
@@ -52,6 +99,12 @@ enum ResourcePhase {
 
   /// Download finished; SHA-256 verification is running.
   verifying,
+
+  /// Verified archive bytes are being decompressed.
+  extracting,
+
+  /// Decompressed database is being finalized (carry-over, rename, OPFS init).
+  preparing,
 
   /// Verified bytes are being moved into place.
   installing,

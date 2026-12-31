@@ -521,11 +521,6 @@ void main() {
               corpusBytes.length,
             ),
         isA<OnboardingState>().having(
-          (s) => s.resource,
-          'resource',
-          OnboardingResource.corpus,
-        ),
-        isA<OnboardingState>().having(
           (s) => s.phase,
           'phase',
           OnboardingPhase.completed,
@@ -1134,7 +1129,139 @@ void main() {
         await installFuture;
       },
     );
+
+    test(
+      'calls prepareCorpusDatabase and forwards extracting/preparing phases '
+      'and notification text',
+      () async {
+        final bg = _RecordingTextBgService();
+        final manifestUrl = Uri.parse('https://example.test/manifest.json');
+        final corpusBytes = [1, 2, 3, 4];
+        final corpusSha = sha256.convert(corpusBytes).toString();
+        final client = _ScriptedClient((request) async {
+          if (request.url == manifestUrl) {
+            final body = utf8.encode(
+              jsonEncode({
+                'ru': {
+                  'file': 'ru.db.zst',
+                  'size': corpusBytes.length,
+                  'sha256': corpusSha,
+                  'version': '1.0+16',
+                  'schema_version': 8,
+                },
+              }),
+            );
+            return http.StreamedResponse(
+              Stream<List<int>>.value(body),
+              200,
+              contentLength: body.length,
+            );
+          }
+          return http.StreamedResponse(
+            Stream<List<int>>.value(corpusBytes),
+            200,
+            contentLength: corpusBytes.length,
+          );
+        });
+        final resources = ResourceRepository(
+          modelDir: _tempDir('prep-models'),
+          corpusDir: _tempDir('prep-corpora'),
+          client: client,
+        );
+        addTearDown(resources.dispose);
+
+        var preparedLang = '';
+        final phases = <ResourcePhase>[];
+        final cubit = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
+          ),
+          prepareCorpusDatabase: (lang) async {
+            preparedLang = lang;
+            await resources.runExtraction<void>(
+              'ru.db.zst',
+              (token, onProgress) async {
+                onProgress(
+                  const ExtractionProgress(
+                    stage: ExtractionStage.extracting,
+                    processedBytes: 2,
+                    totalBytes: 4,
+                  ),
+                );
+                onProgress(
+                  const ExtractionProgress(stage: ExtractionStage.preparing),
+                );
+              },
+            );
+          },
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: bg,
+        )..extractingNotificationText = 'Распаковка…';
+        addTearDown(cubit.close);
+        final sub = cubit.stream.listen((s) => phases.add(s.resourcePhase));
+        addTearDown(sub.cancel);
+
+        await cubit.installLanguages(['ru']);
+        expect(preparedLang, 'ru');
+        expect(phases, contains(ResourcePhase.extracting));
+        expect(phases, contains(ResourcePhase.preparing));
+        expect(bg.texts, contains('Распаковка…'));
+        expect(cubit.state.phase, OnboardingPhase.completed);
+
+        // Cancel during prepareCorpusDatabase throws InstallCanceledException.
+        final cancelBg = _RecordingTextBgService();
+        late final OnboardingCubit ref;
+        ref = OnboardingCubit(
+          resources: resources,
+          manifestClient: CorpusManifestClient(
+            client: client,
+            manifestUrl: manifestUrl,
+            retryDelay: (_) => Duration.zero,
+          ),
+          prefs: await SharedPreferences.getInstance(),
+          wakeLock: FakeWakeLock(),
+          backgroundDownloadService: cancelBg,
+          prepareCorpusDatabase: (_) async {
+            ref.cancel();
+          },
+        );
+        addTearDown(ref.close);
+        await ref.installLanguages(['ru']);
+        expect(ref.state.phase, OnboardingPhase.languageSelection);
+      },
+    );
   });
+}
+
+class _RecordingTextBgService implements BackgroundDownloadService {
+  final List<String> texts = <String>[];
+
+  @override
+  Future<void> start({
+    required String title,
+    required String text,
+    int receivedBytes = 0,
+    int totalBytes = 0,
+  }) async {
+    texts.add(text);
+  }
+
+  @override
+  Future<void> updateProgress({
+    required String title,
+    required String text,
+    required int receivedBytes,
+    required int totalBytes,
+  }) async {
+    texts.add(text);
+  }
+
+  @override
+  Future<void> stop() async {}
 }
 
 class _FakeBackgroundDownloadService implements BackgroundDownloadService {

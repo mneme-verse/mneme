@@ -89,6 +89,12 @@
     }
   }
 
+  function unmarkReadySync(namespace, id) {
+    try {
+      localStorage.removeItem(metaKey(namespace, id));
+    } catch (_) {}
+  }
+
   function abort(namespace, id) {
     var key = namespace + '/' + id;
     var controller = activeControllers.get(key);
@@ -96,13 +102,17 @@
       controller.abort();
       activeControllers.delete(key);
     }
+    var extractKey = 'extract:' + key;
+    var extractController = activeControllers.get(extractKey);
+    if (extractController) {
+      extractController.abort();
+      activeControllers.delete(extractKey);
+    }
   }
 
   async function remove(namespace, id) {
     abort(namespace, id);
-    try {
-      localStorage.removeItem(metaKey(namespace, id));
-    } catch (_) {}
+    unmarkReadySync(namespace, id);
     if ('caches' in global) {
       try {
         var cache = await caches.open(CACHE_PREFIX + namespace);
@@ -274,6 +284,7 @@
           headers: {
             'Content-Type': 'application/octet-stream',
             'X-Mneme-Sha256': actualSha,
+            'X-Mneme-Size': String(bytes.byteLength),
           },
         })
       );
@@ -282,7 +293,28 @@
     requestPersistentStorage();
   }
 
+  async function findCachedMatchingSha(namespace, id, expectedSha256) {
+    if (!('caches' in global)) return null;
+    try {
+      var cache = await caches.open(CACHE_PREFIX + namespace);
+      var match = await cache.match(cacheRequestUrl(namespace, id));
+      if (!match) return null;
+      var cachedSha = String(match.headers.get('X-Mneme-Sha256') || '').toLowerCase();
+      if (cachedSha && cachedSha === String(expectedSha256).toLowerCase()) {
+        return cachedSha;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function downloadAndStore(namespace, id, url, expectedSha256, expectedSize, onProgress) {
+    var existingSha = await findCachedMatchingSha(namespace, id, expectedSha256);
+    if (existingSha) {
+      markReadySync(namespace, id, existingSha);
+      return existingSha;
+    }
     var verified = await downloadVerified(
       namespace,
       id,
@@ -323,7 +355,7 @@
     return verified.bytes;
   }
 
-  async function readGunzipped(namespace, id) {
+  async function readGunzipped(namespace, id, onProgress) {
     if (!('caches' in global)) return null;
     var cache = await caches.open(CACHE_PREFIX + namespace);
     var match = await cache.match(cacheRequestUrl(namespace, id));
@@ -334,9 +366,77 @@
       typeof DecompressionStream === 'function' &&
       match.body
     ) {
-      var decompressedStream = match.body.pipeThrough(new DecompressionStream('gzip'));
-      var buffer = await new Response(decompressedStream).arrayBuffer();
-      return new Uint8Array(buffer);
+      if (typeof onProgress === 'function' && typeof TransformStream === 'function') {
+        var extractKey = 'extract:' + namespace + '/' + id;
+        var prevController = activeControllers.get(extractKey);
+        if (prevController) {
+          prevController.abort();
+          activeControllers.delete(extractKey);
+        }
+        var controller = new AbortController();
+        activeControllers.set(extractKey, controller);
+        try {
+          var total =
+            Number(match.headers.get('X-Mneme-Size') || 0) ||
+            Number(match.headers.get('Content-Length') || 0);
+          var sourceStream = match.body;
+          if (!total) {
+            var buffered = new Uint8Array(await match.arrayBuffer());
+            total = buffered.byteLength;
+            sourceStream = new Response(buffered).body;
+          }
+          var processed = 0;
+          var lastPercent = -1;
+          var lastReportMs = 0;
+          function report(force) {
+            var now = Date.now();
+            var percent = total > 0 ? Math.floor((processed * 100) / total) : 100;
+            if (force || percent > lastPercent || now - lastReportMs >= 50) {
+              lastPercent = percent;
+              lastReportMs = now;
+              onProgress(processed, total);
+            }
+          }
+          report(true);
+          var counter = new TransformStream({
+            transform: function (chunk, streamController) {
+              if (controller.signal.aborted) {
+                var abortErr = new Error('MNEME_CANCELED');
+                abortErr.name = 'AbortError';
+                streamController.error(abortErr);
+                return;
+              }
+              processed += chunk.byteLength;
+              report(processed >= total);
+              streamController.enqueue(chunk);
+            },
+          });
+          var decompressedStream = sourceStream
+            .pipeThrough(counter)
+            .pipeThrough(new DecompressionStream('gzip'));
+          var buffer = await new Response(decompressedStream).arrayBuffer();
+          if (controller.signal.aborted) {
+            var cancelErr = new Error('MNEME_CANCELED');
+            cancelErr.name = 'AbortError';
+            throw cancelErr;
+          }
+          processed = total;
+          report(true);
+          return new Uint8Array(buffer);
+        } catch (err) {
+          if (controller.signal.aborted || (err && err.name === 'AbortError')) {
+            throw new Error('MNEME_CANCELED');
+          }
+          throw err;
+        } finally {
+          if (activeControllers.get(extractKey) === controller) {
+            activeControllers.delete(extractKey);
+          }
+        }
+      }
+      var simpleStream = match.body.pipeThrough(new DecompressionStream('gzip'));
+      var simpleBuffer = await new Response(simpleStream).arrayBuffer();
+      return new Uint8Array(simpleBuffer);
     }
     var raw = await match.arrayBuffer();
     return new Uint8Array(raw);
@@ -348,6 +448,7 @@
     hasKeySync: hasKeySync,
     getShaSync: getShaSync,
     markReadySync: markReadySync,
+    unmarkReadySync: unmarkReadySync,
     hasMatchingSha: hasMatchingSha,
     requestPersistentStorage: requestPersistentStorage,
     downloadAndStore: downloadAndStore,

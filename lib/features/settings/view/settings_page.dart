@@ -111,10 +111,12 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final notificationText = context.l10n.installingResources;
+    final extractingNotificationText = context.l10n.extractingArchive;
     return BlocProvider(
       create: (context) {
         final resources = context.read<ResourceRepository>()
-          ..backgroundNotificationText = notificationText;
+          ..backgroundNotificationText = notificationText
+          ..backgroundExtractionNotificationText = extractingNotificationText;
         final cubit = SettingsCubit(
           language: language,
           languages: languages,
@@ -668,7 +670,15 @@ class _SettingsViewState extends State<SettingsView> {
                 includedInCorpus: isLegacyFull && !ftsInstalled,
                 isDownloading:
                     task?.isDownloading ??
-                    (progress != null && task?.isQueued != true),
+                    (progress != null &&
+                        progress.phase == ResourcePhase.downloading &&
+                        task?.isQueued != true),
+                isExtracting:
+                    task?.isExtracting ??
+                    (progress?.phase == ResourcePhase.extracting),
+                isPreparing:
+                    task?.isPreparing ??
+                    (progress?.phase == ResourcePhase.preparing),
                 isQueued: task?.isQueued ?? false,
                 isBusy: task?.isActive ?? progress != null,
                 receivedBytes:
@@ -753,7 +763,16 @@ class _SettingsViewState extends State<SettingsView> {
                 catalogTask?.isActive ?? (state.installingLanguage == lang),
             isCatalogDownloading:
                 catalogTask?.isDownloading ??
-                (state.installingLanguage == lang),
+                (state.installingLanguage == lang &&
+                    state.languagePhase == ResourcePhase.downloading),
+            isCatalogExtracting:
+                catalogTask?.isExtracting ??
+                (state.installingLanguage == lang &&
+                    state.languagePhase == ResourcePhase.extracting),
+            isCatalogPreparing:
+                catalogTask?.isPreparing ??
+                (state.installingLanguage == lang &&
+                    state.languagePhase == ResourcePhase.preparing),
             isCatalogQueued: catalogTask?.isQueued ?? false,
             catalogReceivedBytes:
                 catalogTask?.receivedBytes ?? state.languageReceivedBytes,

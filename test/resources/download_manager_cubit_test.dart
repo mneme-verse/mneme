@@ -760,5 +760,142 @@ void main() {
         expect(events.every((e) => !e.notifyUser), isTrue);
       },
     );
+
+    test(
+      'tracks extracting and preparing phases for catalog and FTS tasks',
+      () async {
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        final states = StreamController<ResourceState>.broadcast(sync: true);
+        addTearDown(states.close);
+        when(() => resources.states).thenAnswer((_) => states.stream);
+        when(() => resources.cancel(any())).thenReturn(null);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
+        when(
+          () => resources.installModule(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) async => File('/tmp/fts'));
+        when(() => manifestClient.fetchManifestPreferCache(retry: false))
+            .thenAnswer(
+              (_) async => const CorpusManifest(
+                packs: {
+                  'ru': CorpusPackInfo(
+                    language: 'ru',
+                    file: 'ru.catalog.db.zst',
+                    sha256: 'cat',
+                    sizeBytes: 1000,
+                    version: '1.0+16',
+                    modules: CorpusModulesInfo(
+                      fts: ResourceFileInfo(
+                        file: 'ru.fts.db.zst',
+                        sha256: 'fts',
+                        sizeBytes: 2000,
+                      ),
+                    ),
+                  ),
+                },
+              ),
+            );
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) =>
+              Uri.parse('https://example.test/${inv.positionalArguments[0]}'),
+        );
+        when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
+
+        final ftsGate = Completer<void>();
+        final cubit = DownloadManagerCubit(
+          resources: resources,
+          manifestClient: manifestClient,
+          onFtsInstalled: (lang) async {
+            states.add(
+              const ResourceState(
+                id: 'ru.fts.db.zst',
+                phase: ResourcePhase.extracting,
+                receivedBytes: 500,
+                totalBytes: 2000,
+              ),
+            );
+            await ftsGate.future;
+          },
+          isWeb: false,
+        );
+        addTearDown(cubit.close);
+
+        final ftsFuture = cubit.enqueueFts('ru');
+        await Future<void>.delayed(Duration.zero);
+        var task = cubit.state.taskFor(DownloadManagerCubit.ftsTaskId('ru'))!;
+        expect(task.status, DownloadTaskStatus.extracting);
+        expect(task.isExtracting, isTrue);
+        expect(task.progress, 0.25);
+        expect(cubit.state.hasExtractingTasks, isTrue);
+        expect(cubit.state.aggregateProgress, 0.25);
+
+        states.add(
+          const ResourceState(
+            id: 'ru.fts.db.zst',
+            phase: ResourcePhase.preparing,
+          ),
+        );
+        task = cubit.state.taskFor(DownloadManagerCubit.ftsTaskId('ru'))!;
+        expect(task.status, DownloadTaskStatus.preparing);
+        expect(task.isPreparing, isTrue);
+        expect(task.progress, isNull);
+        expect(cubit.state.aggregateProgress, isNull);
+        expect(cubit.state.activeTasks.first.id, task.id);
+
+        states.add(
+          const ResourceState(
+            id: 'ru.fts.db.zst',
+            phase: ResourcePhase.extracting,
+          ),
+        );
+        task = cubit.state.taskFor(DownloadManagerCubit.ftsTaskId('ru'))!;
+        expect(task.progress, isNull);
+
+        ftsGate.complete();
+        expect(await ftsFuture, isTrue);
+
+        // Catalog task extracting & preparing transitions.
+        final catGate = Completer<void>();
+        final catFuture = cubit.enqueueLanguageCatalog(
+          'ru',
+          onToggleLanguage: (lang, {required enabled}) async {
+            states
+              ..add(
+                const ResourceState(
+                  id: 'ru.catalog.db.zst',
+                  phase: ResourcePhase.extracting,
+                  receivedBytes: 250,
+                  totalBytes: 1000,
+                ),
+              )
+              ..add(
+                const ResourceState(
+                  id: 'ru.catalog.db.zst',
+                  phase: ResourcePhase.preparing,
+                ),
+              );
+            await catGate.future;
+          },
+        );
+        await Future<void>.delayed(Duration.zero);
+        final catTask = cubit.state.taskFor(
+          DownloadManagerCubit.catalogTaskId('ru'),
+        )!;
+        expect(catTask.isPreparing, isTrue);
+        expect(cubit.state.hasExtractingTasks, isTrue);
+        catGate.complete();
+        expect(await catFuture, isTrue);
+      },
+    );
   });
 }

@@ -72,6 +72,8 @@ function createStorageSandbox({ fetchImpl, navigator: navMock, DecompressionStre
     Response,
     Uint8Array,
     AbortController,
+    TransformStream,
+    Date,
     Map,
     Promise,
     Error,
@@ -306,4 +308,104 @@ test('downloadStoreAndGunzip and readGunzipped return .zst bytes raw without gun
   const cached = await env.storage.readGunzipped('corpora', 'ru.catalog.db.zst');
   assert.deepEqual(Array.from(cached), Array.from(zstPayload));
   assert.equal(gunzipCalled, false);
+});
+
+test('readGunzipped reports compressed-byte progress for gzip and handles missing size header', async () => {
+  const plain = Buffer.alloc(64 * 1024, 'a');
+  const gz = zlib.gzipSync(plain);
+  const expectedSha = sha256(gz);
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(gz, { status: 200 }),
+  });
+
+  await env.storage.downloadAndStore(
+    'corpora',
+    'ru.fts.db.gz',
+    'https://assets.example.com/ru.fts.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+
+  const events = [];
+  const out = await env.storage.readGunzipped(
+    'corpora',
+    'ru.fts.db.gz',
+    (processed, total) => events.push([processed, total]),
+  );
+
+  assert.equal(Buffer.from(out).toString('utf8'), plain.toString('utf8'));
+  assert.ok(events.length >= 2);
+  assert.deepEqual(events[0], [0, gz.length]);
+  assert.deepEqual(events[events.length - 1], [gz.length, gz.length]);
+});
+
+test('unmarkReadySync hides sync presence while downloadAndStore reuses cached blob', async () => {
+  const plain = Buffer.from('retry extraction without redownload', 'utf8');
+  const gz = zlib.gzipSync(plain);
+  const expectedSha = sha256(gz);
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(gz, { status: 200 }),
+  });
+
+  await env.storage.downloadAndStore(
+    'corpora',
+    'en.catalog.db.gz',
+    'https://assets.example.com/en.catalog.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+  assert.equal(env.storage.hasKeySync('corpora', 'en.catalog.db.gz'), true);
+  assert.equal(env.stats().fetchCalls, 1);
+
+  env.storage.unmarkReadySync('corpora', 'en.catalog.db.gz');
+  assert.equal(env.storage.hasKeySync('corpora', 'en.catalog.db.gz'), false);
+
+  env.resetStats();
+  const sha = await env.storage.downloadAndStore(
+    'corpora',
+    'en.catalog.db.gz',
+    'https://assets.example.com/en.catalog.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+  assert.equal(sha, expectedSha);
+  assert.equal(env.stats().fetchCalls, 0);
+  assert.equal(env.storage.hasKeySync('corpora', 'en.catalog.db.gz'), true);
+});
+
+test('abort cancels active readGunzipped extraction with MNEME_CANCELED', async () => {
+  const plain = Buffer.alloc(128 * 1024, 'b');
+  const gz = zlib.gzipSync(plain);
+  const expectedSha = sha256(gz);
+
+  const env = createStorageSandbox({
+    fetchImpl: async () => new Response(gz, { status: 200 }),
+  });
+
+  await env.storage.downloadAndStore(
+    'corpora',
+    'cancel.fts.db.gz',
+    'https://assets.example.com/cancel.fts.db.gz',
+    expectedSha,
+    gz.length,
+    () => {},
+  );
+
+  let aborted = false;
+  await assert.rejects(
+    () =>
+      env.storage.readGunzipped('corpora', 'cancel.fts.db.gz', () => {
+        if (!aborted) {
+          aborted = true;
+          env.storage.abort('corpora', 'cancel.fts.db.gz');
+        }
+      }),
+    /MNEME_CANCELED/,
+  );
+  assert.equal(aborted, true);
 });

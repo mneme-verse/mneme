@@ -2268,5 +2268,13 @@
     "privacyPolicyTitle": "Privacy Policy",
     "@privacyPolicyTitle": {
         "description": "Link label in Settings About section pointing to the Mneme privacy policy"
+    },
+    "extractingArchive": "Extracting…",
+    "@extractingArchive": {
+        "description": "Status label shown while decompressing a downloaded database archive"
+    },
+    "preparingDatabase": "Preparing…",
+    "@preparingDatabase": {
+        "description": "Status label shown while finalizing an extracted database before use"
     }
 }

@@ -44,6 +44,10 @@ typedef AppDatabaseOpener = AppDatabase Function(String language);
 /// `null` when the module is not installed locally.
 typedef FtsDatabaseOpener = Future<FtsDatabase?> Function(String language);
 
+/// Unpacks a freshly downloaded corpus archive for [language] before opening
+/// the database.
+typedef CorpusDatabasePreparer = Future<void> Function(String language);
+
 /// Opens the persistent study database. The app owns the returned database and
 /// closes it on dispose.
 typedef StudyDatabaseOpener = StudyDatabase Function();
@@ -59,6 +63,7 @@ class App extends StatefulWidget {
     required this.databaseOpener,
     required this.resources,
     required this.manifestClient,
+    this.corpusPreparer,
     this.ftsDatabaseOpener,
     this.studyDatabaseOpener,
     this.prefs,
@@ -72,6 +77,7 @@ class App extends StatefulWidget {
   });
 
   final AppDatabaseOpener databaseOpener;
+  final CorpusDatabasePreparer? corpusPreparer;
   final FtsDatabaseOpener? ftsDatabaseOpener;
   final StudyDatabaseOpener? studyDatabaseOpener;
   final ResourceRepository resources;
@@ -693,6 +699,7 @@ class _AppState extends State<App> {
             await _uninstallCorpusPackSafe(otherId);
           }
         }
+        await widget.corpusPreparer?.call(language);
         await prefs.setString(
           installedCorpusVersionPrefKeyForLanguage(language),
           installedVer,
@@ -773,6 +780,7 @@ class _AppState extends State<App> {
             _onboarding => OnboardingPage(
               resources: widget.resources,
               manifestClient: widget.manifestClient,
+              prepareCorpusDatabase: widget.corpusPreparer,
               speechModel: widget.speechModel,
               onCompleted: (language) => _onOnboardingCompleted([language]),
               onLanguagesCompleted: _onOnboardingCompleted,

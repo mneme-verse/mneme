@@ -147,6 +147,89 @@ void main() {
       expect(bar.value, 0.0);
       expect(find.text('Queued'), findsOneWidget);
     });
+
+    testWidgets(
+      'renders extracting state with percent and no MB or top label',
+      (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          _wrapApp(
+            const Scaffold(
+              body: DownloadProgressBar(
+                label: 'Downloading…',
+                receivedBytes: 50 * 1024 * 1024,
+                totalBytes: 100 * 1024 * 1024,
+                isExtracting: true,
+              ),
+            ),
+          ),
+        );
+        final bar = tester.widget<LinearProgressIndicator>(
+          find.byType(LinearProgressIndicator),
+        );
+        expect(bar.value, 0.5);
+        expect(find.text('Extracting…'), findsOneWidget);
+        expect(find.text('50%'), findsOneWidget);
+        expect(find.text('Downloading…'), findsNothing);
+        expect(find.textContaining('MB'), findsNothing);
+
+        // Explicit progress override and zero-total indeterminate fallback.
+        await tester.pumpWidget(
+          _wrapApp(
+            const Scaffold(
+              body: DownloadProgressBar(
+                label: 'Downloading…',
+                progress: 0.75,
+                isExtracting: true,
+              ),
+            ),
+          ),
+        );
+        expect(find.text('75%'), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            const Scaffold(
+              body: DownloadProgressBar(
+                label: 'Downloading…',
+                isExtracting: true,
+              ),
+            ),
+          ),
+        );
+        final indetBar = tester.widget<LinearProgressIndicator>(
+          find.byType(LinearProgressIndicator),
+        );
+        expect(indetBar.value, isNull);
+        expect(find.text('Extracting…'), findsOneWidget);
+        expect(find.textContaining('%'), findsNothing);
+      },
+    );
+
+    testWidgets('renders preparing state as indeterminate without percent', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrapApp(
+          const Scaffold(
+            body: DownloadProgressBar(
+              label: 'Downloading…',
+              receivedBytes: 100,
+              totalBytes: 100,
+              isPreparing: true,
+            ),
+          ),
+        ),
+      );
+      final bar = tester.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator),
+      );
+      expect(bar.value, isNull);
+      expect(find.text('Preparing…'), findsOneWidget);
+      expect(find.text('Downloading…'), findsNothing);
+      expect(find.textContaining('%'), findsNothing);
+    });
   });
 
   group('HomePage search index DownloadProgressBar & cancel', () {
@@ -172,7 +255,7 @@ void main() {
       final study = StudyRepository(studyDb);
       final resources = _MockResourceRepository();
       final manifestClient = _MockCorpusManifestClient();
-      final states = StreamController<ResourceState>.broadcast();
+      final states = StreamController<ResourceState>.broadcast(sync: true);
       addTearDown(states.close);
       final installGate = Completer<File>();
       var canceledId = '';
@@ -264,6 +347,28 @@ void main() {
       await tester.pump();
       expect(find.text('5 of 10 MB'), findsOneWidget);
       expect(find.text('50%'), findsOneWidget);
+
+      states.add(
+        const ResourceState(
+          id: 'en.fts.db.gz',
+          phase: ResourcePhase.extracting,
+          receivedBytes: 2 * 1024 * 1024,
+          totalBytes: 10 * 1024 * 1024,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Extracting…'), findsOneWidget);
+      expect(find.text('20%'), findsOneWidget);
+      expect(find.text('Downloading search index…'), findsNothing);
+
+      states.add(
+        const ResourceState(
+          id: 'en.fts.db.gz',
+          phase: ResourcePhase.preparing,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Preparing…'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('search-index-install-cancel')),

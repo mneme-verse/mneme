@@ -68,8 +68,43 @@ Future<void> bootstrap() async {
   runApp(
     App(
       databaseOpener: databaseOpener,
-      ftsDatabaseOpener: (language) =>
-          openFtsConnection(name: language, supportDir: supportDir),
+      corpusPreparer: (language) async {
+        final pendingPackId = await findPendingCorpusPackId(
+          name: language,
+          supportDir: supportDir,
+        );
+        if (pendingPackId == null) {
+          await prepareCorpusDatabase(name: language, supportDir: supportDir);
+          return;
+        }
+        await resources.runExtraction(
+          pendingPackId,
+          (cancelToken, onProgress) => prepareCorpusDatabase(
+            name: language,
+            supportDir: supportDir,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          ),
+        );
+      },
+      ftsDatabaseOpener: (language) async {
+        final pendingPackId = await findPendingFtsPackId(
+          name: language,
+          supportDir: supportDir,
+        );
+        if (pendingPackId == null) {
+          return openFtsConnection(name: language, supportDir: supportDir);
+        }
+        return resources.runExtraction(
+          pendingPackId,
+          (cancelToken, onProgress) => openFtsConnection(
+            name: language,
+            supportDir: supportDir,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          ),
+        );
+      },
       resources: resources,
       manifestClient: manifestClient,
     ),

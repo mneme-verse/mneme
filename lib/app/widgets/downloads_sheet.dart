@@ -71,7 +71,9 @@ class DownloadsActionButton extends StatelessWidget {
                   color: hasError ? scheme.error : scheme.primary,
                 ),
                 Icon(
-                  Icons.download,
+                  state.hasExtractingTasks
+                      ? Icons.unarchive_outlined
+                      : Icons.download,
                   size: 13,
                   color: hasError ? scheme.error : scheme.primary,
                 ),
@@ -259,6 +261,8 @@ class _ActiveDownloadTile extends StatelessWidget {
                 ? l10n.downloadingProgress(task.completedCount, task.totalCount)
                 : null,
             isQueued: task.isQueued,
+            isExtracting: task.isExtracting,
+            isPreparing: task.isPreparing,
             compact: true,
             onCancel: onCancel,
             cancelKey: ValueKey('download-cancel-${task.id}'),

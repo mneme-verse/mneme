@@ -244,6 +244,7 @@ class _HomeViewState extends State<HomeView> {
   bool _indexManifestAttempted = false;
   bool _indexInstalling = false;
   bool _indexInstallCanceled = false;
+  ResourcePhase _indexPhase = ResourcePhase.downloading;
   int _indexReceivedBytes = 0;
   int _indexTotalBytes = 0;
   List<String> _indexActiveResourceIds = const <String>[];
@@ -873,6 +874,8 @@ class _HomeViewState extends State<HomeView> {
     final resources = _maybeReadResources();
     final client = _maybeReadManifest();
     if (resources == null || client == null || items.isEmpty) return;
+    resources.backgroundExtractionNotificationText =
+        context.l10n.extractingArchive;
 
     final totalBytes = items.fold<int>(0, (sum, item) => sum + item.sizeBytes);
     var completedBytes = 0;
@@ -884,13 +887,28 @@ class _HomeViewState extends State<HomeView> {
     _indexProgressSub = null;
     if (prevSub != null) unawaited(prevSub.cancel());
     _indexProgressSub = resources.states.listen((update) {
-      if (!mounted ||
-          !_indexInstalling ||
-          update.id != activeItemId ||
-          update.phase != ResourcePhase.downloading) {
+      if (!mounted || !_indexInstalling || update.id != activeItemId) {
         return;
       }
+      if (update.phase == ResourcePhase.extracting) {
+        setState(() {
+          _indexPhase = ResourcePhase.extracting;
+          _indexReceivedBytes = update.receivedBytes;
+          _indexTotalBytes = update.totalBytes;
+        });
+        return;
+      }
+      if (update.phase == ResourcePhase.preparing) {
+        setState(() {
+          _indexPhase = ResourcePhase.preparing;
+          _indexReceivedBytes = 0;
+          _indexTotalBytes = 0;
+        });
+        return;
+      }
+      if (update.phase != ResourcePhase.downloading) return;
       setState(() {
+        _indexPhase = ResourcePhase.downloading;
         _indexReceivedBytes = completedBytes + update.receivedBytes;
         _indexTotalBytes = totalBytes;
       });
@@ -898,6 +916,7 @@ class _HomeViewState extends State<HomeView> {
 
     setState(() {
       _indexInstalling = true;
+      _indexPhase = ResourcePhase.downloading;
       _indexReceivedBytes = 0;
       _indexTotalBytes = totalBytes;
       _indexInstallError = null;
@@ -921,6 +940,7 @@ class _HomeViewState extends State<HomeView> {
       if (mounted) {
         setState(() {
           _indexInstalling = false;
+          _indexPhase = ResourcePhase.downloading;
           _indexReceivedBytes = 0;
           _indexTotalBytes = 0;
         });
@@ -930,6 +950,7 @@ class _HomeViewState extends State<HomeView> {
       if (mounted) {
         setState(() {
           _indexInstalling = false;
+          _indexPhase = ResourcePhase.downloading;
           _indexReceivedBytes = 0;
           _indexTotalBytes = 0;
           _indexInstallError = null;
@@ -939,6 +960,7 @@ class _HomeViewState extends State<HomeView> {
       if (mounted) {
         setState(() {
           _indexInstalling = false;
+          _indexPhase = ResourcePhase.downloading;
           _indexReceivedBytes = 0;
           _indexTotalBytes = 0;
           _indexInstallError = error;
@@ -954,6 +976,11 @@ class _HomeViewState extends State<HomeView> {
   Future<void> _installFtsFromPrompt(String lang) async {
     _indexLastKind = 'fts';
     _indexLastLang = lang;
+    final resources = _maybeReadResources();
+    if (resources != null) {
+      resources.backgroundExtractionNotificationText =
+          context.l10n.extractingArchive;
+    }
     final manager = maybeReadDownloadManager(context);
     if (manager != null) {
       final ok = await manager.enqueueFts(lang);
@@ -2429,6 +2456,12 @@ class _HomeViewState extends State<HomeView> {
           ? ftsTask
           : ((semTask?.isFailed ?? false) ? semTask : null);
       final isInstalling = activeTask != null || _indexInstalling;
+      final isExtracting =
+          activeTask?.isExtracting ??
+          (_indexInstalling && _indexPhase == ResourcePhase.extracting);
+      final isPreparing =
+          activeTask?.isPreparing ??
+          (_indexInstalling && _indexPhase == ResourcePhase.preparing);
       final receivedBytes = activeTask?.receivedBytes ?? _indexReceivedBytes;
       final totalBytes = activeTask?.totalBytes ?? _indexTotalBytes;
       final errorObj = failedTask?.error ?? _indexInstallError;
@@ -2498,10 +2531,14 @@ class _HomeViewState extends State<HomeView> {
                 if (isInstalling)
                   DownloadProgressBar(
                     key: const ValueKey('search-index-install-progress'),
-                    label: l10n.installingSearchIndex,
+                    label: (isExtracting || isPreparing)
+                        ? null
+                        : l10n.installingSearchIndex,
                     receivedBytes: receivedBytes,
                     totalBytes: totalBytes,
                     isQueued: activeTask?.isQueued ?? false,
+                    isExtracting: isExtracting,
+                    isPreparing: isPreparing,
                     onCancel: _cancelIndexInstall,
                     cancelKey: const ValueKey('search-index-install-cancel'),
                   )

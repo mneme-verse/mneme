@@ -68,11 +68,48 @@ Future<void> bootstrap() async {
           corpusVersion: manifestClient.activeVersion,
         ),
       ),
-      ftsDatabaseOpener: (language) => openFtsConnection(
-        name: language,
-        demoMode: demoMode,
-        corpusVersion: manifestClient.activeVersion,
-      ),
+      corpusPreparer: (language) async {
+        final pendingPackId = await findPendingCorpusPackId(
+          name: language,
+          demoMode: demoMode,
+          corpusVersion: manifestClient.activeVersion,
+        );
+        if (pendingPackId == null) return;
+        await resources.runExtraction(
+          pendingPackId,
+          (cancelToken, onProgress) => prepareCorpusDatabase(
+            name: language,
+            demoMode: demoMode,
+            corpusVersion: manifestClient.activeVersion,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          ),
+        );
+      },
+      ftsDatabaseOpener: (language) async {
+        final pendingPackId = await findPendingFtsPackId(
+          name: language,
+          demoMode: demoMode,
+          corpusVersion: manifestClient.activeVersion,
+        );
+        if (pendingPackId == null) {
+          return openFtsConnection(
+            name: language,
+            demoMode: demoMode,
+            corpusVersion: manifestClient.activeVersion,
+          );
+        }
+        return resources.runExtraction(
+          pendingPackId,
+          (cancelToken, onProgress) => openFtsConnection(
+            name: language,
+            demoMode: demoMode,
+            corpusVersion: manifestClient.activeVersion,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          ),
+        );
+      },
       resources: resources,
       manifestClient: manifestClient,
       speechModel: webSpeechModelResource,
