@@ -63,6 +63,15 @@ OPENMDW_TEXT = (
     "to deal in the Model Materials.\n"
 )
 
+UNICODE3_TEXT = (
+    "UNICODE LICENSE V3\n\n"
+    "COPYRIGHT AND PERMISSION NOTICE\n\n"
+    "Copyright © 2001-2026 Unicode, Inc.\n\n"
+    "Permission is hereby granted, free of charge, to any person obtaining a copy "
+    'of data files. THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", '
+    "WITHOUT WARRANTY OF ANY KIND.\n"
+)
+
 
 def _create_minimal_repo(
     root: pathlib.Path,
@@ -201,6 +210,7 @@ class ClassifyLicenseTest(unittest.TestCase):
             ("Creative Commons Legal Code\nCC0 1.0 Universal\n", "CC0-1.0"),
             ("Creative Commons Attribution 4.0 International Public License", "CC-BY-4.0"),
             (OPENMDW_TEXT, "OpenMDW-1.1"),
+            (UNICODE3_TEXT, "Unicode-3.0"),
             (MPL2_WITH_SECONDARY_TEXT, "MPL-2.0"),
             (GPL3_TEXT, "GPL"),
             (AGPL3_TEXT, "AGPL"),
@@ -317,6 +327,38 @@ class CheckLicensesRepoTest(unittest.TestCase):
             joined = "\n".join(errors)
             self.assertIn("third_party/tinyasr", joined)
             self.assertIn("expected license 'MIT', found 'GPL'", joined)
+
+    def test_bundled_cldr_rbnf_license_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _create_minimal_repo(
+                pathlib.Path(tmp),
+                extra_license_file=("Unicode-3.0.txt", UNICODE3_TEXT),
+            )
+            rbnf_dir = root / "assets" / "rbnf"
+            rbnf_dir.mkdir(parents=True)
+            (rbnf_dir / "index.json").write_text("{}", encoding="utf-8")
+            errors, _ = check_licenses.check_repo(root)
+            self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _create_minimal_repo(pathlib.Path(tmp))
+            rbnf_dir = root / "assets" / "rbnf"
+            rbnf_dir.mkdir(parents=True)
+            (rbnf_dir / "index.json").write_text("{}", encoding="utf-8")
+            errors, _ = check_licenses.check_repo(root)
+            self.assertIn("missing bundled CLDR license file", "\n".join(errors))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _create_minimal_repo(
+                pathlib.Path(tmp),
+                extra_license_file=("Unicode-3.0.txt", GPL3_TEXT + (" " * 100)),
+            )
+            rbnf_dir = root / "assets" / "rbnf"
+            rbnf_dir.mkdir(parents=True)
+            (rbnf_dir / "index.json").write_text("{}", encoding="utf-8")
+            errors, _ = check_licenses.check_repo(root)
+            self.assertIn("Unicode-3.0", "\n".join(errors))
+            self.assertIn("GPL", "\n".join(errors))
 
 
 if __name__ == "__main__":

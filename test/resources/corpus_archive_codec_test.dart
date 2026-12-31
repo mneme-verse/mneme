@@ -74,11 +74,19 @@ void main() {
           ZstdEncoder(level: 1).encodeBytes(plain),
         );
         final progress = <(int, int)>[];
+        var stalled = false;
 
         final decoded = await decodeZstdBytesAsync(
           zst,
           chunkSize: 1024,
-          onProgress: (processed, total) => progress.add((processed, total)),
+          onProgress: (processed, total) {
+            progress.add((processed, total));
+            if (!stalled && processed > 0 && processed < total) {
+              stalled = true;
+              final sw = Stopwatch()..start();
+              while (sw.elapsedMilliseconds < 20) {}
+            }
+          },
         );
 
         expect(decoded, plain);

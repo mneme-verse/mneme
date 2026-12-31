@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ RecitationCandidate candidate({
   String authorNames = 'Edgar Allan Poe',
   int poemId = 1,
   String poemTitle = 'The Raven',
+  String language = '',
   int passageId = 1,
   int startToken = 0,
   int endToken = 12,
@@ -28,6 +30,7 @@ RecitationCandidate candidate({
   poemId: poemId,
   poemTitle: poemTitle,
   poemAuthorNames: authorNames,
+  language: language,
   poemBody: body,
   startToken: startToken,
   endToken: endToken,
@@ -1264,6 +1267,238 @@ void main() {
             .having((s) => s.located?.poemId, 'poemId', 1)
             .having((s) => s.located?.startToken, 'startToken', 2),
       ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'matches digits returned by GigaAM in target mode via lazy CLDR preload',
+      build: () => RecitationCubit(
+        poetryRepository: poetryRepository,
+        numberNormalizer: CldrNumberNormalizer(
+          loadAsset: (path) => File(path).readAsString(),
+        ),
+        target: const RecitationTarget(
+          poemId: 10,
+          poemKey: 'pushkin-33',
+          poemTitle: 'Сказка о царе Салтане',
+          language: 'ru',
+          poemBody: 'Тридцать три богатыря\nВ чешуе как жар горя',
+        ),
+      ),
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('33 богатыря в чешуе как жар горя');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>()
+            .having((s) => s.score, 'score', 1.0)
+            .having((s) => s.extraWords, 'extraWords', 0)
+            .having(
+              (s) => s.feedback.map((w) => w.verdict),
+              'all verdicts',
+              everyElement(WordVerdict.correct),
+            ),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'locates Russian poem in free mode when GigaAM emits ordinal digits',
+      build: () {
+        const poemBody = 'Двадцать первого. Ночь. Понедельник.';
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer(
+          (_) async => [
+            candidate(
+              poemId: 21,
+              poemTitle: 'Двадцать первого',
+              authorNames: 'Анна Ахматова',
+              language: 'ru',
+              body: poemBody,
+              endToken: 4,
+            ),
+          ],
+        );
+        return RecitationCubit(
+          poetryRepository: poetryRepository,
+          numberNormalizer: CldrNumberNormalizer(
+            loadAsset: (path) => File(path).readAsString(),
+          ),
+        );
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('21-го ночь понедельник');
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>()
+            .having((s) => s.located?.poemId, 'poemId', 21)
+            .having((s) => s.score, 'score', 1.0)
+            .having((s) => s.extraWords, 'extraWords', 0)
+            .having(
+              (s) => s.feedback.map((w) => w.verdict),
+              'all verdicts',
+              everyElement(WordVerdict.correct),
+            ),
+      ],
+    );
+
+    blocTest<RecitationCubit, RecitationState>(
+      'lazily preloads CLDR rules for probe window transitions with digits',
+      build: () {
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((invocation) async {
+          final keys = invocation.positionalArguments.first as List<String>;
+          if (keys.contains('once')) {
+            return [candidate(body: 'Once upon a midnight', endToken: 4)];
+          }
+          return [
+            candidate(
+              poemId: 21,
+              poemTitle: 'Двадцать первого',
+              authorNames: 'Анна Ахматова',
+              language: 'ru',
+              body: 'Двадцать первого. Ночь. Понедельник. Вечер.',
+              endToken: 5,
+            ),
+          ];
+        });
+        return RecitationCubit(
+          poetryRepository: poetryRepository,
+          numberNormalizer: CldrNumberNormalizer(
+            loadAsset: (path) => File(path).readAsString(),
+          ),
+        );
+      },
+      act: (cubit) async {
+        cubit.start();
+        await cubit.onTranscript('once upon a midnight');
+        await cubit.onTranscript(
+          'once upon a midnight 21-го ночь понедельник вечер',
+        );
+      },
+      expect: () => [
+        isA<RecitationState>(),
+        isA<RecitationState>().having((s) => s.located?.poemId, 'poemId', 1),
+        isA<RecitationState>().having((s) => s.located?.poemId, 'poemId', 21),
+      ],
+    );
+
+    test('preloads CLDR rules when expected target contains digits', () async {
+      final normalizer = CldrNumberNormalizer(
+        loadAsset: (path) => File(path).readAsString(),
+      );
+      final cubit = RecitationCubit(
+        poetryRepository: poetryRepository,
+        numberNormalizer: normalizer,
+        target: const RecitationTarget(
+          poemId: 19,
+          poemKey: 'pushkin-19',
+          poemTitle: '19 июля',
+          language: 'ru',
+          poemBody: '19 июля 1825',
+        ),
+      );
+      addTearDown(cubit.close);
+      cubit.start();
+      await cubit.onTranscript(
+        'девятнадцатого июля тысяча восемьсот двадцать пятого',
+      );
+      expect(cubit.state.score, 1.0);
+      expect(cubit.state.extraWords, 0);
+    });
+
+    test(
+      'discards stale target, FTS, and probe results on stop during preload',
+      () async {
+        // Target mode cancellation.
+        final targetGate = Completer<String>();
+        final targetCubit = RecitationCubit(
+          poetryRepository: poetryRepository,
+          numberNormalizer: CldrNumberNormalizer(
+            loadAsset: (path) => targetGate.future,
+          ),
+          target: const RecitationTarget(
+            poemId: 10,
+            poemKey: 'pushkin-33',
+            poemTitle: '33',
+            language: 'ru',
+            poemBody: 'Тридцать три богатыря',
+          ),
+        );
+        addTearDown(targetCubit.close);
+        targetCubit.start();
+        final targetFuture = targetCubit.onTranscript('33 богатыря');
+        targetCubit.stop();
+        targetGate.complete('{}');
+        await targetFuture;
+        expect(targetCubit.state.located, isNull);
+
+        // Free FTS lookup mode cancellation.
+        final ftsGate = Completer<String>();
+        when(() => poetryRepository.findCandidatePassages(any())).thenAnswer(
+          (_) async => [
+            candidate(
+              poemId: 21,
+              language: 'ru',
+              body: 'Двадцать первого. Ночь. Понедельник.',
+              endToken: 4,
+            ),
+          ],
+        );
+        final ftsCubit = RecitationCubit(
+          poetryRepository: poetryRepository,
+          numberNormalizer: CldrNumberNormalizer(
+            loadAsset: (path) => ftsGate.future,
+          ),
+        );
+        addTearDown(ftsCubit.close);
+        ftsCubit.start();
+        final ftsFuture = ftsCubit.onTranscript('21-го ночь понедельник');
+        await Future<void>.delayed(Duration.zero);
+        ftsCubit.stop();
+        ftsGate.complete('{}');
+        await ftsFuture;
+        expect(ftsCubit.state.located, isNull);
+
+        // Probe window mode cancellation.
+        final probeGate = Completer<String>();
+        when(() => poetryRepository.findCandidatePassages(any())).thenAnswer((
+          invocation,
+        ) async {
+          final keys = invocation.positionalArguments.first as List<String>;
+          if (keys.contains('once')) {
+            return [candidate(body: 'Once upon a midnight', endToken: 4)];
+          }
+          return [
+            candidate(
+              poemId: 21,
+              language: 'ru',
+              body: 'Двадцать первого. Ночь. Понедельник. Вечер.',
+              endToken: 5,
+            ),
+          ];
+        });
+        final probeCubit = RecitationCubit(
+          poetryRepository: poetryRepository,
+          numberNormalizer: CldrNumberNormalizer(
+            loadAsset: (path) => probeGate.future,
+          ),
+        );
+        addTearDown(probeCubit.close);
+        probeCubit.start();
+        await probeCubit.onTranscript('once upon a midnight');
+        final probeFuture = probeCubit.onTranscript(
+          'once upon a midnight 21-го ночь понедельник вечер',
+        );
+        await Future<void>.delayed(Duration.zero);
+        probeCubit.stop();
+        probeGate.complete('{}');
+        await probeFuture;
+        expect(probeCubit.state.located?.poemId, 1);
+      },
     );
   });
 }

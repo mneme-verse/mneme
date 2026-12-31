@@ -20,7 +20,7 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart'
-    show formatPrepareLabel, maybeReadPhonemizer;
+    show formatPrepareLabel, maybeReadNumberNormalizer, maybeReadPhonemizer;
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
@@ -360,6 +360,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       poetryRepository: context.read<PoetryRepository>(),
       target: _targetFor(_chunks[_index]),
       phonemizer: maybeReadPhonemizer(context),
+      numberNormalizer: maybeReadNumberNormalizer(context),
     );
     _player = widget.recordingPlayer ?? createRecordingPlayer();
     _webSession = maybeReadWebSession(context);
@@ -439,6 +440,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     poemKey: item.poemKey,
     poemTitle: item.poemTitle,
     poemAuthorNames: item.authorNames,
+    language: item.language,
     poemBody: item.poemBody,
     startToken: item.startToken,
     endToken: item.endToken,

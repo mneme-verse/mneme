@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mneme/recitation/matcher.dart';
+import 'package:mneme/recitation/rbnf_engine.dart';
 
 void main() {
   group('alignRecitation', () {
@@ -747,6 +750,331 @@ void main() {
         for (final idx in [500, 501, 1500, 1501, 1502]) {
           expect(bandedResult.words[idx].verdict, WordVerdict.correct);
         }
+      },
+    );
+  });
+
+  group('number normalization', () {
+    final cldr = CldrNumberNormalizer(
+      initialRuleSets: {
+        for (final lang in const ['ru', 'en', 'fr', 'de', 'uk'])
+          lang: RbnfRuleSetGroup.fromJsonString(
+            File('assets/rbnf/$lang.json').readAsStringSync(),
+          ),
+      },
+    );
+
+    test('matches Russian word numbers against digits and suffixes', () {
+      final cases = <(List<String>, List<String>)>[
+        (
+          const ['тридцать', 'три', 'богатыря'],
+          const ['33', 'богатыря'],
+        ),
+        (
+          const ['двадцать', 'первого'],
+          const ['21', 'го'],
+        ),
+        (
+          const ['двадцать', 'первого'],
+          const ['21'],
+        ),
+        (
+          const ['в', 'тысяча', 'восемьсот', 'двенадцатом', 'году'],
+          const ['в', '1812', 'году'],
+        ),
+        (
+          const ['в', 'тысяча', 'восемьсот', 'двенадцатом', 'году'],
+          const ['в', '1812', 'м', 'году'],
+        ),
+        (
+          const ['в', 'двух', 'шагах'],
+          const ['в', '2', 'х', 'шагах'],
+        ),
+        (
+          const ['до', 'пяти', 'часов'],
+          const ['до', '5', 'ти', 'часов'],
+        ),
+        (
+          const ['две', 'тысячи'],
+          const ['2000'],
+        ),
+        (
+          const ['две', 'тысячи'],
+          const ['2', '000'],
+        ),
+        (
+          const ['двухтысячного'],
+          const ['2000', 'го'],
+        ),
+        (
+          const ['миллион', 'алых', 'роз'],
+          const ['1', '000', '000', 'алых', 'роз'],
+        ),
+        (
+          const ['девятнадцать', 'октября'],
+          const ['19', 'октября'],
+        ),
+      ];
+
+      for (final (expected, heard) in cases) {
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+          language: 'ru',
+        );
+        expect(
+          result.extraWords,
+          0,
+          reason: '$expected <-> $heard',
+        );
+        expect(
+          result.matchedWords,
+          expected.length,
+          reason: '$expected <-> $heard',
+        );
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+          reason: '$expected <-> $heard',
+        );
+      }
+    });
+
+    test('matches English word numbers and years against digits', () {
+      final cases = <(List<String>, List<String>)>[
+        (const ['six', 'hundred'], const ['600']),
+        (const ['twenty', 'first'], const ['21st']),
+        (const ['hundred'], const ['100']),
+        (const ['one', 'hundred'], const ['100']),
+        (const ['one', 'hundred', 'and', 'twenty'], const ['120']),
+        (const ['nineteen', 'oh', 'five'], const ['1905']),
+        (const ['nineteen', 'eighty', 'four'], const ['1984']),
+      ];
+
+      for (final (expected, heard) in cases) {
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+          language: 'en',
+        );
+        expect(
+          result.extraWords,
+          0,
+          reason: '$expected <-> $heard',
+        );
+        expect(
+          result.matchedWords,
+          expected.length,
+          reason: '$expected <-> $heard',
+        );
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+          reason: '$expected <-> $heard',
+        );
+      }
+    });
+
+    test('matches French, German, and Ukrainian numbers via CLDR data', () {
+      final cases = <(String, List<String>, List<String>)>[
+        ('fr', const ['quatre', 'vingts'], const ['80']),
+        ('fr', const ['soixante', 'et', 'onze'], const ['71']),
+        ('de', const ['neunzehnhundertvierundachtzig'], const ['1984']),
+        ('uk', const ['двадцять', 'один'], const ['21']),
+      ];
+      for (final (lang, expected, heard) in cases) {
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+          language: lang,
+        );
+        expect(result.extraWords, 0, reason: '$lang: $expected <-> $heard');
+        expect(
+          result.matchedWords,
+          expected.length,
+          reason: '$lang: $expected <-> $heard',
+        );
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+          reason: '$lang: $expected <-> $heard',
+        );
+      }
+    });
+
+    test(
+      'matches reverse direction when poem has digits and ASR has words',
+      () {
+        final result = alignRecitation(
+          expectedKeys: const ['19', 'июля', '1825'],
+          hypothesisKeys: const [
+            'девятнадцатого',
+            'июля',
+            'тысяча',
+            'восемьсот',
+            'двадцать',
+            'пятого',
+          ],
+          numberNormalizer: cldr,
+          language: 'ru',
+        );
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 3);
+        expect(
+          result.words.map((w) => w.verdict),
+          everyElement(WordVerdict.correct),
+        );
+      },
+    );
+
+    test('does not consume pronoun я after a digit', () {
+      final result = alignRecitation(
+        expectedKeys: const ['двадцать', 'один', 'я', 'пришел'],
+        hypothesisKeys: const ['21', 'я', 'пришел'],
+        numberNormalizer: cldr,
+        language: 'ru',
+      );
+      expect(result.extraWords, 0);
+      expect(result.matchedWords, 4);
+      expect(
+        result.words.map((w) => w.verdict),
+        everyElement(WordVerdict.correct),
+      );
+    });
+
+    test('supports streaming prefix progression for multi-word numbers', () {
+      final partial = alignRecitation(
+        expectedKeys: const ['двадцать', 'пять'],
+        hypothesisKeys: const ['20'],
+        numberNormalizer: cldr,
+        language: 'ru',
+      );
+      expect(partial.words[0].verdict, WordVerdict.correct);
+      expect(partial.words[1].verdict, WordVerdict.pending);
+
+      final complete = alignRecitation(
+        expectedKeys: const ['двадцать', 'пять'],
+        hypothesisKeys: const ['25'],
+        numberNormalizer: cldr,
+        language: 'ru',
+      );
+      expect(complete.words[0].verdict, WordVerdict.correct);
+      expect(complete.words[1].verdict, WordVerdict.correct);
+    });
+
+    test('rejects false positives and word-vs-word mismatches', () {
+      final cases = <(String?, List<String>, List<String>)>[
+        ('ru', const ['один'], const ['одна']),
+        ('ru', const ['два'], const ['две']),
+        ('ru', const ['один'], const ['первый']),
+        ('en', const ['one'], const ['first']),
+        ('ru', const ['двадцать', 'пять'], const ['26']),
+        ('ru', const ['двадцать', 'один'], const ['21', 'го']),
+        ('en', const ['one'], const ['1st']),
+        ('ru', const ['19', 'го'], const ['19', 'й']),
+      ];
+
+      for (final (lang, expected, heard) in cases) {
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+          language: lang,
+        );
+        expect(
+          result.matchedWords,
+          lessThan(expected.length),
+          reason: '$expected vs $heard',
+        );
+        expect(
+          result.words.any((w) => w.verdict == WordVerdict.wrong),
+          isTrue,
+          reason: '$expected vs $heard',
+        );
+      }
+    });
+
+    test(
+      'disables number normalization when allowNumberNormalization is false',
+      () {
+        final disabled = alignRecitation(
+          expectedKeys: const ['тридцать', 'три', 'богатыря'],
+          hypothesisKeys: const ['33', 'богатыря'],
+          allowNumberNormalization: false,
+          numberNormalizer: cldr,
+          language: 'ru',
+        );
+        expect(disabled.words[0].verdict, WordVerdict.wrong);
+        expect(disabled.words[1].verdict, WordVerdict.wrong);
+        expect(disabled.words[2].verdict, WordVerdict.correct);
+      },
+    );
+
+    test('clamps scoreRecitation to 1.0 for M:1 number matches', () {
+      expect(
+        scoreRecitation(
+          expectedKeys: const ['тридцать', 'три', 'богатыря'],
+          hypothesisKeys: const ['33', 'богатыря'],
+          numberNormalizer: cldr,
+          language: 'ru',
+        ),
+        1.0,
+      );
+    });
+
+    test(
+      'banded DP handles multi-word numbers and cross-script insertions',
+      () {
+        final expected = List<String>.generate(4000, (i) => 'слово$i')
+          ..[200] = 'dandy'
+          ..replaceRange(600, 603, const [
+            'тысяча',
+            'восемьсот',
+            'двенадцатом',
+          ])
+          ..replaceRange(1500, 1503, const ['comme', 'il', 'faut'])
+          ..replaceRange(2200, 2202, const ['тридцать', 'три'])
+          ..replaceRange(3100, 3103, const ['nineteen', 'eighty', 'four']);
+
+        // Replace from highest index to lowest so offsets stay aligned.
+        final heard = List<String>.of(expected)
+          ..replaceRange(3100, 3103, const ['1984'])
+          ..replaceRange(2200, 2202, const ['33'])
+          ..replaceRange(1500, 1503, const ['комильфо'])
+          ..replaceRange(600, 603, const ['1812', 'м'])
+          ..[200] = 'денди';
+
+        final sw = Stopwatch()..start();
+        final result = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+        );
+        sw.stop();
+
+        expect(result.words, hasLength(4000));
+        expect(result.extraWords, 0);
+        expect(result.matchedWords, 4000);
+        for (final idx in [
+          200,
+          600,
+          601,
+          602,
+          1500,
+          1501,
+          1502,
+          2200,
+          2201,
+          3100,
+          3101,
+          3102,
+        ]) {
+          expect(result.words[idx].verdict, WordVerdict.correct);
+        }
+        expect(sw.elapsedMilliseconds, lessThan(2000));
       },
     );
   });

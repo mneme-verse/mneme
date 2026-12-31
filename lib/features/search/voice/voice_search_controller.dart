@@ -52,6 +52,7 @@ class VoiceSearchController extends ChangeNotifier {
     this.resources,
     this.downloadManager,
     this.phonemizer,
+    this.numberNormalizer,
     this.autoDownloadGuard,
     this.onCellularAutoDownloadBlocked,
     this.driverFactory,
@@ -75,6 +76,7 @@ class VoiceSearchController extends ChangeNotifier {
   final ResourceRepository? resources;
   final DownloadManagerCubit? downloadManager;
   final Phonemizer? phonemizer;
+  final NumberNormalizer? numberNormalizer;
   final AutoDownloadGuard? autoDownloadGuard;
   final void Function(VoidCallback onAllowAlways)?
   onCellularAutoDownloadBlocked;
@@ -342,6 +344,7 @@ class VoiceSearchController extends ChangeNotifier {
       poetryRepository: _poetryRepository,
       target: target,
       phonemizer: phonemizer,
+      numberNormalizer: numberNormalizer,
       autoDownloadGuard: autoDownloadGuard,
       onCellularAutoDownloadBlocked: onCellularAutoDownloadBlocked,
       languageFilter: languageFilter,

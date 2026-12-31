@@ -48,6 +48,8 @@ ALLOWED_MODEL_LICENSES = frozenset(
     }
 )
 
+ALLOWED_DATA_LICENSES = frozenset({"Unicode-3.0"})
+
 ALLOWED_SUBMODULES: dict[str, str] = {
     "third_party/transcribe.cpp": "MIT",
     "third_party/uccharan": "Apache-2.0",
@@ -104,6 +106,8 @@ def classify_license(text: str) -> str:
 
     if "apache license" in head and "version 2.0" in head:
         return "Apache-2.0"
+    if "unicode license v3" in head or "unicode, inc. license agreement" in head:
+        return "Unicode-3.0"
     if "mit license" in head or (
         "permission is hereby granted, free of charge" in full
         and 'provided "as is"' in full
@@ -213,7 +217,44 @@ def check_pub_packages(repo_root: Path) -> tuple[list[str], int]:
     return errors, len(packages)
 
 
-def check_model_lock_and_licenses(repo_root: Path) -> tuple[list[str], int]:
+def check_bundled_data_licenses(repo_root: Path) -> tuple[list[str], set[Path], int]:
+    """Verifies license files for bundled Unicode CLDR RBNF data."""
+    rbnf_dir = repo_root / "assets" / "rbnf"
+    if not rbnf_dir.is_dir() or not any(rbnf_dir.glob("*.json")):
+        return [], set(), 0
+
+    lic_path = (repo_root / "docs" / "licenses" / "Unicode-3.0.txt").resolve()
+    referenced = {lic_path}
+    errors: list[str] = []
+    if not lic_path.is_file():
+        errors.append(
+            "assets/rbnf/: missing bundled CLDR license file "
+            "docs/licenses/Unicode-3.0.txt"
+        )
+        return errors, referenced, 1
+
+    size = lic_path.stat().st_size
+    if size < MIN_LICENSE_BYTES:
+        errors.append(
+            "docs/licenses/Unicode-3.0.txt: suspiciously short "
+            f"({size} bytes < {MIN_LICENSE_BYTES})"
+        )
+        return errors, referenced, 1
+
+    detected = classify_license(lic_path.read_text(encoding="utf-8", errors="replace"))
+    if detected not in ALLOWED_DATA_LICENSES:
+        errors.append(
+            "docs/licenses/Unicode-3.0.txt: expected bundled data license in "
+            f"{sorted(ALLOWED_DATA_LICENSES)}, found '{detected}'"
+        )
+    return errors, referenced, 1
+
+
+def check_model_lock_and_licenses(
+    repo_root: Path,
+    *,
+    extra_referenced_licenses: set[Path] | None = None,
+) -> tuple[list[str], int]:
     """Verifies docs/model-lock.json and docs/licenses/*.txt consistency."""
     lock_path = repo_root / "docs" / "model-lock.json"
     licenses_dir = repo_root / "docs" / "licenses"
@@ -225,6 +266,7 @@ def check_model_lock_and_licenses(repo_root: Path) -> tuple[list[str], int]:
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     models = lock.get("models", [])
     referenced_files: set[Path] = set()
+    extra_refs = extra_referenced_licenses or set()
     licenses_dir_resolved = licenses_dir.resolve()
 
     for model in models:
@@ -286,6 +328,19 @@ def check_model_lock_and_licenses(repo_root: Path) -> tuple[list[str], int]:
     if licenses_dir.is_dir():
         for txt_file in sorted(licenses_dir.glob("*.txt")):
             resolved = txt_file.resolve()
+            if resolved in extra_refs:
+                detected = classify_license(
+                    txt_file.read_text(encoding="utf-8", errors="replace")
+                )
+                if (
+                    detected not in ALLOWED_MODEL_LICENSES
+                    and detected not in ALLOWED_DATA_LICENSES
+                ):
+                    errors.append(
+                        f"docs/licenses/{txt_file.name}: disallowed or unrecognized "
+                        f"license '{detected}'"
+                    )
+                continue
             if resolved not in referenced_files:
                 errors.append(
                     f"docs/licenses/{txt_file.name}: orphaned license file not referenced "
@@ -519,7 +574,13 @@ def check_repo(
         pub_errors, counts["packages"] = check_pub_packages(repo_root)
         errors.extend(pub_errors)
 
-    model_errors, counts["models"] = check_model_lock_and_licenses(repo_root)
+    data_errors, extra_refs, _ = check_bundled_data_licenses(repo_root)
+    errors.extend(data_errors)
+
+    model_errors, counts["models"] = check_model_lock_and_licenses(
+        repo_root,
+        extra_referenced_licenses=extra_refs,
+    )
     errors.extend(model_errors)
 
     r2_errors, counts["web_models"] = check_r2_and_web_models(repo_root)
