@@ -1109,28 +1109,59 @@ void main() {
   group('same-script phonetic unclear verdict', () {
     test('promotes bracketed interior, leading, and trailing close words', () {
       final interior = alignRecitation(
-        expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
-        hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+        expectedKeys: const ['там', 'тёмное', 'солнце', 'шумит'],
+        hypothesisKeys: const ['там', 'тёмное', 'сонце', 'шумит'],
       );
       expect(interior.matchedWords, 3);
       expect(interior.unclearWords, 1);
       expect(interior.words[2].verdict, WordVerdict.unclear);
-      expect(interior.words[2].heard, 'лук');
+      expect(interior.words[2].heard, 'сонце');
 
       final leading = alignRecitation(
-        expectedKeys: const ['луг', 'тихий', 'спит'],
-        hypothesisKeys: const ['лук', 'тихий', 'спит'],
+        expectedKeys: const ['персты', 'белые', 'дрожат'],
+        hypothesisKeys: const ['версты', 'белые', 'дрожат'],
       );
       expect(leading.words[0].verdict, WordVerdict.unclear);
-      expect(leading.words[0].heard, 'лук');
+      expect(leading.words[0].heard, 'версты');
 
       final trailing = alignRecitation(
-        expectedKeys: const ['тихий', 'спит', 'луг'],
-        hypothesisKeys: const ['тихий', 'спит', 'лук'],
+        expectedKeys: const ['белые', 'дрожат', 'персты'],
+        hypothesisKeys: const ['белые', 'дрожат', 'версты'],
       );
       expect(trailing.words[2].verdict, WordVerdict.unclear);
-      expect(trailing.words[2].heard, 'лук');
+      expect(trailing.words[2].heard, 'версты');
     });
+
+    test(
+      'promotes short homophones via phonemizer and honors language hint',
+      () {
+        const phonemizer = _FakePhonemizer({
+          ('луг', 'ru'): 'lˈuk',
+          ('лук', 'ru'): 'lˈuk',
+          ('knight', 'en-us'): 'nˈaɪt',
+          ('night', 'en-us'): 'nˈaɪt',
+        });
+        final ru = alignRecitation(
+          expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
+          hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+          phonemizer: phonemizer,
+          language: 'ru',
+        );
+        expect(ru.unclearWords, 1);
+        expect(ru.words[2].verdict, WordVerdict.unclear);
+        expect(ru.words[2].heard, 'лук');
+
+        final en = alignRecitation(
+          expectedKeys: const ['the', 'knight', 'rode', 'away'],
+          hypothesisKeys: const ['the', 'night', 'rode', 'away'],
+          phonemizer: phonemizer,
+          language: 'en',
+        );
+        expect(en.unclearWords, 1);
+        expect(en.words[1].verdict, WordVerdict.unclear);
+        expect(en.words[1].heard, 'night');
+      },
+    );
 
     test(
       'never promotes consecutive mismatches or chain-promotes neighbors',
@@ -1147,14 +1178,14 @@ void main() {
 
     test('never promotes single-word target or omitted words', () {
       final single = alignRecitation(
-        expectedKeys: const ['луг'],
-        hypothesisKeys: const ['лук'],
+        expectedKeys: const ['солнце'],
+        hypothesisKeys: const ['сонце'],
       );
       expect(single.unclearWords, 0);
       expect(single.words[0].verdict, WordVerdict.wrong);
 
       final omitted = alignRecitation(
-        expectedKeys: const ['там', 'луг', 'шумит'],
+        expectedKeys: const ['там', 'солнце', 'шумит'],
         hypothesisKeys: const ['там', 'шумит'],
       );
       expect(omitted.unclearWords, 0);
@@ -1164,20 +1195,20 @@ void main() {
 
     test('respects allowSameScriptPhonetic: false', () {
       final strict = alignRecitation(
-        expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
-        hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+        expectedKeys: const ['там', 'тёмное', 'солнце', 'шумит'],
+        hypothesisKeys: const ['там', 'тёмное', 'сонце', 'шумит'],
         allowSameScriptPhonetic: false,
       );
       expect(strict.unclearWords, 0);
       expect(strict.words[2].verdict, WordVerdict.wrong);
-      expect(strict.words[2].heard, 'лук');
+      expect(strict.words[2].heard, 'сонце');
     });
 
     test('keeps scoreRecitation counting strictly WordVerdict.correct', () {
       expect(
         scoreRecitation(
-          expectedKeys: const ['там', 'зелёный', 'луг', 'шумит'],
-          hypothesisKeys: const ['там', 'зелёный', 'лук', 'шумит'],
+          expectedKeys: const ['там', 'тёмное', 'солнце', 'шумит'],
+          hypothesisKeys: const ['там', 'тёмное', 'сонце', 'шумит'],
         ),
         0.75,
       );

@@ -4,288 +4,230 @@ import 'package:mneme/recitation/cross_script_phonetics.dart';
 import 'package:unorm_dart/unorm_dart.dart' as unorm;
 
 final RegExp _asciiDigit = RegExp('[0-9]');
-final RegExp _ipaNonLetter = RegExp(
-  r'[\u0300-\u036F\sˈˌːˑ.\-–—_,;:!?"()\[\]{}/\\|<>‿͡]+',
+final RegExp _ipaStripped = RegExp(
+  r'[\u0300-\u036F\sˈˌːˑʲʰʷˠˤⁿˡʼ.\-–—_,;:!?"()\[\]{}/\\|<>‿͡]+',
 );
 
-const Set<String> _ruVoicelessObstruents = {
-  'п',
-  'т',
-  'к',
-  'ф',
-  'с',
-  'ш',
-  'х',
-  'ц',
-  'ч',
-  'щ',
+const Set<String> _ipaVowels = {
+  'a',
+  'e',
+  'i',
+  'o',
+  'u',
+  'y',
+  'ə',
+  'ɐ',
+  'ɛ',
+  'ɔ',
+  'ɪ',
+  'ʊ',
+  'æ',
+  'ɑ',
+  'ʌ',
+  'ɒ',
+  'ø',
+  'œ',
+  'ɵ',
+  'ɨ',
+  'ɯ',
+  'ʉ',
+  'ɜ',
+  'ɚ',
+  'ɝ',
+  'ʏ',
 };
 
-const Set<String> _ruVoicedObstruents = {'б', 'д', 'г', 'з', 'ж'};
-
-const Map<String, String> _ruDevoice = {
-  'б': 'п',
-  'д': 'т',
-  'г': 'к',
-  'в': 'ф',
-  'з': 'с',
-  'ж': 'ш',
+const Set<int> _asciiVowelRunes = {
+  0x61, // a
+  0x65, // e
+  0x69, // i
+  0x6F, // o
+  0x75, // u
+  0x79, // y
 };
 
-const Map<String, String> _ruVoice = {
-  'п': 'б',
-  'т': 'д',
-  'к': 'г',
-  'ф': 'в',
-  'с': 'з',
-  'ш': 'ж',
+final Set<int> _ipaVowelRunes = {
+  for (final v in _ipaVowels) v.runes.first,
 };
 
-const Set<String> _asciiVowels = {'a', 'e', 'i', 'o', 'u', 'y'};
+/// Universal homorganic voiced↔voiceless obstruent pairs (code points).
+final Set<(int, int)> _voicingPairs = _buildVoicingPairs();
 
-String _collapseDuplicates(String input) {
-  if (input.length <= 1) return input;
-  final out = StringBuffer()..write(input[0]);
-  var prev = input[0];
-  for (var i = 1; i < input.length; i++) {
-    final ch = input[i];
-    if (ch != prev) {
-      out.write(ch);
-      prev = ch;
+Set<(int, int)> _buildVoicingPairs() {
+  const raw = <(String, String)>[
+    ('p', 'b'),
+    ('t', 'd'),
+    ('k', 'g'),
+    ('k', 'ɡ'), // U+0261 Latin small letter script g
+    ('f', 'v'),
+    ('s', 'z'),
+    ('ʃ', 'ʒ'),
+    ('ʂ', 'ʐ'),
+    ('ɕ', 'ʑ'),
+    ('θ', 'ð'),
+    ('x', 'ɣ'),
+    ('c', 'ɟ'),
+    ('q', 'ɢ'),
+    ('ʈ', 'ɖ'),
+  ];
+  final pairs = <(int, int)>{};
+  for (final (a, b) in raw) {
+    final ra = a.runes.first;
+    final rb = b.runes.first;
+    pairs
+      ..add((ra, rb))
+      ..add((rb, ra));
+  }
+  return pairs;
+}
+
+String _collapseDuplicateRunes(String input) {
+  final runes = input.runes;
+  if (runes.isEmpty) return '';
+  final out = StringBuffer();
+  int? prev;
+  for (final rune in runes) {
+    if (rune != prev) {
+      out.writeCharCode(rune);
+      prev = rune;
     }
   }
   return out.toString();
 }
 
-/// Computes a compact ASCII phonetic key for a single Russian/Cyrillic token.
+/// Normalizes a corpus language code into a `uccharan` phonemizer tag.
 ///
-/// Applies silent-cluster simplification, reflexive ending normalization,
-/// genitive `-ого/-его` → `-ово/-ево`, soft-sign vowel-glide normalization,
-/// position-aware right-to-left voicing assimilation, and vowel reduction.
-String russianPhoneticKey(String token) {
-  if (token.isEmpty) return '';
-  var s = token.toLowerCase().replaceAll('ё', 'е');
-
-  // Exact common pronunciation override.
-  if (s == 'что') {
-    s = 'што';
-  }
-
-  // Silent and simplified consonant clusters.
-  s = s
-      .replaceAll('нтск', 'нск')
-      .replaceAll('ндск', 'нск')
-      .replaceAll('вств', 'ств')
-      .replaceAll('стн', 'сн')
-      .replaceAll('здн', 'зн')
-      .replaceAll('лнц', 'нц')
-      .replaceAll('рдц', 'рц')
-      .replaceAll('стл', 'сл')
-      .replaceAll('ться', 'ца')
-      .replaceAll('тся', 'ца')
-      .replaceAll('сч', 'щ')
-      .replaceAll('зч', 'щ')
-      .replaceAll('дс', 'ц')
-      .replaceAll('тс', 'ц');
-
-  // Genitive endings (-ого/-его pronounced -ово/-ево).
-  if (s.length >= 4) {
-    if (s.endsWith('ого')) {
-      s = '${s.substring(0, s.length - 3)}ово';
-    } else if (s.endsWith('его')) {
-      s = '${s.substring(0, s.length - 3)}ево';
-    }
-  }
-
-  // Normalize soft-sign vowel glides (e.g. мгновенье <-> мгновение).
-  s = s
-      .replaceAll('ья', 'иа')
-      .replaceAll('ье', 'ие')
-      .replaceAll('ью', 'иу')
-      .replaceAll('ьи', 'и')
-      .replaceAll('ъ', '')
-      .replaceAll('ь', '');
-
-  s = _collapseDuplicates(s);
-  if (s.isEmpty) return '';
-
-  // Position-aware Russian voicing assimilation right-to-left.
-  final chars = s.split('');
-  for (var i = chars.length - 1; i >= 0; i--) {
-    final ch = chars[i];
-    if (i == chars.length - 1) {
-      final devoiced = _ruDevoice[ch];
-      if (devoiced != null) chars[i] = devoiced;
-    } else {
-      final next = chars[i + 1];
-      if (_ruVoicelessObstruents.contains(next)) {
-        final devoiced = _ruDevoice[ch];
-        if (devoiced != null) chars[i] = devoiced;
-      } else if (_ruVoicedObstruents.contains(next)) {
-        final voiced = _ruVoice[ch];
-        if (voiced != null) chars[i] = voiced;
-      }
-    }
-  }
-
-  // Vowel reduction and compact ASCII mapping.
-  final out = StringBuffer();
-  for (final ch in chars) {
-    final mapped = switch (ch) {
-      'о' || 'а' => 'a',
-      'е' || 'и' || 'я' || 'э' || 'ы' => 'i',
-      'у' || 'ю' => 'u',
-      'б' => 'b',
-      'п' => 'p',
-      'д' => 'd',
-      'т' => 't',
-      'г' => 'g',
-      'к' => 'k',
-      'в' => 'v',
-      'ф' => 'f',
-      'з' => 'z',
-      'с' => 's',
-      'ж' => 'Z',
-      'ш' => 'S',
-      'ч' => 'c',
-      'щ' => 'C',
-      'ц' => 'ts',
-      'м' => 'm',
-      'н' => 'n',
-      'л' => 'l',
-      'р' => 'r',
-      'х' => 'h',
-      'й' => 'j',
-      _ => ch,
-    };
-    out.write(mapped);
-  }
-  return _collapseDuplicates(out.toString());
+/// Returns `null` when [language] is null or blank.
+String? normalizePhonemizerLang(String? language) {
+  if (language == null) return null;
+  final tag = language.trim().toLowerCase();
+  if (tag.isEmpty) return null;
+  return switch (tag) {
+    'en' => 'en-us',
+    'zh' => 'cmn',
+    'no' => 'nb',
+    _ => tag,
+  };
 }
 
-/// Computes a compact phonetic key for a Latin-script token via romanization
-/// and common English/European digraph and vowel-reduction rules.
-String latinPhoneticKey(String token) {
-  var s = romanizeToAsciiLetters(token);
-  if (s.isEmpty) return '';
-
-  // Common silent leading digraphs.
-  if (s.startsWith('kn') || s.startsWith('gn')) {
-    s = s.substring(1);
-  } else if (s.startsWith('wr') || s.startsWith('ps')) {
-    s = s.substring(1);
+/// Returns deduplicated `uccharan` language tags to try for [script], putting
+/// normalized [preferredLanguage] first when provided.
+List<String> resolvePhonemizerLangs(
+  TextScript script, {
+  String? preferredLanguage,
+}) {
+  final langs = <String>[];
+  final preferred = normalizePhonemizerLang(preferredLanguage);
+  if (preferred != null) langs.add(preferred);
+  for (final lang in candidatePhonemizerLangs(script)) {
+    if (!langs.contains(lang)) langs.add(lang);
   }
-
-  // Common multi-letter patterns.
-  s = s
-      .replaceAll('tion', 'Sn')
-      .replaceAll('sion', 'Sn')
-      .replaceAll('ough', 'o')
-      .replaceAll('igh', 'i')
-      .replaceAll('ph', 'f')
-      .replaceAll('ck', 'k')
-      .replaceAll('qu', 'kw')
-      .replaceAll('sh', 'S')
-      .replaceAll('ch', 'c')
-      .replaceAll('th', 'T')
-      .replaceAll('wh', 'w');
-
-  // Drop silent final 'e' when preceded by a consonant.
-  if (s.length >= 4 &&
-      s.endsWith('e') &&
-      !_asciiVowels.contains(s[s.length - 2])) {
-    s = s.substring(0, s.length - 1);
-  }
-
-  final out = StringBuffer();
-  for (var i = 0; i < s.length; i++) {
-    final ch = s[i];
-    switch (ch) {
-      case 'c':
-        final next = i + 1 < s.length ? s[i + 1] : '';
-        out.write(next == 'e' || next == 'i' || next == 'y' ? 's' : 'k');
-      case 'x':
-        out.write('ks');
-      case 'a' || 'o':
-        out.write('a');
-      case 'e' || 'i' || 'y':
-        out.write('i');
-      case 'u':
-        out.write('u');
-      default:
-        out.write(ch);
-    }
-  }
-  return _collapseDuplicates(out.toString());
+  return langs;
 }
 
-/// Strips combining diacritics, stress/length marks, punctuation, and
-/// whitespace from an IPA transcription so edit distance compares base phones.
+/// Strips combining diacritics, stress/length/prosody marks, secondary
+/// articulation modifiers, punctuation, and whitespace from [ipa], then
+/// collapses consecutive identical base symbols.
 String normalizeIpaForDistance(String ipa) {
   if (ipa.isEmpty) return '';
   final decomposed = unorm.nfd(ipa.toLowerCase());
-  return decomposed.replaceAll(_ipaNonLetter, '');
+  final stripped = decomposed.replaceAll(_ipaStripped, '');
+  return _collapseDuplicateRunes(stripped);
 }
 
-/// Standard Levenshtein edit distance between [a] and [b].
-int phoneticEditDistance(String a, String b) {
-  if (a == b) return 0;
-  if (a.isEmpty) return b.length;
-  if (b.isEmpty) return a.length;
+/// Transliterates [token] via `any_ascii` and collapses consecutive duplicate
+/// ASCII letters, with no language-specific orthographic rules.
+String universalRomanizedKey(String token) {
+  final ascii = romanizeToAsciiLetters(token);
+  if (ascii.isEmpty) return '';
+  return _collapseDuplicateRunes(ascii);
+}
 
-  final prev = List<int>.generate(b.length + 1, (j) => j);
-  final curr = List<int>.filled(b.length + 1, 0);
+/// Articulatory weighted Levenshtein distance between [a] and [b] over Unicode
+/// runes (full edit = `2`).
+///
+/// - Identical symbol: cost `0`.
+/// - Universal voiced↔voiceless obstruent pair in non-initial position
+///   (including word-final): cost `1`.
+/// - Word-initial voicing contrast: cost `2`.
+/// - Vowel-to-vowel substitution: cost `1`.
+/// - Any other substitution, insertion, or deletion: cost `2`.
+int weightedPhoneticDistance(
+  String a,
+  String b, {
+  required bool isIpa,
+}) {
+  final ra = a.runes.toList(growable: false);
+  final rb = b.runes.toList(growable: false);
+  if (ra.isEmpty) return rb.length * 2;
+  if (rb.isEmpty) return ra.length * 2;
 
-  for (var i = 1; i <= a.length; i++) {
-    curr[0] = i;
-    final ca = a.codeUnitAt(i - 1);
-    for (var j = 1; j <= b.length; j++) {
-      final cost = ca == b.codeUnitAt(j - 1) ? 0 : 1;
-      final del = prev[j] + 1;
-      final ins = curr[j - 1] + 1;
-      final sub = prev[j - 1] + cost;
+  final vowels = isIpa ? _ipaVowelRunes : _asciiVowelRunes;
+  final prev = List<int>.generate(rb.length + 1, (j) => j * 2);
+  final curr = List<int>.filled(rb.length + 1, 0);
+
+  for (var i = 1; i <= ra.length; i++) {
+    curr[0] = i * 2;
+    final ca = ra[i - 1];
+    for (var j = 1; j <= rb.length; j++) {
+      final cb = rb[j - 1];
+      final int subCost;
+      if (ca == cb) {
+        subCost = 0;
+      } else if (i > 1 && j > 1 && _voicingPairs.contains((ca, cb))) {
+        subCost = 1;
+      } else if (vowels.contains(ca) && vowels.contains(cb)) {
+        subCost = 1;
+      } else {
+        subCost = 2;
+      }
+      final del = prev[j] + 2;
+      final ins = curr[j - 1] + 2;
+      final sub = prev[j - 1] + subCost;
       curr[j] = math.min(del, math.min(ins, sub));
     }
-    for (var j = 0; j <= b.length; j++) {
+    for (var j = 0; j <= rb.length; j++) {
       prev[j] = curr[j];
     }
   }
-  return prev[b.length];
+  return prev[rb.length];
 }
 
-/// Whether two phonetic keys [a] and [b] are close enough for a soft match.
+/// Whether normalized phonetic keys [a] and [b] are close enough for a soft
+/// `WordVerdict.unclear` match under universal length-scaled thresholds.
 bool isPhoneticKeyClose(
   String a,
   String b, {
-  required bool allowTinyFuzzy,
+  required bool isIpa,
 }) {
-  if (a.length < 3 || b.length < 3) return false;
-  final maxLen = math.max(a.length, b.length);
-  if (allowTinyFuzzy) {
-    if (a == b) return true;
-    final maxDist = maxLen >= 9 ? 2 : (maxLen >= 5 ? 1 : 0);
-    if (maxDist == 0) return false;
-    return phoneticEditDistance(a, b) <= maxDist;
-  }
-  if (a == b && a.length >= 4) return true;
-  final maxDist = maxLen >= 10 ? 2 : (maxLen >= 6 ? 1 : 0);
-  if (maxDist == 0) return false;
-  return phoneticEditDistance(a, b) <= maxDist;
+  final aLen = a.runes.length;
+  final bLen = b.runes.length;
+  if (math.min(aLen, bLen) < 3) return false;
+
+  final maxLen = math.max(aLen, bLen);
+  final maxCost = maxLen >= 9 ? 4 : (maxLen >= 5 ? 2 : 0);
+  if ((aLen - bLen).abs() * 2 > maxCost) return false;
+  if (maxCost == 0) return a == b;
+  return weightedPhoneticDistance(a, b, isIpa: isIpa) <= maxCost;
 }
 
 /// Returns `true` when distinct same-script tokens [expected] and [hypothesis]
 /// are phonetically close enough to treat as `WordVerdict.unclear` when
 /// bracketed by correct neighbors.
+///
+/// Uses a universal two-layer strategy:
+/// 1. When [phonemizer] produces non-empty normalized IPA for both tokens under
+///    any candidate tag (prioritizing [language] when supplied), trusts IPA
+///    exclusively and does not fall back to spelling similarity.
+/// 2. Otherwise falls back to [universalRomanizedKey] with the same
+///    articulatory weighted distance metric.
 bool isSameScriptPhoneticallyClose(
   String expected,
   String hypothesis, {
   Phonemizer? phonemizer,
+  String? language,
 }) {
-  if (expected.isEmpty ||
-      hypothesis.isEmpty ||
-      expected == hypothesis ||
-      expected.length < 3 ||
-      hypothesis.length < 3) {
+  if (expected.isEmpty || hypothesis.isEmpty || expected == hypothesis) {
     return false;
   }
   if (_asciiDigit.hasMatch(expected) || _asciiDigit.hasMatch(hypothesis)) {
@@ -297,36 +239,14 @@ bool isSameScriptPhoneticallyClose(
   final hypScript = detectTextScript(hypothesis);
   if (hypScript == null || expScript != hypScript) return false;
 
-  if (expScript == TextScript.cyrillic) {
-    final expKey = russianPhoneticKey(expected);
-    final hypKey = russianPhoneticKey(hypothesis);
-    if (isPhoneticKeyClose(expKey, hypKey, allowTinyFuzzy: true)) {
-      return true;
-    }
-    if (phonemizer != null && phonemizer.isAvailable) {
-      for (final lang in candidatePhonemizerLangs(expScript)) {
-        final expIpa = phonemizer.phonemize(expected, lang);
-        final hypIpa = phonemizer.phonemize(hypothesis, lang);
-        if (expIpa == null ||
-            expIpa.isEmpty ||
-            hypIpa == null ||
-            hypIpa.isEmpty) {
-          continue;
-        }
-        if (isPhoneticKeyClose(
-          normalizeIpaForDistance(expIpa),
-          normalizeIpaForDistance(hypIpa),
-          allowTinyFuzzy: true,
-        )) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
+  // Layer 1: Primary IPA comparison via phonemizer (e.g. uccharan).
   if (phonemizer != null && phonemizer.isAvailable) {
-    for (final lang in candidatePhonemizerLangs(expScript)) {
+    var anyIpaCompared = false;
+    final langs = resolvePhonemizerLangs(
+      expScript,
+      preferredLanguage: language,
+    );
+    for (final lang in langs) {
       final expIpa = phonemizer.phonemize(expected, lang);
       final hypIpa = phonemizer.phonemize(hypothesis, lang);
       if (expIpa == null ||
@@ -335,19 +255,19 @@ bool isSameScriptPhoneticallyClose(
           hypIpa.isEmpty) {
         continue;
       }
-      if (isPhoneticKeyClose(
-        normalizeIpaForDistance(expIpa),
-        normalizeIpaForDistance(hypIpa),
-        allowTinyFuzzy: true,
-      )) {
+      final expNorm = normalizeIpaForDistance(expIpa);
+      final hypNorm = normalizeIpaForDistance(hypIpa);
+      if (expNorm.isEmpty || hypNorm.isEmpty) continue;
+      anyIpaCompared = true;
+      if (isPhoneticKeyClose(expNorm, hypNorm, isIpa: true)) {
         return true;
       }
     }
+    if (anyIpaCompared) return false;
   }
 
-  return isPhoneticKeyClose(
-    latinPhoneticKey(expected),
-    latinPhoneticKey(hypothesis),
-    allowTinyFuzzy: false,
-  );
+  // Layer 2: Script-agnostic romanized fallback when IPA is unavailable.
+  final expKey = universalRomanizedKey(expected);
+  final hypKey = universalRomanizedKey(hypothesis);
+  return isPhoneticKeyClose(expKey, hypKey, isIpa: false);
 }

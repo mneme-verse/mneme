@@ -2376,11 +2376,11 @@ void main() {
         final items = await createItemsForPoem(
           poemKey: 'test:chunk-unclear-ru',
           title: 'Unclear Test',
-          body: 'Там зелёный луг шумит',
+          body: 'Там тёмное солнце шумит',
         );
         when(
           () => bindings.streamText(any()),
-        ).thenReturn('Там зелёный лук шумит');
+        ).thenReturn('Там тёмное сонце шумит');
 
         await pumpApp(
           tester,

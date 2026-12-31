@@ -299,6 +299,7 @@ AlignmentResult alignRecitation({
           expectedKeys[k],
           heard,
           phonemizer: phonemizer,
+          language: language,
         )) {
           words[k] = (
             tokenIndex: word.tokenIndex,
