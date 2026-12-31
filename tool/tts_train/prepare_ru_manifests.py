@@ -1,0 +1,1050 @@
+#!/usr/bin/env python3
+"""Prepare clean non-NC/non-ND Russian TTS manifests for NeuTTS Mini 1 fine-tuning.
+
+Outputs JSONL files compatible with `ekremcet/neutts-mini-1-finetune/scripts/align_and_pack.py`:
+  {"id", "audio_path", "text", "speaker_id", "gender", "source", "snr_proxy_db"}
+
+Supported `--sources` (comma-separated, default: `dialogs,ruls`):
+  - `dialogs`            : langswap/dialogs-ru-emotional-conversations (OpenRAIL, 20.6 h, 3 actors: M/D/S)
+  - `ruls`               : istupakov/russian_librispeech (PD/CC-BY-4.0, ~98 h)
+  - `mailabs`            : optional local M-AILABS Russian directory via `--mailabs-dir` (BSD, ~45 h)
+  - `common_voice`       : optional streaming Common Voice Russian (CC0-1.0, F0-verified multi-clip speakers)
+  - `balalaika_longform` : optional streaming lab260/Balalaika-longform (CC-BY, windowed to 3-14 s)
+  - `fleurs_val`         : google/fleurs ru_ru (CC-BY-4.0) — WRITTEN ONLY TO eval_fleurs.jsonl!
+
+Also generates:
+  - `train.jsonl`       (speaker-disjoint from val/eval)
+  - `val.jsonl`         (held-out 1M + 1F RuLS speakers + stratified Dialogs sample if available)
+  - `eval_fleurs.jsonl` (when `fleurs_val` is enabled)
+  - `refs_dialogs.jsonl`(best 5-8 s clean `poem`/`neutral` reference clip per actor M/D/S)
+  - `audit_20.jsonl`    (20 diverse Russian clips for Gate 0 `audit_base_model.py`)
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import csv
+import io
+import json
+import math
+import random
+import re
+import sys
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import resample_poly
+from tqdm import tqdm
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from ru_text import clean_ru_typography, get_runorm, normalize_ru_text, strip_stress_marks
+
+TARGET_SR = 24000
+
+# Actor gender mapping for langswap/dialogs-ru-emotional-conversations.
+DIALOGS_GENDER_MAP = {
+    "M": "female",  # Masha
+    "S": "female",  # Sveta
+    "D": "male",    # Dima
+}
+
+DIALOGS_NAME_MAP = {
+    "M": "masha",
+    "S": "sveta",
+    "D": "dima",
+}
+
+
+def resample_mono_24k(arr: np.ndarray, sr: int) -> np.ndarray:
+    """Convert to mono float32 at 24 kHz with DC removal and mild peak guard."""
+    if arr.ndim > 1:
+        # Handle both (N, C) and (C, N) arrays cleanly.
+        if arr.shape[0] <= 4 and arr.shape[1] > arr.shape[0]:
+            arr = arr.mean(axis=0)
+        else:
+            arr = arr.mean(axis=1)
+    arr = np.asarray(arr, dtype=np.float32)
+    if arr.size == 0:
+        return arr
+    arr = arr - float(np.mean(arr))
+    if int(sr) != TARGET_SR:
+        g = math.gcd(int(sr), TARGET_SR)
+        arr = resample_poly(arr, TARGET_SR // g, int(sr) // g).astype(np.float32)
+    peak = float(np.max(np.abs(arr)))
+    if peak > 0.891:
+        arr = arr * (0.891 / peak)
+    return arr
+
+
+def is_clipped(arr: np.ndarray, max_frac: float = 0.005) -> bool:
+    if arr.size == 0:
+        return True
+    return float(np.mean(np.abs(arr) >= 0.995)) > max_frac
+
+
+def compute_snr_proxy_db(arr: np.ndarray, sr: int = TARGET_SR) -> float:
+    """Estimate utterance SNR in dB using 20 ms frame RMS percentiles (p95 vs p10)."""
+    frame_len = max(1, int(sr * 0.02))
+    n_frames = arr.size // frame_len
+    if n_frames < 5:
+        return 0.0
+    frames = arr[: n_frames * frame_len].reshape(n_frames, frame_len)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    noise_floor = max(float(np.percentile(rms, 10)), 1e-6)
+    signal_level = max(float(np.percentile(rms, 95)), noise_floor)
+    return float(round(20.0 * math.log10(signal_level / noise_floor), 2))
+
+
+def estimate_median_f0_hz(arr: np.ndarray, sr: int = TARGET_SR) -> float | None:
+    """Estimate median voiced fundamental frequency (Hz) via librosa.pyin."""
+    try:
+        import librosa
+    except ImportError:
+        return None
+    if arr.size < sr * 0.5:
+        return None
+    g = math.gcd(sr, 16000)
+    w16 = resample_poly(arr, 16000 // g, sr // g).astype(np.float32) if sr != 16000 else arr
+    # Cap analysis window to 6 s for speed.
+    if w16.size > 16000 * 6:
+        w16 = w16[: 16000 * 6]
+    try:
+        f0, voiced, _ = librosa.pyin(w16, fmin=60.0, fmax=400.0, sr=16000, frame_length=1024)
+    except Exception:
+        return None
+    vals = f0[voiced & np.isfinite(f0)]
+    if vals.size < 4:
+        return None
+    return float(np.median(vals))
+
+
+def infer_gender_from_f0(median_f0: float | None) -> str:
+    if median_f0 is None:
+        return "unknown"
+    if median_f0 < 155.0:
+        return "male"
+    if median_f0 > 170.0:
+        return "female"
+    return "unknown"
+
+
+def save_audio(out_path: Path, arr: np.ndarray, audio_format: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    subtype = "PCM_16"
+    sf.write(str(out_path), arr, TARGET_SR, subtype=subtype, format=audio_format.upper())
+
+
+def decode_audio_bytes(raw_bytes: bytes) -> tuple[np.ndarray, int]:
+    with sf.SoundFile(io.BytesIO(raw_bytes)) as f:
+        return f.read(dtype="float32"), int(f.samplerate)
+
+
+def extract_hf_audio(audio_field) -> tuple[np.ndarray, int] | None:
+    """Handle HF Audio dict (`array`/`sampling_rate` or `bytes` or `path`) robustly."""
+    if audio_field is None:
+        return None
+    if isinstance(audio_field, dict):
+        if audio_field.get("array") is not None and audio_field.get("sampling_rate"):
+            return np.asarray(audio_field["array"], dtype=np.float32), int(audio_field["sampling_rate"])
+        if audio_field.get("bytes"):
+            return decode_audio_bytes(audio_field["bytes"])
+        if audio_field.get("path") and Path(audio_field["path"]).is_file():
+            arr, sr = sf.read(audio_field["path"], dtype="float32")
+            return arr, int(sr)
+    return None
+
+
+def dedup_key(text: str) -> str:
+    t = strip_stress_marks(text).lower()
+    t = re.sub(r"[^а-яёa-z0-9]+", " ", t)
+    return " ".join(t.split())
+
+
+class TextAccentizer:
+    """Lazy wrapper around MIT-licensed `Den4ikAI/ruaccent` (`big_poetry` + `process_yo`)."""
+
+    def __init__(self, enabled: bool = True, model_size: str = "big_poetry", device: str = "auto"):
+        self.enabled = enabled
+        self.model_size = model_size
+        self.device = device
+        self._accentizer = None
+
+    def _ensure_loaded(self) -> None:
+        if not self.enabled or self._accentizer is not None:
+            return
+        from ruaccent import RUAccent
+
+        acc = RUAccent()
+        acc.load(omograph_model_size=self.model_size, use_dictionary=True, device=self.device)
+        self._accentizer = acc
+
+    def accentize(self, text: str) -> str:
+        if not self.enabled:
+            return text
+        self._ensure_loaded()
+        assert self._accentizer is not None
+        out = self._accentizer.process_yo(text)
+        out = self._accentizer.process_all(out)
+        return out
+
+
+def prepare_text(raw_text: str, accentizer: TextAccentizer, runorm=None) -> str:
+    t = clean_ru_typography(raw_text, newline_pause=", ")
+    if not t:
+        return ""
+    rn = runorm if runorm is not None else get_runorm()
+    if "\u0301" not in t:
+        if rn is not None:
+            t = str(rn.norm(t))
+        t = accentizer.accentize(t)
+        return normalize_ru_text(t, keep_stress=True, newline_pause=", ", use_runorm=False)
+    return normalize_ru_text(t, keep_stress=True, newline_pause=", ", normalizer=rn, use_runorm=rn is not None)
+
+
+def write_jsonl(path: Path, rows: Iterable[dict]) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with path.open("w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            count += 1
+    return count
+
+
+def ingest_dialogs(
+    *,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    min_dur: float,
+    max_dur: float,
+    min_snr_db: float,
+    max_hours: float,
+    hf_cache_dir: Path | None,
+) -> tuple[list[dict], list[dict]]:
+    """Download and process `langswap/dialogs-ru-emotional-conversations` (OpenRAIL)."""
+    from huggingface_hub import snapshot_download
+
+    print("[dialogs] Downloading langswap/dialogs-ru-emotional-conversations ...", flush=True)
+    local_dir = Path(
+        snapshot_download(
+            repo_id="langswap/dialogs-ru-emotional-conversations",
+            repo_type="dataset",
+            allow_patterns=["metadata.csv", "train.csv", "val.csv", "test.csv", "wavs/*", "LICENSE*", "README.md"],
+            cache_dir=str(hf_cache_dir) if hf_cache_dir else None,
+        )
+    )
+
+    records: list[dict] = []
+    ref_candidates: dict[str, list[tuple[float, dict]]] = collections.defaultdict(list)
+    total_s = 0.0
+    max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+
+    csv_files = [local_dir / n for n in ("metadata.csv", "train.csv", "val.csv", "test.csv") if (local_dir / n).is_file()]
+    if csv_files and (local_dir / "wavs").is_dir():
+        meta_path = csv_files[0]
+        with meta_path.open("r", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            raw_rows = list(reader)
+
+        for idx, row in enumerate(tqdm(raw_rows, desc="dialogs")):
+            if total_s >= max_s:
+                break
+            rel_wav = (
+                row.get("audio_path")
+                or row.get("file_name")
+                or row.get("wav")
+                or row.get("path")
+                or row.get("filename")
+                or ""
+            ).strip()
+            if not rel_wav:
+                continue
+            src_wav = Path(rel_wav)
+            if not src_wav.is_file():
+                src_wav = local_dir / rel_wav
+            if not src_wav.is_file():
+                src_wav = local_dir / "wavs" / Path(rel_wav).name
+            if not src_wav.is_file():
+                continue
+
+            raw_spk = str(row.get("speaker_id") or row.get("speaker") or "M").strip().upper()[:1]
+            gender = DIALS_GENDER_MAP_SAFE(raw_spk)
+            spk_name = DIALOGS_NAME_MAP.get(raw_spk, raw_spk.lower())
+            emotion = str(row.get("emotion") or row.get("style") or "neutral").strip().lower()
+            raw_text = str(row.get("text") or row.get("transcript") or "").strip()
+            if not raw_text:
+                continue
+
+            try:
+                arr, sr = sf.read(str(src_wav), dtype="float32")
+            except Exception:
+                continue
+            w24 = resample_mono_24k(arr, sr)
+            dur = w24.size / TARGET_SR
+            if dur < min_dur or dur > max_dur or is_clipped(w24):
+                continue
+            snr = compute_snr_proxy_db(w24)
+            if snr < min_snr_db:
+                continue
+
+            norm_text = prepare_text(raw_text, accentizer)
+            if not norm_text:
+                continue
+
+            utt_id = f"dialogs_{spk_name}_{idx:06d}"
+            out_path = audio_dir / "dialogs" / f"{utt_id}.{audio_format}"
+            save_audio(out_path, w24, audio_format)
+            rec = {
+                "id": utt_id,
+                "audio_path": str(out_path.resolve()),
+                "text": norm_text,
+                "speaker_id": f"dialogs_{spk_name}",
+                "gender": gender,
+                "source": "dialogs",
+                "snr_proxy_db": snr,
+                "emotion": emotion,
+                "duration_s": round(dur, 3),
+            }
+            records.append(rec)
+            total_s += dur
+
+            # Score clean 5-8 s poem/neutral clips for .mtv voice prompts.
+            if 5.0 <= dur <= 8.0 and emotion in ("poem", "neutral"):
+                style_bonus = 10.0 if emotion == "poem" else 4.0
+                len_bonus = -abs(dur - 6.5)
+                score = snr + style_bonus + len_bonus
+                ref_candidates[f"dialogs_{spk_name}"].append((score, rec))
+    else:
+        # Fallback: stream preview/default parquet if wavs directory layout differs.
+        from datasets import load_dataset
+
+        print("[dialogs] Falling back to HF datasets parquet loader ...", flush=True)
+        ds = load_dataset("langswap/dialogs-ru-emotional-conversations", split="train")
+        for idx, row in enumerate(tqdm(ds, desc="dialogs-hf")):
+            if total_s >= max_s:
+                break
+            decoded = extract_hf_audio(row.get("audio"))
+            if decoded is None:
+                continue
+            w24 = resample_mono_24k(decoded[0], decoded[1])
+            dur = w24.size / TARGET_SR
+            if dur < min_dur or dur > max_dur or is_clipped(w24):
+                continue
+            snr = compute_snr_proxy_db(w24)
+            if snr < min_snr_db:
+                continue
+            raw_spk = str(row.get("speaker_id") or "M").strip().upper()[:1]
+            spk_name = DIALOGS_NAME_MAP.get(raw_spk, raw_spk.lower())
+            emotion = str(row.get("emotion") or "neutral").strip().lower()
+            norm_text = prepare_text(str(row.get("text") or ""), accentizer)
+            if not norm_text:
+                continue
+            utt_id = f"dialogs_{spk_name}_{idx:06d}"
+            out_path = audio_dir / "dialogs" / f"{utt_id}.{audio_format}"
+            save_audio(out_path, w24, audio_format)
+            rec = {
+                "id": utt_id,
+                "audio_path": str(out_path.resolve()),
+                "text": norm_text,
+                "speaker_id": f"dialogs_{spk_name}",
+                "gender": DIALS_GENDER_MAP_SAFE(raw_spk),
+                "source": "dialogs",
+                "snr_proxy_db": snr,
+                "emotion": emotion,
+                "duration_s": round(dur, 3),
+            }
+            records.append(rec)
+            total_s += dur
+            if 5.0 <= dur <= 8.0 and emotion in ("poem", "neutral"):
+                style_bonus = 10.0 if emotion == "poem" else 4.0
+                score = snr + style_bonus - abs(dur - 6.5)
+                ref_candidates[f"dialogs_{spk_name}"].append((score, rec))
+
+    refs: list[dict] = []
+    for spk_id, cands in sorted(ref_candidates.items()):
+        cands.sort(key=lambda pair: pair[0], reverse=True)
+        best = cands[0][1]
+        refs.append(
+            {
+                "ref_id": f"{spk_id}_ref",
+                "speaker_id": best["speaker_id"],
+                "gender": best["gender"],
+                "audio_path": best["audio_path"],
+                "text": best["text"],
+                "emotion": best.get("emotion", "neutral"),
+                "duration_s": best["duration_s"],
+            }
+        )
+
+    print(f"[dialogs] Kept {len(records)} clips ({total_s / 3600:.2f} h), {len(refs)} voice refs", flush=True)
+    return records, refs
+
+
+def DIALS_GENDER_MAP_SAFE(raw_spk: str) -> str:
+    return DIALOGS_GENDER_MAP.get(raw_spk, "unknown")
+
+
+def ingest_ruls(
+    *,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    min_dur: float,
+    max_dur: float,
+    min_snr_db: float,
+    max_hours: float,
+) -> list[dict]:
+    """Stream and process `istupakov/russian_librispeech` (PD / CC-BY-4.0, ~98 h)."""
+    from datasets import load_dataset
+
+    print("[ruls] Streaming istupakov/russian_librispeech ...", flush=True)
+    records: list[dict] = []
+    total_s = 0.0
+    max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+    spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
+
+    for split_name in ("train", "validation", "test"):
+        if total_s >= max_s:
+            break
+        try:
+            ds = load_dataset("istupakov/russian_librispeech", split=split_name, streaming=True)
+        except Exception:
+            continue
+        for idx, row in enumerate(tqdm(ds, desc=f"ruls:{split_name}")):
+            if total_s >= max_s:
+                break
+            decoded = extract_hf_audio(row.get("audio"))
+            if decoded is None:
+                continue
+            w24 = resample_mono_24k(decoded[0], decoded[1])
+            dur = w24.size / TARGET_SR
+            if dur < min_dur or dur > max_dur or is_clipped(w24):
+                continue
+            snr = compute_snr_proxy_db(w24)
+            if snr < min_snr_db:
+                continue
+            raw_text = str(row.get("text") or row.get("transcript") or row.get("sentence") or "").strip()
+            if not raw_text:
+                continue
+            norm_text = prepare_text(raw_text, accentizer)
+            if not norm_text:
+                continue
+
+            raw_spk = str(row.get("speaker_id") or row.get("reader_id") or row.get("id") or "0")
+            # If id looks like "<spk>-<chapter>-<utt>", extract speaker prefix.
+            if raw_spk == "0" or raw_spk == str(row.get("id", "")):
+                m = re.match(r"^([^_-]+)[_-]", raw_spk)
+                if m:
+                    raw_spk = m.group(1)
+            speaker_id = f"ruls_{raw_spk}"
+
+            if len(spk_f0_samples[speaker_id]) < 12:
+                f0 = estimate_median_f0_hz(w24)
+                if f0 is not None:
+                    spk_f0_samples[speaker_id].append(f0)
+
+            utt_id = f"ruls_{split_name}_{idx:06d}"
+            out_path = audio_dir / "ruls" / f"{utt_id}.{audio_format}"
+            save_audio(out_path, w24, audio_format)
+            records.append(
+                {
+                    "id": utt_id,
+                    "audio_path": str(out_path.resolve()),
+                    "text": norm_text,
+                    "speaker_id": speaker_id,
+                    "gender": "unknown",
+                    "source": "ruls",
+                    "snr_proxy_db": snr,
+                    "duration_s": round(dur, 3),
+                }
+            )
+            total_s += dur
+
+    # Assign speaker-level gender from median F0 across up to 12 clips.
+    spk_gender = {
+        spk: infer_gender_from_f0(float(np.median(vals)) if vals else None)
+        for spk, vals in spk_f0_samples.items()
+    }
+    for rec in records:
+        rec["gender"] = spk_gender.get(rec["speaker_id"], "unknown")
+
+    print(f"[ruls] Kept {len(records)} clips ({total_s / 3600:.2f} h) across {len(spk_gender)} speakers", flush=True)
+    return records
+
+
+def ingest_mailabs(
+    *,
+    mailabs_dir: Path,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    min_dur: float,
+    max_dur: float,
+    min_snr_db: float,
+    max_hours: float,
+) -> list[dict]:
+    """Process a local M-AILABS Russian corpus tree (`ru_RU/by_book/<gender>/<speaker>/<book>/metadata.csv`)."""
+    if not mailabs_dir.is_dir():
+        print(f"[mailabs] Skipping: directory not found ({mailabs_dir})", flush=True)
+        return []
+
+    records: list[dict] = []
+    total_s = 0.0
+    max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+    meta_files = sorted(mailabs_dir.rglob("metadata.csv"))
+    for meta in meta_files:
+        if total_s >= max_s:
+            break
+        parts = [p.lower() for p in meta.parts]
+        gender = "female" if "female" in parts else ("male" if "male" in parts else "unknown")
+        speaker_name = meta.parent.parent.name
+        speaker_id = f"mailabs_{speaker_name}"
+        wav_dir = meta.parent / "wavs"
+        if not wav_dir.is_dir():
+            continue
+
+        with meta.open("r", encoding="utf-8") as fh:
+            for line_idx, line in enumerate(fh):
+                if total_s >= max_s:
+                    break
+                cols = line.rstrip("\n").split("|")
+                if len(cols) < 2:
+                    continue
+                stem = cols[0].strip()
+                raw_text = (cols[2] if len(cols) >= 3 and cols[2].strip() else cols[1]).strip()
+                wav_path = wav_dir / (stem if stem.endswith(".wav") else f"{stem}.wav")
+                if not wav_path.is_file() or not raw_text:
+                    continue
+                try:
+                    arr, sr = sf.read(str(wav_path), dtype="float32")
+                except Exception:
+                    continue
+                w24 = resample_mono_24k(arr, sr)
+                dur = w24.size / TARGET_SR
+                if dur < min_dur or dur > max_dur or is_clipped(w24):
+                    continue
+                snr = compute_snr_proxy_db(w24)
+                if snr < min_snr_db:
+                    continue
+                norm_text = prepare_text(raw_text, accentizer)
+                if not norm_text:
+                    continue
+                utt_id = f"mailabs_{speaker_name}_{meta.parent.name}_{line_idx:05d}"
+                out_path = audio_dir / "mailabs" / f"{utt_id}.{audio_format}"
+                save_audio(out_path, w24, audio_format)
+                records.append(
+                    {
+                        "id": utt_id,
+                        "audio_path": str(out_path.resolve()),
+                        "text": norm_text,
+                        "speaker_id": speaker_id,
+                        "gender": gender,
+                        "source": "mailabs",
+                        "snr_proxy_db": snr,
+                        "duration_s": round(dur, 3),
+                    }
+                )
+                total_s += dur
+
+    print(f"[mailabs] Kept {len(records)} clips ({total_s / 3600:.2f} h)", flush=True)
+    return records
+
+
+def ingest_common_voice(
+    *,
+    cv_repo: str,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    min_dur: float,
+    max_dur: float,
+    min_snr_db: float,
+    max_hours: float,
+) -> list[dict]:
+    """Stream Russian Common Voice (CC0-1.0), verifying speaker gender via F0."""
+    from datasets import load_dataset
+
+    print(f"[common_voice] Streaming {cv_repo} (ru) ...", flush=True)
+    ds = load_dataset(cv_repo, "ru", split="train", streaming=True)
+    records: list[dict] = []
+    spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
+    spk_declared: dict[str, str] = {}
+    total_s = 0.0
+    max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+
+    for idx, row in enumerate(tqdm(ds, desc="common_voice")):
+        if total_s >= max_s:
+            break
+        decoded = extract_hf_audio(row.get("audio"))
+        if decoded is None:
+            continue
+        w24 = resample_mono_24k(decoded[0], decoded[1])
+        dur = w24.size / TARGET_SR
+        if dur < min_dur or dur > max_dur or is_clipped(w24):
+            continue
+        snr = compute_snr_proxy_db(w24)
+        if snr < max(min_snr_db, 18.0):
+            continue
+        raw_text = str(row.get("sentence") or "").strip()
+        if not raw_text:
+            continue
+        client_id = str(row.get("client_id") or "").strip()
+        if not client_id:
+            continue
+        speaker_id = f"cv_{client_id[:12]}"
+        declared = str(row.get("gender") or "").strip().lower()
+        if declared in ("male", "male_masculine"):
+            spk_declared[speaker_id] = "male"
+        elif declared in ("female", "female_feminine"):
+            spk_declared[speaker_id] = "female"
+
+        if len(spk_f0_samples[speaker_id]) < 8:
+            f0 = estimate_median_f0_hz(w24)
+            if f0 is not None:
+                spk_f0_samples[speaker_id].append(f0)
+
+        norm_text = prepare_text(raw_text, accentizer)
+        if not norm_text:
+            continue
+        utt_id = f"cv_{idx:07d}"
+        out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
+        save_audio(out_path, w24, audio_format)
+        records.append(
+            {
+                "id": utt_id,
+                "audio_path": str(out_path.resolve()),
+                "text": norm_text,
+                "speaker_id": speaker_id,
+                "gender": "unknown",
+                "source": "common_voice",
+                "snr_proxy_db": snr,
+                "duration_s": round(dur, 3),
+            }
+        )
+        total_s += dur
+
+    # Drop isolated speakers (< 3 clips) and F0/label mismatches to protect pitch prior.
+    counts = collections.Counter(r["speaker_id"] for r in records)
+    valid_gender: dict[str, str] = {}
+    for spk, f0s in spk_f0_samples.items():
+        if counts[spk] < 3 or not f0s:
+            continue
+        f0_gender = infer_gender_from_f0(float(np.median(f0s)))
+        decl = spk_declared.get(spk)
+        if decl and f0_gender != "unknown" and decl != f0_gender:
+            continue
+        valid_gender[spk] = f0_gender if f0_gender != "unknown" else (decl or "unknown")
+
+    filtered = [
+        {**r, "gender": valid_gender[r["speaker_id"]]}
+        for r in records
+        if r["speaker_id"] in valid_gender and valid_gender[r["speaker_id"]] in ("male", "female")
+    ]
+    kept_s = sum(r["duration_s"] for r in filtered)
+    print(
+        f"[common_voice] Kept {len(filtered)}/{len(records)} clips ({kept_s / 3600:.2f} h) "
+        f"across {len(valid_gender)} F0-verified speakers",
+        flush=True,
+    )
+    return filtered
+
+
+def ingest_balalaika_longform(
+    *,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    min_dur: float,
+    max_dur: float,
+    min_snr_db: float,
+    max_hours: float,
+) -> list[dict]:
+    """Stream `lab260/Balalaika-longform` (CC-BY, no NC/ND), keeping clips fitting `max_dur`."""
+    from datasets import load_dataset
+
+    print("[balalaika_longform] Streaming lab260/Balalaika-longform ...", flush=True)
+    ds = load_dataset("lab260/Balalaika-longform", split="train", streaming=True)
+    records: list[dict] = []
+    spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
+    total_s = 0.0
+    max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+
+    for idx, row in enumerate(tqdm(ds, desc="balalaika_longform")):
+        if total_s >= max_s:
+            break
+        decoded = extract_hf_audio(row.get("audio"))
+        if decoded is None:
+            continue
+        w24 = resample_mono_24k(decoded[0], decoded[1])
+        dur = w24.size / TARGET_SR
+        # Long units (> max_dur) require separate forced chunking; keep ready short windows.
+        if dur < min_dur or dur > max_dur or is_clipped(w24):
+            continue
+        snr = compute_snr_proxy_db(w24)
+        if snr < min_snr_db:
+            continue
+        raw_text = str(row.get("text") or row.get("transcript") or "").strip()
+        if not raw_text:
+            continue
+        raw_spk = str(row.get("speaker_id") or row.get("channel_id") or "unk").strip()
+        speaker_id = f"blf_{raw_spk}"
+        if len(spk_f0_samples[speaker_id]) < 10:
+            f0 = estimate_median_f0_hz(w24)
+            if f0 is not None:
+                spk_f0_samples[speaker_id].append(f0)
+
+        norm_text = prepare_text(raw_text, accentizer)
+        if not norm_text:
+            continue
+        utt_id = f"blf_{idx:07d}"
+        out_path = audio_dir / "balalaika_longform" / f"{utt_id}.{audio_format}"
+        save_audio(out_path, w24, audio_format)
+        records.append(
+            {
+                "id": utt_id,
+                "audio_path": str(out_path.resolve()),
+                "text": norm_text,
+                "speaker_id": speaker_id,
+                "gender": "unknown",
+                "source": "balalaika_longform",
+                "snr_proxy_db": snr,
+                "duration_s": round(dur, 3),
+            }
+        )
+        total_s += dur
+
+    spk_gender = {
+        spk: infer_gender_from_f0(float(np.median(vals)) if vals else None)
+        for spk, vals in spk_f0_samples.items()
+    }
+    for rec in records:
+        rec["gender"] = spk_gender.get(rec["speaker_id"], "unknown")
+
+    print(f"[balalaika_longform] Kept {len(records)} clips ({total_s / 3600:.2f} h)", flush=True)
+    return records
+
+
+def ingest_fleurs_eval(
+    *,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    max_items: int = 300,
+) -> list[dict]:
+    """Download `google/fleurs` (ru_ru, CC-BY-4.0) strictly for held-out evaluation."""
+    from datasets import load_dataset
+
+    print("[fleurs_val] Loading google/fleurs (ru_ru, test) ...", flush=True)
+    ds = load_dataset("google/fleurs", "ru_ru", split="test", streaming=True)
+    records: list[dict] = []
+    for idx, row in enumerate(tqdm(ds, desc="fleurs_val", total=max_items)):
+        if idx >= max_items:
+            break
+        decoded = extract_hf_audio(row.get("audio"))
+        if decoded is None:
+            continue
+        w24 = resample_mono_24k(decoded[0], decoded[1])
+        dur = w24.size / TARGET_SR
+        if dur < 1.0 or dur > 20.0:
+            continue
+        raw_text = str(row.get("raw_transcription") or row.get("transcription") or "").strip()
+        if not raw_text:
+            continue
+        norm_text = prepare_text(raw_text, accentizer)
+        utt_id = f"fleurs_{idx:05d}"
+        out_path = audio_dir / "fleurs_val" / f"{utt_id}.{audio_format}"
+        save_audio(out_path, w24, audio_format)
+        gender_val = row.get("gender")
+        gender = "male" if gender_val == 0 else ("female" if gender_val == 1 else "unknown")
+        records.append(
+            {
+                "id": utt_id,
+                "audio_path": str(out_path.resolve()),
+                "text": norm_text,
+                "speaker_id": f"fleurs_{utt_id}",
+                "gender": gender,
+                "source": "fleurs_val",
+                "snr_proxy_db": compute_snr_proxy_db(w24),
+                "duration_s": round(dur, 3),
+            }
+        )
+    print(f"[fleurs_val] Saved {len(records)} eval clips", flush=True)
+    return records
+
+
+def split_train_val(
+    records: list[dict],
+    seed: int = 42,
+    val_dialogs_per_spk: int = 40,
+) -> tuple[list[dict], list[dict], list[str]]:
+    """Hold out 1 male + 1 female RuLS speaker (if present) plus stratified Dialogs clips."""
+    rng = random.Random(seed)
+    ruls_spk_counts = collections.Counter(r["speaker_id"] for r in records if r["source"] == "ruls")
+    ruls_spk_gender = {r["speaker_id"]: r["gender"] for r in records if r["source"] == "ruls"}
+
+    holdout_speakers: list[str] = []
+    for target_gender in ("male", "female"):
+        cands = [
+            (cnt, spk)
+            for spk, cnt in ruls_spk_counts.items()
+            if ruls_spk_gender.get(spk) == target_gender and cnt >= 25
+        ]
+        if cands:
+            cands.sort()
+            # Pick a mid-sized speaker for held-out evaluation.
+            holdout_speakers.append(cands[len(cands) // 2][1])
+
+    holdout_set = set(holdout_speakers)
+    val_rows: list[dict] = [r for r in records if r["speaker_id"] in holdout_set]
+
+    dialogs_by_spk: dict[str, list[dict]] = collections.defaultdict(list)
+    for r in records:
+        if r["source"] == "dialogs":
+            dialogs_by_spk[r["speaker_id"]].append(r)
+
+    val_ids = {r["id"] for r in val_rows}
+    for spk, items in sorted(dialogs_by_spk.items()):
+        shuffled = list(items)
+        rng.shuffle(shuffled)
+        for r in shuffled[:val_dialogs_per_spk]:
+            val_rows.append(r)
+            val_ids.add(r["id"])
+
+    # If no RuLS speakers were available, hold out 3% random fallback.
+    if not val_rows:
+        shuffled = list(records)
+        rng.shuffle(shuffled)
+        n_val = max(1, min(300, len(shuffled) // 20))
+        val_rows = shuffled[:n_val]
+        val_ids = {r["id"] for r in val_rows}
+
+    val_text_keys = {dedup_key(r["text"]) for r in val_rows}
+    train_rows = [
+        r
+        for r in records
+        if r["id"] not in val_ids
+        and r["speaker_id"] not in holdout_set
+        and dedup_key(r["text"]) not in val_text_keys
+    ]
+    return train_rows, val_rows, holdout_speakers
+
+
+def build_audit_20(records: list[dict], seed: int = 42) -> list[dict]:
+    """Select 20 diverse Russian clips (preferring Dialogs poem/neutral + RuLS) for Gate 0."""
+    rng = random.Random(seed)
+    poems = [r for r in records if r.get("emotion") == "poem"]
+    dialogs_other = [r for r in records if r["source"] == "dialogs" and r.get("emotion") != "poem"]
+    ruls_items = [r for r in records if r["source"] == "ruls"]
+    other_items = [r for r in records if r["source"] not in ("dialogs", "ruls")]
+
+    rng.shuffle(poems)
+    rng.shuffle(dialogs_other)
+    rng.shuffle(ruls_items)
+    rng.shuffle(other_items)
+
+    chosen: list[dict] = []
+    chosen.extend(poems[:8])
+    chosen.extend(dialogs_other[:6])
+    chosen.extend(ruls_items[: max(0, 20 - len(chosen))])
+    if len(chosen) < 20:
+        chosen.extend(other_items[: 20 - len(chosen)])
+    if len(chosen) < 20:
+        seen = {r["id"] for r in chosen}
+        rest = [r for r in records if r["id"] not in seen]
+        rng.shuffle(rest)
+        chosen.extend(rest[: 20 - len(chosen)])
+    return chosen[:20]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Prepare clean Russian TTS manifests for NeuTTS Mini 1.")
+    ap.add_argument("--out-dir", required=True, help="Output dir for JSONL manifests and resampled audio")
+    ap.add_argument(
+        "--sources",
+        default="dialogs,ruls",
+        help="Comma-separated: dialogs,ruls,mailabs,common_voice,balalaika_longform,fleurs_val",
+    )
+    ap.add_argument("--mailabs-dir", default=None, help="Local path to extracted M-AILABS Russian corpus")
+    ap.add_argument("--cv-repo", default="mozilla-foundation/common_voice_17_0", help="HF repo for Common Voice ru")
+    ap.add_argument("--audio-format", default="flac", choices=["flac", "wav"], help="Saved audio format (flac saves ~50% SSD)")
+    ap.add_argument("--min-dur", type=float, default=1.2)
+    ap.add_argument("--max-dur", type=float, default=14.5)
+    ap.add_argument("--min-snr-db", type=float, default=16.0)
+    ap.add_argument("--max-hours-per-source", type=float, default=0.0, help="0 = unlimited")
+    ap.add_argument("--max-cv-hours", type=float, default=60.0)
+    ap.add_argument("--max-balalaika-hours", type=float, default=80.0)
+    ap.add_argument("--runorm-model", default="base", choices=["base", "lite", "rules", "none"], help="RUNorm contextual normalization model")
+    ap.add_argument("--ruaccent-model", default="big_poetry", help="RUAccent omograph model size")
+    ap.add_argument("--ruaccent-device", default="auto", choices=["auto", "cpu", "cuda"])
+    ap.add_argument("--skip-ruaccent", action="store_true", help="Skip stress/yo annotation (fast smoke test)")
+    ap.add_argument("--hf-cache-dir", default=None)
+    ap.add_argument("--seed", type=int, default=42)
+    args = ap.parse_args()
+
+    import os
+    os.environ["RUNORM_MODEL"] = args.runorm_model
+    # Fail fast if the requested RUNorm backend is missing.
+    get_runorm(args.runorm_model)
+
+    out_dir = Path(args.out_dir).resolve()
+    audio_dir = out_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    sources = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
+
+    accentizer = TextAccentizer(
+        enabled=not args.skip_ruaccent,
+        model_size=args.ruaccent_model,
+        device=args.ruaccent_device,
+    )
+
+    all_records: list[dict] = []
+    dialog_refs: list[dict] = []
+    hf_cache = Path(args.hf_cache_dir) if args.hf_cache_dir else None
+
+    if "dialogs" in sources:
+        recs, refs = ingest_dialogs(
+            audio_dir=audio_dir,
+            audio_format=args.audio_format,
+            accentizer=accentizer,
+            min_dur=args.min_dur,
+            max_dur=args.max_dur,
+            min_snr_db=args.min_snr_db,
+            max_hours=args.max_hours_per_source,
+            hf_cache_dir=hf_cache,
+        )
+        all_records.extend(recs)
+        dialog_refs = refs
+
+    if "ruls" in sources:
+        all_records.extend(
+            ingest_ruls(
+                audio_dir=audio_dir,
+                audio_format=args.audio_format,
+                accentizer=accentizer,
+                min_dur=args.min_dur,
+                max_dur=args.max_dur,
+                min_snr_db=args.min_snr_db,
+                max_hours=args.max_hours_per_source,
+            )
+        )
+
+    if "mailabs" in sources:
+        if args.mailabs_dir:
+            all_records.extend(
+                ingest_mailabs(
+                    mailabs_dir=Path(args.mailabs_dir),
+                    audio_dir=audio_dir,
+                    audio_format=args.audio_format,
+                    accentizer=accentizer,
+                    min_dur=args.min_dur,
+                    max_dur=args.max_dur,
+                    min_snr_db=args.min_snr_db,
+                    max_hours=args.max_hours_per_source,
+                )
+            )
+        else:
+            print("[mailabs] Skipping: pass --mailabs-dir /path/to/ru_RU to enable M-AILABS.", flush=True)
+
+    if "common_voice" in sources:
+        all_records.extend(
+            ingest_common_voice(
+                cv_repo=args.cv_repo,
+                audio_dir=audio_dir,
+                audio_format=args.audio_format,
+                accentizer=accentizer,
+                min_dur=args.min_dur,
+                max_dur=args.max_dur,
+                min_snr_db=args.min_snr_db,
+                max_hours=args.max_cv_hours,
+            )
+        )
+
+    if "balalaika_longform" in sources:
+        all_records.extend(
+            ingest_balalaika_longform(
+                audio_dir=audio_dir,
+                audio_format=args.audio_format,
+                accentizer=accentizer,
+                min_dur=args.min_dur,
+                max_dur=args.max_dur,
+                min_snr_db=args.min_snr_db,
+                max_hours=args.max_balalaika_hours,
+            )
+        )
+
+    eval_fleurs_rows: list[dict] = []
+    if "fleurs_val" in sources:
+        eval_fleurs_rows = ingest_fleurs_eval(
+            audio_dir=audio_dir,
+            audio_format=args.audio_format,
+            accentizer=accentizer,
+        )
+        write_jsonl(out_dir / "eval_fleurs.jsonl", eval_fleurs_rows)
+
+    if not all_records:
+        raise RuntimeError("No training records collected! Check --sources and network/HF access.")
+
+    # Deduplicate against FLEURS eval texts if loaded.
+    if eval_fleurs_rows:
+        fleurs_keys = {dedup_key(r["text"]) for r in eval_fleurs_rows}
+        before = len(all_records)
+        all_records = [r for r in all_records if dedup_key(r["text"]) not in fleurs_keys]
+        if before != len(all_records):
+            print(f"[dedup] Dropped {before - len(all_records)} clips overlapping eval_fleurs.jsonl", flush=True)
+
+    train_rows, val_rows, holdout_speakers = split_train_val(all_records, seed=args.seed)
+    audit_rows = build_audit_20(val_rows + train_rows, seed=args.seed)
+
+    # Strip auxiliary keys before writing final manifests matching upstream schema.
+    def _clean_row(r: dict) -> dict:
+        return {
+            "id": r["id"],
+            "audio_path": r["audio_path"],
+            "text": r["text"],
+            "speaker_id": r["speaker_id"],
+            "gender": r["gender"],
+            "source": r["source"],
+            "snr_proxy_db": r["snr_proxy_db"],
+        }
+
+    n_train = write_jsonl(out_dir / "train.jsonl", (_clean_row(r) for r in train_rows))
+    n_val = write_jsonl(out_dir / "val.jsonl", (_clean_row(r) for r in val_rows))
+    n_audit = write_jsonl(out_dir / "audit_20.jsonl", (_clean_row(r) for r in audit_rows))
+    if dialog_refs:
+        write_jsonl(out_dir / "refs_dialogs.jsonl", dialog_refs)
+
+    train_h = sum(r["duration_s"] for r in train_rows) / 3600.0
+    val_h = sum(r["duration_s"] for r in val_rows) / 3600.0
+    summary = {
+        "train_clips": n_train,
+        "train_hours": round(train_h, 2),
+        "val_clips": n_val,
+        "val_hours": round(val_h, 2),
+        "audit_clips": n_audit,
+        "holdout_speakers": holdout_speakers,
+        "sources": sorted(sources),
+        "by_source_hours": {
+            src: round(sum(r["duration_s"] for r in train_rows if r["source"] == src) / 3600.0, 2)
+            for src in sorted({r["source"] for r in train_rows})
+        },
+        "by_gender_hours": {
+            g: round(sum(r["duration_s"] for r in train_rows if r["gender"] == g) / 3600.0, 2)
+            for g in sorted({r["gender"] for r in train_rows})
+        },
+    }
+    (out_dir / "manifest_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()

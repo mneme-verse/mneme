@@ -139,3 +139,6 @@ tool/wikisource_extractor/target/
 
 # Wikimedia pageviews dumps
 .wikimedia_dumps/
+
+# Local TTS fine-tuning workspace (datasets, shards, checkpoints, venv)
+.tts_train_work/

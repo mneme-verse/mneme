@@ -1,0 +1,157 @@
+# Обучение русского NeuTTS Mini 1 для Mneme (RTX 4090)
+
+Этот каталог (`tool/tts_train/`) содержит готовый воспроизводимый пайплайн для дообучения [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1) (~37M backbone + ~10M frozen SEANet decoder, ~78 MB Q8_0 GGUF без voice encoder) под русский язык на **RTX 4090 (24 GB VRAM)** с поддержкой:
+
+- **опциональных ударений (`\u0301`)** через stress-dropout (`MNEME_STRESS_KEEP_PROB=0.65`, буква `ё` сохраняется всегда);
+- **поэтической декламации по строфам** (2–4 строки с мягкими паузами на переносе строки);
+- **коротких подсказок** (1–3 слова без затухания и скачков F0);
+- **2–3 встроенных студийных голосов `.mtv`** из `langswap/dialogs-ru-emotional-conversations` (OpenRAIL);
+- **чистого датасет-стека без NC-ND и SA** (`Dialogs` + `RuLS` + опционально `M-AILABS`, `Common Voice ru`, `Balalaika-Longform` + синтетика от Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base`).
+
+---
+
+## Состав файлов
+
+| Файл | Назначение |
+|---|---|
+| `ru_text.py` | Тонкая обёртка вокруг **`RUNorm` (MIT)** и **`RUAccent` (MIT)**: типографика/паузы на `\n`, `+`→`\u0301`, восстановление `\u0301` для омографов при вызове `RUNorm`, stress-dropout (`--custom-normalizer`), нарезка стихов на строфы с `word_map`. |
+| `prepare_ru_manifests.py` | Скачивание/стриминг датасетов (`dialogs`, `ruls`, `mailabs`, `common_voice`, `balalaika_longform`, `fleurs_val`), ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0, нормализация **`RUNorm base`** (`RUNORM_MODEL=base|lite|rules`) → ударения и `ё` через **`RUAccent big_poetry`**, создание `train.jsonl`, `val.jsonl`, `audit_20.jsonl`, `refs_dialogs.jsonl`. |
+| `generate_poetry_synth.py` | Генерация синтетических строф и коротких подсказок голосами Masha/Dima/Sveta через Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base` (с `RUNorm` перед `RUAccent`) и фильтрацией по `faster-whisper` WER. |
+| `patches/russian_normaliser.patch` | Патч для `neuphonic/neutts` (регистрация `language="ru"` в C++ `LightNormaliser` для офлайн-инференса на Android/Web, сохранение `\u0301`, числа/даты/аббревиатуры, безопасный AVX2 check). |
+| `benchmarks/ru_poetry_prompts.jsonl` | 60 промптов для оценки: 20 классических строф, 15 коротких подсказок, 15 омографов с `\u0301` и 10 тех же омографов без ударений. |
+| `eval_ru_poetry.py` | Автооценка: WER/CER (`faster-whisper`), тишина/обрывы, F0 gender-flips, speaker cosine similarity, CPU RTF и вердикт Go/No-Go. |
+| `run_pipeline.sh` | Пошаговый оркестратор всех этапов (`RUNORM_MODEL=base`, `uroman` для `MMS_FA`). |
+| `requirements-ru.txt` | Python-зависимости (`runorm[ml,download]`, `ruaccent`, `uroman` и др.). |
+| `test_ru_text.py` | Юнит-тесты для `ru_text.py`, JSONL-бенчмарка и целостности C++-патча. |
+
+---
+
+## Что нужно заранее
+
+1. **Linux + NVIDIA RTX 4090 (24 GB VRAM)** и CUDA (для `train_minitts.py` хватает < 6 GB VRAM в BF16; 24 GB нужны главным образом для быстрого `Qwen3-TTS` на этапе `synth` и больших батчей).
+2. **~150–200 GB свободного места на NVMe SSD** (при использовании `AUDIO_FORMAT=flac` и стриминга/лимитов на `common_voice` / `balalaika_longform`).
+   - Если рабочую папку лучше держать на другом диске, задай `export WORK_DIR=/mnt/nvme/neutts_ru`.
+3. **Системные утилиты:** `git`, `python3` (3.10+), `ffmpeg`, `docker` (для сборки manylinux-wheel в `patch-runtime`), `cmake`, `ninja`.
+4. **Доступ к Hugging Face:**
+   - Прими лицензионные условия **NeuTTS Open License v1.1** на странице [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1).
+   - Выполни авторизацию: `hf auth login` (или экспортируй `HF_TOKEN`).
+5. **Лицензионный статус:** базовые веса `neutts-mini-1` и производный чекпоинт подчиняются **NeuTTS Open License v1.1** (бесплатно для исследований и коммерции до \$1M/год). Не добавляйте NC/ND-веса в `docs/model-lock.json` без явного обновления политики лицензий Mneme.
+
+---
+
+## Пошаговый запуск
+
+Все команды выполняются из корня репозитория `mneme`.
+
+### 1. Окружение (`setup`)
+Клонирует [`ekremcet/neutts-mini-1-finetune`](https://github.com/ekremcet/neutts-mini-1-finetune) (MIT), создаёт venv и ставит зависимости:
+```bash
+tool/tts_train/run_pipeline.sh setup
+```
+Если планируешь этап синтетики стихов (`synth`), доустанови `qwen-tts`:
+```bash
+.tts_train_work/venv/bin/pip install qwen-tts
+```
+
+### 2. Подготовка данных (`prepare`)
+По умолчанию качаются `dialogs` (20.6 ч, OpenRAIL) + `ruls` (~98 ч, PD/CC-BY-4.0):
+```bash
+tool/tts_train/run_pipeline.sh prepare
+```
+Полный чистый набор (дополнительно `common_voice`, `balalaika_longform`, локальный `M-AILABS` и held-out `fleurs_val`):
+```bash
+SOURCES=dialogs,ruls,mailabs,common_voice,balalaika_longform,fleurs_val \
+MAILABS_DIR=/path/to/ru_RU \
+tool/tts_train/run_pipeline.sh prepare
+```
+Для быстрого smoke-теста можно добавить `SKIP_RUACCENT=1`.
+
+### 3. Gate 0 — аудит базовой модели и декодера (`audit`, ~10 мин)
+**Обязательно выполни до долгого обучения!**
+```bash
+tool/tts_train/run_pipeline.sh audit
+```
+Проверь:
+- `.tts_train_work/audit_ru.json`: должно быть `"byte_fallback": true`, `"unk_frac": 0.0`, запомни `recommended_r50` (дальше скрипт подхватывает его автоматически).
+- Послушай `.tts_train_work/audit_wavs/*_recon.wav`: русские шипящие (`ж, ш, щ, ч`), `ы` и мягкие согласные должны звучать чисто. Если замороженный 10M `minidec` сильно мылит звук — сначала дообучи `minidec` отдельно, прежде чем тратить часы на backbone.
+
+### 4. Синтетика стихов и коротких подсказок (`synth`, ~2–4 ч на 4090)
+Укажи путь к корпусу стихов (`.poetree/ru`, SQLite-база Mneme `.db` или `.txt`/`.jsonl`):
+```bash
+POEMS_SOURCE=.poetree/ru tool/tts_train/run_pipeline.sh synth
+```
+Если `--poems-source` не задан, используется встроенный мини-набор классических строф (удобно для smoke-теста). Чтобы пропустить этап — `SKIP_SYNTH=1`.
+
+### 5. Выравнивание `MMS_FA` и упаковка шардов (`pack`, ~2–4 ч)
+Упаковывает непрерывные 12.5 Hz латенты (`x_gt`) в компактные `.pt`-шарды (~4–7 GB на весь корпус):
+```bash
+tool/tts_train/run_pipeline.sh pack
+```
+После успешного `pack` (если `minidec` прошёл Gate 0) сырые FLAC/WAV из `.tts_train_work/data/audio` при нехватке места можно архивировать или удалить.
+
+### 6. Обучение Stage 1 (`train-r1`, ~2–4 ч на 4090)
+Полный BF16 + EMA файнтьюн `37M minitts` с `--balanced-sampling --require-multi-clip --male-share 0.50`, `--ev-label-smoothing 0.0` и stress-dropout `MNEME_STRESS_KEEP_PROB=0.65`:
+```bash
+tool/tts_train/run_pipeline.sh train-r1
+```
+Полезные переопределения:
+- `R1_STEPS=30000 R1_LR=2e-4 BATCH_SIZE=32 GRAD_ACCUM=1`
+- `HF_REPO=<you>/<private-ckpt-repo>` — автозагрузка чекпоинтов в приватный HF-репозиторий.
+
+### 7. Доводка Stage 2 (`train-r2`, ~25–45 мин на 4090)
+Warm-start с последним чекпоинтом Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`) и смещает веса в пользу `Dialogs` и стихов (`synth_stanza` / `synth_short_hint`):
+```bash
+tool/tts_train/run_pipeline.sh train-r2
+```
+**За чем следить:** сравнивай `val ev` и `val flow`. Если `val ev` начинает расти после 1–3k шагов, а `val flow` падает — останови обучение раньше и возьми лучший по `val ev` чекпоинт для soup.
+
+### 8. FP32 Weight Soup и экспорт Q8_0 GGUF (`soup`)
+```bash
+tool/tts_train/run_pipeline.sh soup
+```
+При желании укажи конкретные чекпоинты:
+```bash
+CKPT1=.tts_train_work/runs/ru_r1/step_028000/trainer.pt \
+CKPT2=.tts_train_work/runs/ru_r2/step_001500/trainer.pt \
+SOUP_WEIGHTS=0.5,0.5 \
+tool/tts_train/run_pipeline.sh soup
+```
+Готовый бандл появится в `.tts_train_work/release_ru/`.
+
+### 9. Патч C++ рантайма и сборка wheel (`patch-runtime`)
+Клонирует `neuphonic/neutts`, накатывает `patches/russian_normaliser.patch` (добавляет `language="ru"` с сохранением `\u0301`), собирает wheel и ставит его в venv:
+```bash
+tool/tts_train/run_pipeline.sh patch-runtime
+```
+
+### 10. Запекание встроенных голосов (`voices`)
+Создаёт постоянные `.mtv` файлы (~150 KB каждый) для Masha / Dima / Sveta:
+```bash
+tool/tts_train/run_pipeline.sh voices
+```
+После этого voice encoder (49 MB) клиенту Mneme **не нужен**.
+
+### 11. Оценка Go/No-Go (`eval`)
+```bash
+tool/tts_train/run_pipeline.sh eval
+```
+Ожидаемые пороги:
+- **Overall WER < 4.0%** (`faster-whisper large-v3-turbo`, с учётом удаления `\u0301` перед подсчётом WER);
+- **0** тихих или обрывочных генераций;
+- **0** скачков пола по F0 (`male_flips + female_flips == 0`);
+- **Median CPU RTF < 0.15**;
+- **Ручная слепая прослушка** омографов в `.tts_train_work/eval_wavs/homograph_stressed/` vs `homograph_unstressed/` (ожидаем ≥ 95% точных ударений, ≥ 98% с явным `\u0301`).
+
+---
+
+## Частые проблемы и решения
+
+| Симптом | Причина | Решение |
+|---|---|---|
+| `Unsupported language 'ru'` | Стоит непатченный `neutts` wheel | Выполни `run_pipeline.sh patch-runtime` |
+| Длинные стихотворения обрываются на полуслове | Занижен `r50` для UTF-8 byte fallback | Перепроверь `recommended_r50` в `audit_ru.json` и увеличь `R50=...` |
+| Мужской голос на коротких подсказках уходит в женский F0 | Перекос M/F или одно-клиповые дикторы | Держи `--require-multi-clip --male-share 0.50 --drop-ref-p 0.05` и увеличь долю `synth_short_hint` |
+| `normalize_ru_train_stress_dropout changed word count` | В кастомном нормализаторе изменилось число слов | Не раскрывай числа внутри `--custom-normalizer`; вся экспансия делается ДО `align_and_pack.py` |
+| Ошибки `git apply` в `patch-runtime` | В `neuphonic/neutts` сдвинулись строки | Сверь 5 файлов по `patches/russian_normaliser.patch` (ориентир — `ekremcet/neutts-mini-1-finetune/patches/README.md`) |
+| `OOM` при `train-r2` | Перцептивный `MiniDec` loss увеличивает память | Уменьши `BATCH_SIZE=16 GRAD_ACCUM=2` |
+| Не хватает места на диске | Сохранены FLAC/WAV после упаковки шардов | Убедись, что `minidec` не требует дообучения, и перенеси `.tts_train_work/data/audio` на HDD |
