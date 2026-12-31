@@ -10,6 +10,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' as fsrs;
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
@@ -733,6 +734,9 @@ void main() {
       (tester) async {
         final failingStudy = _MockStudyRepository();
         when(
+          () => failingStudy.getChunkById(any()),
+        ).thenAnswer((_) async => null);
+        when(
           () => failingStudy.submitChunkReview(
             chunkId: any(named: 'chunkId'),
             rating: any(named: 'rating'),
@@ -768,8 +772,24 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Good'));
         await tester.pumpAndSettle();
-        // Still on page because submit threw.
+        // Still on page because submit threw; SnackBar sits above grade bar.
         expect(find.text('Chunk 1 of 1'), findsOneWidget);
+        expect(find.byType(SnackBar), findsOneWidget);
+        final snackBarRect = tester.getRect(find.byType(SnackBar));
+        final gradeBarRect = tester.getRect(find.byType(FsrsGradeBar));
+        expect(
+          snackBarRect.bottom,
+          lessThanOrEqualTo(gradeBarRect.top),
+        );
+        // Tapping a grade button while the SnackBar is visible is unobstructed.
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-again')));
+        await tester.pumpAndSettle();
+        verify(
+          () => failingStudy.submitChunkReview(
+            chunkId: 1,
+            rating: fsrs.Rating.again,
+          ),
+        ).called(1);
       },
     );
 

@@ -969,8 +969,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         widget.onCompleted?.call();
         return;
       }
-      final requeued = rating == fsrs.Rating.again;
-      if (requeued) {
+      if (rating == fsrs.Rating.again) {
         _chunks.add(_current.copyFromChunk(updated));
       }
       if (_index + 1 < _chunks.length) {
@@ -988,21 +987,6 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         unawaited(_loadIntervalPreviews());
         _syncSessionBusy();
         _syncSessionViewState();
-        if (undoEntry != null) {
-          messenger
-            ..clearSnackBars()
-            ..showSnackBar(
-              SnackBar(
-                content: Text(
-                  requeued ? l10n.chunkGradedRequeued : l10n.chunkGradedUndo,
-                ),
-                action: SnackBarAction(
-                  label: l10n.undo,
-                  onPressed: () => unawaited(_undoLastGrade()),
-                ),
-              ),
-            );
-        }
       } else {
         Navigator.of(context).pop(true);
       }
@@ -1366,6 +1350,19 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         ? effectiveActiveIndex - afterOffset
         : -1;
 
+    final intervalLabels = _intervalDurations.isEmpty
+        ? null
+        : <fsrs.Rating, String>{
+            for (final entry in _intervalDurations.entries)
+              entry.key: formatFsrsInterval(l10n, entry.value),
+          };
+    final gradeBar = FsrsGradeBar(
+      enabled: !_submitting,
+      recommendedRating: _suggestedRating,
+      intervalLabels: intervalLabels,
+      onGrade: _grade,
+    );
+
     final content = BlocBuilder<RecitationCubit, RecitationState>(
       bloc: _recitationCubit,
       builder: (context, recitationState) {
@@ -1395,12 +1392,6 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 ? formatPrepareLabel(l10n, _prepareProgress!)
                 : l10n.preparingSpeechModel,
         };
-        final intervalLabels = _intervalDurations.isEmpty
-            ? null
-            : <fsrs.Rating, String>{
-                for (final entry in _intervalDurations.entries)
-                  entry.key: formatFsrsInterval(l10n, entry.value),
-              };
         return Column(
           children: [
             if (widget.embedded)
@@ -1881,12 +1872,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
               onCancel: () => unawaited(_cancelVoiceCheck()),
               onRetry: () => unawaited(_startVoiceCheck()),
             ),
-            FsrsGradeBar(
-              enabled: !_submitting,
-              recommendedRating: _suggestedRating,
-              intervalLabels: intervalLabels,
-              onGrade: _grade,
-            ),
+            if (widget.embedded) gradeBar,
           ],
         );
       },
@@ -1923,6 +1909,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
           ],
         ),
         body: content,
+        bottomNavigationBar: gradeBar,
       ),
     );
   }
