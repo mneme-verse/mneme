@@ -1,0 +1,439 @@
+diff --git a/runtime/cmake/normaliser.cmake b/runtime/cmake/normaliser.cmake
+--- a/runtime/cmake/normaliser.cmake
++++ b/runtime/cmake/normaliser.cmake
+@@ -45,7 +45,7 @@ neutts_normaliser_target(neutts_norm_frontend
+     ${N}/src/frontend/py_unicode.cpp)
+ 
+ neutts_normaliser_target(neutts_norm_light ${N}/src/base/light.cpp ${N}/src/light/registry.cpp
+-    ${N}/src/italian/normalise.cpp)
++    ${N}/src/italian/normalise.cpp ${N}/src/russian/normalise.cpp)
+ target_link_libraries(neutts_norm_light PUBLIC neutts_norm_base neutts_norm_num2words PRIVATE neutts_norm_frontend)
+ 
+ set(NEUTTS_LANGS english french german spanish portuguese korean)
+diff --git a/runtime/src/neutts.cpp b/runtime/src/neutts.cpp
+--- a/runtime/src/neutts.cpp
++++ b/runtime/src/neutts.cpp
+@@ -39,6 +39,8 @@
+ #define NOMINMAX
+ #include <windows.h>
+ #include <clocale>
++#elif defined(__x86_64__) || defined(_M_X64)
++#include <cpuid.h>
+ #endif
+ #if defined(NEUTTS_NEEDS_DOTPROD)
+ #include <sys/auxv.h>
+@@ -119,6 +121,7 @@ std::unique_ptr<normaliser::Normaliser> make_normaliser(const std::string & iso,
+     if (iso == "pt") return std::make_unique<portuguese::PortugueseNormaliser>();
+     if (iso == "ko") return std::make_unique<korean::KoreanNormaliser>();
+     if (iso == "it") return light::MakeNormaliser("it");
++    if (iso == "ru") return light::MakeNormaliser("ru");
+ #ifdef NEUTTS_HAVE_CHINESE
+     if (iso == "zh") return std::make_unique<chinese::ChineseNormaliser>();
+ #endif
+@@ -129,7 +132,7 @@ std::unique_ptr<normaliser::Normaliser> make_normaliser(const std::string & iso,
+ }
+ 
+ bool front_end_has(const std::string & iso) {
+-    static const char * const langs[] = {"en", "fr", "de", "es", "pt", "ko", "it",
++    static const char * const langs[] = {"en", "fr", "de", "es", "pt", "ko", "it", "ru",
+ #ifdef NEUTTS_HAVE_CHINESE
+                                          "zh",
+ #endif
+@@ -414,7 +417,22 @@ static neutts_status model_open(const char * backbone_path, const char * decoder
+ #if defined(_WIN32)
+     const bool avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0;
+ #else
+-    const bool avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
++    bool avx2 = false;
++    {
++        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
++        if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
++            const bool fma = (ecx & (1u << 12)) != 0;
++            const bool f16c = (ecx & (1u << 29)) != 0;
++            const bool osxsave = (ecx & (1u << 27)) != 0;
++            if (fma && f16c && osxsave) {
++                unsigned int xcr0_lo = 0, xcr0_hi = 0;
++                __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
++                if ((xcr0_lo & 6u) == 6u && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
++                    avx2 = (ebx & (1u << 5)) != 0;
++                }
++            }
++        }
++    }
+ #endif
+     if (!avx2) {
+         return fail(NEUTTS_ERR_INTERNAL, "this processor has no AVX2, which the engine needs");
+diff --git a/runtime/src/runtime/text/src/light/languages.def b/runtime/src/runtime/text/src/light/languages.def
+--- a/runtime/src/runtime/text/src/light/languages.def
++++ b/runtime/src/runtime/text/src/light/languages.def
+@@ -1 +1,2 @@
+ NORMALISER_LIGHT_LANGUAGE(it, Italian, italian)
++NORMALISER_LIGHT_LANGUAGE(ru, Russian, russian)
+diff --git a/runtime/src/runtime/text/include/normaliser/russian/normalise.h b/runtime/src/runtime/text/include/normaliser/russian/normalise.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/runtime/text/include/normaliser/russian/normalise.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include "normaliser/base/LightNormaliser.h"
++
++namespace normaliser::russian {
++
++class RussianNormaliser : public LightNormaliser {
++ public:
++  RussianNormaliser();
++
++ protected:
++  icu::UnicodeString UpperRunClass() const override;
++  icu::UnicodeString Cardinal(const std::string& n) const override;
++  icu::UnicodeString Ordinal(const std::string& n) const override;
++  icu::UnicodeString DigitWord(const icu::UnicodeString& d) const override;
++  icu::UnicodeString ExpandAbbreviations(const icu::UnicodeString& text) const override;
++  icu::UnicodeString ExpandNumbers(const icu::UnicodeString& text) const override;
++  icu::UnicodeString ExpandSymbols(const icu::UnicodeString& text) const override;
++  icu::UnicodeString RemoveSymbols(const icu::UnicodeString& text) const override;
++
++ private:
++  icu::UnicodeString OrdinalWithForm(const std::string& n, bool feminine, bool neuter, bool genitive_masc) const;
++};
++
++}  // namespace normaliser::russian
+diff --git a/runtime/src/runtime/text/src/russian/normalise.cpp b/runtime/src/runtime/text/src/russian/normalise.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/runtime/text/src/russian/normalise.cpp
+@@ -0,0 +1,333 @@
++#include "normaliser/russian/normalise.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "normaliser/base/PyUnicode.h"
++#include "normaliser/base/resources/Utils.h"
++
++namespace normaliser::russian {
++
++namespace {
++
++constexpr std::string_view kOnesM[] = {
++    "", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"};
++constexpr std::string_view kOnesF[] = {
++    "", "одна", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"};
++constexpr std::string_view kTeens[] = {
++    "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
++    "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать"};
++constexpr std::string_view kTens[] = {
++    "", "", "двадцать", "тридцать", "сорок", "пятьдесят",
++    "шестьдесят", "семьдесят", "восемьдесят", "девяносто"};
++constexpr std::string_view kHundreds[] = {
++    "", "сто", "двести", "триста", "четыреста", "пятьсот",
++    "шестьсот", "семьсот", "восемьсот", "девятьсот"};
++
++struct ScaleSpec {
++  std::string_view form1;
++  std::string_view form2;
++  std::string_view form5;
++  bool feminine;
++};
++
++constexpr ScaleSpec kScales[] = {
++    {"", "", "", false},
++    {"тысяча", "тысячи", "тысяч", true},
++    {"миллион", "миллиона", "миллионов", false},
++    {"миллиард", "миллиарда", "миллиардов", false},
++};
++
++constexpr std::string_view kOrd1To19[] = {
++    "нулевой", "первый", "второй", "третий", "четвёртый", "пятый", "шестой",
++    "седьмой", "восьмой", "девятый", "десятый", "одиннадцатый", "двенадцатый",
++    "тринадцатый", "четырнадцатый", "пятнадцатый", "шестнадцатый",
++    "семнадцатый", "восемнадцатый", "девятнадцатый"};
++
++constexpr std::string_view kOrdTens[] = {
++    "", "", "двадцатый", "тридцатый", "сороковой", "пятидесятый",
++    "шестидесятый", "семидесятый", "восьмидесятый", "девяностый"};
++
++constexpr std::string_view kOrdHundreds[] = {
++    "", "сотый", "двухсотый", "трёхсотый", "четырёхсотый", "пятисотый",
++    "шестисотый", "семисотый", "восьмисотый", "девятисотый"};
++
++const icu::UnicodeString kMonthsGen[] = {
++    u"января", u"февраля", u"марта", u"апреля", u"мая", u"июня",
++    u"июля", u"августа", u"сентября", u"октября", u"ноября", u"декабря"};
++
++std::string_view Plural(int64_t n, std::string_view f1, std::string_view f2, std::string_view f5) {
++  const int64_t a = n < 0 ? -n : n;
++  const int64_t m100 = a % 100;
++  if (m100 >= 11 && m100 <= 19) return f5;
++  const int64_t m10 = m100 % 10;
++  if (m10 == 1) return f1;
++  if (m10 >= 2 && m10 <= 4) return f2;
++  return f5;
++}
++
++void AppendWord(std::string& out, std::string_view w) {
++  if (w.empty()) return;
++  if (!out.empty()) out += ' ';
++  out += w;
++}
++
++std::string TripletWords(int n, bool feminine) {
++  std::string out;
++  const int h = n / 100;
++  const int rem = n % 100;
++  if (h > 0) AppendWord(out, kHundreds[h]);
++  if (rem >= 10 && rem <= 19) {
++    AppendWord(out, kTeens[rem - 10]);
++  } else {
++    const int t = rem / 10;
++    const int u = rem % 10;
++    if (t > 0) AppendWord(out, kTens[t]);
++    if (u > 0) AppendWord(out, feminine ? kOnesF[u] : kOnesM[u]);
++  }
++  return out;
++}
++
++std::string RussianCardinalStr(std::string_view digits, bool feminine = false) {
++  if (digits.empty()) return "ноль";
++  bool neg = false;
++  if (digits[0] == '-') {
++    neg = true;
++    digits.remove_prefix(1);
++  }
++  const auto first = digits.find_first_not_of('0');
++  if (first == std::string_view::npos) return "ноль";
++  digits.remove_prefix(first);
++  if (digits.size() > 12) {
++    std::string out = neg ? "минус" : "";
++    for (char c : digits) {
++      if (c >= '0' && c <= '9') AppendWord(out, kOnesM[c - '0']);
++    }
++    return out;
++  }
++  std::vector<int> triplets;
++  for (size_t end = digits.size(); end > 0;) {
++    const size_t start = end >= 3 ? end - 3 : 0;
++    int val = 0;
++    for (size_t i = start; i < end; ++i) val = val * 10 + (digits[i] - '0');
++    triplets.push_back(val);
++    end = start;
++  }
++  std::string out = neg ? "минус" : "";
++  for (int i = static_cast<int>(triplets.size()) - 1; i >= 0; --i) {
++    const int tr = triplets[i];
++    if (tr == 0) continue;
++    const auto& sc = kScales[i];
++    AppendWord(out, TripletWords(tr, i > 0 ? sc.feminine : feminine));
++    if (i > 0) AppendWord(out, Plural(tr, sc.form1, sc.form2, sc.form5));
++  }
++  return out;
++}
++
++std::string InflectOrdinal(std::string word, bool feminine, bool neuter, bool genitive_masc) {
++  if (word == "третий") {
++    if (genitive_masc) return "третьего";
++    if (feminine) return "третья";
++    if (neuter) return "третье";
++    return word;
++  }
++  auto ends_with = [&word](std::string_view suf) {
++    return word.size() >= suf.size() && word.compare(word.size() - suf.size(), suf.size(), suf) == 0;
++  };
++  if (genitive_masc && (ends_with("ый") || ends_with("ий") || ends_with("ой"))) {
++    return word.substr(0, word.size() - 4) + "ого";
++  }
++  if (feminine) {
++    if (ends_with("ый") || ends_with("ой")) return word.substr(0, word.size() - 4) + "ая";
++    if (ends_with("ий")) return word.substr(0, word.size() - 4) + "яя";
++  }
++  if (neuter) {
++    if (ends_with("ый") || ends_with("ой")) return word.substr(0, word.size() - 4) + "ое";
++    if (ends_with("ий")) return word.substr(0, word.size() - 4) + "ее";
++  }
++  return word;
++}
++
++icu::UnicodeString Group(icu::RegexMatcher& m, int32_t g) {
++  UErrorCode st = U_ZERO_ERROR;
++  return m.group(g, st);
++}
++
++}  // namespace
++
++RussianNormaliser::RussianNormaliser() {
++  num_lang_.reset();
++  acronym_script_ = AcronymScript::kCyrillic;
++  acronym_method_ = AcronymMethod::kNames;
++  decimal_sep_ = u",";
++  thousands_sep_ = u" ";
++  decimal_word_ = u"запятая";
++  range_word_ = u"до";
++  minus_word_ = u"минус";
++  percent_word_ = u"процентов";
++  ampersand_word_ = u"и";
++  degree_word_ = u"градусов";
++  disjunction_word_ = u"или";
++  keep_hyphen_ = true;
++  lowercase_ = false;
++  verbalise_digits_ = true;
++
++  // Preserve Russian combining acute stress mark U+0301 alongside Cyrillic & Latin.
++  allowed_pattern_ = u"[^А-Яа-яЁё\\u0301a-zA-Z0-9\\s.,!?;:'\"-]+";
++
++  letter_names_ = {
++      {u"А", u"а"},   {u"Б", u"бэ"},  {u"В", u"вэ"},  {u"Г", u"гэ"},  {u"Д", u"дэ"},
++      {u"Е", u"е"},   {u"Ё", u"ё"},   {u"Ж", u"жэ"},  {u"З", u"зэ"},  {u"И", u"и"},
++      {u"Й", u"и краткое"}, {u"К", u"ка"}, {u"Л", u"эль"}, {u"М", u"эм"}, {u"Н", u"эн"},
++      {u"О", u"о"},   {u"П", u"пэ"},  {u"Р", u"эр"},  {u"С", u"эс"},  {u"Т", u"тэ"},
++      {u"У", u"у"},   {u"Ф", u"эф"},  {u"Х", u"ха"},  {u"Ц", u"цэ"},  {u"Ч", u"че"},
++      {u"Ш", u"ша"},  {u"Щ", u"ща"},  {u"Ъ", u"твёрдый знак"}, {u"Ы", u"ы"},
++      {u"Ь", u"мягкий знак"}, {u"Э", u"э"}, {u"Ю", u"ю"}, {u"Я", u"я"},
++      {u"A", u"эй"},  {u"B", u"би"},  {u"C", u"си"},  {u"D", u"ди"},  {u"E", u"и"},
++      {u"F", u"эф"},  {u"G", u"джи"}, {u"H", u"эйч"}, {u"I", u"ай"},  {u"J", u"джей"},
++      {u"K", u"кей"}, {u"L", u"эл"},  {u"M", u"эм"},  {u"N", u"эн"},  {u"O", u"оу"},
++      {u"P", u"пи"},  {u"Q", u"кью"}, {u"R", u"ар"},  {u"S", u"эс"},  {u"T", u"ти"},
++      {u"U", u"ю"},   {u"V", u"ви"},  {u"W", u"дабл ю"}, {u"X", u"икс"}, {u"Y", u"уай"}, {u"Z", u"зет"},
++  };
++
++  FinalizeSetup();
++}
++
++icu::UnicodeString RussianNormaliser::UpperRunClass() const {
++  return py::CyrillicUpper() + py::LatinUpper();
++}
++
++icu::UnicodeString RussianNormaliser::Cardinal(const std::string& n) const {
++  return FromUtf8(RussianCardinalStr(n, false));
++}
++
++icu::UnicodeString RussianNormaliser::OrdinalWithForm(
++    const std::string& n, bool feminine, bool neuter, bool genitive_masc) const {
++  if (n.empty() || n.size() > 6) return Cardinal(n);
++  int val = 0;
++  try {
++    val = std::stoi(n);
++  } catch (const std::exception&) {
++    return Cardinal(n);
++  }
++  if (val < 0) return u"минус " + OrdinalWithForm(n.substr(1), feminine, neuter, genitive_masc);
++  if (val < 20) return FromUtf8(InflectOrdinal(std::string(kOrd1To19[val]), feminine, neuter, genitive_masc));
++  if (val == 1000) return FromUtf8(InflectOrdinal("тысячный", feminine, neuter, genitive_masc));
++  std::string out;
++  const int th = val / 1000;
++  const int rem = val % 1000;
++  if (th > 0) {
++    if (rem == 0) {
++      if (th > 1) AppendWord(out, RussianCardinalStr(std::to_string(th), true));
++      AppendWord(out, InflectOrdinal("тысячный", feminine, neuter, genitive_masc));
++      return FromUtf8(out);
++    }
++    AppendWord(out, RussianCardinalStr(std::to_string(th), true));
++    AppendWord(out, Plural(th, "тысяча", "тысячи", "тысяч"));
++  }
++  const int h = rem / 100;
++  const int tail = rem % 100;
++  if (tail == 0) {
++    AppendWord(out, InflectOrdinal(std::string(kOrdHundreds[h]), feminine, neuter, genitive_masc));
++    return FromUtf8(out);
++  }
++  if (h > 0) AppendWord(out, kHundreds[h]);
++  if (tail < 20) {
++    AppendWord(out, InflectOrdinal(std::string(kOrd1To19[tail]), feminine, neuter, genitive_masc));
++  } else if (tail % 10 == 0) {
++    AppendWord(out, InflectOrdinal(std::string(kOrdTens[tail / 10]), feminine, neuter, genitive_masc));
++  } else {
++    AppendWord(out, kTens[tail / 10]);
++    AppendWord(out, InflectOrdinal(std::string(kOrd1To19[tail % 10]), feminine, neuter, genitive_masc));
++  }
++  return FromUtf8(out);
++}
++
++icu::UnicodeString RussianNormaliser::Ordinal(const std::string& n) const {
++  return OrdinalWithForm(n, false, false, false);
++}
++
++icu::UnicodeString RussianNormaliser::DigitWord(const icu::UnicodeString& d) const {
++  return Cardinal(ToUtf8(d));
++}
++
++icu::UnicodeString RussianNormaliser::ExpandAbbreviations(const icu::UnicodeString& text_in) const {
++  icu::UnicodeString t = text_in;
++  static const IcuRegex r_itd = py::CompileRegex(u"(?<!\\w)и\\s+т\\.?\\s*д\\.", py::kIgnoreCase);
++  static const IcuRegex r_itp = py::CompileRegex(u"(?<!\\w)и\\s+т\\.?\\s*п\\.", py::kIgnoreCase);
++  static const IcuRegex r_te = py::CompileRegex(u"(?<!\\w)т\\.?\\s*е\\.", py::kIgnoreCase);
++  static const IcuRegex r_vv = py::CompileRegex(u"(?<!\\w)вв\\.", py::kIgnoreCase);
++  static const IcuRegex r_gg = py::CompileRegex(u"(?<!\\w)гг\\.", py::kIgnoreCase);
++  static const IcuRegex r_str = py::CompileRegex(u"(?<!\\w)стр\\.", py::kIgnoreCase);
++  static const IcuRegex r_prof = py::CompileRegex(u"(?<!\\w)проф\\.", py::kIgnoreCase);
++  static const IcuRegex r_im = py::CompileRegex(u"(?<!\\w)им\\.", py::kIgnoreCase);
++  static const IcuRegex r_g = py::CompileRegex(u"(?<!\\w)г\\.", py::kIgnoreCase);
++  static const IcuRegex r_v = py::CompileRegex(u"(?<!\\w)в\\.", py::kIgnoreCase);
++  t = r_itd.ReplaceAll(t, u"и так далее");
++  t = r_itp.ReplaceAll(t, u"и тому подобное");
++  t = r_te.ReplaceAll(t, u"то есть");
++  t = r_vv.ReplaceAll(t, u"веков");
++  t = r_gg.ReplaceAll(t, u"годов");
++  t = r_str.ReplaceAll(t, u"страница");
++  t = r_prof.ReplaceAll(t, u"профессор");
++  t = r_im.ReplaceAll(t, u"имени");
++  t = r_g.ReplaceAll(t, u"года");
++  t = r_v.ReplaceAll(t, u"века");
++  return t;
++}
++
++icu::UnicodeString RussianNormaliser::ExpandSymbols(const icu::UnicodeString& text_in) const {
++  icu::UnicodeString t = text_in;
++  // Convert RUAccent `+vowel` stress marker into combining acute U+0301 AFTER the vowel.
++  static const IcuRegex plus_stress = py::CompileRegex(u"\\+([аеёиоуыэюяАЕЁИОУЫЭЮЯ])");
++  t = plus_stress.ReplaceAllFn(t, [](icu::RegexMatcher& m) { return Group(m, 1) + u"\u0301"; });
++  static const IcuRegex rubles = py::CompileRegex(u"(\\d+)\\s*₽");
++  t = rubles.ReplaceAllFn(t, [](icu::RegexMatcher& m) {
++    const std::string num = ToUtf8(Group(m, 1));
++    int64_t val = 0;
++    try { val = std::stoll(num); } catch (...) {}
++    return FromUtf8(RussianCardinalStr(num) + " " + std::string(Plural(val, "рубль", "рубля", "рублей")));
++  });
++  return LightNormaliser::ExpandSymbols(t);
++}
++
++icu::UnicodeString RussianNormaliser::ExpandNumbers(const icu::UnicodeString& text_in) const {
++  icu::UnicodeString t = text_in;
++  static const IcuRegex date_re = py::CompileRegex(
++      u"(?<![\\d.,/-])(0?[1-9]|[12]\\d|3[01])\\.(0?[1-9]|1[0-2])\\.(\\d{4})(?!\\d)");
++  t = date_re.ReplaceAllFn(t, [this](icu::RegexMatcher& m) {
++    const std::string day = ToUtf8(Group(m, 1));
++    const int month = std::stoi(ToUtf8(Group(m, 2)));
++    const std::string year = ToUtf8(Group(m, 3));
++    return OrdinalWithForm(day, false, true, false) + u" " + kMonthsGen[month - 1] + u" " +
++           OrdinalWithForm(year, false, false, true) + u" года";
++  });
++  static const IcuRegex pct_re = py::CompileRegex(u"(-?\\d+)\\s*%");
++  t = pct_re.ReplaceAllFn(t, [](icu::RegexMatcher& m) {
++    const std::string num = ToUtf8(Group(m, 1));
++    int64_t val = 0;
++    try { val = std::stoll(num); } catch (...) {}
++    return FromUtf8(RussianCardinalStr(num) + " " + std::string(Plural(val, "процент", "процента", "процентов")));
++  });
++  static const IcuRegex int_re = py::CompileRegex(u"(?<!\\w)(-?)(\\d+)(?!\\w)");
++  t = int_re.ReplaceAllFn(t, [](icu::RegexMatcher& m) {
++    return FromUtf8(RussianCardinalStr(ToUtf8(Group(m, 1) + Group(m, 2))));
++  });
++  return t;
++}
++
++icu::UnicodeString RussianNormaliser::RemoveSymbols(const icu::UnicodeString& text_in) const {
++  return LightNormaliser::RemoveSymbols(text_in);
++}
++
++}  // namespace normaliser::russian
++
++namespace normaliser::light {
++std::unique_ptr<Normaliser> MakeRussianNormaliser() {
++  return std::make_unique<russian::RussianNormaliser>();
++}
++}  // namespace normaliser::light
