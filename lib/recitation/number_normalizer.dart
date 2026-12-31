@@ -218,7 +218,15 @@ class CldrNumberNormalizer implements NumberNormalizer {
     }
 
     if (language != null && language.trim().isNotEmpty) {
-      addCode(language);
+      final resolved = _resolveTag(language);
+      final isSupported =
+          loadedOnly ||
+          !_indexLoaded ||
+          _availableLanguages.isEmpty ||
+          _availableLanguages.contains(resolved);
+      if (isSupported) {
+        addCode(language);
+      }
     }
     if (result.isEmpty) {
       for (final token in tokens) {
@@ -253,12 +261,14 @@ class CldrNumberNormalizer implements NumberNormalizer {
     for (final rawLang in languages) {
       final loaded = _loaded[_resolveTag(rawLang)];
       if (loaded == null) continue;
-      final cached = loaded.variantCache.putIfAbsent(value, () {
+      var cached = loaded.variantCache[value];
+      if (cached == null) {
         if (loaded.variantCache.length >= _maxCachedValuesPerLanguage) {
           loaded.variantCache.remove(loaded.variantCache.keys.first);
         }
-        return _expandForLanguage(loaded, value);
-      });
+        cached = _expandForLanguage(loaded, value);
+        loaded.variantCache[value] = cached;
+      }
       for (final variant in cached) {
         if (seen.add(variant.join(' '))) out.add(variant);
       }
@@ -427,12 +437,14 @@ List<Map<int, List<NumericMatch>>?>? buildNumericMatchTable({
     }
   }
 
-  // Digit-vs-digit matches (e.g. `1 000` <-> `1000`).
+  // Digit-vs-digit matches (e.g. `1 000` <-> `1000`, `01` <-> `1`).
   for (final expSpan in expDigits) {
     for (final hypSpan in hypDigits) {
       if (expSpan.value == hypSpan.value &&
           expSpan.suffix == hypSpan.suffix &&
-          (expSpan.length > 1 || hypSpan.length > 1)) {
+          (expSpan.length > 1 ||
+              hypSpan.length > 1 ||
+              expectedKeys[expSpan.start] != hypothesisKeys[hypSpan.start])) {
         addMatch(expSpan.end, hypSpan.end, expSpan.length, hypSpan.length);
       }
     }

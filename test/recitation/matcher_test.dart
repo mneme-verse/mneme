@@ -1026,6 +1026,33 @@ void main() {
     });
 
     test(
+      'scores 1:M spoken numbers accurately without penalizing isLocated',
+      () {
+        const expected = ['in', '1984', 'the', 'clock'];
+        const heard = ['in', 'nineteen', 'eighty', 'four', 'the', 'clock'];
+        final alignment = alignRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+          language: 'en',
+        );
+        expect(alignment.matchedWords, 4);
+        expect(alignment.matchedHypothesisWords, 6);
+        final score = scoreRecitation(
+          expectedKeys: expected,
+          hypothesisKeys: heard,
+          numberNormalizer: cldr,
+          language: 'en',
+        );
+        expect(score, 1.0);
+        expect(
+          isLocated(matchedWords: alignment.matchedWords, score: score),
+          isTrue,
+        );
+      },
+    );
+
+    test(
       'banded DP handles multi-word numbers and cross-script insertions',
       () {
         final expected = List<String>.generate(4000, (i) => 'слово$i')

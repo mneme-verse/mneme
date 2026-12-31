@@ -49,6 +49,7 @@ class AlignmentResult {
     this.longestCorrectRun = 0,
     this.matchedRunCount = 0,
     this.isolatedMatches = 0,
+    this.matchedHypothesisWords = 0,
   });
 
   /// One entry per expected token, in poem-token order.
@@ -71,6 +72,9 @@ class AlignmentResult {
 
   /// Number of single-token [WordVerdict.correct] runs isolated by gaps.
   final int isolatedMatches;
+
+  /// Number of hypothesis tokens aligned to correct expected words.
+  final int matchedHypothesisWords;
 
   /// Expected words the recognizer produced.
   int get matchedWords =>
@@ -161,6 +165,7 @@ AlignmentResult alignRecitation({
 
   final words = <WordFeedback>[];
   var extraWords = 0;
+  var matchedHypothesisWords = 0;
   var tokenIndex = 0;
   var firstMatchedHyp = -1;
   var lastMatchedHyp = -1;
@@ -170,6 +175,7 @@ AlignmentResult alignRecitation({
       case _OpType.match:
         if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex;
         lastMatchedHyp = op.hypothesisIndex;
+        matchedHypothesisWords++;
         words.add((
           tokenIndex: tokenIndex,
           verdict: WordVerdict.correct,
@@ -179,6 +185,7 @@ AlignmentResult alignRecitation({
       case _OpType.split:
         if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex - 1;
         lastMatchedHyp = op.hypothesisIndex;
+        matchedHypothesisWords += 2;
         words.add((
           tokenIndex: tokenIndex,
           verdict: WordVerdict.correct,
@@ -188,6 +195,7 @@ AlignmentResult alignRecitation({
       case _OpType.merge:
         if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex;
         lastMatchedHyp = op.hypothesisIndex;
+        matchedHypothesisWords++;
         words
           ..add((
             tokenIndex: tokenIndex,
@@ -203,6 +211,7 @@ AlignmentResult alignRecitation({
       case _OpType.resegment:
         if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex - 1;
         lastMatchedHyp = op.hypothesisIndex;
+        matchedHypothesisWords += 2;
         words
           ..add((
             tokenIndex: tokenIndex,
@@ -220,6 +229,7 @@ AlignmentResult alignRecitation({
         final hypStart = op.hypothesisIndex - op.hypLen + 1;
         if (firstMatchedHyp < 0) firstMatchedHyp = hypStart;
         lastMatchedHyp = op.hypothesisIndex;
+        matchedHypothesisWords += op.hypLen;
         for (var k = 0; k < op.expLen; k++) {
           words.add((
             tokenIndex: tokenIndex + k,
@@ -272,6 +282,7 @@ AlignmentResult alignRecitation({
     longestCorrectRun: longestCorrectRun,
     matchedRunCount: matchedRunCount,
     isolatedMatches: isolatedMatches,
+    matchedHypothesisWords: matchedHypothesisWords,
   );
 }
 
@@ -287,7 +298,7 @@ double scoreRecitation({
   String? language,
 }) {
   if (hypothesisKeys.isEmpty) return 0;
-  final matched = alignRecitation(
+  final alignment = alignRecitation(
     expectedKeys: expectedKeys,
     hypothesisKeys: hypothesisKeys,
     allowCrossScript: allowCrossScript,
@@ -295,7 +306,10 @@ double scoreRecitation({
     phonemizer: phonemizer,
     numberNormalizer: numberNormalizer,
     language: language,
-  ).matchedWords;
+  );
+  final matched = alignment.matchedHypothesisWords > alignment.matchedWords
+      ? alignment.matchedHypothesisWords
+      : alignment.matchedWords;
   return (matched / hypothesisKeys.length).clamp(0.0, 1.0);
 }
 

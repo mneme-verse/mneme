@@ -190,6 +190,21 @@ void main() {
         ),
         isNotNull,
       );
+      expect(
+        buildNumericMatchTable(
+          expectedKeys: const ['01'],
+          hypothesisKeys: const ['1'],
+          normalizer: normalizer,
+        ),
+        isNotNull,
+      );
+      expect(
+        normalizer.languagesToPreload(
+          language: 'zz',
+          tokens: const ['двадцать', 'один'],
+        ),
+        contains('ru'),
+      );
     });
 
     test('supports initialRuleSets without loading index', () {
