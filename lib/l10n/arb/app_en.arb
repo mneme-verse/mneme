@@ -1734,14 +1734,6 @@
             }
         }
     },
-    "chunkGradedRequeued": "Scheduled again for this session",
-    "@chunkGradedRequeued": {
-        "description": "Snackbar shown after grading a chunk Again and moving it to the end of the session"
-    },
-    "chunkGradedUndo": "Review saved",
-    "@chunkGradedUndo": {
-        "description": "Snackbar shown after grading a chunk with an undo action"
-    },
     "searchIndexPromptTitle": "Search inside poem texts",
     "@searchIndexPromptTitle": {
         "description": "Title of inline card offered on first search when optional search indexes are missing"

@@ -334,8 +334,6 @@
     "studyStatsReviewedToday": "Сегодня: {count}",
     "studyStatsStreak": "Серия: {days} д",
     "studyStatsProgress": "Выучено: {mastered}/{total}",
-    "chunkGradedRequeued": "Добавлено в конец этой сессии",
-    "chunkGradedUndo": "Оценка сохранена",
     "searchIndexPromptTitle": "Поиск по текстам стихов",
     "searchIndexPromptBody": "Скачайте офлайн-индексы, чтобы искать точные цитаты или по смыслу.",
     "installFtsWithSize": "Полнотекстовый ({mb} МБ)",

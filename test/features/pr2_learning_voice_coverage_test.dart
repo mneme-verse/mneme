@@ -758,17 +758,19 @@ void main() {
         stopCompleter.complete();
         await tester.pumpAndSettle();
 
-        // Grade Again -> re-queued, test SnackBar Undo action.
+        // Grade Again -> re-queued, no SnackBar shown; undo via AppBar button.
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-again')));
         await tester.pumpAndSettle();
-        expect(find.text('Undo'), findsOneWidget);
-        await tester.tap(find.text('Undo'));
+        expect(find.byType(SnackBar), findsNothing);
+        expect(find.text('Chunk 2 of 3'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('chunk-undo-grade')));
         await tester.pumpAndSettle();
         expect(find.text('Chunk 1 of 2'), findsOneWidget);
 
-        // Grade Good -> test non-embedded AppBar Undo icon button.
+        // Grade Good -> no SnackBar shown; undo via AppBar icon button.
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
         await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
         expect(find.text('Chunk 2 of 2'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('chunk-undo-grade')));
         await tester.pumpAndSettle();
