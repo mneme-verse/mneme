@@ -23,7 +23,7 @@ index f9e3e92..98f6e62 100644
   * Current stream lifecycle state. Returns TRANSCRIBE_STREAM_IDLE if
   * session is NULL.
 diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
-index d4efd64..d0116a0 100644
+index d4efd64..738dcef 100644
 --- a/src/arch/gigaam/decoder.cpp
 +++ b/src/arch/gigaam/decoder.cpp
 @@ -28,6 +28,9 @@
@@ -36,7 +36,7 @@ index d4efd64..d0116a0 100644
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -333,6 +336,452 @@ static void joint_argmax_span(const HostDecoderWeights & h,
+@@ -333,6 +336,466 @@ static void joint_argmax_span(const HostDecoderWeights & h,
      }
  }
  
@@ -233,10 +233,16 @@ index d4efd64..d0116a0 100644
 +                                int                     top1_tok,
 +                                float                   margin,
 +                                float                   h_norm,
++                                bool                    is_continuation,
 +                                const BoostGateParams & gate) {
-+    float g = 1.0f;
-+    if (gate.acoustic_floor > 0.0f) {
-+        g *= std::clamp(raw_logp + gate.acoustic_floor, 0.0f, 1.0f);
++    float       g         = 1.0f;
++    const float eff_floor = (is_continuation && gate.continuation_floor > 0.0f)
++                                ? (gate.acoustic_floor > 0.0f
++                                       ? std::max(gate.acoustic_floor, gate.continuation_floor)
++                                       : gate.continuation_floor)
++                                : gate.acoustic_floor;
++    if (eff_floor > 0.0f) {
++        g *= std::clamp(raw_logp + eff_floor, 0.0f, 1.0f);
 +        if (g <= 0.0f) {
 +            return 0.0f;
 +        }
@@ -328,7 +334,8 @@ index d4efd64..d0116a0 100644
 +        int   state   = root;
 +        float running = 0.0f;
 +        for (size_t k = 0; k < phrase.tokens.size(); ++k) {
-+            const int32_t token = phrase.tokens[k];
++            const int32_t token     = phrase.tokens[k];
++            const bool    tok_intra = (phrase.intra_word.size() == phrase.tokens.size()) && (phrase.intra_word[k] != 0);
 +            running += phrase.scores[k];
 +            const float parent_earned = nodes_[static_cast<size_t>(state)].earned;
 +            const float target_earned = running > parent_earned ? running : parent_earned;
@@ -336,14 +343,20 @@ index d4efd64..d0116a0 100644
 +            if (nxt < 0) {
 +                nxt = static_cast<int>(nodes_.size());
 +                Node node;
-+                node.earned = target_earned;
++                node.earned        = target_earned;
++                node.is_intra_word = tok_intra;
 +                nodes_.push_back(node);
 +                end.push_back(false);
 +                auto & c = nodes_[static_cast<size_t>(state)].children;
 +                c.insert(std::lower_bound(c.begin(), c.end(), std::make_pair(token, -1)),
 +                         std::make_pair(token, nxt));
-+            } else if (target_earned > nodes_[static_cast<size_t>(nxt)].earned) {
-+                nodes_[static_cast<size_t>(nxt)].earned = target_earned;
++            } else {
++                if (target_earned > nodes_[static_cast<size_t>(nxt)].earned) {
++                    nodes_[static_cast<size_t>(nxt)].earned = target_earned;
++                }
++                if (tok_intra) {
++                    nodes_[static_cast<size_t>(nxt)].is_intra_word = true;
++                }
 +            }
 +            state = nxt;
 +        }
@@ -394,7 +407,7 @@ index d4efd64..d0116a0 100644
 +                if (step_score > max_edge_bonus_) {
 +                    max_edge_bonus_ = step_score;
 +                }
-+                out.push_back(Edge{ token, target, step_score, step_score, true });
++                out.push_back(Edge{ token, target, step_score, step_score, true, false });
 +            }
 +            continue;
 +        }
@@ -410,7 +423,8 @@ index d4efd64..d0116a0 100644
 +                if (step_score > max_edge_bonus_) {
 +                    max_edge_bonus_ = step_score;
 +                }
-+                out.push_back(Edge{ token, target, step_score, step_score, true });
++                out.push_back(Edge{ token, target, step_score, step_score, true,
++                                    nodes_[static_cast<size_t>(target)].is_intra_word });
 +                if (j < fe.size() && fe[j].token == token) {
 +                    ++j;
 +                }
@@ -424,7 +438,7 @@ index d4efd64..d0116a0 100644
 +                if (step_score > max_edge_bonus_) {
 +                    max_edge_bonus_ = step_score;
 +                }
-+                out.push_back(Edge{ token, target, d, step_score, false });
++                out.push_back(Edge{ token, target, d, step_score, false, false });
 +                ++j;
 +            }
 +        }
@@ -489,7 +503,7 @@ index d4efd64..d0116a0 100644
  // Run RNN-T greedy decode against the encoder output. `encoded` is a
  // host-side buffer laid out [T_enc * d_model] in T-major order (each
  // contiguous d_model-sized chunk is one time step's encoder vector) —
-@@ -347,7 +796,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -347,7 +810,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
                                           int                        max_symbols_per_step,
                                           RnntDecodeState &          state,
                                           std::vector<int> &         out_tokens,
@@ -499,7 +513,7 @@ index d4efd64..d0116a0 100644
      const int H       = hp.pred_hidden;
      const int enc_d   = hp.enc_d_model;
      const int joint_h = hp.joint_hidden;
-@@ -366,27 +816,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -366,27 +830,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
          return TRANSCRIBE_ERR_INVALID_ARG;
      }
  
@@ -529,7 +543,7 @@ index d4efd64..d0116a0 100644
  
      if (state.h.size() != static_cast<size_t>(H)) {
          state.h.assign(static_cast<size_t>(H), 0.0f);
-@@ -406,6 +837,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -406,6 +851,8 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
      std::vector<float>   span_join;
      std::vector<float>   span_logits;
      std::vector<int>     span_tokens;
@@ -538,7 +552,7 @@ index d4efd64..d0116a0 100644
  
      bool & fresh = state.fresh;  // first step uses zero input + zero state (reference predict(None, None))
  
-@@ -456,6 +889,12 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -456,6 +903,12 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
          // Commit the first token and candidate predictor state at its frame.
          t += offset;
          int tok = span_tokens[offset];
@@ -551,7 +565,7 @@ index d4efd64..d0116a0 100644
          out_tokens.push_back(tok);
          out_frames.push_back(state.frame_offset + t);
          state.prev_token = tok;
-@@ -480,6 +919,11 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+@@ -480,6 +933,11 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
                  // predictor state. The next frame can reuse h_next.
                  break;
              }
@@ -563,7 +577,7 @@ index d4efd64..d0116a0 100644
              // A token commits the candidate state and invalidates the cache.
              out_tokens.push_back(tok);
              out_frames.push_back(state.frame_offset + t);
-@@ -501,11 +945,12 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+@@ -501,11 +959,12 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
                                       std::vector<int> &         out_tokens,
@@ -578,7 +592,7 @@ index d4efd64..d0116a0 100644
  }
  
  transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
-@@ -515,17 +960,20 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+@@ -515,17 +974,20 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
                                       int                        max_symbols_per_step,
                                       RnntDecodeState &          state,
                                       std::vector<int> &         out_tokens,
@@ -601,7 +615,7 @@ index d4efd64..d0116a0 100644
          return st;
      }
      // The caller advances the utterance-relative frame base by the frames it
-@@ -534,6 +982,565 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+@@ -534,6 +996,573 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
      return TRANSCRIBE_OK;
  }
  
@@ -903,8 +917,13 @@ index d4efd64..d0116a0 100644
 +                        top2_logp = v;
 +                    }
 +                }
++                const float max_eff_floor =
++                    (gate.acoustic_floor > 0.0f && hyp.ctx_state != ContextGraph::root &&
++                     gate.continuation_floor > gate.acoustic_floor)
++                        ? gate.continuation_floor
++                        : gate.acoustic_floor;
 +                const float floor_zero_bonus =
-+                    (gate_active && gate.acoustic_floor > 0.0f && top1_logp <= -gate.acoustic_floor &&
++                    (gate_active && gate.acoustic_floor > 0.0f && top1_logp <= -max_eff_floor &&
 +                     (!use_ilm || (ilm_mode == 0 && gate.gate_ilm)))
 +                        ? 0.0f
 +                        : (max_ctx_bonus + max_ilm_bonus);
@@ -942,8 +961,11 @@ index d4efd64..d0116a0 100644
 +                        }
 +                        float g = 1.0f;
 +                        if (gate_active) {
++                            const bool is_continuation =
++                                (hyp.ctx_state != ContextGraph::root && e.extends) &&
++                                (!gate.continuation_intra_only || e.intra_word);
 +                            g = compute_boost_gate(raw_logp_row[static_cast<size_t>(e.token)], e.token, top1_tok,
-+                                                   margin, h_norm, gate);
++                                                   margin, h_norm, is_continuation, gate);
 +                            beam_edge_gates[static_cast<size_t>(b)][ei] = g;
 +                        }
 +                        const float edge_bonus = g * e.step_score;
@@ -1168,7 +1190,7 @@ index d4efd64..d0116a0 100644
  //   logits[t, :] = ctc_w @ encoded[t, :] + ctc_b
  // Layout of host.ctc_w after readback: ggml ne=[1, d_model, n_classes]
 diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
-index 4760b59..0991e3b 100644
+index 4760b59..2236430 100644
 --- a/src/arch/gigaam/decoder.h
 +++ b/src/arch/gigaam/decoder.h
 @@ -5,6 +5,7 @@
@@ -1179,7 +1201,7 @@ index 4760b59..0991e3b 100644
  #include <vector>
  
  namespace transcribe::gigaam {
-@@ -42,6 +43,145 @@ transcribe_status build_host_decoder_weights(const GigaamWeights & w,
+@@ -42,6 +43,152 @@ transcribe_status build_host_decoder_weights(const GigaamWeights & w,
                                               const GigaamHParams & hp,
                                               HostDecoderWeights &  out);
  
@@ -1198,6 +1220,7 @@ index 4760b59..0991e3b 100644
 +    struct WeightedPhrase {
 +        std::vector<int32_t> tokens;
 +        std::vector<float>   scores;
++        std::vector<uint8_t> intra_word;  // Optional: 1 for intra-word continuation subwords, 0 for word-initial.
 +    };
 +
 +    struct Edge {
@@ -1206,6 +1229,7 @@ index 4760b59..0991e3b 100644
 +        float   delta;
 +        float   step_score;
 +        bool    extends;
++        bool    intra_word = false;
 +    };
 +
 +    void build(const std::vector<WeightedPhrase> & phrases);
@@ -1236,10 +1260,11 @@ index 4760b59..0991e3b 100644
 +  private:
 +    struct Node {
 +        std::vector<std::pair<int32_t, int>> children;
-+        int                                  fail   = 0;
-+        float                                earned = 0.0f;
-+        float                                locked = 0.0f;
-+        bool                                 is_end = false;
++        int                                  fail          = 0;
++        float                                earned        = 0.0f;
++        float                                locked        = 0.0f;
++        bool                                 is_end        = false;
++        bool                                 is_intra_word = false;
 +    };
 +
 +    int child(int state, int32_t token) const;
@@ -1252,12 +1277,16 @@ index 4760b59..0991e3b 100644
 +// Optional per-frame / per-token adaptive gating parameters for ContextGraph
 +// shallow fusion. All zero disables gating and matches static scoring.
 +struct BoostGateParams {
-+    float acoustic_floor = 0.0f;  // Suppress boost when raw logp < -floor (1-nat ramp).
-+    float margin_gate    = 0.0f;  // Attenuate non-top1 boost when top1-top2 > margin_gate.
-+    float entropy_gate   = 0.0f;  // Scale non-top1 boost by clamp(H_norm / entropy_gate, 0, 1).
-+    bool  gate_ilm       = true;  // Apply same gate factor to context-gated ILM bonus.
++    float acoustic_floor          = 0.0f;   // Suppress boost when raw logp < -floor (1-nat ramp).
++    float continuation_floor      = 0.0f;   // Relaxed floor on matched prefix continuations (0 = disabled).
++    bool  continuation_intra_only = false;  // Apply continuation_floor only to intra-word subwords.
++    float margin_gate             = 0.0f;   // Attenuate non-top1 boost when top1-top2 > margin_gate.
++    float entropy_gate            = 0.0f;   // Scale non-top1 boost by clamp(H_norm / entropy_gate, 0, 1).
++    bool  gate_ilm                = true;   // Apply same gate factor to context-gated ILM bonus.
 +
-+    bool active() const { return acoustic_floor > 0.0f || margin_gate > 0.0f || entropy_gate > 0.0f; }
++    bool active() const {
++        return acoustic_floor > 0.0f || continuation_floor > 0.0f || margin_gate > 0.0f || entropy_gate > 0.0f;
++    }
 +};
 +
 +// Persistent hypothesis state for streaming and offline modified RNN-T beam
@@ -1325,7 +1354,7 @@ index 4760b59..0991e3b 100644
  // RNN-T greedy decode. `encoded` is a host buffer laid out
  // [T_enc * d_model] in T-major order — element (t, d) at offset
  // t*d_model + d. Matches the reference's `encoded.transpose(1, 2)`
-@@ -52,7 +192,26 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+@@ -52,7 +199,26 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
                                       int                        T_enc,
                                       int                        max_symbols_per_step,
                                       std::vector<int> &         out_tokens,
@@ -1353,7 +1382,7 @@ index 4760b59..0991e3b 100644
  
  // Decoder state carried across streaming feeds: the predictor LSTM state and
  // whether the stream has emitted anything yet. `frame_offset` is the absolute
-@@ -67,6 +226,7 @@ struct RnntDecodeState {
+@@ -67,6 +233,7 @@ struct RnntDecodeState {
      // to re-pass the whole token list.
      int                prev_token   = 0;
      int                frame_offset = 0;
@@ -1361,7 +1390,7 @@ index 4760b59..0991e3b 100644
  };
  
  // Streaming RNN-T greedy decode. Continues `state` over `encoded`
-@@ -81,7 +241,8 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+@@ -81,7 +248,8 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
                                       int                        max_symbols_per_step,
                                       RnntDecodeState &          state,
                                       std::vector<int> &         out_tokens,
@@ -1426,7 +1455,7 @@ index 87372c2..588c387 100644
      ~GigaamSession() override;
      void on_scratch_released() noexcept override;
 diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
-index aef1578..be03fd0 100644
+index aef1578..d8e8f43 100644
 --- a/src/arch/gigaam/model.cpp
 +++ b/src/arch/gigaam/model.cpp
 @@ -20,6 +20,7 @@
@@ -1447,7 +1476,7 @@ index aef1578..be03fd0 100644
      // Long audio is windowed internally (plan_windows): no practical limit.
      m->caps.max_audio_ms = 0;
  
-@@ -503,12 +507,205 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
+@@ -503,12 +507,211 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
  // `dec.enc_out` dump for the batch parity gate: -1 (single-shot) writes
  // `dec.enc_out`, b >= 0 writes `dec.enc_out.b{b}`. Shared by run() and
  // run_batch_encode().
@@ -1468,6 +1497,8 @@ index aef1578..be03fd0 100644
 +constexpr float kDefaultMarginGate     = 0.0f;
 +constexpr float kDefaultEntropyGate    = 0.0f;
 +constexpr int   kDefaultGateIlm        = 0;
++constexpr float kDefaultContFloor      = 0.0f;
++constexpr int   kDefaultContIntraOnly  = 0;
 +
 +static int resolve_env_int(const char * name, int fallback, int lo, int hi) {
 +    if (const char * env = transcribe::env::str(name)) {
@@ -1492,10 +1523,12 @@ index aef1578..be03fd0 100644
 +
 +static BoostGateParams resolve_env_gate_params() {
 +    BoostGateParams g;
-+    g.acoustic_floor = resolve_env_boost("TRANSCRIBE_GIGAAM_BOOST_FLOOR", kDefaultBoostFloor, 30.0f);
-+    g.margin_gate    = resolve_env_boost("TRANSCRIBE_GIGAAM_MARGIN_GATE", kDefaultMarginGate, 30.0f);
-+    g.entropy_gate   = resolve_env_boost("TRANSCRIBE_GIGAAM_ENTROPY_GATE", kDefaultEntropyGate, 1.0f);
-+    g.gate_ilm       = resolve_env_int("TRANSCRIBE_GIGAAM_GATE_ILM", kDefaultGateIlm, 0, 1) != 0;
++    g.acoustic_floor          = resolve_env_boost("TRANSCRIBE_GIGAAM_BOOST_FLOOR", kDefaultBoostFloor, 30.0f);
++    g.continuation_floor      = resolve_env_boost("TRANSCRIBE_GIGAAM_CONT_FLOOR", kDefaultContFloor, 30.0f);
++    g.continuation_intra_only = resolve_env_int("TRANSCRIBE_GIGAAM_CONT_INTRA_ONLY", kDefaultContIntraOnly, 0, 1) != 0;
++    g.margin_gate             = resolve_env_boost("TRANSCRIBE_GIGAAM_MARGIN_GATE", kDefaultMarginGate, 30.0f);
++    g.entropy_gate            = resolve_env_boost("TRANSCRIBE_GIGAAM_ENTROPY_GATE", kDefaultEntropyGate, 1.0f);
++    g.gate_ilm                = resolve_env_int("TRANSCRIBE_GIGAAM_GATE_ILM", kDefaultGateIlm, 0, 1) != 0;
 +    return g;
 +}
 +
@@ -1575,6 +1608,7 @@ index aef1578..be03fd0 100644
 +                                   bool &                         tokenizer_unsupported) {
 +    out.tokens.clear();
 +    out.scores.clear();
++    out.intra_word.clear();
 +    tokenizer_unsupported = false;
 +
 +    const bool           is_multi_word = term.find(' ') != std::string::npos;
@@ -1612,9 +1646,10 @@ index aef1578..be03fd0 100644
 +                score += bigram_bonus;
 +            }
 +        }
-+        for (const int32_t id : part_ids) {
-+            out.tokens.push_back(id);
++        for (size_t pi = 0; pi < part_ids.size(); ++pi) {
++            out.tokens.push_back(part_ids[pi]);
 +            out.scores.push_back(score);
++            out.intra_word.push_back(pi > 0 ? 1 : 0);
 +        }
 +        pos = end;
 +        ++word_idx;
@@ -1659,7 +1694,7 @@ index aef1578..be03fd0 100644
      const int64_t t_dec_start = ggml_time_us();
  
      // Per-utterance encoder-output dump (single-shot == reference; batched ==
-@@ -527,8 +724,12 @@ transcribe_status decode_and_populate(GigaamSession * gc,
+@@ -527,8 +730,12 @@ transcribe_status decode_and_populate(GigaamSession * gc,
      std::vector<int> frames;
  
      if (gm->hparams.head_kind == HeadKind::RNNT) {
@@ -1674,7 +1709,7 @@ index aef1578..be03fd0 100644
              st != TRANSCRIBE_OK) {
              return st;
          }
-@@ -660,7 +861,8 @@ transcribe_status run(transcribe_session *          session,
+@@ -660,7 +867,8 @@ transcribe_status run(transcribe_session *          session,
                                               static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
                                               "decoder.rnnt.encoded");
          }
@@ -1684,7 +1719,7 @@ index aef1578..be03fd0 100644
      }
  
      const int64_t      t_enc_start = ggml_time_us();
-@@ -712,7 +914,8 @@ transcribe_status run(transcribe_session *          session,
+@@ -712,7 +920,8 @@ transcribe_status run(transcribe_session *          session,
      gc->t_encode_us = ggml_time_us() - t_enc_start;
      gc->enc_host    = std::move(stitched);
  
@@ -1694,7 +1729,7 @@ index aef1578..be03fd0 100644
  }
  
  // Offline batch (transcribe_run_batch): B utterances through ONE Conformer
-@@ -961,6 +1164,45 @@ transcribe_status run_batch(transcribe_session *          session,
+@@ -961,6 +1170,45 @@ transcribe_status run_batch(transcribe_session *          session,
  
  }  // namespace
  
@@ -1740,7 +1775,7 @@ index aef1578..be03fd0 100644
  // ---------------------------------------------------------------------------
  // Streaming (GigaAM-v4 chunked Zapformer)
  // ---------------------------------------------------------------------------
-@@ -1186,10 +1428,32 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
+@@ -1186,10 +1434,32 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
      // rows so token frames match the audio (the reference truncates to
      // encoded_len before decoding).
      const int decode_frames = std::max(1, std::min(chunk, valid_frames));
@@ -1777,7 +1812,7 @@ index aef1578..be03fd0 100644
      }
      // The reference advances by the valid frames (the final feed is padded).
      st.position += valid_frames;
-@@ -1232,11 +1496,11 @@ transcribe_status stream_drain(GigaamSession * gc, GigaamModel * gm, bool final,
+@@ -1232,11 +1502,11 @@ transcribe_status stream_drain(GigaamSession * gc, GigaamModel * gm, bool final,
          std::vector<float> mel_chunk(static_cast<size_t>(mel_per) * mels, 0.0f);
          st.mel.pop(mel_chunk.data(), take, mel_per);
  
@@ -1791,7 +1826,7 @@ index aef1578..be03fd0 100644
      }
      if (changed || final) {
          stream_publish(gc, gm);
-@@ -1257,7 +1521,7 @@ transcribe_status stream_validate(const transcribe_session * session,
+@@ -1257,7 +1527,7 @@ transcribe_status stream_validate(const transcribe_session * session,
  }
  
  transcribe_status stream_begin(transcribe_session * session,
@@ -1800,7 +1835,7 @@ index aef1578..be03fd0 100644
                                 const transcribe_stream_params * /*stream_params*/) {
      auto * gc = static_cast<GigaamSession *>(session);
      auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
-@@ -1271,6 +1535,17 @@ transcribe_status stream_begin(transcribe_session * session,
+@@ -1271,6 +1541,17 @@ transcribe_status stream_begin(transcribe_session * session,
      gc->stream = GigaamStreamState{};
      gc->stream.mel.reset(gm->hparams.fe_num_mels);
      gc->stream.geom               = geom;
@@ -1818,7 +1853,7 @@ index aef1578..be03fd0 100644
      gc->stream.active             = true;
      gc->stream_audio_input_us     = 0;
      gc->stream_audio_committed_us = 0;
-@@ -1353,7 +1628,9 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
+@@ -1353,7 +1634,9 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
      std::vector<float>().swap(gc->stream.pcm_tail);
      std::vector<int>().swap(gc->stream.tokens);
      std::vector<int>().swap(gc->stream.frames);
@@ -1829,7 +1864,7 @@ index aef1578..be03fd0 100644
      return TRANSCRIBE_OK;
  }
  
-@@ -1366,6 +1643,7 @@ void stream_reset(transcribe_session * session) {
+@@ -1366,6 +1649,7 @@ void stream_reset(transcribe_session * session) {
      // release.
      auto & st           = gc->stream;
      st.active           = false;
@@ -1837,7 +1872,7 @@ index aef1578..be03fd0 100644
      st.geom             = {};
      st.position         = 0;
      st.samples_received = 0;
-@@ -1377,10 +1655,59 @@ void stream_reset(transcribe_session * session) {
+@@ -1377,10 +1661,59 @@ void stream_reset(transcribe_session * session) {
      }
      st.layers.clear();
      st.dec = RnntDecodeState{};
@@ -1897,7 +1932,7 @@ index aef1578..be03fd0 100644
  }  // namespace
  
  const Arch arch = {
-@@ -1395,7 +1722,13 @@ const Arch arch = {
+@@ -1395,7 +1728,13 @@ const Arch arch = {
      /*.stream_feed      =*/stream_feed,
      /*.stream_finalize  =*/stream_finalize,
      /*.stream_reset     =*/stream_reset,
@@ -2117,7 +2152,7 @@ index d3ac914..2c2ee26 100644
      int bos_id_   = -1;
      int eos_id_   = -1;
 diff --git a/tests/gigaam_rnnt_stream_unit.cpp b/tests/gigaam_rnnt_stream_unit.cpp
-index 8541996..d63f18e 100644
+index 8541996..a08bfb4 100644
 --- a/tests/gigaam_rnnt_stream_unit.cpp
 +++ b/tests/gigaam_rnnt_stream_unit.cpp
 @@ -8,6 +8,7 @@
@@ -2128,7 +2163,7 @@ index 8541996..d63f18e 100644
  #include <cstdio>
  #include <cstring>
  #include <vector>
-@@ -258,6 +259,113 @@ int main() {
+@@ -258,6 +259,149 @@ int main() {
      CHECK(ignored.tokens.empty());
      CHECK_EQ_INT(empty_state.frame_offset, 0);
  
@@ -2236,6 +2271,42 @@ index 8541996..d63f18e 100644
 +            Result swapped;
 +            bs.extract_best(nullptr, false, 0, swapped.tokens, swapped.frames);
 +            CHECK(!swapped.tokens.empty());
++        }
++
++        // Test 6: Continuation-aware acoustic floor parity & intra_word edge metadata.
++        {
++            ContextGraph intra_ctx;
++            intra_ctx.build({
++                { { 1, 2 }, { 1.5f, 1.5f }, { 0, 1 } },
++                { { 0, 1, 3 }, { 0.8f, 1.0f, 1.2f }, { 0, 0, 1 } },
++            });
++            const ContextGraph::Edge * root_e = intra_ctx.find_edge(ContextGraph::root, 1);
++            CHECK(root_e != nullptr && !root_e->intra_word);
++            const ContextGraph::Edge * cont_e = intra_ctx.find_edge(root_e->target, 2);
++            CHECK(cont_e != nullptr && cont_e->extends && cont_e->intra_word);
++            const ContextGraph::Edge * root_0 = intra_ctx.find_edge(ContextGraph::root, 0);
++            CHECK(root_0 != nullptr && !root_0->intra_word);
++            const ContextGraph::Edge * word2_e = intra_ctx.find_edge(root_0->target, 1);
++            CHECK(word2_e != nullptr && word2_e->extends && !word2_e->intra_word);
++            const ContextGraph::Edge * intra3_e = intra_ctx.find_edge(word2_e->target, 3);
++            CHECK(intra3_e != nullptr && intra3_e->extends && intra3_e->intra_word);
++            // Failure-link edge from node(0,1) on token 2 must not be marked intra_word.
++            const ContextGraph::Edge * fail_e = intra_ctx.find_edge(word2_e->target, 2);
++            CHECK(fail_e != nullptr && !fail_e->extends && !fail_e->intra_word);
++
++            BoostGateParams cont_gate;
++            cont_gate.acoustic_floor          = 1.5f;
++            cont_gate.continuation_floor      = 6.0f;
++            cont_gate.continuation_intra_only = false;
++            cont_gate.gate_ilm                = true;
++            const Result cont_base            = run_beam_oneshot(&intra_ctx, 0.3f, cont_gate);
++            compare(cont_base, run_beam_stream({ 4, 8, T_total }, &intra_ctx, 0.3f, cont_gate),
++                    "cont_floor beam 3 chunks");
++
++            cont_gate.continuation_intra_only = true;
++            const Result intra_base           = run_beam_oneshot(&intra_ctx, 0.3f, cont_gate);
++            compare(intra_base, run_beam_stream({ 3, 7, T_total }, &intra_ctx, 0.3f, cont_gate),
++                    "cont_floor intra_only beam 3 chunks");
 +        }
 +    }
 +

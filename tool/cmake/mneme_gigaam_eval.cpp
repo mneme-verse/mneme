@@ -770,10 +770,12 @@ int cmd_eval(const std::map<std::string, std::string> & flags) {
             cfg.bigram_bonus        = static_cast<float>(obj.num_or("bigram_bonus", 0.3));
             cfg.ilm_weight          = static_cast<float>(obj.num_or("ilm_weight", 0.3));
             cfg.ilm_mode            = obj.int_or("ilm_mode", 0);
-            cfg.gate.acoustic_floor = static_cast<float>(obj.num_or("acoustic_floor", 0.0));
-            cfg.gate.margin_gate    = static_cast<float>(obj.num_or("margin_gate", 0.0));
-            cfg.gate.entropy_gate   = static_cast<float>(obj.num_or("entropy_gate", 0.0));
-            cfg.gate.gate_ilm       = obj.bool_or("gate_ilm", true);
+            cfg.gate.acoustic_floor          = static_cast<float>(obj.num_or("acoustic_floor", 0.0));
+            cfg.gate.continuation_floor      = static_cast<float>(obj.num_or("continuation_floor", 0.0));
+            cfg.gate.continuation_intra_only = obj.bool_or("continuation_intra_only", false);
+            cfg.gate.margin_gate             = static_cast<float>(obj.num_or("margin_gate", 0.0));
+            cfg.gate.entropy_gate            = static_cast<float>(obj.num_or("entropy_gate", 0.0));
+            cfg.gate.gate_ilm                = obj.bool_or("gate_ilm", true);
             configs.push_back(std::move(cfg));
         }
     }
