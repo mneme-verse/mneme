@@ -167,8 +167,12 @@ def main() -> None:
         help="JSONL of evaluation prompts ({id, category, text})",
     )
     ap.add_argument("--finetune-repo", default=None, help="Optional path to ekremcet/neutts-mini-1-finetune for spk sim")
+    ap.add_argument("--asr-backend", default="gigaam", choices=["gigaam", "whisper"], help="ASR backend for WER (default: gigaam)")
+    ap.add_argument("--gigaam-model", default="v4_rnnt", help="GigaAM model name when --asr-backend=gigaam")
+    ap.add_argument("--gigaam-cache-dir", default=None, help="Optional cache dir for GigaAM checkpoints")
     ap.add_argument("--whisper-model", default="large-v3-turbo")
-    ap.add_argument("--whisper-device", default="cuda")
+    ap.add_argument("--asr-device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--whisper-device", default=None, choices=["auto", "cuda", "cpu"], help="Deprecated alias for --asr-device")
     ap.add_argument("--n-threads", type=int, default=4)
     ap.add_argument("--male-flip-hz", type=float, default=165.0)
     ap.add_argument("--female-flip-hz", type=float, default=155.0)
@@ -180,7 +184,6 @@ def main() -> None:
 
     os.environ["NEUTTS_TELEMETRY"] = "0"
     import torch
-    from faster_whisper import WhisperModel
     from neutts import NeuTTSMini
 
     model_dir = Path(args.model_dir).resolve()
@@ -218,12 +221,27 @@ def main() -> None:
             r_arr = resample_poly(r_arr, 24000 // g, int(r_sr) // g).astype(np.float32)
         ref_embeds[ref["ref_id"]] = embed_wav(venc_pack, r_arr)
 
-    asr_dev = args.whisper_device if (args.whisper_device == "cpu" or torch.cuda.is_available()) else "cpu"
-    asr = WhisperModel(
-        args.whisper_model,
-        device=asr_dev,
-        compute_type="float16" if asr_dev == "cuda" else "int8",
-    )
+    asr_dev_req = args.whisper_device if (args.whisper_device and args.asr_device == "auto") else args.asr_device
+    if asr_dev_req == "auto":
+        asr_dev = "cuda" if torch.cuda.is_available() else "cpu"
+    else:
+        asr_dev = asr_dev_req if (asr_dev_req == "cpu" or torch.cuda.is_available()) else "cpu"
+
+    if args.asr_backend == "gigaam":
+        from librivox_poetry import load_gigaam_asr
+
+        asr_model_name = args.gigaam_model
+        dl_root = Path(args.gigaam_cache_dir).resolve() if args.gigaam_cache_dir else None
+        asr = load_gigaam_asr(asr_model_name, device=asr_dev, download_root=dl_root)
+    else:
+        from faster_whisper import WhisperModel
+
+        asr_model_name = args.whisper_model
+        asr = WhisperModel(
+            asr_model_name,
+            device=asr_dev,
+            compute_type="float16" if asr_dev == "cuda" else "int8",
+        )
 
     items_out: list[dict] = []
     by_cat: dict[str, list[dict]] = collections.defaultdict(list)
@@ -260,16 +278,28 @@ def main() -> None:
 
             hyp = ""
             if not is_silent:
-                w16 = resample_poly(wav, 2, 3).astype(np.float32)
-                segs, _ = asr.transcribe(
-                    w16,
-                    language="ru",
-                    beam_size=1,
-                    vad_filter=True,
-                    vad_parameters={"min_silence_duration_ms": 400},
-                    condition_on_previous_text=False,
-                )
-                hyp = " ".join(s.text for s in segs).strip()
+                if args.asr_backend == "gigaam":
+                    if dur > 25.0:
+                        res = asr.transcribe_longform(str(wav_path))
+                    else:
+                        res = asr.transcribe(str(wav_path))
+                    # Use GigaAM `raw` head when available so spoken numbers ("двести") aren't formatted as "200".
+                    if isinstance(res, dict):
+                        head = res.get("raw") or res.get("e2e")
+                        hyp = str(getattr(head, "text", head) or "").strip()
+                    else:
+                        hyp = str(getattr(res, "text", res) or "").strip()
+                else:
+                    w16 = resample_poly(wav, 2, 3).astype(np.float32)
+                    segs, _ = asr.transcribe(
+                        w16,
+                        language="ru",
+                        beam_size=1,
+                        vad_filter=True,
+                        vad_parameters={"min_silence_duration_ms": 400},
+                        condition_on_previous_text=False,
+                    )
+                    hyp = " ".join(s.text for s in segs).strip()
 
             ref_fold = fold_for_wer(norm_text)
             hyp_fold = fold_for_wer(hyp)
@@ -347,6 +377,8 @@ def main() -> None:
     }
     report = {
         "model_dir": str(model_dir),
+        "asr_backend": args.asr_backend,
+        "asr_model": asr_model_name,
         "n_refs": len(refs),
         "n_prompts": len(prompts),
         "n_takes": len(items_out),

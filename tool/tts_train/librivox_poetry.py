@@ -31,6 +31,7 @@ import dataclasses
 import http.client
 import json
 import os
+import queue
 import random
 import re
 import shutil
@@ -67,7 +68,11 @@ DEFAULT_STALL_WINDOW_S = 20.0
 DEFAULT_MAX_STALL_RECONNECTS = 3
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_CONSECUTIVE_RATE_LIMITS = 2
+DEFAULT_ASR_BACKEND = "gigaam"
+DEFAULT_GIGAAM_MODEL = "v4_rnnt"
+DEFAULT_GIGAAM_BATCH_SIZE = 16
 DEFAULT_WHISPER_MODEL = "large-v3-turbo"
+SEGMENT_CACHE_SCHEMA_V = 2
 
 AUDIO_EXTS = (".mp3", ".ogg", ".flac", ".wav", ".m4a", ".m4b")
 
@@ -1414,8 +1419,10 @@ def merge_poetry_segments(
         total_seg_dur = sum(max(0.05, s.end - s.start) for s in cur)
         weighted_lp = sum(s.avg_logprob * max(0.05, s.end - s.start) for s in cur) / total_seg_dur
         words = re.findall(r"[а-яёА-ЯЁa-zA-Z]+", text)
+        chars_per_sec = len(_ALPHA_RE.findall(text)) / max(dur, 0.1)
         if (
             len(words) >= 2
+            and 2.5 <= chars_per_sec <= 32.0
             and weighted_lp >= min_avg_logprob
             and cyrillic_ratio(text) >= min_cyrillic_ratio
             and not is_whisper_hallucination(text)
@@ -1446,6 +1453,153 @@ def merge_poetry_segments(
             cur.append(seg)
     _flush()
     return merged
+
+
+def gigaam_segments_to_candidates(
+    raw_result: Any,
+    *,
+    head: str = "e2e",
+    line_gap_s: float = 0.30,
+    max_seg_dur: float = 13.5,
+) -> list[SegmentCandidate]:
+    """Convert GigaAM-v4 `transcribe_longform` output into `SegmentCandidate` poetic lines.
+
+    When word timestamps are present, splits segments at inter-word pauses >= `line_gap_s`
+    so poetic line breaks become `\n` during `merge_poetry_segments`, and caps individual
+    lines at `max_seg_dur` on word boundaries.
+    """
+    head_res = raw_result[head] if isinstance(raw_result, dict) and head in raw_result else raw_result
+    segments = getattr(head_res, "segments", head_res)
+    if not segments:
+        return []
+
+    candidates: list[SegmentCandidate] = []
+    for seg in segments:
+        if isinstance(seg, dict):
+            seg_start = float(seg.get("start", 0.0))
+            seg_end = float(seg.get("end", 0.0))
+            seg_text = str(seg.get("text") or "").strip()
+            words = seg.get("words")
+        else:
+            seg_start = float(getattr(seg, "start", 0.0))
+            seg_end = float(getattr(seg, "end", 0.0))
+            seg_text = str(getattr(seg, "text", "") or "").strip()
+            words = getattr(seg, "words", None)
+
+        if words:
+            cur_words: list[tuple[float, float, str]] = []
+
+            def _flush_words() -> None:
+                if not cur_words:
+                    return
+                txt = " ".join(w[2] for w in cur_words).strip()
+                st = cur_words[0][0]
+                en = cur_words[-1][1]
+                if txt and en > st:
+                    candidates.append(
+                        SegmentCandidate(
+                            start=st,
+                            end=en,
+                            text=txt,
+                            avg_logprob=0.0,
+                            no_speech_prob=0.0,
+                            compression_ratio=1.0,
+                        )
+                    )
+                cur_words.clear()
+
+            for w in words:
+                if isinstance(w, dict):
+                    w_txt = str(w.get("text") or "").strip()
+                    w_start = float(w.get("start", 0.0))
+                    w_end = float(w.get("end", 0.0))
+                else:
+                    w_txt = str(getattr(w, "text", "") or "").strip()
+                    w_start = float(getattr(w, "start", 0.0))
+                    w_end = float(getattr(w, "end", 0.0))
+                if not w_txt:
+                    continue
+                if cur_words:
+                    gap = w_start - cur_words[-1][1]
+                    span = w_end - cur_words[0][0]
+                    if gap >= line_gap_s or span > max_seg_dur:
+                        _flush_words()
+                cur_words.append((w_start, w_end, w_txt))
+            _flush_words()
+        elif seg_text and seg_end > seg_start:
+            candidates.append(
+                SegmentCandidate(
+                    start=seg_start,
+                    end=seg_end,
+                    text=seg_text,
+                    avg_logprob=0.0,
+                    no_speech_prob=0.0,
+                    compression_ratio=1.0,
+                )
+            )
+    return candidates
+
+
+def load_gigaam_asr(
+    model_name: str = DEFAULT_GIGAAM_MODEL,
+    *,
+    device: str = "auto",
+    download_root: Path | None = None,
+) -> Any:
+    """Load GigaAM-v4 (MIT) via the `gigaam` package, falling back to HF `AutoModel` if needed."""
+    import torch
+
+    dev = device
+    if dev == "auto":
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+    fp16 = dev == "cuda"
+
+    gigaam_err: Exception | None = None
+    try:
+        import gigaam
+
+        kwargs: dict[str, Any] = {"fp16_encoder": fp16, "device": dev}
+        if download_root is not None:
+            download_root.mkdir(parents=True, exist_ok=True)
+            kwargs["download_root"] = str(download_root)
+        print(
+            f"[librivox_poetry] Loading GigaAM ({model_name}, device={dev}, fp16={fp16}) ...",
+            flush=True,
+        )
+        return gigaam.load_model(model_name, **kwargs)
+    except Exception as exc:
+        gigaam_err = exc
+
+    # Fallback: Hugging Face `ai-sage/GigaAM-v4` via `transformers` (useful if Sber CDN is blocked).
+    try:
+        from transformers import AutoModel
+
+        if model_name.startswith("ai-sage/"):
+            repo_id, rev = model_name, "rnnt"
+        elif model_name == "multilingual_v2_rnnt":
+            repo_id, rev = "ai-sage/GigaAM-Multilingual-v2", "rnnt"
+        elif model_name == "v4_ctc":
+            repo_id, rev = "ai-sage/GigaAM-v4", "ctc"
+        else:
+            repo_id, rev = "ai-sage/GigaAM-v4", "rnnt"
+        print(
+            f"[librivox_poetry] Loading HF {repo_id} (revision={rev}, device={dev}, fp16={fp16}) ...",
+            flush=True,
+        )
+        return AutoModel.from_pretrained(
+            repo_id,
+            revision=rev,
+            trust_remote_code=True,
+            device=dev,
+            fp16_encoder=fp16,
+        )
+    except Exception as hf_exc:
+        raise RuntimeError(
+            "Failed to load GigaAM-v4. Install MIT `gigaam` without touching torch/numpy:\n"
+            "  pip install hydra-core omegaconf sentencepiece && "
+            "pip install --no-deps git+https://github.com/salute-developers/GigaAM.git\n"
+            f"(gigaam error: {gigaam_err}; transformers fallback error: {hf_exc})"
+        ) from hf_exc
 
 
 def _decode_track_mono(path: Path) -> tuple[Any, int]:
@@ -1480,15 +1634,43 @@ def _decode_track_mono(path: Path) -> tuple[Any, int]:
         return np.frombuffer(proc.stdout, dtype=np.float32).copy(), 24000
 
 
-def segment_book_with_whisper(
+def _segment_cache_meta(
+    *,
+    identifier: str,
+    asr_backend: str,
+    asr_model_name: str,
+    audio_format: str,
+    min_dur: float,
+    max_dur: float,
+    min_avg_logprob: float,
+    n_tracks: int,
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "schema_v": SEGMENT_CACHE_SCHEMA_V,
+        "identifier": identifier,
+        "asr_backend": asr_backend,
+        "asr_model": asr_model_name,
+        "audio_format": audio_format,
+        "min_dur": min_dur,
+        "max_dur": max_dur,
+        "n_tracks": n_tracks,
+    }
+    if asr_backend == "whisper":
+        meta["min_avg_logprob"] = min_avg_logprob
+    return meta
+
+
+def segment_book_with_asr(
     *,
     identifier: str,
     title: str,
     metadata: dict[str, Any],
     track_paths: list[Path],
     cache_dir: Path,
-    whisper_model_obj: Any,
-    whisper_model_name: str,
+    asr_model_obj: Any,
+    asr_backend: str = DEFAULT_ASR_BACKEND,
+    asr_model_name: str = DEFAULT_GIGAAM_MODEL,
+    gigaam_batch_size: int = DEFAULT_GIGAAM_BATCH_SIZE,
     audio_format: str = "flac",
     min_dur: float = 1.8,
     max_dur: float = 13.5,
@@ -1496,24 +1678,24 @@ def segment_book_with_whisper(
     pad_s: float = 0.06,
 ) -> list[dict[str, Any]]:
     """Transcribe & slice all tracks of one LibriVox book into cached 24 kHz poetry clips."""
+    import math
     import numpy as np
     import soundfile as sf
     from scipy.signal import resample_poly
-    import math
 
     seg_dir = cache_dir / "segments"
     seg_jsonl = seg_dir / f"{identifier}.jsonl"
     seg_meta_path = seg_dir / f"{identifier}.meta.json"
-    expected_meta = {
-        "schema_v": 1,
-        "identifier": identifier,
-        "whisper_model": whisper_model_name,
-        "audio_format": audio_format,
-        "min_dur": min_dur,
-        "max_dur": max_dur,
-        "min_avg_logprob": min_avg_logprob,
-        "n_tracks": len(track_paths),
-    }
+    expected_meta = _segment_cache_meta(
+        identifier=identifier,
+        asr_backend=asr_backend,
+        asr_model_name=asr_model_name,
+        audio_format=audio_format,
+        min_dur=min_dur,
+        max_dur=max_dur,
+        min_avg_logprob=min_avg_logprob,
+        n_tracks=len(track_paths),
+    )
 
     if seg_meta_path.is_file() and seg_jsonl.is_file():
         try:
@@ -1528,6 +1710,9 @@ def segment_book_with_whisper(
     solo_reader = extract_reader_name(metadata)
     solo_speaker_id = f"lvp_{_slugify(solo_reader)}" if solo_reader else None
     clips_dir = cache_dir / "clips" / identifier
+    # Clean stale clips from a previous ASR backend (e.g. Whisper -> GigaAM-v4) before writing new slices.
+    if clips_dir.is_dir():
+        shutil.rmtree(clips_dir, ignore_errors=True)
     clips_dir.mkdir(parents=True, exist_ok=True)
     initial_prompt = f"Классическая русская поэзия в стихах. {title}."
 
@@ -1541,35 +1726,50 @@ def segment_book_with_whisper(
         if wav.size < sr * 2:
             continue
 
-        # Resample to 24 kHz for clip saving and 16 kHz for Whisper.
         if sr != 24000:
             g = math.gcd(sr, 24000)
             wav24 = resample_poly(wav, 24000 // g, sr // g).astype(np.float32)
         else:
             wav24 = wav
-        wav16 = resample_poly(wav24, 2, 3).astype(np.float32)
         track_dur_s = wav24.size / 24000.0
 
-        raw_segs, _ = whisper_model_obj.transcribe(
-            wav16,
-            language="ru",
-            beam_size=5,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 400},
-            condition_on_previous_text=True,
-            initial_prompt=initial_prompt,
-        )
-        candidates = [
-            SegmentCandidate(
-                start=float(s.start),
-                end=float(s.end),
-                text=str(s.text),
-                avg_logprob=float(getattr(s, "avg_logprob", -0.2)),
-                no_speech_prob=float(getattr(s, "no_speech_prob", 0.0)),
-                compression_ratio=float(getattr(s, "compression_ratio", 1.0)),
+        if asr_backend == "gigaam":
+            try:
+                raw_res = asr_model_obj.transcribe_longform(
+                    str(track_path),
+                    word_timestamps=True,
+                    fr_batch_size=gigaam_batch_size,
+                    merge_gap=0.28,
+                    pad=0.06,
+                    strict_limit_duration=max_dur,
+                )
+            except Exception as e:
+                print(f"[librivox_poetry] WARN: GigaAM failed on {track_path.name}: {e}", flush=True)
+                continue
+            candidates = gigaam_segments_to_candidates(raw_res, head="e2e", line_gap_s=0.30, max_seg_dur=max_dur)
+        else:
+            wav16 = resample_poly(wav24, 2, 3).astype(np.float32)
+            raw_segs, _ = asr_model_obj.transcribe(
+                wav16,
+                language="ru",
+                beam_size=5,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 400},
+                condition_on_previous_text=True,
+                initial_prompt=initial_prompt,
             )
-            for s in raw_segs
-        ]
+            candidates = [
+                SegmentCandidate(
+                    start=float(s.start),
+                    end=float(s.end),
+                    text=str(s.text),
+                    avg_logprob=float(getattr(s, "avg_logprob", -0.2)),
+                    no_speech_prob=float(getattr(s, "no_speech_prob", 0.0)),
+                    compression_ratio=float(getattr(s, "compression_ratio", 1.0)),
+                )
+                for s in raw_segs
+            ]
+
         chunks = merge_poetry_segments(
             candidates,
             track_dur_s=track_dur_s,
@@ -1591,9 +1791,8 @@ def segment_book_with_whisper(
                 clip = clip * (0.891 / peak)
             clip_id = f"lvp_{_slugify(identifier, 20)}_t{t_idx:02d}_{c_idx:04d}"
             out_path = clips_dir / f"{clip_id}.{audio_format}"
-            if not (out_path.is_file() and out_path.stat().st_size > 0):
-                subtype = "PCM_16"
-                sf.write(str(out_path), clip, 24000, subtype=subtype)
+            subtype = "PCM_16"
+            sf.write(str(out_path), clip, 24000, subtype=subtype)
             book_rows.append(
                 {
                     "id": clip_id,
@@ -1605,6 +1804,7 @@ def segment_book_with_whisper(
                     "reader": solo_reader or f"{identifier}#t{t_idx:02d}",
                     "duration_s": round(clip.size / 24000.0, 3),
                     "avg_logprob": ch["avg_logprob"],
+                    "asr_backend": asr_backend,
                 }
             )
 
@@ -1612,11 +1812,44 @@ def segment_book_with_whisper(
     _write_json_atomic(seg_meta_path, expected_meta)
     hours = sum(r["duration_s"] for r in book_rows) / 3600.0
     print(
-        f"[librivox_poetry] Segmented {identifier} ({title}): {len(book_rows)} clips ({hours:.2f} h), "
-        f"reader={solo_reader or 'per-track'}",
+        f"[librivox_poetry] Segmented [{asr_backend}:{asr_model_name}] {identifier} ({title}): "
+        f"{len(book_rows)} clips ({hours:.2f} h), reader={solo_reader or 'per-track'}",
         flush=True,
     )
     return book_rows
+
+
+def segment_book_with_whisper(
+    *,
+    identifier: str,
+    title: str,
+    metadata: dict[str, Any],
+    track_paths: list[Path],
+    cache_dir: Path,
+    whisper_model_obj: Any,
+    whisper_model_name: str,
+    audio_format: str = "flac",
+    min_dur: float = 1.8,
+    max_dur: float = 13.5,
+    min_avg_logprob: float = -0.38,
+    pad_s: float = 0.06,
+) -> list[dict[str, Any]]:
+    """Backward-compatible wrapper around `segment_book_with_asr(..., asr_backend='whisper')`."""
+    return segment_book_with_asr(
+        identifier=identifier,
+        title=title,
+        metadata=metadata,
+        track_paths=track_paths,
+        cache_dir=cache_dir,
+        asr_model_obj=whisper_model_obj,
+        asr_backend="whisper",
+        asr_model_name=whisper_model_name,
+        audio_format=audio_format,
+        min_dur=min_dur,
+        max_dur=max_dur,
+        min_avg_logprob=min_avg_logprob,
+        pad_s=pad_s,
+    )
 
 
 def prepare_librivox_poetry(
@@ -1629,8 +1862,12 @@ def prepare_librivox_poetry(
     streams: int = DEFAULT_STREAMS,
     max_books: int = 0,
     max_hours: float = 0.0,
+    asr_backend: str = DEFAULT_ASR_BACKEND,
+    gigaam_model: str = DEFAULT_GIGAAM_MODEL,
+    gigaam_batch_size: int = DEFAULT_GIGAAM_BATCH_SIZE,
     whisper_model: str = DEFAULT_WHISPER_MODEL,
-    whisper_device: str = "auto",
+    asr_device: str = "auto",
+    whisper_device: str | None = None,
     audio_format: str = "flac",
     min_dur: float = 1.8,
     max_dur: float = 13.5,
@@ -1638,10 +1875,18 @@ def prepare_librivox_poetry(
     list_only: bool = False,
     download_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Discover, politely download, and Whisper-segment Public Domain Russian LibriVox poetry."""
+    """Discover, politely download, and ASR-segment Public Domain Russian LibriVox poetry.
+
+    Runs Archive.org downloading in a background producer thread while GPU ASR (default
+    GigaAM-v4) transcribes and slices ready books on the main thread concurrently.
+    """
     cache_dir = cache_dir.resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
     client = PoliteArchiveClient(delay_s=delay_s, streams=streams)
+
+    effective_backend = (asr_backend or DEFAULT_ASR_BACKEND).strip().lower()
+    effective_model = gigaam_model if effective_backend == "gigaam" else whisper_model
+    effective_device = whisper_device if (whisper_device and asr_device == "auto") else asr_device
 
     catalog = discover_russian_poetry_catalog(
         cache_dir,
@@ -1665,107 +1910,178 @@ def prepare_librivox_poetry(
             )
         return []
 
-    whisper_obj = None
+    if download_only:
+        for book in catalog:
+            ident = book["identifier"]
+            try:
+                fetch_book_audio_files(ident, cache_dir, client)
+            except RateLimitAbortError as e:
+                print(f"[librivox_poetry] WARN: {e}", flush=True)
+                break
+            except Exception as e:
+                print(f"[librivox_poetry] WARN: skipping {ident} due to download error: {e}", flush=True)
+        return []
+
+    # Producer-consumer pipeline: download book N+1 politely on background thread while GPU
+    # transcribes book N on main thread. Bounded queue (maxsize=2) keeps memory & disk tidy.
+    work_q: queue.Queue[tuple[dict[str, Any], dict[str, Any], list[Path]] | None] = queue.Queue(maxsize=2)
+    stop_event = threading.Event()
+
+    def _put_item(item: tuple[dict[str, Any], dict[str, Any], list[Path]] | None) -> None:
+        while True:
+            if item is not None and stop_event.is_set():
+                return
+            try:
+                work_q.put(item, timeout=0.5)
+                return
+            except queue.Full:
+                if item is None:
+                    try:
+                        work_q.get_nowait()
+                    except queue.Empty:
+                        pass
+                continue
+
+    def _download_producer() -> None:
+        try:
+            for book in catalog:
+                if stop_event.is_set():
+                    break
+                ident = book["identifier"]
+                try:
+                    metadata, tracks = fetch_book_audio_files(ident, cache_dir, client)
+                except RateLimitAbortError as e:
+                    print(f"[librivox_poetry] WARN: {e}", flush=True)
+                    break
+                except Exception as e:
+                    print(f"[librivox_poetry] WARN: skipping {ident} due to download error: {e}", flush=True)
+                    continue
+                if not tracks:
+                    continue
+                _put_item((book, metadata, tracks))
+        finally:
+            _put_item(None)
+
+    producer = threading.Thread(target=_download_producer, name="librivox-downloader", daemon=True)
+    producer.start()
+
+    asr_obj = None
     all_rows: list[dict[str, Any]] = []
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
 
-    for book in catalog:
-        if total_s >= max_s:
-            print(f"[librivox_poetry] Reached max_hours={max_hours:.1f} h; stopping.", flush=True)
-            break
-        ident = book["identifier"]
-        title = book.get("title") or ident
-        try:
-            metadata, tracks = fetch_book_audio_files(ident, cache_dir, client)
-        except RateLimitAbortError as e:
-            print(f"[librivox_poetry] WARN: {e}", flush=True)
-            break
-        except Exception as e:
-            print(f"[librivox_poetry] WARN: skipping {ident} due to download error: {e}", flush=True)
-            continue
+    try:
+        while True:
+            item = work_q.get()
+            if item is None:
+                break
+            book, metadata, tracks = item
+            if total_s >= max_s:
+                print(f"[librivox_poetry] Reached max_hours={max_hours:.1f} h; stopping.", flush=True)
+                stop_event.set()
+                break
 
-        if not tracks:
-            continue
-        if download_only:
-            continue
+            ident = book["identifier"]
+            title = book.get("title") or ident
 
-        # Reuse cached book segments without even loading Whisper if all selected books are cached.
-        seg_jsonl = cache_dir / "segments" / f"{ident}.jsonl"
-        seg_meta = cache_dir / "segments" / f"{ident}.meta.json"
-        need_whisper = True
-        if seg_meta.is_file() and seg_jsonl.is_file():
-            try:
-                stored = json.loads(seg_meta.read_text(encoding="utf-8"))
-                if (
-                    stored.get("schema_v") == 1
-                    and stored.get("identifier") == ident
-                    and stored.get("whisper_model") == whisper_model
-                    and stored.get("audio_format") == audio_format
-                    and stored.get("min_dur") == min_dur
-                    and stored.get("max_dur") == max_dur
-                    and stored.get("min_avg_logprob") == min_avg_logprob
-                    and stored.get("n_tracks") == len(tracks)
-                ):
-                    rows = _read_jsonl(seg_jsonl)
-                    if all(Path(r["audio_path"]).is_file() for r in rows):
-                        need_whisper = False
-                        all_rows.extend(rows)
-                        total_s += sum(float(r.get("duration_s", 0.0)) for r in rows)
-                        print(
-                            f"[librivox_poetry] Loaded {len(rows)} cached clips for {ident}",
-                            flush=True,
-                        )
-            except Exception:
-                need_whisper = True
-
-        if not need_whisper:
-            continue
-
-        if whisper_obj is None:
-            import torch
-            from faster_whisper import WhisperModel
-
-            dev = whisper_device
-            if dev == "auto":
-                dev = "cuda" if torch.cuda.is_available() else "cpu"
-            compute_type = "float16" if dev == "cuda" else "int8"
-            print(
-                f"[librivox_poetry] Loading faster-whisper ({whisper_model}, device={dev}, compute={compute_type}) ...",
-                flush=True,
+            # Reuse cached book segments without loading ASR model if already segmented with same backend+model.
+            seg_jsonl = cache_dir / "segments" / f"{ident}.jsonl"
+            seg_meta = cache_dir / "segments" / f"{ident}.meta.json"
+            expected_meta = _segment_cache_meta(
+                identifier=ident,
+                asr_backend=effective_backend,
+                asr_model_name=effective_model,
+                audio_format=audio_format,
+                min_dur=min_dur,
+                max_dur=max_dur,
+                min_avg_logprob=min_avg_logprob,
+                n_tracks=len(tracks),
             )
-            whisper_obj = WhisperModel(whisper_model, device=dev, compute_type=compute_type)
+            need_asr = True
+            if seg_meta.is_file() and seg_jsonl.is_file():
+                try:
+                    stored = json.loads(seg_meta.read_text(encoding="utf-8"))
+                    if stored == expected_meta:
+                        rows = _read_jsonl(seg_jsonl)
+                        if all(Path(r["audio_path"]).is_file() for r in rows):
+                            need_asr = False
+                            all_rows.extend(rows)
+                            total_s += sum(float(r.get("duration_s", 0.0)) for r in rows)
+                            print(
+                                f"[librivox_poetry] Loaded {len(rows)} cached [{effective_backend}:{effective_model}] clips for {ident}",
+                                flush=True,
+                            )
+                except Exception:
+                    need_asr = True
 
-        rows = segment_book_with_whisper(
-            identifier=ident,
-            title=title,
-            metadata=metadata,
-            track_paths=tracks,
-            cache_dir=cache_dir,
-            whisper_model_obj=whisper_obj,
-            whisper_model_name=whisper_model,
-            audio_format=audio_format,
-            min_dur=min_dur,
-            max_dur=max_dur,
-            min_avg_logprob=min_avg_logprob,
-        )
-        all_rows.extend(rows)
-        total_s += sum(float(r.get("duration_s", 0.0)) for r in rows)
+            if not need_asr:
+                continue
 
-    if not download_only:
-        summary_path = cache_dir / "segments_all.jsonl"
-        _write_jsonl_atomic(summary_path, all_rows)
-        print(
-            f"[librivox_poetry] Total ready: {len(all_rows)} clips ({total_s / 3600.0:.2f} h), "
-            f"HTTP requests made this run: {client.requests_made}",
-            flush=True,
-        )
+            if asr_obj is None:
+                if effective_backend == "gigaam":
+                    asr_obj = load_gigaam_asr(
+                        effective_model,
+                        device=effective_device,
+                        download_root=cache_dir / "gigaam_models",
+                    )
+                else:
+                    import torch
+                    from faster_whisper import WhisperModel
+
+                    dev = effective_device
+                    if dev == "auto":
+                        dev = "cuda" if torch.cuda.is_available() else "cpu"
+                    compute_type = "float16" if dev == "cuda" else "int8"
+                    print(
+                        f"[librivox_poetry] Loading faster-whisper ({effective_model}, device={dev}, compute={compute_type}) ...",
+                        flush=True,
+                    )
+                    asr_obj = WhisperModel(effective_model, device=dev, compute_type=compute_type)
+
+            rows = segment_book_with_asr(
+                identifier=ident,
+                title=title,
+                metadata=metadata,
+                track_paths=tracks,
+                cache_dir=cache_dir,
+                asr_model_obj=asr_obj,
+                asr_backend=effective_backend,
+                asr_model_name=effective_model,
+                gigaam_batch_size=gigaam_batch_size,
+                audio_format=audio_format,
+                min_dur=min_dur,
+                max_dur=max_dur,
+                min_avg_logprob=min_avg_logprob,
+            )
+            all_rows.extend(rows)
+            total_s += sum(float(r.get("duration_s", 0.0)) for r in rows)
+            if total_s >= max_s:
+                print(f"[librivox_poetry] Reached max_hours={max_hours:.1f} h; stopping.", flush=True)
+                stop_event.set()
+                break
+    finally:
+        stop_event.set()
+        while True:
+            try:
+                work_q.get_nowait()
+            except queue.Empty:
+                break
+        producer.join(timeout=5.0)
+
+    summary_path = cache_dir / "segments_all.jsonl"
+    _write_jsonl_atomic(summary_path, all_rows)
+    print(
+        f"[librivox_poetry] Total ready [{effective_backend}:{effective_model}]: "
+        f"{len(all_rows)} clips ({total_s / 3600.0:.2f} h), "
+        f"HTTP requests made this run: {client.requests_made}",
+        flush=True,
+    )
     return all_rows
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Politely download & Whisper-segment Public Domain Russian LibriVox poetry."
+        description="Politely download & GigaAM-v4 (or Whisper) segment Public Domain Russian LibriVox poetry."
     )
     ap.add_argument("--cache-dir", required=True, help="Persistent cache dir (e.g. /work/downloads/librivox_poetry)")
     ap.add_argument("--identifiers", default="", help="Optional comma-separated Archive.org identifiers override")
@@ -1780,14 +2096,32 @@ def main() -> None:
     )
     ap.add_argument("--max-books", type=int, default=0, help="Cap number of books (0 = unlimited)")
     ap.add_argument("--max-hours", type=float, default=0.0, help="Cap total segmented hours (0 = unlimited)")
-    ap.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL, help="faster-whisper model for alignment/slicing")
-    ap.add_argument("--whisper-device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument(
+        "--asr-backend",
+        default=DEFAULT_ASR_BACKEND,
+        choices=["gigaam", "whisper"],
+        help="ASR backend for transcription & slicing (default: gigaam)",
+    )
+    ap.add_argument(
+        "--gigaam-model",
+        default=DEFAULT_GIGAAM_MODEL,
+        help="GigaAM model name when --asr-backend=gigaam (default: v4_rnnt)",
+    )
+    ap.add_argument(
+        "--gigaam-batch-size",
+        type=int,
+        default=DEFAULT_GIGAAM_BATCH_SIZE,
+        help="Batched GPU inference size for GigaAM transcribe_longform (default: 16)",
+    )
+    ap.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL, help="faster-whisper model when --asr-backend=whisper")
+    ap.add_argument("--asr-device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--whisper-device", default=None, choices=["auto", "cuda", "cpu"], help="Deprecated alias for --asr-device")
     ap.add_argument("--audio-format", default="flac", choices=["flac", "wav"])
     ap.add_argument("--min-dur", type=float, default=1.8)
     ap.add_argument("--max-dur", type=float, default=13.5)
     ap.add_argument("--min-avg-logprob", type=float, default=-0.38)
     ap.add_argument("--list-only", action="store_true", help="Only list discovered Russian poetry books and exit")
-    ap.add_argument("--download-only", action="store_true", help="Only download/extract archives without Whisper slicing")
+    ap.add_argument("--download-only", action="store_true", help="Only download/extract archives without ASR slicing")
     args = ap.parse_args()
 
     explicit = [x.strip() for x in args.identifiers.split(",") if x.strip()] if args.identifiers.strip() else None
@@ -1800,7 +2134,11 @@ def main() -> None:
         streams=args.streams,
         max_books=args.max_books,
         max_hours=args.max_hours,
+        asr_backend=args.asr_backend,
+        gigaam_model=args.gigaam_model,
+        gigaam_batch_size=args.gigaam_batch_size,
         whisper_model=args.whisper_model,
+        asr_device=args.asr_device,
         whisper_device=args.whisper_device,
         audio_format=args.audio_format,
         min_dur=args.min_dur,

@@ -1889,11 +1889,15 @@ def ingest_librivox_poetry(
     explicit_identifiers: list[str] | None = None,
     delay_s: float = 3.0,
     streams: int = 4,
+    asr_backend: str = "gigaam",
+    gigaam_model: str = "v4_rnnt",
+    gigaam_batch_size: int = 16,
     whisper_model: str = "large-v3-turbo",
-    whisper_device: str = "auto",
+    asr_device: str = "auto",
+    whisper_device: str | None = None,
     workers: int = 1,
 ) -> list[dict]:
-    """Ingest Public Domain Russian LibriVox poetry with polite downloading, Whisper slicing, and RUAccent."""
+    """Ingest Public Domain Russian LibriVox poetry with polite downloading, GigaAM-v4 slicing, and RUAccent."""
     from librivox_poetry import prepare_librivox_poetry
 
     raw_rows = prepare_librivox_poetry(
@@ -1903,7 +1907,11 @@ def ingest_librivox_poetry(
         delay_s=delay_s,
         streams=streams,
         max_hours=max_hours,
+        asr_backend=asr_backend,
+        gigaam_model=gigaam_model,
+        gigaam_batch_size=gigaam_batch_size,
         whisper_model=whisper_model,
+        asr_device=asr_device,
         whisper_device=whisper_device,
         audio_format=audio_format,
         min_dur=max(1.5, min_dur),
@@ -2241,8 +2249,17 @@ def main() -> None:
         default=8.0,
         help="Cap hours per LibriVox poetry reader to prevent speaker skew (0 = unlimited)",
     )
+    ap.add_argument(
+        "--librivox-asr-backend",
+        default="gigaam",
+        choices=["gigaam", "whisper"],
+        help="ASR backend for LibriVox poetry slicing (default: gigaam)",
+    )
+    ap.add_argument("--librivox-gigaam-model", default="v4_rnnt", help="GigaAM model for LibriVox slicing")
+    ap.add_argument("--librivox-gigaam-batch-size", type=int, default=16, help="Batched GPU size for GigaAM longform")
     ap.add_argument("--librivox-whisper-model", default="large-v3-turbo", help="faster-whisper model for LibriVox slicing")
-    ap.add_argument("--librivox-whisper-device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--librivox-asr-device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--librivox-whisper-device", default=None, choices=["auto", "cuda", "cpu"])
     ap.add_argument(
         "--cv-dir",
         default=None,
@@ -2476,6 +2493,7 @@ def main() -> None:
         all_records.extend(recs)
 
     if "librivox_poetry" in sources:
+        lvp_asr_model = args.librivox_gigaam_model if args.librivox_asr_backend == "gigaam" else args.librivox_whisper_model
         lvp_meta = {
             **base_meta,
             "cache_dir": str(librivox_cache_dir),
@@ -2483,8 +2501,9 @@ def main() -> None:
             "identifiers": librivox_explicit or [],
             "max_hours": args.librivox_max_hours,
             "max_speaker_hours": args.librivox_max_speaker_hours,
-            "whisper_model": args.librivox_whisper_model,
-            "schema_v": 3,
+            "asr_backend": args.librivox_asr_backend,
+            "asr_model": lvp_asr_model,
+            "schema_v": 4,
         }
         cached = None if args.no_cache else load_source_cache(cache_dir, "librivox_poetry", lvp_meta)
         if cached is not None:
@@ -2505,7 +2524,11 @@ def main() -> None:
                 explicit_identifiers=librivox_explicit,
                 delay_s=args.librivox_delay,
                 streams=args.librivox_streams,
+                asr_backend=args.librivox_asr_backend,
+                gigaam_model=args.librivox_gigaam_model,
+                gigaam_batch_size=args.librivox_gigaam_batch_size,
                 whisper_model=args.librivox_whisper_model,
+                asr_device=args.librivox_asr_device,
                 whisper_device=args.librivox_whisper_device,
                 workers=num_workers,
             )

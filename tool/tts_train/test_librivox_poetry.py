@@ -499,6 +499,127 @@ class LibriVoxPoetryTests(unittest.TestCase):
         redir_ext = handler.redirect_request(orig, None, 302, "Found", {}, "https://example.com/a.zip")
         self.assertIsNone(redir_ext.get_header("Authorization"))
 
+    def test_gigaam_segments_to_candidates_splits_lines_on_word_pauses(self) -> None:
+        from types import SimpleNamespace
+
+        # One GigaAM-v4 VAD segment spanning two poetic lines separated by a 0.45s word pause.
+        words = [
+            SimpleNamespace(text="Мороз", start=5.0, end=5.5),
+            SimpleNamespace(text="и", start=5.55, end=5.65),
+            SimpleNamespace(text="солнце,", start=5.7, end=6.2),
+            SimpleNamespace(text="день", start=6.25, end=6.55),
+            SimpleNamespace(text="чудесный!", start=6.6, end=7.2),
+            # 0.45s poetic line pause >= 0.30s -> must split into a second candidate line.
+            SimpleNamespace(text="Ещё", start=7.65, end=8.0),
+            SimpleNamespace(text="ты", start=8.05, end=8.2),
+            SimpleNamespace(text="дремлешь,", start=8.25, end=8.85),
+            SimpleNamespace(text="друг", start=8.9, end=9.2),
+            SimpleNamespace(text="прелестный.", start=9.25, end=10.0),
+        ]
+        raw_res = {
+            "e2e": SimpleNamespace(
+                segments=[
+                    SimpleNamespace(
+                        start=4.9,
+                        end=10.1,
+                        text="Мороз и солнце, день чудесный! Ещё ты дремлешь, друг прелестный.",
+                        words=words,
+                    )
+                ]
+            )
+        }
+        cands = lp.gigaam_segments_to_candidates(raw_res, head="e2e", line_gap_s=0.30)
+        self.assertEqual(len(cands), 2)
+        self.assertEqual(cands[0].text, "Мороз и солнце, день чудесный!")
+        self.assertEqual(cands[1].text, "Ещё ты дремлешь, друг прелестный.")
+
+        # Merging those candidates must preserve the poetic newline!
+        chunks = lp.merge_poetry_segments(cands, track_dur_s=20.0)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(
+            chunks[0]["text"],
+            "Мороз и солнце, день чудесный!\nЕщё ты дремлешь, друг прелестный.",
+        )
+
+        # Speech-rate guard rejects absurdly sparse/corrupt timestamps (< 2.5 chars/s).
+        bad_sparse = [lp.SegmentCandidate(0.0, 10.0, "Да нет.", 0.0, 0.0, 1.0)]
+        self.assertEqual(lp.merge_poetry_segments(bad_sparse, track_dur_s=15.0), [])
+
+        # Schema v2 cache meta distinguishes GigaAM-v4 from Whisper so old Whisper caches re-run automatically.
+        m_giga = lp._segment_cache_meta(
+            identifier="poemi",
+            asr_backend="gigaam",
+            asr_model_name="v4_rnnt",
+            audio_format="flac",
+            min_dur=1.8,
+            max_dur=13.5,
+            min_avg_logprob=-0.38,
+            n_tracks=5,
+        )
+        m_whisp = lp._segment_cache_meta(
+            identifier="poemi",
+            asr_backend="whisper",
+            asr_model_name="large-v3-turbo",
+            audio_format="flac",
+            min_dur=1.8,
+            max_dur=13.5,
+            min_avg_logprob=-0.38,
+            n_tracks=5,
+        )
+        self.assertEqual(m_giga["schema_v"], 2)
+        self.assertNotEqual(m_giga, m_whisp)
+
+    def test_parallel_download_and_asr_pipeline_runs_concurrently(self) -> None:
+        import threading
+        from unittest import mock
+
+        events: list[str] = []
+        second_dl_started = threading.Event()
+        first_asr_started = threading.Event()
+
+        def fake_discover(*args, **kwargs):
+            return [
+                {"identifier": "book_1", "title": "Book 1", "source_list": "curated"},
+                {"identifier": "book_2", "title": "Book 2", "source_list": "curated"},
+            ]
+
+        def fake_fetch(ident, cache_dir, client):
+            events.append(f"dl_start:{ident}")
+            if ident == "book_2":
+                second_dl_started.set()
+                # Wait briefly so book_1 ASR has started before book_2 download finishes.
+                first_asr_started.wait(timeout=2.0)
+            track = cache_dir / "tracks" / ident / "t01.mp3"
+            track.parent.mkdir(parents=True, exist_ok=True)
+            track.write_bytes(b"FAKE")
+            events.append(f"dl_done:{ident}")
+            return {"metadata": {"description": "Read in Russian by Tester."}}, [track]
+
+        def fake_segment(*, identifier, cache_dir, **kwargs):
+            events.append(f"asr_start:{identifier}")
+            if identifier == "book_1":
+                first_asr_started.set()
+                # Verify producer starts downloading book_2 while book_1 is still being transcribed!
+                second_dl_started.wait(timeout=2.0)
+            clip = cache_dir / "clips" / identifier / "c0.flac"
+            clip.parent.mkdir(parents=True, exist_ok=True)
+            clip.write_bytes(b"FLAC")
+            events.append(f"asr_done:{identifier}")
+            return [{"id": f"{identifier}_0", "audio_path": str(clip), "text": "Стих один\nСтих два", "duration_s": 4.0}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(lp, "discover_russian_poetry_catalog", side_effect=fake_discover),
+                mock.patch.object(lp, "fetch_book_audio_files", side_effect=fake_fetch),
+                mock.patch.object(lp, "load_gigaam_asr", return_value=object()),
+                mock.patch.object(lp, "segment_book_with_asr", side_effect=fake_segment),
+            ):
+                rows = lp.prepare_librivox_poetry(Path(tmp), delay_s=0.0, asr_backend="gigaam")
+            self.assertEqual(len(rows), 2)
+            # book_2 download MUST have started before book_1 ASR finished (true overlap).
+            self.assertTrue(second_dl_started.is_set())
+            self.assertLess(events.index("dl_start:book_2"), events.index("asr_done:book_1"))
+
 
 if __name__ == "__main__":
     unittest.main()

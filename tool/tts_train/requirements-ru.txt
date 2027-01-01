@@ -23,6 +23,13 @@ librosa>=0.10.2
 scipy>=1.11.0
 huggingface_hub>=0.23.0
 pyyaml>=6.0
+# GigaAM-v4 (MIT) lightweight runtime deps (gigaam itself is installed with --no-deps to preserve torch/numpy/ort):
+# MIT:
+hydra-core>=1.3.0,<1.4.0
+# BSD-3-Clause:
+omegaconf>=2.3.0,<2.4.0
+# Apache-2.0:
+sentencepiece>=0.2.0
 
 # Optional: synthetic Russian poetry & short-hint teacher (Apache-2.0 Qwen3-TTS)
 # Uncomment or install separately to avoid dependency conflicts:

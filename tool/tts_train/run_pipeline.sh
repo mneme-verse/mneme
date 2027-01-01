@@ -40,10 +40,15 @@
 #   LIBRIVOX_MAX_BOOKS=0              Optional cap on number of LibriVox poetry books (0 = unlimited)
 #   LIBRIVOX_MAX_HOURS=0              Cap on total LibriVox poetry hours (0 = unlimited; ~43 h raw -> ~25 h clean)
 #   LIBRIVOX_MAX_SPEAKER_HOURS=8      Cap hours per LibriVox reader to prevent speaker skew (0 = unlimited)
-#   LIBRIVOX_WHISPER_MODEL=large-v3-turbo
-#   LIBRIVOX_WHISPER_DEVICE=auto      auto | cuda | cpu
+#   LIBRIVOX_ASR_BACKEND=gigaam       ASR backend for LibriVox slicing: gigaam (default, v4) | whisper
+#   LIBRIVOX_GIGAAM_MODEL=v4_rnnt     GigaAM model when LIBRIVOX_ASR_BACKEND=gigaam
+#   LIBRIVOX_GIGAAM_BATCH=16          Batched GPU inference size for GigaAM transcribe_longform
+#   LIBRIVOX_ASR_DEVICE=auto          auto | cuda | cpu (alias: LIBRIVOX_WHISPER_DEVICE)
+#   LIBRIVOX_WHISPER_MODEL=large-v3-turbo  Fallback model when LIBRIVOX_ASR_BACKEND=whisper
 #   LIBRIVOX_LIST_ONLY=0              Set 1 with 'fetch-poetry' to preview discovered books without downloading
-#   LIBRIVOX_DOWNLOAD_ONLY=0          Set 1 with 'fetch-poetry' to download archives without Whisper slicing
+#   LIBRIVOX_DOWNLOAD_ONLY=0          Set 1 with 'fetch-poetry' to download archives without ASR slicing
+#   EVAL_ASR_BACKEND=gigaam           ASR backend for eval WER: gigaam (default, v4) | whisper
+#   EVAL_GIGAAM_MODEL=v4_rnnt         GigaAM model for eval WER
 #   MAILABS_DIR=""                    Optional local path to extracted M-AILABS ru_RU
 #   POEMS_SOURCE=""                   Optional path to .poetree/ru, Mneme .db, or .txt/.jsonl
 #   MNEME_STRESS_KEEP_PROB=0.40       Full-stress probability (default 40% full / 20% partial / 40% plain)
@@ -103,10 +108,15 @@ LIBRIVOX_STREAMS="${LIBRIVOX_STREAMS:-4}"
 LIBRIVOX_MAX_BOOKS="${LIBRIVOX_MAX_BOOKS:-0}"
 LIBRIVOX_MAX_HOURS="${LIBRIVOX_MAX_HOURS:-0}"
 LIBRIVOX_MAX_SPEAKER_HOURS="${LIBRIVOX_MAX_SPEAKER_HOURS:-8}"
+LIBRIVOX_ASR_BACKEND="${LIBRIVOX_ASR_BACKEND:-gigaam}"
+LIBRIVOX_GIGAAM_MODEL="${LIBRIVOX_GIGAAM_MODEL:-v4_rnnt}"
+LIBRIVOX_GIGAAM_BATCH="${LIBRIVOX_GIGAAM_BATCH:-16}"
 LIBRIVOX_WHISPER_MODEL="${LIBRIVOX_WHISPER_MODEL:-large-v3-turbo}"
-LIBRIVOX_WHISPER_DEVICE="${LIBRIVOX_WHISPER_DEVICE:-auto}"
+LIBRIVOX_ASR_DEVICE="${LIBRIVOX_ASR_DEVICE:-${LIBRIVOX_WHISPER_DEVICE:-auto}}"
 LIBRIVOX_LIST_ONLY="${LIBRIVOX_LIST_ONLY:-0}"
 LIBRIVOX_DOWNLOAD_ONLY="${LIBRIVOX_DOWNLOAD_ONLY:-0}"
+EVAL_ASR_BACKEND="${EVAL_ASR_BACKEND:-gigaam}"
+EVAL_GIGAAM_MODEL="${EVAL_GIGAAM_MODEL:-v4_rnnt}"
 MAILABS_DIR="${MAILABS_DIR:-}"
 POEMS_SOURCE="${POEMS_SOURCE:-}"
 AUDIO_FORMAT="${AUDIO_FORMAT:-flac}"
@@ -330,6 +340,15 @@ PY
   exit 1
 }
 
+ensure_gigaam_installed() {
+  if python3 -c "import gigaam, hydra, omegaconf, sentencepiece" >/dev/null 2>&1; then
+    return
+  fi
+  echo "[gigaam] Installing MIT GigaAM-v4 package + lightweight deps (preserving torch/numpy/ort) ..."
+  pip install "hydra-core>=1.3.0,<1.4.0" "omegaconf>=2.3.0,<2.4.0" "sentencepiece>=0.2.0"
+  pip install --no-deps "git+https://github.com/salute-developers/GigaAM.git"
+}
+
 stage_setup() {
   mkdir -p "${WORK_DIR}" "${DATA_DIR}" "${SYNTH_DIR}" "${SHARDS_DIR}" "${RUNS_DIR}" "${RELEASE_DIR}" "${WHEELS_DIR}"
   local stamp="${VENV_DIR}/.setup_done"
@@ -352,6 +371,7 @@ stage_setup() {
   pip install --upgrade pip
   pip install -r "${FINETUNE_DIR}/requirements.txt"
   pip install -r "${SCRIPT_DIR}/requirements-ru.txt"
+  ensure_gigaam_installed
   touch "${stamp}"
   echo "[setup] Done. Next: accept gate at https://huggingface.co/neuphonic/neutts-mini-1 and run 'hf auth login'."
   echo "[setup] Optional for synth stage (SKIP_SYNTH=0): pip install qwen-tts"
@@ -359,14 +379,20 @@ stage_setup() {
 
 stage_fetch_poetry() {
   activate_venv
+  if [ "${LIBRIVOX_ASR_BACKEND}" = "gigaam" ] && [ "${LIBRIVOX_LIST_ONLY}" != "1" ] && [ "${LIBRIVOX_DOWNLOAD_ONLY}" != "1" ]; then
+    ensure_gigaam_installed
+  fi
   local extra_args=(
     --cache-dir "${LIBRIVOX_POETRY_DIR}"
     --delay "${LIBRIVOX_DELAY}"
     --streams "${LIBRIVOX_STREAMS}"
     --max-books "${LIBRIVOX_MAX_BOOKS}"
     --max-hours "${LIBRIVOX_MAX_HOURS}"
+    --asr-backend "${LIBRIVOX_ASR_BACKEND}"
+    --gigaam-model "${LIBRIVOX_GIGAAM_MODEL}"
+    --gigaam-batch-size "${LIBRIVOX_GIGAAM_BATCH}"
     --whisper-model "${LIBRIVOX_WHISPER_MODEL}"
-    --whisper-device "${LIBRIVOX_WHISPER_DEVICE}"
+    --asr-device "${LIBRIVOX_ASR_DEVICE}"
     --audio-format "${AUDIO_FORMAT}"
   )
   if [ -n "${LIBRIVOX_IDENTIFIERS}" ]; then
@@ -468,6 +494,9 @@ PY
     fi
   fi
   activate_venv
+  if [[ ",${SOURCES}," == *",librivox_poetry,"* ]] && [ "${LIBRIVOX_ASR_BACKEND}" = "gigaam" ]; then
+    ensure_gigaam_installed
+  fi
   local extra_args=(
     --dialogs-emotions "${DIALOGS_EMOTIONS}"
     --cv-repo "${CV_REPO}"
@@ -477,8 +506,11 @@ PY
     --librivox-streams "${LIBRIVOX_STREAMS}"
     --librivox-max-hours "${LIBRIVOX_MAX_HOURS}"
     --librivox-max-speaker-hours "${LIBRIVOX_MAX_SPEAKER_HOURS}"
+    --librivox-asr-backend "${LIBRIVOX_ASR_BACKEND}"
+    --librivox-gigaam-model "${LIBRIVOX_GIGAAM_MODEL}"
+    --librivox-gigaam-batch-size "${LIBRIVOX_GIGAAM_BATCH}"
     --librivox-whisper-model "${LIBRIVOX_WHISPER_MODEL}"
-    --librivox-whisper-device "${LIBRIVOX_WHISPER_DEVICE}"
+    --librivox-asr-device "${LIBRIVOX_ASR_DEVICE}"
     --runorm-model "${RUNORM_MODEL}"
     --ruaccent-model "${RUACCENT_MODEL}"
     --ruaccent-threads "${RUACCENT_THREADS}"
@@ -1012,11 +1044,17 @@ stage_eval() {
     return
   fi
   activate_venv
+  if [ "${EVAL_ASR_BACKEND}" = "gigaam" ]; then
+    ensure_gigaam_installed
+  fi
   python3 "${SCRIPT_DIR}/eval_ru_poetry.py" \
     --model-dir "${RELEASE_DIR}" \
     --refs "${DATA_DIR}/refs_dialogs.jsonl" \
     --prompts "${SCRIPT_DIR}/benchmarks/ru_poetry_prompts.jsonl" \
     --finetune-repo "${FINETUNE_DIR}" \
+    --asr-backend "${EVAL_ASR_BACKEND}" \
+    --gigaam-model "${EVAL_GIGAAM_MODEL}" \
+    --gigaam-cache-dir "${LIBRIVOX_POETRY_DIR}/gigaam_models" \
     --wav-dir "${WORK_DIR}/eval_wavs" \
     --out-json "${results_json}"
 }
