@@ -1455,7 +1455,7 @@ index 87372c2..588c387 100644
      ~GigaamSession() override;
      void on_scratch_released() noexcept override;
 diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
-index aef1578..d8e8f43 100644
+index aef1578..b784625 100644
 --- a/src/arch/gigaam/model.cpp
 +++ b/src/arch/gigaam/model.cpp
 @@ -20,6 +20,7 @@
@@ -1487,16 +1487,16 @@ index aef1578..d8e8f43 100644
 -                                      int             d_enc,
 -                                      int             utt_index) {
 +constexpr int   kDefaultBeamSize       = 2;
-+constexpr float kDefaultWordBoost      = 0.237f;
-+constexpr float kDefaultPhraseBoost    = 0.213f;
-+constexpr float kDefaultMinWordBoost   = 0.521f;
-+constexpr float kDefaultBigramBonus    = 0.773f;
-+constexpr float kDefaultIlmWeight      = 0.207f;
++constexpr float kDefaultWordBoost      = 0.489f;
++constexpr float kDefaultPhraseBoost    = 0.033f;
++constexpr float kDefaultMinWordBoost   = 1.408f;
++constexpr float kDefaultBigramBonus    = 0.149f;
++constexpr float kDefaultIlmWeight      = 0.153f;
 +constexpr int   kDefaultIlmMode        = 0;
-+constexpr float kDefaultBoostFloor     = 1.522f;
++constexpr float kDefaultBoostFloor     = 0.0f;
 +constexpr float kDefaultMarginGate     = 0.0f;
 +constexpr float kDefaultEntropyGate    = 0.0f;
-+constexpr int   kDefaultGateIlm        = 0;
++constexpr int   kDefaultGateIlm        = 1;
 +constexpr float kDefaultContFloor      = 0.0f;
 +constexpr int   kDefaultContIntraOnly  = 0;
 +
