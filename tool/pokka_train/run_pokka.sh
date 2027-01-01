@@ -302,16 +302,19 @@ merged_dir = Path("${VOICES_WORK_DIR}/bundle_voices")
 merged_presets = merged_dir / "presets"
 merged_presets.mkdir(parents=True, exist_ok=True)
 
-reg = {"voices": [], "shared_15_presets": []}
+reg = {"version": "pokka-ru-1", "default_by_lang": {"ru": "ru"}, "default_by_variety": {}, "voices": []}
 if (base_voices / "voices.json").is_file():
     base_reg = json.loads((base_voices / "voices.json").read_text(encoding="utf-8"))
+    if base_reg.get("version"):
+        reg["version"] = base_reg["version"]
     for v in base_reg.get("voices", []):
         if v.get("id") in ("ru", "ru-f"):
-            reg["voices"].append(v)
-            reg["shared_15_presets"].append(v["id"])
-            src = base_voices / "presets" / f"{v['id']}.safetensors"
+            src = base_voices / v.get("preset_file", f"presets/{v['id']}.safetensors")
             if src.is_file():
                 shutil.copy2(src, merged_presets / src.name)
+                entry = dict(v)
+                entry["preset_file"] = f"presets/{src.name}"
+                reg["voices"].append(entry)
 
 cands = json.loads(Path("${clips_dir}/voice_candidates.json").read_text(encoding="utf-8"))
 for c in cands:
@@ -326,9 +329,8 @@ for c in cands:
         "gender": c["gender"],
         "source": f"LibriVox Public Domain ({c['speaker_id']})",
         "license": "CC0-1.0 / Public Domain",
-        "file": f"presets/{pid}.safetensors",
+        "preset_file": f"presets/{pid}.safetensors",
     })
-    reg["shared_15_presets"].append(pid)
 
 (merged_dir / "voices.json").write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
 if (base_voices / "ATTRIBUTION.md").is_file():
@@ -382,7 +384,7 @@ stage_export() {
   if [[ -d "${VOICES_WORK_DIR}/bundle_voices" ]]; then
     voices_arg=(--voices-dir "${VOICES_WORK_DIR}/bundle_voices" --voices-scope all)
   elif [[ -d "${POKKA_BASE_DIR}/voices" ]]; then
-    voices_arg=(--voices-dir "${POKKA_BASE_DIR}/voices" --voices-scope shared15)
+    voices_arg=(--voices-dir "${POKKA_BASE_DIR}/voices" --voices-scope all)
   fi
 
   (
