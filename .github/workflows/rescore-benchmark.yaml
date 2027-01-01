@@ -23,6 +23,10 @@ on:
         description: 'Restore cached corpus bundle from private R2 if present'
         type: boolean
         default: true
+      upload_r2_cache:
+        description: 'Upload freshly built corpus bundle to private R2'
+        type: boolean
+        default: false
 
 jobs:
   rescore-benchmark:
@@ -101,6 +105,9 @@ jobs:
               --languages "${{ inputs.languages }}" \
               --clips-per-lang "${{ inputs.clips_per_lang }}" \
               --out-dir "$CORPUS_DIR"
+            if [ "${{ inputs.upload_r2_cache }}" = "true" ] && [ -n "${CLOUDFLARE_R2_CACHE_BUCKET:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+              "$PY" tool/boosting/r2_dataset_cache.py upload --corpus-dir "$CORPUS_DIR"
+            fi
           fi
 
       - name: Restore encoder cache
@@ -116,7 +123,7 @@ jobs:
           python3 - << 'EOF'
           import json
           from pathlib import Path
-          out = Path("tool/boosting/work/results/manifest_val_test.jsonl")
+          out = Path("tool/boosting/work/corpus/manifest_val_test.jsonl")
           with open("tool/boosting/work/corpus/manifest.jsonl") as fin, open(out, "w") as fout:
               for line in fin:
                   if not line.strip():
@@ -127,7 +134,7 @@ jobs:
           EOF
           /tmp/mneme-rescore-eval/mneme_gigaam_eval encode \
             --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
-            --manifest tool/boosting/work/results/manifest_val_test.jsonl \
+            --manifest tool/boosting/work/corpus/manifest_val_test.jsonl \
             --cache-dir tool/boosting/work/results/enc_cache \
             --threads 4
 
@@ -140,6 +147,7 @@ jobs:
 
       - name: Evaluate with token timestamps and rescore disputed spans
         run: |
+          CORPUS_MANIFEST=tool/boosting/work/corpus/manifest_val_test.jsonl
           RES=tool/boosting/work/results
           ENC=tool/boosting/work/results/enc_cache
           MODEL=tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf
@@ -152,7 +160,7 @@ jobs:
 
           for MODE in stream offline; do
             dart run tool/boosting/dart_bridge.dart prepare-jobs \
-              --manifest "$RES/manifest_val_test.jsonl" \
+              --manifest "$CORPUS_MANIFEST" \
               --out "$RES/jobs_${MODE}.jsonl" \
               --mode "$MODE" \
               --split val,test \
@@ -168,7 +176,7 @@ jobs:
               --emit-tokens
 
             dart run tool/boosting/dart_bridge.dart extract-rescore-spans \
-              --manifest "$RES/manifest_val_test.jsonl" \
+              --manifest "$CORPUS_MANIFEST" \
               --results "$RES/eval_tokens_${MODE}.jsonl" \
               --out "$RES/spans_${MODE}.jsonl" \
               --pad-ms "${{ inputs.pad_ms }}"
