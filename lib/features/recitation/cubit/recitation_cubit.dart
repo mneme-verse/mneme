@@ -243,7 +243,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   final void Function(VoidCallback onAllowAlways)?
   onCellularAutoDownloadBlocked;
   final AcousticSpanRescorer? rescoreSpan;
-  final AcousticSpanRedecoder? redecodeSpan;
+  AcousticSpanRedecoder? redecodeSpan;
   String? _languageFilter;
   final String? _normalizedPreferredAuthor;
 
@@ -271,6 +271,18 @@ class RecitationCubit extends Cubit<RecitationState> {
 
   /// Latest transcript queued while a lookup is in flight.
   String? _pendingText;
+
+  /// Token timestamps paired with [_pendingText].
+  List<TimedToken>? _pendingTokens;
+
+  /// Finality flag paired with [_pendingText].
+  bool _pendingIsFinal = false;
+
+  void _clearPending() {
+    _pendingText = null;
+    _pendingTokens = null;
+    _pendingIsFinal = false;
+  }
 
   /// Latest transcript received while listening (used to re-align after a
   /// speculative shard download completes).
@@ -327,7 +339,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   /// Updates the focused practice target and resets the cubit to idle.
   void setTarget(RecitationTarget target) {
     _attempt++;
-    _pendingText = null;
+    _clearPending();
     _resetCursor();
     _target = target;
     emit(const RecitationState.initial());
@@ -337,7 +349,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   void start() {
     _attempt++;
     _sessionId++;
-    _pendingText = null;
+    _clearPending();
     _undownloadedCandidateKeys = const <String>{};
     _resetCursor();
     emit(const RecitationState(phase: RecitationPhase.listening));
@@ -348,7 +360,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   void stop() {
     _attempt++;
     _sessionId++;
-    _pendingText = null;
+    _clearPending();
     _undownloadedCandidateKeys = const <String>{};
     emit(state.copyWith(phase: RecitationPhase.idle));
   }
@@ -358,7 +370,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   void cancelCurrentAttempt() {
     _attempt++;
     _sessionId++;
-    _pendingText = null;
+    _clearPending();
     _undownloadedCandidateKeys = const <String>{};
     _resetCursor();
     emit(
@@ -380,7 +392,7 @@ class RecitationCubit extends Cubit<RecitationState> {
       return null;
     }
     _attempt++;
-    _pendingText = null;
+    _clearPending();
     final committed = CompletedRecitation(
       passage: located,
       feedback: state.feedback,
@@ -424,7 +436,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     if (target != null) {
       if (fullKeys.isEmpty) {
         _attempt++;
-        _pendingText = null;
+        _clearPending();
         emit(
           state.copyWith(
             hypothesis: text,
@@ -438,7 +450,7 @@ class RecitationCubit extends Cubit<RecitationState> {
         return;
       }
       final attempt = ++_attempt;
-      _pendingText = null;
+      _clearPending();
       final normalized = _normalizedFor(
         target.poemId,
         target.poemKey,
@@ -496,7 +508,7 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     if (activeKeys.isEmpty) {
       _attempt++;
-      _pendingText = null;
+      _clearPending();
       emit(
         state.copyWith(
           hypothesis: activeText,
@@ -512,7 +524,7 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     if (activeKeys.length < 2) {
       _attempt++;
-      _pendingText = null;
+      _clearPending();
       emit(
         state.copyWith(
           hypothesis: activeText,
@@ -528,6 +540,8 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     if (_lookupInFlight) {
       _pendingText = text;
+      _pendingTokens = tokens;
+      _pendingIsFinal = isFinal;
       emit(state.copyWith(hypothesis: activeText));
       await _lookupIdle?.future;
       return;
@@ -553,7 +567,7 @@ class RecitationCubit extends Cubit<RecitationState> {
             : _midPoemSwitchMinWords;
         if (tailLength < probeThreshold) {
           final attempt = ++_attempt;
-          _pendingText = null;
+          _clearPending();
           emit(
             state.copyWith(
               hypothesis: activeText,
@@ -592,6 +606,8 @@ class RecitationCubit extends Cubit<RecitationState> {
     final idle = Completer<void>();
     _lookupIdle = idle;
     var currentText = initialText;
+    var currentTokens = tokens;
+    var currentIsFinal = isFinal;
     try {
       while (!isClosed && state.phase == RecitationPhase.listening) {
         final attempt = ++_attempt;
@@ -648,6 +664,17 @@ class RecitationCubit extends Cubit<RecitationState> {
                   score: prefixMatch.score,
                   trailingAfterEnd: nearEnd && tailKeys.isNotEmpty,
                 ),
+              );
+              await _maybeVerifyDisputedSpans(
+                located: prefixMatch,
+                fullNormalized: fullNormalized,
+                segStart: segStart,
+                hypothesisKeys: activeKeys,
+                displayHypothesis: activeText,
+                tokens: currentTokens,
+                isFinal: currentIsFinal,
+                attempt: attempt,
+                trailingAfterEnd: nearEnd && tailKeys.isNotEmpty,
               );
               break;
             }
@@ -710,15 +737,30 @@ class RecitationCubit extends Cubit<RecitationState> {
                 }
               }
               if (valid && !transitioned) {
+                final displayHypothesis = _displayHypothesis(
+                  fullNormalized,
+                  segStart,
+                );
                 emit(
                   state.copyWith(
-                    hypothesis: _displayHypothesis(fullNormalized, segStart),
+                    hypothesis: displayHypothesis,
                     located: prefixMatch.passage,
                     feedback: prefixMatch.feedback,
                     extraWords: prefixMatch.extraWords,
                     score: prefixMatch.score,
                     trailingAfterEnd: nearEnd && tailKeys.isNotEmpty,
                   ),
+                );
+                await _maybeVerifyDisputedSpans(
+                  located: prefixMatch,
+                  fullNormalized: fullNormalized,
+                  segStart: segStart,
+                  hypothesisKeys: activeKeys,
+                  displayHypothesis: displayHypothesis,
+                  tokens: currentTokens,
+                  isFinal: currentIsFinal,
+                  attempt: attempt,
+                  trailingAfterEnd: nearEnd && tailKeys.isNotEmpty,
                 );
               }
             } on Object catch (error) {
@@ -731,8 +773,10 @@ class RecitationCubit extends Cubit<RecitationState> {
             if (reprocessCurrent) continue;
             final nextText = _pendingText;
             if (nextText == null) break;
-            _pendingText = null;
             currentText = nextText;
+            currentTokens = _pendingTokens;
+            currentIsFinal = _pendingIsFinal;
+            _clearPending();
             continue;
           }
         }
@@ -811,8 +855,8 @@ class RecitationCubit extends Cubit<RecitationState> {
                 segStart: segStart,
                 hypothesisKeys: activeKeys,
                 displayHypothesis: displayHypothesis,
-                tokens: tokens,
-                isFinal: isFinal,
+                tokens: currentTokens,
+                isFinal: currentIsFinal,
                 attempt: attempt,
                 trailingAfterEnd: false,
               );
@@ -827,12 +871,14 @@ class RecitationCubit extends Cubit<RecitationState> {
         }
         final nextText = _pendingText;
         if (nextText == null) break;
-        _pendingText = null;
         currentText = nextText;
+        currentTokens = _pendingTokens;
+        currentIsFinal = _pendingIsFinal;
+        _clearPending();
       }
     } finally {
       _lookupInFlight = false;
-      _pendingText = null;
+      _clearPending();
       _lookupIdle = null;
       idle.complete();
     }
@@ -1705,7 +1751,7 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     final confirmed = <int>{};
     for (final span in alignment.disputedSpans) {
-      if (span.expEnd - span.expStart > 2) continue;
+      if (span.expEnd - span.expStart > 3) continue;
       if (span.rightAnchorExpIndex == null && !isFinal) continue;
       final window = span.computeAudioWindow(activeTimings);
       if (window == null) continue;
@@ -1824,7 +1870,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     // Invalidate retrievals that outlive the widget: their attempt can no
     // longer match, so they return before emitting on a closed cubit.
     _attempt++;
-    _pendingText = null;
+    _clearPending();
     unawaited(_downloadSub?.cancel());
     _downloadSub = null;
     return super.close();

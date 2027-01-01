@@ -21,11 +21,17 @@ import 'package:mocktail/mocktail.dart';
 class _MockResourceRepository extends Mock implements ResourceRepository {}
 
 class _FakeDriver implements RecitationDriver {
-  @override
-  List<TimedToken> get lastTokens => const [];
+  List<TimedToken> tokens = const [];
+  bool isFinal = false;
+  int redecodeCalls = 0;
+  String? redecodeReply;
+  Map<String, Object>? lastRedecodeCall;
 
   @override
-  bool get isFinalTranscript => false;
+  List<TimedToken> get lastTokens => tokens;
+
+  @override
+  bool get isFinalTranscript => isFinal;
 
   @override
   Future<AcousticRescoreResult?> rescoreSpan({
@@ -46,7 +52,18 @@ class _FakeDriver implements RecitationDriver {
     required String expectedSpan,
     required String rightContext,
     int beamSize = 4,
-  }) async => null;
+  }) async {
+    redecodeCalls++;
+    lastRedecodeCall = {
+      't0Ms': t0Ms,
+      't1Ms': t1Ms,
+      'leftContext': leftContext,
+      'expectedSpan': expectedSpan,
+      'rightContext': rightContext,
+      'beamSize': beamSize,
+    };
+    return redecodeReply;
+  }
 
   @override
   FutureOr<void> Function(String text) onTranscript = (_) {};
@@ -340,6 +357,15 @@ void main() {
         controller.escalateNow();
         expect(handoff, isNull);
 
+        driver
+          ..tokens = const [
+            TimedToken(text: 'alpha', t0Ms: 0, t1Ms: 100),
+            TimedToken(text: ' beta', t0Ms: 120, t1Ms: 220),
+            TimedToken(text: ' gamma', t0Ms: 240, t1Ms: 340),
+            TimedToken(text: ' delta', t0Ms: 360, t1Ms: 460),
+          ]
+          ..isFinal = true
+          ..redecodeReply = 'alpha beta gamma';
         await driver.onTranscript('alpha beta gamma delta');
         expect(handoff, isNotNull);
         expect(handoff!.cubit.state.located?.poemTitle, 'Alpha Poem');
@@ -347,6 +373,24 @@ void main() {
         expect(handoff!.cubit.isClosed, isFalse);
         expect(driver.disposeCalls, 0);
         expect(controller.phase, VoiceSearchPhase.idle);
+        expect(handoff!.cubit.redecodeSpan, isNotNull);
+        final reply = await handoff!.cubit.redecodeSpan!(
+          t0Ms: 10,
+          t1Ms: 200,
+          leftContext: 'alpha',
+          expectedSpan: 'beta',
+          rightContext: 'gamma',
+        );
+        expect(reply, 'alpha beta gamma');
+        expect(driver.redecodeCalls, 1);
+        expect(driver.lastRedecodeCall, {
+          't0Ms': 10,
+          't1Ms': 200,
+          'leftContext': 'alpha',
+          'expectedSpan': 'beta',
+          'rightContext': 'gamma',
+          'beamSize': 4,
+        });
 
         await handoff!.driver.dispose();
         await handoff!.cubit.close();

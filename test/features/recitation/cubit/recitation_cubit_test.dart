@@ -1968,6 +1968,133 @@ void main() {
       expect(staleCubit.state.phase, RecitationPhase.idle);
       expect(staleCubit.state.feedback[1].verdict, WordVerdict.wrong);
     });
+
+    test('verifies 3-word disputed spans and skips 4-word spans', () async {
+      var calls = 0;
+      const stanzaBody =
+          'он мог бы чувства обнаружить а не щетиниться как зверь';
+      final cubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: const RecitationTarget(
+          poemId: 99,
+          poemKey: 'onegin',
+          poemTitle: 'Евгений Онегин',
+          poemBody: stanzaBody,
+          language: 'ru',
+        ),
+        redecodeSpan:
+            ({
+              required t0Ms,
+              required t1Ms,
+              required leftContext,
+              required expectedSpan,
+              required rightContext,
+              beamSize = 4,
+            }) async {
+              calls++;
+              expect(leftContext, 'обнаружить');
+              expect(expectedSpan, 'а не щетиниться');
+              expect(rightContext, 'как');
+              return 'обнаружить а не щетиниться как';
+            },
+      )..start();
+      addTearDown(cubit.close);
+
+      const hyp3 = 'он мог бы чувства обнаружить о нищетиниться как зверь';
+      await cubit.onTranscript(hyp3, tokens: tokensFor(hyp3));
+      expect(calls, 1);
+      expect(cubit.state.feedback[5].verdict, WordVerdict.correct);
+      expect(cubit.state.feedback[6].verdict, WordVerdict.correct);
+      expect(cubit.state.feedback[7].verdict, WordVerdict.correct);
+
+      // 4-word disputed span is still skipped.
+      const hyp4 = 'он мог бы чувства икс игрек зет омега зверь';
+      await cubit.onTranscript(hyp4, tokens: tokensFor(hyp4));
+      expect(calls, 1);
+      expect(cubit.state.feedback[5].verdict, WordVerdict.wrong);
+    });
+
+    test(
+      'preserves pending tokens and isFinal and verifies prefixMatch spans',
+      () async {
+        final poetryRepo = MockPoetryRepository();
+        const body = 'мороз и солнце день чудесный';
+        const cand = RecitationCandidate(
+          poemId: 77,
+          poemKey: 'winter',
+          poemTitle: 'Зимнее утро',
+          poemBody: body,
+          passageId: 1,
+          startToken: 0,
+          endToken: 5,
+        );
+        final redecodeCalls = <String>[];
+        final cubit = RecitationCubit(
+          poetryRepository: poetryRepo,
+          redecodeSpan:
+              ({
+                required t0Ms,
+                required t1Ms,
+                required leftContext,
+                required expectedSpan,
+                required rightContext,
+                beamSize = 4,
+              }) async {
+                redecodeCalls.add(
+                  '$leftContext|$expectedSpan|$rightContext',
+                );
+                return 'мороз и солнце день чудесный';
+              },
+        )..start();
+        addTearDown(cubit.close);
+
+        // 1. Short-tail prefixMatch path with queued pending tokens + isFinal.
+        final first = Completer<List<RecitationCandidate>>();
+        when(
+          () => poetryRepo.findCandidatePassages(
+            any(),
+            language: any(named: 'language'),
+          ),
+        ).thenAnswer((_) => first.future);
+        const hypShortTail = 'мороз и солнце день чудесной один';
+        final f1 = cubit.onTranscript('мороз и солнце');
+        final f2 = cubit.onTranscript(
+          hypShortTail,
+          tokens: tokensFor(hypShortTail),
+          isFinal: true,
+        );
+        first.complete([cand]);
+        await Future.wait([f1, f2]);
+        expect(redecodeCalls, contains('день|чудесный|'));
+        expect(cubit.state.feedback[4].verdict, WordVerdict.correct);
+
+        // 2. Non-transitioning probe prefixMatch path invokes verification too.
+        redecodeCalls.clear();
+        final probe = Completer<List<RecitationCandidate>>();
+        var lookupCount = 0;
+        when(
+          () => poetryRepo.findCandidatePassages(
+            any(),
+            language: any(named: 'language'),
+          ),
+        ).thenAnswer((_) {
+          lookupCount++;
+          return lookupCount == 1 ? Future.value([cand]) : probe.future;
+        });
+        cubit.start();
+        await cubit.onTranscript(body);
+        const hypLongTail = 'мороз а солнце день чудесной один два три';
+        final p1 = cubit.onTranscript(
+          hypLongTail,
+          tokens: tokensFor(hypLongTail),
+          isFinal: true,
+        );
+        probe.complete(const []);
+        await p1;
+        expect(redecodeCalls, contains('мороз|и|солнце'));
+        expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
+      },
+    );
   });
 }
 
