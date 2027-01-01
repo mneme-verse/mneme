@@ -731,21 +731,37 @@ def type_in_search(page: Page, text: str) -> None:
     """Focuses the fixed inline SearchBar and replaces its text."""
     hit = page.evaluate(
         """() => {
-            const el = document.querySelector(
-                'input, textarea, flt-semantics[role="textbox"]'
-            );
-            if (!el) return null;
-            const r = el.getBoundingClientRect();
-            if (r.width === 0 || r.height === 0) return null;
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            const candidates = Array.from(document.querySelectorAll(
+                'flt-semantics[role="textbox"], input, textarea'
+            ));
+            for (const el of candidates) {
+                const r = el.getBoundingClientRect();
+                if (r.width >= 20 && r.height >= 20 && r.left >= 0 && r.left < 396) {
+                    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                }
+            }
+            return null;
         }"""
     )
     if hit:
         page.mouse.click(hit["x"], hit["y"])
     else:
         # 1280x800 desktop left column SearchBar below header.
-        page.mouse.click(198, 86)
-    page.wait_for_timeout(150)
+        page.mouse.click(198, 92)
+    page.wait_for_timeout(200)
+    is_text_focused = page.evaluate(
+        """() => {
+            const a = document.activeElement;
+            return !!a && (
+                a.tagName === 'INPUT' ||
+                a.tagName === 'TEXTAREA' ||
+                a.getAttribute('role') === 'textbox'
+            );
+        }"""
+    )
+    if not is_text_focused:
+        page.mouse.click(198, 92)
+        page.wait_for_timeout(200)
     page.keyboard.press("Control+a")
     page.keyboard.press("Backspace")
     page.keyboard.type(text)
@@ -772,6 +788,12 @@ def select_status(page: Page, status_name: str) -> None:
     click_semantic(page, status_name, exact=True, min_x=396)
     expected = "Status" if status_name == "All" else f"Status: {status_name}"
     wait_for_text(page, expected, timeout_s=10)
+    dismiss_deadline = time.monotonic() + 5
+    while time.monotonic() < dismiss_deadline:
+        if not any("Not started" in s for s in all_labels(page)):
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(200)
 
 
 def run_e2e(
@@ -948,7 +970,9 @@ def run_e2e(
                     and not any("Listening" in s for s in labels)
                 ):
                     saw_prepare_bar = True
-                if any("Listening" in s for s in labels):
+                if any("Listening" in s for s in labels) or (
+                    any(s == "Stop" for s in labels) and "progressbar" in roles
+                ):
                     saw_listening = True
                     if "progressbar" in roles:
                         saw_audio_level = True
@@ -989,7 +1013,7 @@ def run_e2e(
             page.wait_for_timeout(300)
             print("  PASS: Stopped free recitation take, saved to study, and verified playback")
 
-            click_semantic(page, "Back", role="button")
+            click_semantic(page, "Clear search", role="button", max_x=396)
             wait_for_text(page, "Due", timeout_s=10)
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
@@ -1040,7 +1064,9 @@ def run_e2e(
                 snap = semantics_snapshot(page)
                 labels = [n["label"] or n["text"] for n in snap]
                 roles = [n["role"] for n in snap]
-                if any("Listening" in s for s in labels):
+                if any("Listening" in s for s in labels) or (
+                    any(s == "Stop" for s in labels) and "progressbar" in roles
+                ):
                     saw_listening = True
                     if "progressbar" in roles:
                         saw_audio_level = True
@@ -1071,15 +1097,15 @@ def run_e2e(
             )
             print("  PASS: Real sherpa-onnx WASM produced transcript & feedback in browser")
 
-            click_semantic(page, "Stop", role="button")
+            click_semantic(page, "Stop", role="button", min_x=396)
             wait_for_text(page, "Saved", timeout_s=15)
             print("  PASS: Stopped take and saved to study")
 
             # 5) ChunkReviewPage voice check (reuses cached model)
             print("Step 5: ChunkReviewPage inline voice check")
-            click_semantic(page, "Back", role="button")
+            click_semantic(page, "Search results", role="button", min_x=396)
             page.wait_for_timeout(300)
-            click_semantic(page, "Clear search", role="button")
+            click_semantic(page, "Clear search", role="button", max_x=396)
             wait_for_text(page, "Status", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).
@@ -1158,7 +1184,7 @@ def run_e2e(
             complete_english_onboarding(long_page)
 
             click_semantic(long_page, "Search or recite", role="button")
-            wait_for_text(long_page, "Listening", timeout_s=120)
+            wait_for_text(long_page, "Stop", timeout_s=120)
 
             max_correct = 0
             saw_title = False

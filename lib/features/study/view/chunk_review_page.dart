@@ -194,6 +194,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   late ChunkDisplayMode _mode;
   late double _concealment;
   final Set<int> _peekedTokens = <int>{};
+  final Set<int> _peekedListeningLines = <int>{};
   int _beforeContextCount = 0;
   int _afterContextCount = 0;
   String _query = '';
@@ -232,6 +233,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   void _resetVoiceTakeState() {
     _autoStopTimer?.cancel();
     _autoStopTimer = null;
+    _peekedListeningLines.clear();
     _voiceError = null;
     _voiceDownloadError = null;
     _permissionDenied = false;
@@ -1264,23 +1266,32 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final hasQuery = _query.trim().isNotEmpty;
-    final isVoiceActive =
-        isListening || _prepareProgress != null || _finalizingVoice;
+    final voiceState = (_finalizingVoice || _prepareProgress != null)
+        ? VoiceButtonVisualState.busy
+        : isListening
+        ? VoiceButtonVisualState.listening
+        : VoiceButtonVisualState.idle;
     final countText = activeMatchIndex < 0
         ? '0/0'
         : '${activeMatchIndex + 1}/$_totalMatchCount';
 
-    return SearchBar(
+    return VoiceSearchBar(
       key: const ValueKey('chunk-search-input'),
       controller: _searchController,
       focusNode: _searchFocusNode,
-      elevation: const WidgetStatePropertyAll<double>(0),
-      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-        EdgeInsetsDirectional.only(start: 12, end: 8),
-      ),
-      leading: const Icon(Icons.search),
       hintText: l10n.searchOrReciteHint,
-      textInputAction: TextInputAction.search,
+      voiceState: voiceState,
+      isFinalizing: _finalizingVoice,
+      audioLevel: isListening ? _audioLevel : null,
+      voiceButtonKey: const ValueKey('chunk-voice-search-button'),
+      onVoicePressed: _finalizingVoice
+          ? null
+          : isListening
+          ? () => unawaited(_stopVoiceCheck())
+          : _prepareProgress != null
+          ? () => unawaited(_cancelVoiceCheck())
+          : () => unawaited(_startVoiceCheck()),
+      onVoiceCancel: isListening ? () => unawaited(_cancelVoiceCheck()) : null,
       onChanged: (value) {
         setState(() {
           _query = value;
@@ -1320,33 +1331,17 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             icon: const Icon(Icons.keyboard_arrow_down, size: 20),
             onPressed: _totalMatchCount > 1 ? _nextMatch : null,
           ),
-          IconButton(
-            key: const ValueKey('chunk-search-clear'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.clearSearch,
-            icon: const Icon(Icons.close, size: 20),
-            onPressed: () {
-              setState(_clearSearchState);
-            },
-          ),
+          if (!isListening)
+            IconButton(
+              key: const ValueKey('chunk-search-clear'),
+              style: _searchBarActionStyle,
+              tooltip: l10n.clearSearch,
+              icon: const Icon(Icons.close, size: 20),
+              onPressed: () {
+                setState(_clearSearchState);
+              },
+            ),
         ],
-        IconButton(
-          key: const ValueKey('chunk-voice-search-button'),
-          style: _searchBarActionStyle,
-          tooltip: isVoiceActive ? l10n.stop : l10n.voiceSearchTooltip,
-          color: isVoiceActive ? scheme.primary : null,
-          icon: Icon(
-            isVoiceActive ? Icons.stop_circle_outlined : Icons.mic,
-            size: 20,
-          ),
-          onPressed: _finalizingVoice
-              ? null
-              : isListening
-              ? () => unawaited(_stopVoiceCheck())
-              : _prepareProgress != null
-              ? () => unawaited(_cancelVoiceCheck())
-              : () => unawaited(_startVoiceCheck()),
-        ),
       ],
     );
   }
@@ -1625,6 +1620,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                           _mode = ChunkDisplayMode.hidden;
                                           _concealment = 1.0;
                                           _peekedTokens.clear();
+                                          _peekedListeningLines.clear();
                                         });
                                         _syncSessionViewState();
                                       },
@@ -1643,6 +1639,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                           setState(() {
                                             _mode = ChunkDisplayMode.mistakes;
                                             _peekedTokens.clear();
+                                            _peekedListeningLines.clear();
                                           });
                                           _syncSessionViewState();
                                         },
@@ -1661,6 +1658,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                           _mode = ChunkDisplayMode.revealed;
                                           _concealment = 0.0;
                                           _peekedTokens.clear();
+                                          _peekedListeningLines.clear();
                                         });
                                         _syncSessionViewState();
                                       },
@@ -1717,6 +1715,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                   setState(() {
                                     _mode = next;
                                     _peekedTokens.clear();
+                                    _peekedListeningLines.clear();
                                     if (next == ChunkDisplayMode.hidden) {
                                       _concealment = 1.0;
                                     } else if (next ==
@@ -1762,6 +1761,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                 setState(() {
                                   _concealment = value;
                                   _peekedTokens.clear();
+                                  _peekedListeningLines.clear();
                                   _mode = value == 0
                                       ? ChunkDisplayMode.revealed
                                       : ChunkDisplayMode.hidden;
@@ -1839,6 +1839,21 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                                     mistakes: activeMistakes,
                                     searchMatches: chunkMatches,
                                     activeSearchMatchIndex: activeChunkIndex,
+                                    peekedListeningLines: _peekedListeningLines,
+                                    onTogglePeekListeningLine: (lineIndex) {
+                                      unawaited(
+                                        HapticFeedback.selectionClick(),
+                                      );
+                                      setState(() {
+                                        if (!_peekedListeningLines.add(
+                                          lineIndex,
+                                        )) {
+                                          _peekedListeningLines.remove(
+                                            lineIndex,
+                                          );
+                                        }
+                                      });
+                                    },
                                     liveFeedback:
                                         recitationState.located == null
                                         ? null
@@ -1928,16 +1943,15 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
               ),
             ),
             VoiceDockPanel(
-              isOpen: dockPhase != VoiceSearchPhase.idle,
+              isOpen:
+                  dockPhase == VoiceSearchPhase.downloading ||
+                  dockPhase == VoiceSearchPhase.preparing ||
+                  dockPhase == VoiceSearchPhase.error,
               phase: dockPhase,
               statusLabel: dockStatusLabel,
-              transcript: recitationState.hypothesis,
-              audioLevel: _audioLevel,
               prepareProgress: _prepareProgress,
-              isFinalizing: _finalizingVoice,
               isPermissionDenied: _permissionDenied,
               platform: widget.platform,
-              onStop: () => unawaited(_stopVoiceCheck()),
               onCancel: () => unawaited(_cancelVoiceCheck()),
               onRetry: () => unawaited(_startVoiceCheck()),
             ),
@@ -2032,6 +2046,8 @@ class _ChunkContentBody extends StatelessWidget {
     required this.concealment,
     required this.peekedTokens,
     required this.onTogglePeek,
+    required this.peekedListeningLines,
+    required this.onTogglePeekListeningLine,
     required this.isListening,
     required this.chunkText,
     required this.normalizedChunk,
@@ -2046,6 +2062,8 @@ class _ChunkContentBody extends StatelessWidget {
   final double concealment;
   final Set<int> peekedTokens;
   final ValueChanged<int> onTogglePeek;
+  final Set<int> peekedListeningLines;
+  final ValueChanged<int> onTogglePeekListeningLine;
   final bool isListening;
   final String chunkText;
   final NormalizedText normalizedChunk;
@@ -2061,13 +2079,15 @@ class _ChunkContentBody extends StatelessWidget {
     final seed = chunkConcealmentSeed(item.chunkId, item.startToken);
 
     if (isListening && mode == ChunkDisplayMode.hidden) {
-      return _ConcealableChunkText(
-        normalized: normalizedChunk,
-        fraction: concealment,
-        seed: seed,
-        peekedTokens: peekedTokens,
-        onTogglePeek: onTogglePeek,
-        style: bodyStyle,
+      return RecitationPoemText(
+        normalizedText: normalizedChunk,
+        feedback: liveFeedback ?? const <WordFeedback>[],
+        hidePending: true,
+        deferTrailingError: true,
+        peekedLines: peekedListeningLines,
+        onTogglePeekLine: onTogglePeekListeningLine,
+        searchMatches: searchMatches,
+        activeSearchMatchIndex: activeSearchMatchIndex,
       );
     }
 

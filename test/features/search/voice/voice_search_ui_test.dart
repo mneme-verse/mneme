@@ -267,7 +267,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
         final searchBar = tester.widget<TextField>(
           find.descendant(
             of: find.byKey(const ValueKey('home-search-input')),
@@ -302,7 +306,8 @@ void main() {
             language: 'en',
             languages: const ['en'],
             voiceDriverFactory: ({required language, modelId}) =>
-                _FakeDriver(language: language),
+                _FakeDriver(language: language)
+                  ..startError = const RecitationPermissionDenied(),
           ),
         ),
       );
@@ -319,6 +324,122 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
       await tester.pumpAndSettle();
     });
+
+    testWidgets(
+      'desktop HomePage shows inline recitation in right pane without back '
+      'button and closes it when switching in left pane',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1200, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            HomePage(
+              language: 'en',
+              languages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(
+          tester.getRect(find.byType(RecitationPage)).left,
+          greaterThanOrEqualTo(396),
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+          findsNothing,
+        );
+
+        // Switching preset in the left pane closes inline recitation cleanly.
+        await tester.tap(find.text('Due'));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'HomePage inline recitation clears search bar on Next poem and does not '
+      'restore old query on back',
+      (tester) async {
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            HomePage(
+              language: 'en',
+              languages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        final searchBar = tester.widget<TextField>(
+          find.descendant(
+            of: find.byKey(const ValueKey('home-search-input')),
+            matching: find.byType(TextField),
+          ),
+        );
+        expect(searchBar.controller?.text, isNotEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(searchBar.controller?.text, isEmpty);
+        expect(
+          tester
+              .widget<TextField>(
+                find.descendant(
+                  of: find.byKey(const ValueKey('home-search-input')),
+                  matching: find.byType(TextField),
+                ),
+              )
+              .decoration
+              ?.hintText,
+          'Listening…',
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(RecitationPage), findsNothing);
+        expect(searchBar.controller?.text, isEmpty);
+      },
+    );
 
     testWidgets(
       'voice dock warns about a missing full-text index even after the home '
@@ -466,7 +587,11 @@ void main() {
           find.byKey(const ValueKey('voice-search-fts-hint')),
           findsNothing,
         );
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
 
         await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
@@ -597,10 +722,27 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         expect(find.byType(RecitationPage), findsOneWidget);
-        await tester.tap(find.byTooltip('Stop'));
+        driver!.onAudioLevel?.call(0.6);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
         await tester.pumpAndSettle();
 
         expect(await study.isStudyingPoem('en:poem:1'), isTrue);
+
+        // Restart inline recitation directly from VoiceSearchBar, cancel, then
+        // close via Clear when idle.
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
       },
     );
 
@@ -608,15 +750,22 @@ void main() {
       'language chips switch voice search language and persist preference',
       (tester) async {
         final createdLanguages = <String>[];
+        final holder = SelectedSpeechModel(defaultSpeechModelId, {
+          'en': defaultSpeechModelId,
+          'ru': russianSpeechModelId,
+        });
         await tester.pumpWidget(
-          wrap(
-            HomePage(
-              language: 'en',
-              languages: const ['en', 'ru'],
-              voiceDriverFactory: ({required language, modelId}) {
-                createdLanguages.add(language);
-                return _FakeDriver(language: language);
-              },
+          RepositoryProvider<SelectedSpeechModel>.value(
+            value: holder,
+            child: wrap(
+              HomePage(
+                language: 'en',
+                languages: const ['en', 'ru'],
+                voiceDriverFactory: ({required language, modelId}) {
+                  createdLanguages.add(language);
+                  return _FakeDriver(language: language);
+                },
+              ),
             ),
           ),
         );
@@ -627,6 +776,15 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(createdLanguages, ['en']);
+        // Distinct-model dock renders only the language switcher chips.
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('voice-search-dock')),
+            matching: find.byType(IconButton),
+          ),
+          findsNothing,
+        );
 
         await tester.tap(find.byKey(const ValueKey('voice-search-lang-ru')));
         await tester.pumpAndSettle();
@@ -638,7 +796,7 @@ void main() {
       },
     );
 
-    testWidgets('AuthorPage mic button opens dock and escalates cleanly', (
+    testWidgets('AuthorPage mic button records in bar and escalates cleanly', (
       tester,
     ) async {
       _FakeDriver? driver;
@@ -661,7 +819,11 @@ void main() {
         find.byKey(const ValueKey('author-voice-search-button')),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+      expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('voice-search-waveform')),
+        findsOneWidget,
+      );
 
       await driver!.onTranscript(
         'golden sunlight warms the quiet morning hills',
@@ -673,13 +835,81 @@ void main() {
     });
 
     testWidgets(
-      'covers dock error/retry, early check chip, waveform, clear/stop, '
+      'AuthorPage inline recitation clears search bar on Next poem and does '
+      'not restore old query on back',
+      (tester) async {
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            AuthorPage(
+              authorName: 'Alice Poet',
+              activeLanguages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        final searchBar = tester.widget<TextField>(
+          find.descendant(
+            of: find.byKey(const ValueKey('author-search-input')),
+            matching: find.byType(TextField),
+          ),
+        );
+        expect(searchBar.controller?.text, isNotEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(searchBar.controller?.text, isEmpty);
+        expect(
+          tester
+              .widget<TextField>(
+                find.descendant(
+                  of: find.byKey(const ValueKey('author-search-input')),
+                  matching: find.byType(TextField),
+                ),
+              )
+              .decoration
+              ?.hintText,
+          'Listening…',
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(RecitationPage), findsNothing);
+        expect(searchBar.controller?.text, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'covers dock error/retry, waveform, cancel/stop, '
       'SelectedSpeechModel, and persisted lastVoiceLanguage on HomePage',
       (tester) async {
         await tester.runAsync(() => prefsCubit.setLastVoiceLanguage('ru'));
         expect(prefsCubit.state.lastVoiceLanguage, 'ru');
 
         final holder = SelectedSpeechModel(defaultSpeechModelId, {
+          'en': defaultSpeechModelId,
           'ru': russianSpeechModelId,
         });
         _FakeDriver? driver;
@@ -705,7 +935,12 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Triggers error state in dock -> Retry succeeds.
+        // Triggers error state with query -> Clear cancels error dock.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'old',
+        );
+        await tester.pump();
         await tester.tap(
           find.byKey(const ValueKey('home-voice-search-button')),
         );
@@ -716,10 +951,26 @@ void main() {
           findsOneWidget,
         );
         expect(driver!.language, 'ru');
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
 
+        // Triggers error state in dock -> Retry succeeds.
+        failFirst = true;
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('voice-search-retry')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('voice-search-stop')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('voice-search-cancel')),
+          findsOneWidget,
+        );
 
         // Active audio level lights up waveform bars.
         driver!.onAudioLevel?.call(0.5);
@@ -743,8 +994,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(RecitationPage), findsNothing);
 
-        // Toggle mic button stops while open, clear cancels while open,
-        // and dock Stop button stops cleanly.
+        // Toggle mic button stops while listening; in-bar cancel clears query.
         await tester.tap(
           find.byKey(const ValueKey('home-voice-search-button')),
         );
@@ -761,15 +1011,8 @@ void main() {
         await tester.pumpAndSettle();
         await driver!.onTranscript('Morning');
         await tester.pump(const Duration(milliseconds: 50));
-        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
-
-        await tester.tap(
-          find.byKey(const ValueKey('home-voice-search-button')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        expect(find.byKey(const ValueKey('home-search-clear')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
 
@@ -787,38 +1030,70 @@ void main() {
     );
 
     testWidgets(
-      'AuthorView covers clear/stop/cancel/retry/language switch, '
+      'AuthorView covers cancel/stop/retry/language switch, '
       'back-to-search, download dialog, and author switch cancellation',
       (tester) async {
         _FakeDriver? driver;
         var failFirst = true;
         var authorName = 'Alice Poet';
         late StateSetter outerSetState;
+        final holder = SelectedSpeechModel(defaultSpeechModelId, {
+          'en': defaultSpeechModelId,
+          'ru': russianSpeechModelId,
+        });
 
         await tester.pumpWidget(
-          StatefulBuilder(
-            builder: (context, setState) {
-              outerSetState = setState;
-              return wrap(
-                AuthorPage(
-                  authorName: authorName,
-                  activeLanguages: const ['en', 'ru'],
-                  voiceDriverFactory: ({required language, modelId}) {
-                    driver = _FakeDriver(language: language)
-                      ..startError = failFirst
-                          ? const RecitationPermissionDenied()
-                          : null;
-                    failFirst = false;
-                    return driver!;
-                  },
-                ),
-              );
-            },
+          RepositoryProvider<SelectedSpeechModel>.value(
+            value: holder,
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                outerSetState = setState;
+                return wrap(
+                  AuthorPage(
+                    authorName: authorName,
+                    activeLanguages: const ['en', 'ru'],
+                    voiceDriverFactory: ({required language, modelId}) {
+                      driver = _FakeDriver(language: language)
+                        ..startError = failFirst
+                            ? const RecitationPermissionDenied()
+                            : null;
+                      failFirst = false;
+                      return driver!;
+                    },
+                  ),
+                );
+              },
+            ),
           ),
         );
         await tester.pumpAndSettle();
 
-        // Error -> Retry -> Stop.
+        // Error with query -> Clear cancels error dock.
+        await tester.enterText(
+          find.byKey(const ValueKey('author-search-input')),
+          'old',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('author-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+        // Error -> dock Cancel closes dock.
+        failFirst = true;
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+        // Error -> Retry -> Language switch -> Stop.
+        failFirst = true;
         await tester.tap(
           find.byKey(const ValueKey('author-voice-search-button')),
         );
@@ -831,36 +1106,22 @@ void main() {
         await tester.pumpAndSettle();
         expect(prefsCubit.state.lastVoiceLanguage, 'ru');
 
-        // Stop button closes dock.
-        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        // Accent stop button stops listening and closes dock.
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
 
-        // Toggle mic button stops while open; Cancel closes dock.
-        await tester.tap(
-          find.byKey(const ValueKey('author-voice-search-button')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('author-voice-search-button')),
-        );
-        await tester.pumpAndSettle();
-
-        await tester.tap(
-          find.byKey(const ValueKey('author-voice-search-button')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
-        await tester.pumpAndSettle();
-
-        // Clear button while open cancels and clears query.
+        // Start again and cancel via in-bar X.
         await tester.tap(
           find.byKey(const ValueKey('author-voice-search-button')),
         );
         await tester.pumpAndSettle();
         await driver!.onTranscript('Morning');
         await tester.pump(const Duration(milliseconds: 50));
-        await tester.tap(find.byKey(const ValueKey('author-search-clear')));
+        expect(find.byKey(const ValueKey('author-search-clear')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
 
         // Escalate -> Back to search keeps query.
@@ -878,6 +1139,46 @@ void main() {
           find.byKey(const ValueKey('recitation-back-to-search')),
         );
         await tester.pumpAndSettle();
+
+        // Escalate -> Stop triggers onStudyChanged; Clear closes inline view.
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('author-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
+
+        // Escalate -> typing exits inline recitation back to author search.
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.enterText(
+          find.descendant(
+            of: find.byKey(const ValueKey('author-search-input')),
+            matching: find.byType(TextField),
+          ),
+          'sunlight',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
 
         // Author switch cancels active voice search cleanly.
         await tester.tap(
@@ -968,14 +1269,21 @@ void main() {
           find.byKey(const ValueKey('author-voice-search-button')),
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
 
         await tester.enterText(
           find.byKey(const ValueKey('author-search-input')),
           'Song',
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsNothing,
+        );
 
         // 3. VoiceSearchDock with preparing phase and null prepareProgress.
         final mockVoice = _MockVoiceSearchController();
@@ -985,7 +1293,6 @@ void main() {
         when(() => mockVoice.locatedMatch).thenReturn(null);
         when(() => mockVoice.availableLanguages).thenReturn(const <String>[]);
         when(() => mockVoice.activeLanguage).thenReturn('en');
-        when(() => mockVoice.transcript).thenReturn('');
         when(() => mockVoice.errorMessage).thenReturn(null);
         when(() => mockVoice.downloadError).thenReturn(null);
         when(() => mockVoice.isPermissionDenied).thenReturn(false);
@@ -1000,7 +1307,6 @@ void main() {
             Scaffold(
               body: VoiceSearchDock(
                 controller: mockVoice,
-                onStop: () {},
                 onCancel: () {},
                 onRetry: () {},
                 onLanguageSelected: (_) {},
@@ -1024,7 +1330,6 @@ void main() {
             Scaffold(
               body: VoiceSearchDock(
                 controller: mockVoice,
-                onStop: () {},
                 onCancel: () {},
                 onRetry: () {},
                 onLanguageSelected: (_) {},
@@ -1058,8 +1363,6 @@ void main() {
                   isOpen: true,
                   phase: phase,
                   statusLabel: 'Status',
-                  transcript: '',
-                  onStop: () {},
                   onCancel: () {},
                   onRetry: () {},
                 ),
@@ -1072,5 +1375,362 @@ void main() {
         }
       },
     );
+
+    test('languagesRequireModelSwitcher checks distinct models and web', () {
+      expect(
+        languagesRequireModelSwitcher(
+          const ['ru'],
+          resolveModelId: speechModelIdForLanguage,
+          isWeb: false,
+        ),
+        isFalse,
+      );
+      expect(
+        languagesRequireModelSwitcher(
+          const ['ru', 'en'],
+          resolveModelId: speechModelIdForLanguage,
+          isWeb: false,
+        ),
+        isFalse,
+      );
+      expect(
+        languagesRequireModelSwitcher(
+          const ['ru', 'fr'],
+          resolveModelId: speechModelIdForLanguage,
+          isWeb: false,
+        ),
+        isTrue,
+      );
+      expect(
+        languagesRequireModelSwitcher(
+          const ['ru', 'en'],
+          resolveModelId: (lang) =>
+              lang == 'ru' ? russianSpeechModelId : defaultSpeechModelId,
+          isWeb: false,
+        ),
+        isTrue,
+      );
+      expect(
+        languagesRequireModelSwitcher(
+          const ['ru', 'en'],
+          resolveModelId: speechModelIdForLanguage,
+          isWeb: true,
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets(
+      'VoiceSearchBar supports multi-line wrapping, accent states, leading '
+      'waveform, single cancel button, and silence progress',
+      (tester) async {
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+        final externalFocusNode = FocusNode();
+        addTearDown(externalFocusNode.dispose);
+        final audioLevel = ValueNotifier<double>(0.6);
+        addTearDown(audioLevel.dispose);
+        final silence = ValueNotifier<double?>(0.4);
+        addTearDown(silence.dispose);
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchBar(
+                controller: controller,
+                voiceButtonKey: const ValueKey('test-mic-btn'),
+                onVoicePressed: () {},
+              ),
+            ),
+          ),
+        );
+        final field = tester.widget<TextField>(find.byType(TextField));
+        expect(field.minLines, 1);
+        expect(field.maxLines, 3);
+        expect(field.keyboardType, TextInputType.text);
+        expect(field.textInputAction, TextInputAction.search);
+        expect(field.decoration?.border, InputBorder.none);
+        expect(field.decoration?.enabledBorder, InputBorder.none);
+        expect(field.decoration?.focusedBorder, InputBorder.none);
+        expect(field.decoration?.disabledBorder, InputBorder.none);
+        expect(field.decoration?.errorBorder, InputBorder.none);
+        expect(field.decoration?.focusedErrorBorder, InputBorder.none);
+
+        final scheme = Theme.of(
+          tester.element(find.byKey(const ValueKey('test-mic-btn'))),
+        ).colorScheme;
+        final idleBg = tester
+            .widget<IconButton>(
+              find.descendant(
+                of: find.byKey(const ValueKey('test-mic-btn')),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .style
+            ?.backgroundColor
+            ?.resolve({});
+        expect(idleBg, scheme.primaryContainer);
+        expect(find.byIcon(Icons.mic), findsOneWidget);
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchBar(
+                controller: controller,
+                focusNode: externalFocusNode,
+                voiceState: VoiceButtonVisualState.listening,
+                audioLevel: audioLevel,
+                silenceProgress: silence,
+                voiceButtonKey: const ValueKey('test-mic-btn'),
+                onVoicePressed: () {},
+                onVoiceCancel: () {},
+              ),
+            ),
+          ),
+        );
+        final listeningBg = tester
+            .widget<IconButton>(
+              find.descendant(
+                of: find.byKey(const ValueKey('test-mic-btn')),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .style
+            ?.backgroundColor
+            ?.resolve({});
+        expect(listeningBg, scheme.primary);
+        expect(find.byIcon(Icons.stop), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('voice-search-cancel')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('voice-search-silence-progress')),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchBar(
+                controller: controller,
+                focusNode: externalFocusNode,
+                voiceState: VoiceButtonVisualState.busy,
+                isFinalizing: true,
+                voiceButtonKey: const ValueKey('test-mic-btn'),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-cancel')), findsNothing);
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceWaveform(audioLevel: audioLevel, barCount: 7),
+            ),
+          ),
+        );
+        expect(find.byType(VoiceWaveform), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'VoiceSearchDock defers brief preparing flash, preserves footer state '
+      'across preparing->listening, and handles controller swaps',
+      (tester) async {
+        final listenersA = <VoidCallback>[];
+        var phaseA = VoiceSearchPhase.idle;
+        final mockA = _MockVoiceSearchController();
+        when(() => mockA.phase).thenAnswer((_) => phaseA);
+        when(() => mockA.isOpen)
+            .thenAnswer((_) => phaseA != VoiceSearchPhase.idle);
+        when(() => mockA.prepareProgress).thenReturn(null);
+        when(() => mockA.availableLanguages).thenReturn(const <String>['en']);
+        when(() => mockA.activeLanguage).thenReturn('en');
+        when(() => mockA.errorMessage).thenReturn(null);
+        when(() => mockA.downloadError).thenReturn(null);
+        when(() => mockA.isPermissionDenied).thenReturn(false);
+        when(() => mockA.addListener(any())).thenAnswer((inv) {
+          listenersA.add(inv.positionalArguments.first as VoidCallback);
+        });
+        when(() => mockA.removeListener(any())).thenAnswer((inv) {
+          listenersA.remove(inv.positionalArguments.first as VoidCallback);
+        });
+
+        void setPhaseA(VoiceSearchPhase next) {
+          phaseA = next;
+          for (final l in List<VoidCallback>.of(listenersA)) {
+            l();
+          }
+        }
+
+        var footerInitCount = 0;
+        Widget buildFooter(
+          BuildContext context,
+          String lang,
+          VoiceDockShellBuilder? shellBuilder,
+        ) {
+          return _InitCounterProbe(
+            onInit: () => footerInitCount++,
+            label: 'footer-$lang',
+            shellBuilder: shellBuilder,
+          );
+        }
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchDock(
+                controller: mockA,
+                onCancel: () {},
+                onRetry: () {},
+                onLanguageSelected: (_) {},
+                footerBuilder: buildFooter,
+              ),
+            ),
+          ),
+        );
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+        // Fast idle -> preparing -> listening never flashes the dock.
+        setPhaseA(VoiceSearchPhase.preparing);
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        setPhaseA(VoiceSearchPhase.listening);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('footer-en'), findsOneWidget);
+        expect(footerInitCount, 1);
+
+        // Slow idle -> preparing reveals dock after the grace delay.
+        setPhaseA(VoiceSearchPhase.idle);
+        await tester.pumpAndSettle();
+        footerInitCount = 0;
+        setPhaseA(VoiceSearchPhase.preparing);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        await tester.pump(VoiceSearchDock.preparingShowDelay);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.text('footer-en'), findsOneWidget);
+        expect(footerInitCount, 1);
+
+        // Reparenting footer from preparing dock -> listening preserves State.
+        setPhaseA(VoiceSearchPhase.listening);
+        await tester.pumpAndSettle();
+        expect(find.text('footer-en'), findsOneWidget);
+        expect(footerInitCount, 1);
+
+        // Controller swap rebinds listeners cleanly.
+        final mockB = _MockVoiceSearchController();
+        when(() => mockB.phase).thenReturn(VoiceSearchPhase.downloading);
+        when(() => mockB.isOpen).thenReturn(true);
+        when(() => mockB.prepareProgress).thenReturn(null);
+        when(() => mockB.availableLanguages).thenReturn(const <String>['ru']);
+        when(() => mockB.activeLanguage).thenReturn('ru');
+        when(() => mockB.errorMessage).thenReturn(null);
+        when(() => mockB.downloadError).thenReturn(null);
+        when(() => mockB.isPermissionDenied).thenReturn(false);
+        when(() => mockB.addListener(any())).thenReturn(null);
+        when(() => mockB.removeListener(any())).thenReturn(null);
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchDock(
+                controller: mockB,
+                onCancel: () {},
+                onRetry: () {},
+                onLanguageSelected: (_) {},
+                footerBuilder: buildFooter,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('footer-ru'), findsOneWidget);
+        expect(listenersA, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'HomePage keeps loaded list visible without spinner when voice search '
+      'clears query on start',
+      (tester) async {
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            HomePage(
+              language: 'en',
+              languages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('picker-option-status-all')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Morning Song'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pump();
+
+        expect(find.text('Morning Song'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AnimatedSwitcher),
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsNothing,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Morning Song'), findsOneWidget);
+        expect(driver!.isListening, isTrue);
+      },
+    );
   });
+}
+
+class _InitCounterProbe extends StatefulWidget {
+  const _InitCounterProbe({
+    required this.onInit,
+    required this.label,
+    this.shellBuilder,
+  });
+
+  final VoidCallback onInit;
+  final String label;
+  final VoiceDockShellBuilder? shellBuilder;
+
+  @override
+  State<_InitCounterProbe> createState() => _InitCounterProbeState();
+}
+
+class _InitCounterProbeState extends State<_InitCounterProbe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final child = Text(widget.label);
+    final shell = widget.shellBuilder;
+    return shell != null ? shell(context, child) : child;
+  }
 }

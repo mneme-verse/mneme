@@ -17,6 +17,8 @@ import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
+import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
 import 'package:mneme/recitation/audio/background_recitation_service.dart';
@@ -635,10 +637,10 @@ void main() {
         await tester.pump();
         driver.onAudioLevel?.call(0.6);
         await tester.pump();
-        final levelBar = tester.widget<LinearProgressIndicator>(
+        final levelWave = tester.widget<VoiceWaveform>(
           find.byKey(const ValueKey('recitation-audio-level')),
         );
-        expect(levelBar.value, closeTo(0.6, 0.001));
+        expect(levelWave.audioLevel.value, closeTo(0.6, 0.001));
 
         // Mid-take error resets audio level and prepare progress cleanly.
         driver.onError(const TranscribeEngineException('mic lost'));
@@ -1291,6 +1293,12 @@ void main() {
             providers: [
               RepositoryProvider<PoetryRepository>.value(value: poetry),
               RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider<SelectedSpeechModel>.value(
+                value: SelectedSpeechModel(null, const {
+                  'ru': russianSpeechModelId,
+                  'en': defaultSpeechModelId,
+                }),
+              ),
             ],
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -1668,8 +1676,16 @@ void main() {
 
         final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
         await tester.pumpWidget(
-          RepositoryProvider<PoetryRepository>.value(
-            value: mockRepo,
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: mockRepo),
+              RepositoryProvider<SelectedSpeechModel>.value(
+                value: SelectedSpeechModel(null, const {
+                  'ru': russianSpeechModelId,
+                  'en': defaultSpeechModelId,
+                }),
+              ),
+            ],
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
@@ -1743,6 +1759,126 @@ void main() {
           findsNothing,
         );
         expect(find.byIcon(Icons.mic), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'unifies FAB colors, hides switcher for shared-model languages, shows '
+      'switcher for distinct-model languages, and cancel discards the take',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await seedDatabase(db, language: 'en');
+        final poetry = PoetryRepository(db, language: 'en');
+        final studyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(studyDb.close);
+        final study = StudyRepository(studyDb);
+        final audio = FakeAudioInput();
+        final player = _FakeRecordingPlayer();
+        final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
+
+        // Shared-model languages (ru + en on GigaAM-v4) hide the switcher.
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<StudyRepository>.value(value: study),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'en',
+                availableLanguages: const ['ru', 'en'],
+                driver: driver,
+                player: player,
+                autoStart: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('recitation-lang-ru')), findsNothing);
+        expect(find.byKey(const ValueKey('recitation-lang-en')), findsNothing);
+
+        final micFinder = find.byKey(const ValueKey('recitation-voice-button'));
+        final micButtonFinder = find.descendant(
+          of: micFinder,
+          matching: find.byType(IconButton),
+        );
+        final scheme = Theme.of(tester.element(micFinder)).colorScheme;
+        final idleButton = tester.widget<IconButton>(micButtonFinder);
+        expect(
+          idleButton.style?.backgroundColor?.resolve({}),
+          scheme.primaryContainer,
+        );
+        expect(
+          idleButton.style?.foregroundColor?.resolve({}),
+          scheme.onPrimaryContainer,
+        );
+
+        // Start listening -> primary Stop button, waveform, cancel X.
+        await tester.tap(micButtonFinder);
+        await tester.pumpAndSettle();
+        final stopButton = tester.widget<IconButton>(micButtonFinder);
+        expect(
+          stopButton.style?.backgroundColor?.resolve({}),
+          scheme.primary,
+        );
+        expect(
+          stopButton.style?.foregroundColor?.resolve({}),
+          scheme.onPrimary,
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-audio-level')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('recitation-cancel')), findsOneWidget);
+
+        await driver.onTranscript(
+          'once upon a midnight dreary while I pondered weak and weary',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('recitation-cancel')));
+        await tester.pumpAndSettle();
+
+        expect(driver.isListening, isFalse);
+        expect(player.loaded, isEmpty);
+        expect(
+          find.byKey(const ValueKey('recitation-study-saved')),
+          findsNothing,
+        );
+        expect(find.byIcon(Icons.mic), findsOneWidget);
+
+        // Distinct-model languages (ru + fr) show the switcher.
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                key: const ValueKey('distinct-models'),
+                language: 'ru',
+                availableLanguages: const ['ru', 'fr'],
+                driver: driver,
+                player: _FakeRecordingPlayer(),
+                autoStart: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('recitation-lang-ru')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-lang-fr')),
+          findsOneWidget,
+        );
       },
     );
   });

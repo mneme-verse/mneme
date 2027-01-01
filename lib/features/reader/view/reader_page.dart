@@ -226,6 +226,11 @@ class _ReaderViewState extends State<ReaderView> {
   final GlobalKey _bodyKey = GlobalKey();
   AppPreferencesCubit? _prefsCubit;
   VoiceSearchController? _voice;
+  RecitationHandoff? _activeRecitation;
+  String? _recitationLanguage;
+  String? _recitationModelId;
+  final RecitationSessionController _recitationController =
+      RecitationSessionController();
   Poem? _activePoem;
   String? _activePoemKey;
   String? _activePoemLanguage;
@@ -319,6 +324,13 @@ class _ReaderViewState extends State<ReaderView> {
     _setQueryFromVoice(query);
   }
 
+  void _closeInlineRecitation() {
+    _recitationController.reset();
+    _activeRecitation = null;
+    _recitationLanguage = null;
+    _recitationModelId = null;
+  }
+
   void _handleVoiceEscalation(RecitationHandoff handoff) {
     if (!mounted) {
       // coverage:ignore-start
@@ -327,38 +339,20 @@ class _ReaderViewState extends State<ReaderView> {
       return;
       // coverage:ignore-end
     }
-    final poem = _activePoem;
     final lang = _voice?.activeLanguage ?? 'en';
     final modelId = resolveSpeechModelForVoice(
       context,
       language: lang,
       overrideModelId: widget.speechModelId,
     );
-    unawaited(
-      Navigator.of(context)
-          .push(
-            RecitationPage.route(
-              handoff: handoff,
-              language: lang,
-              availableLanguages: [lang],
-              modelId: modelId,
-              target: _buildRecitationTarget(),
-              escalatedFromSearch: true,
-              onBackToSearch: _applyReturnedSearchQuery,
-              onAuthorTap: onAuthorTap,
-            ),
-          )
-          .then((_) async {
-            if (!mounted || poem == null) return;
-            _prepareReloadRestore();
-            await context.read<ReaderCubit>().load(
-              poem.id,
-              poemKey: poem.poemKey,
-              language: poem.language,
-            );
-            onStudyChanged?.call();
-          }),
+    _recitationController.prepareForHandoff(
+      isListening: handoff.driver.isListening,
     );
+    setState(() {
+      _activeRecitation = handoff;
+      _recitationLanguage = lang;
+      _recitationModelId = modelId;
+    });
   }
 
   T? _maybeRead<T>(BuildContext context) {
@@ -503,6 +497,7 @@ class _ReaderViewState extends State<ReaderView> {
     _stopVoiceIfOpen();
     _voice?.discardPendingFinalTranscript();
     setState(() {
+      _closeInlineRecitation();
       _query = value;
       if (value.trim().isNotEmpty) _externalSearchDismissed = false;
       _activeMatchIndex = 0;
@@ -599,7 +594,9 @@ class _ReaderViewState extends State<ReaderView> {
   Future<void> _toggleVoiceSearch() async {
     final voice = _voice;
     if (voice == null) return;
-    if (voice.isOpen) {
+    if (voice.phase == VoiceSearchPhase.listening ||
+        voice.phase == VoiceSearchPhase.preparing ||
+        voice.phase == VoiceSearchPhase.downloading) {
       await voice.stopAndKeepQuery();
       return;
     }
@@ -684,6 +681,7 @@ class _ReaderViewState extends State<ReaderView> {
       );
     }
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
+    _recitationController.dispose();
     _voice?.dispose();
     _searchFocusNode.dispose();
     _searchController.dispose();
@@ -809,107 +807,139 @@ class _ReaderViewState extends State<ReaderView> {
         ? '0/0'
         : '${_activeMatchIndex + 1}/${_matches.length}';
 
-    return SearchBar(
-      key: const ValueKey('reader-search-input'),
-      controller: _searchController,
-      focusNode: _searchFocusNode,
-      elevation: const WidgetStatePropertyAll<double>(0),
-      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-        EdgeInsetsDirectional.only(start: 12, end: 8),
-      ),
-      leading: const Icon(Icons.search),
-      hintText: l10n.searchOrReciteHint,
-      textInputAction: TextInputAction.search,
-      onChanged: _onSearchChanged,
-      onSubmitted: (_) {
-        _nextMatch();
-        _searchFocusNode.requestFocus();
+    Widget clearButton() => IconButton(
+      key: const ValueKey('reader-search-clear'),
+      style: _searchBarActionStyle,
+      tooltip: l10n.clearSearch,
+      icon: const Icon(Icons.close, size: 20),
+      onPressed: () {
+        if (_activeRecitation != null) {
+          setState(_closeInlineRecitation);
+          _clearSearchQuery();
+          return;
+        }
+        if (voice != null && voice.isOpen) {
+          unawaited(voice.cancel(clearTranscript: true));
+          return;
+        }
+        _clearSearchQuery();
       },
-      trailing: [
-        if (hasQuery) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              countText,
-              key: const ValueKey('reader-search-count'),
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: _matches.isEmpty
-                    ? scheme.error
-                    : scheme.onSurfaceVariant,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+    );
+
+    List<Widget> queryControls({required bool showClear}) => [
+      if (hasQuery) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            countText,
+            key: const ValueKey('reader-search-count'),
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: _matches.isEmpty ? scheme.error : scheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-          IconButton(
-            key: const ValueKey('reader-search-prev'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.previousMatch,
-            icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-            onPressed: _matches.length > 1 ? _previousMatch : null,
-          ),
-          IconButton(
-            key: const ValueKey('reader-search-next'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.nextMatch,
-            icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-            onPressed: _matches.length > 1 ? _nextMatch : null,
-          ),
-          IconButton(
-            key: const ValueKey('reader-search-clear'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.clearSearch,
-            icon: const Icon(Icons.close, size: 20),
-            onPressed: () {
-              if (voice != null && voice.isOpen) {
-                unawaited(voice.cancel(clearTranscript: true));
-                return;
-              }
-              _clearSearchQuery();
-            },
-          ),
-        ],
-        if (voice != null)
-          ListenableBuilder(
-            listenable: voice,
-            builder: (context, _) {
-              final active = voice.isOpen;
-              return IconButton(
-                key: const ValueKey('reader-voice-search-button'),
-                style: _searchBarActionStyle,
-                tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                color: active ? scheme.primary : null,
-                icon: Icon(
-                  active ? Icons.stop_circle_outlined : Icons.mic,
-                  size: 20,
-                ),
-                onPressed: () => unawaited(_toggleVoiceSearch()),
-              );
-            },
-          ),
+        ),
+        IconButton(
+          key: const ValueKey('reader-search-prev'),
+          style: _searchBarActionStyle,
+          tooltip: l10n.previousMatch,
+          icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+          onPressed: _matches.length > 1 ? _previousMatch : null,
+        ),
+        IconButton(
+          key: const ValueKey('reader-search-next'),
+          style: _searchBarActionStyle,
+          tooltip: l10n.nextMatch,
+          icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+          onPressed: _matches.length > 1 ? _nextMatch : null,
+        ),
+        if (showClear) clearButton(),
       ],
+    ];
+
+    void onSubmitted(String _) {
+      _nextMatch();
+      _searchFocusNode.requestFocus();
+    }
+
+    if (voice == null) {
+      return VoiceSearchBar(
+        key: const ValueKey('reader-search-input'),
+        controller: _searchController,
+        focusNode: _searchFocusNode,
+        hintText: l10n.searchOrReciteHint,
+        showVoiceButton: false,
+        onChanged: _onSearchChanged,
+        onSubmitted: onSubmitted,
+        trailing: queryControls(showClear: true),
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([voice, _recitationController]),
+      builder: (context, _) {
+        final isReciting = _activeRecitation != null;
+        final voiceState = isReciting
+            ? _recitationController.voiceState
+            : switch (voice.phase) {
+                VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
+                VoiceSearchPhase.preparing ||
+                VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
+                VoiceSearchPhase.idle ||
+                VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+              };
+        final isListening = voiceState == VoiceButtonVisualState.listening;
+        return VoiceSearchBar(
+          key: const ValueKey('reader-search-input'),
+          controller: _searchController,
+          focusNode: _searchFocusNode,
+          hintText: l10n.searchOrReciteHint,
+          voiceState: voiceState,
+          isFinalizing: isReciting && _recitationController.isFinalizing,
+          audioLevel: isReciting
+              ? _recitationController.audioLevel
+              : voice.audioLevel,
+          silenceProgress: isReciting ? null : voice.silenceProgress,
+          voiceButtonKey: const ValueKey('reader-voice-search-button'),
+          onVoicePressed: isReciting
+              ? _recitationController.toggle
+              : () => unawaited(_toggleVoiceSearch()),
+          onVoiceCancel: isListening
+              ? (isReciting
+                    ? _recitationController.cancel
+                    : () => unawaited(voice.cancel(clearTranscript: true)))
+              : null,
+          onChanged: _onSearchChanged,
+          onSubmitted: onSubmitted,
+          trailing: isReciting
+              ? [if (hasQuery && !isListening) clearButton()]
+              : queryControls(showClear: !isListening),
+        );
+      },
     );
   }
 
   Widget? _buildVoiceDock(BuildContext context) {
     final voice = _voice;
-    if (voice == null || reviewMode) return null;
+    if (voice == null || reviewMode || _activeRecitation != null) return null;
     final lang =
         _activePoemLanguage ?? _prefsCubit?.state.lastVoiceLanguage ?? 'en';
+    String? resolveModel(String selectedLang) => resolveSpeechModelForVoice(
+      context,
+      language: selectedLang,
+      overrideModelId: selectedLang == lang ? widget.speechModelId : null,
+    );
     return VoiceSearchDock(
       controller: voice,
-      onStop: () => unawaited(voice.stopAndKeepQuery()),
       onCancel: () => unawaited(voice.cancel()),
       onRetry: () => unawaited(
         voice.retry(confirmDownload: _confirmVoiceModelDownload),
       ),
+      modelIdResolver: resolveModel,
       onLanguageSelected: (selectedLang) => unawaited(
         voice.switchLanguage(
           selectedLang,
-          modelId: resolveSpeechModelForVoice(
-            context,
-            language: selectedLang,
-            overrideModelId: selectedLang == lang ? widget.speechModelId : null,
-          ),
+          modelId: resolveModel(selectedLang),
           confirmDownload: _confirmVoiceModelDownload,
         ),
       ),
@@ -1035,34 +1065,91 @@ class _ReaderViewState extends State<ReaderView> {
           _cachedMatchQuery = null;
         }
         final isCustom = loaded != null && isUserPoemKey(loaded.poem.poemKey);
-        final body = NotificationListener<ScrollEndNotification>(
-          onNotification: (notification) {
-            _saveOffsetIfChanged(_activePoemKey, notification.metrics.pixels);
-            return false;
-          },
-          child: _ReaderBody(
-            state: state,
-            scrollController: _scrollController,
-            bodyKey: _bodyKey,
-            matches: _matches,
-            activeMatchIndex: _activeMatchIndex,
-            onRetry: () => unawaited(context.read<ReaderCubit>().retry()),
-            onAuthorTap: (author) {
-              _stopVoiceIfOpen();
-              final callback = onAuthorTap;
-              if (callback != null) {
-                callback(author);
-              } else {
-                Navigator.of(context).push(
-                  AuthorPage.route(
-                    authorName: author,
-                    activeLanguages: [loaded!.poem.language],
-                    speechModelId: widget.speechModelId,
-                  ),
-                );
-              }
-            },
+        final activePoem = _activePoem;
+        final body = AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          layoutBuilder: (currentChild, previousChildren) => Stack(
+            fit: StackFit.expand,
+            alignment: Alignment.topCenter,
+            children: [
+              ...previousChildren,
+              ?currentChild,
+            ],
           ),
+          child: _activeRecitation != null
+              ? RecitationPage(
+                  key: ObjectKey(_activeRecitation),
+                  embedded: true,
+                  sessionController: _recitationController,
+                  handoff: _activeRecitation,
+                  language: _recitationLanguage,
+                  availableLanguages: [?_recitationLanguage],
+                  modelId: _recitationModelId,
+                  target: _buildRecitationTarget(),
+                  escalatedFromSearch: true,
+                  onAuthorTap: onAuthorTap,
+                  onStudyChanged: () {
+                    if (!mounted || activePoem == null) return;
+                    _prepareReloadRestore();
+                    unawaited(
+                      context.read<ReaderCubit>().load(
+                        activePoem.id,
+                        poemKey: activePoem.poemKey,
+                        language: activePoem.language,
+                      ),
+                    );
+                    onStudyChanged?.call();
+                  },
+                  onBackToSearch: (query) {
+                    if (!mounted) return;
+                    setState(_closeInlineRecitation);
+                    _applyReturnedSearchQuery(query);
+                    if (activePoem != null) {
+                      _prepareReloadRestore();
+                      unawaited(
+                        context.read<ReaderCubit>().load(
+                          activePoem.id,
+                          poemKey: activePoem.poemKey,
+                          language: activePoem.language,
+                        ),
+                      );
+                    }
+                    onStudyChanged?.call();
+                  },
+                )
+              : NotificationListener<ScrollEndNotification>(
+                  onNotification: (notification) {
+                    _saveOffsetIfChanged(
+                      _activePoemKey,
+                      notification.metrics.pixels,
+                    );
+                    return false;
+                  },
+                  child: _ReaderBody(
+                    state: state,
+                    scrollController: _scrollController,
+                    bodyKey: _bodyKey,
+                    matches: _matches,
+                    activeMatchIndex: _activeMatchIndex,
+                    onRetry: () =>
+                        unawaited(context.read<ReaderCubit>().retry()),
+                    onAuthorTap: (author) {
+                      _stopVoiceIfOpen();
+                      final callback = onAuthorTap;
+                      if (callback != null) {
+                        callback(author);
+                      } else {
+                        Navigator.of(context).push(
+                          AuthorPage.route(
+                            authorName: author,
+                            activeLanguages: [loaded!.poem.language],
+                            speechModelId: widget.speechModelId,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ),
         );
 
         final intervalLabels =

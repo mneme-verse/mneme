@@ -230,7 +230,11 @@ class _HomeViewState extends State<HomeView> {
       <({String author, String initialQuery})>[];
   String _desktopAuthorQuery = '';
   VoiceSearchController? _voice;
-  bool _isDesktop = false;
+  RecitationHandoff? _activeRecitation;
+  String? _recitationLanguage;
+  String? _recitationModelId;
+  final RecitationSessionController _recitationController =
+      RecitationSessionController();
   bool _localSearchHintDismissed = false;
   bool _localSearchIndexPromptDismissed = false;
   bool _autoLandedSection = false;
@@ -1185,7 +1189,9 @@ class _HomeViewState extends State<HomeView> {
   Future<void> _toggleVoiceSearch() async {
     final voice = _voice;
     if (voice == null) return;
-    if (voice.isOpen) {
+    if (voice.phase == VoiceSearchPhase.listening ||
+        voice.phase == VoiceSearchPhase.preparing ||
+        voice.phase == VoiceSearchPhase.downloading) {
       await voice.stopAndKeepQuery();
       return;
     }
@@ -1204,10 +1210,20 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _stopVoiceIfOpen() {
+    if (_activeRecitation != null) {
+      setState(_closeInlineRecitation);
+    }
     final voice = _voice;
     if (voice != null && voice.isOpen) {
       unawaited(voice.stopAndKeepQuery());
     }
+  }
+
+  void _closeInlineRecitation() {
+    _recitationController.reset();
+    _activeRecitation = null;
+    _recitationLanguage = null;
+    _recitationModelId = null;
   }
 
   void _handleVoiceEscalation(RecitationHandoff handoff) {
@@ -1218,30 +1234,16 @@ class _HomeViewState extends State<HomeView> {
       return;
       // coverage:ignore-end
     }
-    final isDesktop = _isDesktop;
     final lang = _voice?.activeLanguage ?? _resolveVoiceLanguage();
-    unawaited(
-      Navigator.of(context)
-          .push(
-            RecitationPage.route(
-              handoff: handoff,
-              language: lang,
-              availableLanguages: _activeLanguages,
-              modelId: _resolveSpeechModelId(lang),
-              escalatedFromSearch: true,
-              onBackToSearch: _applyReturnedSearchQuery,
-              onAuthorTap: isDesktop
-                  ? (author) {
-                      Navigator.of(context).pop();
-                      _openAuthor(author, isDesktop: true);
-                    }
-                  : null,
-            ),
-          )
-          .then((_) {
-            if (mounted) _refreshAfterChange();
-          }),
+    final modelId = _resolveSpeechModelId(lang);
+    _recitationController.prepareForHandoff(
+      isListening: handoff.driver.isListening,
     );
+    setState(() {
+      _activeRecitation = handoff;
+      _recitationLanguage = lang;
+      _recitationModelId = modelId;
+    });
   }
 
   void _applyReturnedSearchQuery(String query) {
@@ -1269,7 +1271,7 @@ class _HomeViewState extends State<HomeView> {
       _maybeLoadIndexManifest();
     }
     _syncHomeSession();
-    _load();
+    _load(preserveState: true);
   }
 
   @override
@@ -1447,17 +1449,19 @@ class _HomeViewState extends State<HomeView> {
   @override
   void dispose() {
     unawaited(_indexProgressSub?.cancel());
+    _recitationController.dispose();
     _voice?.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _load({bool immediate = false}) {
+  void _load({bool immediate = false, bool preserveState = false}) {
     context.read<SearchCubit>().load(
       query: _query,
       activeLanguages: _activeLanguages,
       filters: _filters,
       immediate: immediate,
+      preserveState: preserveState,
     );
   }
 
@@ -1479,10 +1483,15 @@ class _HomeViewState extends State<HomeView> {
       _pendingChunkId = null;
     });
     _syncHomeSession();
-    _load(immediate: true);
+    _load(immediate: true, preserveState: true);
   }
 
   void _clearQuery() {
+    if (_activeRecitation != null) {
+      setState(_closeInlineRecitation);
+      _clearQueryState();
+      return;
+    }
     final voice = _voice;
     if (voice != null && voice.isOpen) {
       unawaited(voice.cancel(clearTranscript: true));
@@ -1926,7 +1935,6 @@ class _HomeViewState extends State<HomeView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 840;
-        _isDesktop = isDesktop;
 
         if (isDesktop) {
           final currentEntry = _desktopAuthorStack.lastOrNull;
@@ -1974,6 +1982,7 @@ class _HomeViewState extends State<HomeView> {
                                   : null,
                               onSelectPoem: (poem) {
                                 setState(() {
+                                  _closeInlineRecitation();
                                   _selectedPoem = poem;
                                   _selectedPoemReviewMode = false;
                                   _selectedChunks = null;
@@ -1982,6 +1991,7 @@ class _HomeViewState extends State<HomeView> {
                               },
                               onSelectChunks: (chunks, idx) {
                                 setState(() {
+                                  _closeInlineRecitation();
                                   _selectedChunks = chunks;
                                   _selectedChunkIndex = idx;
                                   _selectedPoem = null;
@@ -2240,50 +2250,107 @@ class _HomeViewState extends State<HomeView> {
             ),
             child: _buildSearchBar(),
           ),
-          _buildFilterPresetAndBar(isDesktop: isDesktop),
+          if (_activeRecitation == null || isDesktop)
+            _buildFilterPresetAndBar(isDesktop: isDesktop),
           Expanded(
-            child: BlocBuilder<SearchCubit, SearchState>(
-              builder: (context, state) {
-                return switch (state) {
-                  SearchInitial() || SearchLoading() => const Center(
-                    child: CircularProgressIndicator(),
-                  ),
-                  SearchError(:final message) => Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(message, textAlign: TextAlign.center),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                alignment: Alignment.topCenter,
+                children: [
+                  ...previousChildren,
+                  ?currentChild,
+                ],
+              ),
+              child: !isDesktop && _activeRecitation != null
+                  ? _buildInlineRecitation(isDesktop: false)
+                  : BlocBuilder<SearchCubit, SearchState>(
+                      builder: (context, state) {
+                        return switch (state) {
+                          SearchInitial() || SearchLoading() => const Center(
+                            child: CircularProgressIndicator(),
+                          ),
+                          SearchError(:final message) => Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(message, textAlign: TextAlign.center),
+                            ),
+                          ),
+                          SearchLoaded() => _buildLoadedContent(
+                            state,
+                            isDesktop: isDesktop,
+                          ),
+                        };
+                      },
                     ),
-                  ),
-                  SearchLoaded() => _buildLoadedContent(
-                    state,
-                    isDesktop: isDesktop,
-                  ),
-                };
-              },
             ),
           ),
-          if (_voice case final voice?)
-            VoiceSearchDock(
-              controller: voice,
-              onStop: () => unawaited(voice.stopAndKeepQuery()),
-              onCancel: () => unawaited(voice.cancel()),
-              onRetry: () => unawaited(
-                voice.retry(confirmDownload: _confirmVoiceModelDownload),
-              ),
-              onLanguageSelected: (lang) => unawaited(
-                voice.switchLanguage(
-                  lang,
-                  modelId: _resolveSpeechModelId(lang),
-                  confirmDownload: _confirmVoiceModelDownload,
+          if (_activeRecitation == null)
+            if (_voice case final voice?)
+              VoiceSearchDock(
+                controller: voice,
+                onCancel: () => unawaited(voice.cancel()),
+                onRetry: () => unawaited(
+                  voice.retry(confirmDownload: _confirmVoiceModelDownload),
                 ),
+                onLanguageSelected: (lang) => unawaited(
+                  voice.switchLanguage(
+                    lang,
+                    modelId: _resolveSpeechModelId(lang),
+                    confirmDownload: _confirmVoiceModelDownload,
+                  ),
+                ),
+                modelIdResolver: _resolveSpeechModelId,
+                footerBuilder: (context, lang, shellBuilder) =>
+                    VoiceFtsIndexHint(
+                      key: ValueKey('voice-fts-index-$lang'),
+                      language: lang,
+                      onInstalled: _onVoiceFtsInstalled,
+                      shellBuilder: shellBuilder,
+                    ),
               ),
-              footerBuilder: (context, lang) => VoiceFtsIndexHint(
-                key: ValueKey('voice-fts-index-$lang'),
-                language: lang,
-                onInstalled: _onVoiceFtsInstalled,
-              ),
-            ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildInlineRecitation({required bool isDesktop}) {
+    final recitation = RecitationPage(
+      key: ObjectKey(_activeRecitation),
+      embedded: true,
+      sessionController: _recitationController,
+      handoff: _activeRecitation,
+      language: _recitationLanguage,
+      availableLanguages: _activeLanguages,
+      modelId: _recitationModelId,
+      escalatedFromSearch: !isDesktop,
+      onStudyChanged: () {
+        if (mounted) _refreshAfterChange();
+      },
+      onPoemAdvanced: _clearQueryState,
+      onBackToSearch: isDesktop
+          ? null
+          : (query) {
+              if (!mounted) return;
+              setState(_closeInlineRecitation);
+              _applyReturnedSearchQuery(query);
+            },
+      onAuthorTap: isDesktop
+          ? (author) {
+              setState(_closeInlineRecitation);
+              _openAuthor(author, isDesktop: true);
+            }
+          : null,
+    );
+    if (!isDesktop) return recitation;
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: recitation,
+        ),
       ),
     );
   }
@@ -2295,61 +2362,97 @@ class _HomeViewState extends State<HomeView> {
     shape: const CircleBorder(),
   );
 
+  VoiceButtonVisualState _voiceButtonState(VoiceSearchPhase phase) =>
+      switch (phase) {
+        VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
+        VoiceSearchPhase.preparing ||
+        VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
+        VoiceSearchPhase.idle ||
+        VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+      };
+
   Widget _buildSearchBar() {
     final l10n = context.l10n;
-    final scheme = Theme.of(context).colorScheme;
     final voice = _voice;
-    return SearchBar(
-      key: const ValueKey('home-search-input'),
-      controller: _searchController,
-      elevation: const WidgetStatePropertyAll<double>(0),
-      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-        EdgeInsetsDirectional.only(start: 12, end: 8),
-      ),
-      leading: const Icon(Icons.search),
-      trailing: [
-        if (_query.isNotEmpty)
-          IconButton(
-            key: const ValueKey('home-search-clear'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.clearSearch,
-            icon: const Icon(Icons.close),
-            onPressed: _clearQuery,
-          ),
-        if (voice != null)
-          ListenableBuilder(
-            listenable: voice,
-            builder: (context, _) {
-              final active = voice.isOpen;
-              return IconButton(
-                key: const ValueKey('home-voice-search-button'),
+
+    void onChanged(String value) {
+      _stopVoiceIfOpen();
+      _voice?.discardPendingFinalTranscript();
+      setState(() {
+        _query = value;
+        _authorsExpanded = false;
+        _passagesExpanded = false;
+        _selectedPoem = null;
+        _selectedChunks = null;
+        _pendingPoemKey = null;
+        _pendingChunkId = null;
+      });
+      if (value.trim().isNotEmpty) {
+        _maybeLoadIndexManifest();
+      }
+      _syncHomeSession();
+      _load();
+    }
+
+    if (voice == null) {
+      return VoiceSearchBar(
+        key: const ValueKey('home-search-input'),
+        controller: _searchController,
+        hintText: l10n.searchOrReciteHint,
+        showVoiceButton: false,
+        trailing: [
+          if (_query.isNotEmpty)
+            IconButton(
+              key: const ValueKey('home-search-clear'),
+              style: _searchBarActionStyle,
+              tooltip: l10n.clearSearch,
+              icon: const Icon(Icons.close, size: 20),
+              onPressed: _clearQuery,
+            ),
+        ],
+        onChanged: onChanged,
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([voice, _recitationController]),
+      builder: (context, _) {
+        final isReciting = _activeRecitation != null;
+        final voiceState = isReciting
+            ? _recitationController.voiceState
+            : _voiceButtonState(voice.phase);
+        final isListening = voiceState == VoiceButtonVisualState.listening;
+        return VoiceSearchBar(
+          key: const ValueKey('home-search-input'),
+          controller: _searchController,
+          hintText: l10n.searchOrReciteHint,
+          voiceState: voiceState,
+          isFinalizing: isReciting && _recitationController.isFinalizing,
+          audioLevel: isReciting
+              ? _recitationController.audioLevel
+              : voice.audioLevel,
+          silenceProgress: isReciting ? null : voice.silenceProgress,
+          voiceButtonKey: const ValueKey('home-voice-search-button'),
+          onVoicePressed: isReciting
+              ? _recitationController.toggle
+              : () => unawaited(_toggleVoiceSearch()),
+          onVoiceCancel: isListening
+              ? (isReciting
+                    ? _recitationController.cancel
+                    : () => unawaited(voice.cancel(clearTranscript: true)))
+              : null,
+          trailing: [
+            if (_query.isNotEmpty && !isListening)
+              IconButton(
+                key: const ValueKey('home-search-clear'),
                 style: _searchBarActionStyle,
-                tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                color: active ? scheme.primary : null,
-                icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
-                onPressed: () => unawaited(_toggleVoiceSearch()),
-              );
-            },
-          ),
-      ],
-      hintText: l10n.searchOrReciteHint,
-      onChanged: (value) {
-        _stopVoiceIfOpen();
-        _voice?.discardPendingFinalTranscript();
-        setState(() {
-          _query = value;
-          _authorsExpanded = false;
-          _passagesExpanded = false;
-          _selectedPoem = null;
-          _selectedChunks = null;
-          _pendingPoemKey = null;
-          _pendingChunkId = null;
-        });
-        if (value.trim().isNotEmpty) {
-          _maybeLoadIndexManifest();
-        }
-        _syncHomeSession();
-        _load();
+                tooltip: l10n.clearSearch,
+                icon: const Icon(Icons.close, size: 20),
+                onPressed: _clearQuery,
+              ),
+          ],
+          onChanged: onChanged,
+        );
       },
     );
   }
@@ -3063,11 +3166,15 @@ class _HomeViewState extends State<HomeView> {
   }
 
   Widget _buildDesktopDetailPane() {
+    if (_activeRecitation != null) {
+      return _buildInlineRecitation(isDesktop: true);
+    }
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
     return BlocBuilder<SearchCubit, SearchState>(
+      buildWhen: (_, next) => next is SearchLoaded,
       builder: (context, state) {
         if (state is SearchLoaded) {
           final (chunk, chunkList, chunkIdx, poem) = _resolveDesktopDetail(

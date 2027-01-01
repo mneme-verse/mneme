@@ -33,6 +33,7 @@ class VoiceFtsIndexHint extends StatefulWidget {
   const VoiceFtsIndexHint({
     required this.language,
     this.onInstalled,
+    this.shellBuilder,
     super.key,
   });
 
@@ -42,6 +43,11 @@ class VoiceFtsIndexHint extends StatefulWidget {
   /// Called after the module was installed. Defaults to the
   /// [FtsModuleReloader] provided above this widget, if any.
   final Future<void> Function(String language)? onInstalled;
+
+  /// Optional wrapper applied only when the hint is visible (for example,
+  /// wrapping it in a bottom dock surface during voice search without rendering
+  /// an empty shell when the FTS index is already installed).
+  final Widget Function(BuildContext context, Widget child)? shellBuilder;
 
   @override
   State<VoiceFtsIndexHint> createState() => _VoiceFtsIndexHintState();
@@ -226,9 +232,12 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final mb = roundedDownloadMb(info.sizeBytes);
-    return Padding(
+    final shell = widget.shellBuilder;
+    final content = Padding(
       key: const ValueKey('voice-search-fts-hint'),
-      padding: const EdgeInsets.only(top: 10, right: 8),
+      padding: shell != null
+          ? EdgeInsets.zero
+          : const EdgeInsets.only(top: 10, right: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -284,5 +293,6 @@ class _VoiceFtsIndexHintState extends State<VoiceFtsIndexHint> {
         ],
       ),
     );
+    return shell != null ? shell(context, content) : content;
   }
 }

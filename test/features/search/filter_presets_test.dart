@@ -11,6 +11,7 @@ import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -454,11 +455,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('home-search-input')),
               )
               .controller
-              ?.text,
+              .text,
           'Winter',
         );
 
@@ -468,11 +469,11 @@ void main() {
         expect(find.text('Status'), findsOneWidget);
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('home-search-input')),
               )
               .controller
-              ?.text,
+              .text,
           'Winter',
         );
 
@@ -485,11 +486,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('home-search-input')),
               )
               .controller
-              ?.text,
+              .text,
           'Raven',
         );
       },

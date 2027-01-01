@@ -337,7 +337,9 @@ void main() {
         expect(created.listening, isTrue);
 
         // Stopping with no transcript (located == null) shows No words matched.
-        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(find.text('No words matched yet'), findsOneWidget);
 
@@ -405,7 +407,9 @@ void main() {
           await created.onTranscript('Alpha');
         });
         await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
         expect(find.text('No words matched yet'), findsOneWidget);
       },

@@ -485,8 +485,9 @@ void main() {
 
         // Scroll offset restored.
         final scrollable = tester.state<ScrollableState>(
-          find.byWidgetPredicate(
-            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          find.descendant(
+            of: find.byType(SingleChildScrollView),
+            matching: find.byType(Scrollable),
           ),
         );
         expect(scrollable.position.pixels, greaterThan(0));
@@ -1521,10 +1522,9 @@ void main() {
           expect(
             tester
                 .state<ScrollableState>(
-                  find.byWidgetPredicate(
-                    (w) =>
-                        w is Scrollable &&
-                        w.axisDirection == AxisDirection.down,
+                  find.descendant(
+                    of: find.byType(SingleChildScrollView),
+                    matching: find.byType(Scrollable),
                   ),
                 )
                 .position

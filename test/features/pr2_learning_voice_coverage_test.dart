@@ -851,7 +851,10 @@ void main() {
         await tester.tap(find.byIcon(Icons.stop));
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('recitation-finalizing-fab')),
+          find.descendant(
+            of: find.byKey(const ValueKey('recitation-voice-button')),
+            matching: find.byType(CircularProgressIndicator),
+          ),
           findsOneWidget,
         );
         stopCompleter.complete();
@@ -893,7 +896,6 @@ void main() {
         when(() => mockVoice.locatedMatch).thenReturn(null);
         when(() => mockVoice.availableLanguages).thenReturn(const <String>[]);
         when(() => mockVoice.activeLanguage).thenReturn('en');
-        when(() => mockVoice.transcript).thenReturn('');
         when(() => mockVoice.errorMessage)
             .thenReturn('Microphone permission denied');
         when(() => mockVoice.isPermissionDenied).thenReturn(true);
@@ -909,7 +911,6 @@ void main() {
               body: VoiceSearchDock(
                 controller: mockVoice,
                 platform: TargetPlatform.android,
-                onStop: () {},
                 onCancel: () {},
                 onRetry: () {},
                 onLanguageSelected: (_) {},

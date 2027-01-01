@@ -158,6 +158,11 @@ class _AuthorViewState extends State<AuthorView> {
   bool _localSearchHintDismissed = false;
   String? _lastAppliedPresetId;
   List<PoemFilterPreset> _localPresets = kDefaultFilterPresets;
+  RecitationHandoff? _activeRecitation;
+  String? _recitationLanguage;
+  String? _recitationModelId;
+  final RecitationSessionController _recitationController =
+      RecitationSessionController();
 
   bool get _hasStudy => _maybeReadStudy() != null;
 
@@ -378,7 +383,9 @@ class _AuthorViewState extends State<AuthorView> {
   }
 
   Future<void> _toggleVoiceSearch() async {
-    if (_voice.isOpen) {
+    if (_voice.phase == VoiceSearchPhase.listening ||
+        _voice.phase == VoiceSearchPhase.preparing ||
+        _voice.phase == VoiceSearchPhase.downloading) {
       await _voice.stopAndKeepQuery();
       return;
     }
@@ -437,7 +444,7 @@ class _AuthorViewState extends State<AuthorView> {
     _searchController.clear();
     setState(() => _query = '');
     widget.onQueryChanged?.call('');
-    _load(immediate: true);
+    _load(immediate: true, preserveState: true);
   }
 
   void _setQueryFromVoice(String value) {
@@ -448,7 +455,14 @@ class _AuthorViewState extends State<AuthorView> {
     );
     setState(() => _query = value);
     widget.onQueryChanged?.call(value);
-    _load();
+    _load(preserveState: true);
+  }
+
+  void _closeInlineRecitation() {
+    _recitationController.reset();
+    _activeRecitation = null;
+    _recitationLanguage = null;
+    _recitationModelId = null;
   }
 
   void _handleVoiceEscalation(RecitationHandoff handoff) {
@@ -460,29 +474,15 @@ class _AuthorViewState extends State<AuthorView> {
       // coverage:ignore-end
     }
     final lang = _voice.activeLanguage ?? _resolveVoiceLanguage();
-    unawaited(
-      Navigator.of(context)
-          .push(
-            RecitationPage.route(
-              handoff: handoff,
-              language: lang,
-              availableLanguages: widget.activeLanguages,
-              modelId: _resolveSpeechModelId(lang),
-              escalatedFromSearch: true,
-              onBackToSearch: (query) {
-                if (!mounted) return;
-                _setQueryFromVoice(query);
-                _load(immediate: true);
-              },
-            ),
-          )
-          .then((_) {
-            if (mounted) {
-              widget.onStudyChanged?.call();
-              _load(immediate: true);
-            }
-          }),
+    final modelId = _resolveSpeechModelId(lang);
+    _recitationController.prepareForHandoff(
+      isListening: handoff.driver.isListening,
     );
+    setState(() {
+      _activeRecitation = handoff;
+      _recitationLanguage = lang;
+      _recitationModelId = modelId;
+    });
   }
 
   @override
@@ -543,6 +543,7 @@ class _AuthorViewState extends State<AuthorView> {
       _authorDownloadSub = null;
       _downloadDone = 0;
       _downloadTotal = 0;
+      _closeInlineRecitation();
       _searchController.clear();
       _query = '';
       _expandedGroups.clear();
@@ -559,18 +560,20 @@ class _AuthorViewState extends State<AuthorView> {
     _autoDownloadEpoch++;
     unawaited(_authorDownloadSub?.cancel());
     _authorDownloadSub = null;
+    _recitationController.dispose();
     _voice.dispose();
     _searchController.dispose();
     unawaited(_cubit.close());
     super.dispose();
   }
 
-  void _load({bool immediate = false}) {
+  void _load({bool immediate = false, bool preserveState = false}) {
     _cubit.load(
       query: _query,
       activeLanguages: widget.activeLanguages,
       filters: _filters.copyWith(author: widget.authorName),
       immediate: immediate,
+      preserveState: preserveState,
     );
   }
 
@@ -918,277 +921,347 @@ class _AuthorViewState extends State<AuthorView> {
         ],
         Padding(
           padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 8),
-          child: SearchBar(
-            key: const ValueKey('author-search-input'),
-            controller: _searchController,
-            elevation: const WidgetStatePropertyAll<double>(0),
-            padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-              EdgeInsetsDirectional.only(start: 12, end: 8),
-            ),
-            leading: const Icon(Icons.search),
-            trailing: [
-              if (_query.isNotEmpty)
-                IconButton(
-                  key: const ValueKey('author-search-clear'),
-                  style: _searchBarActionStyle,
-                  tooltip: l10n.clearSearch,
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    if (_voice.isOpen) {
-                      unawaited(_voice.cancel(clearTranscript: true));
-                      return;
-                    }
-                    _clearQueryState();
-                  },
-                ),
-              ListenableBuilder(
-                listenable: _voice,
-                builder: (context, _) {
-                  final active = _voice.isOpen;
-                  return IconButton(
-                    key: const ValueKey('author-voice-search-button'),
-                    style: _searchBarActionStyle,
-                    tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                    color: active ? scheme.primary : null,
-                    icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
-                    onPressed: () => unawaited(_toggleVoiceSearch()),
-                  );
+          child: ListenableBuilder(
+            listenable: Listenable.merge([_voice, _recitationController]),
+            builder: (context, _) {
+              final recitation = _activeRecitation;
+              final isReciting = recitation != null;
+              final voiceState = isReciting
+                  ? _recitationController.voiceState
+                  : switch (_voice.phase) {
+                      VoiceSearchPhase.listening =>
+                        VoiceButtonVisualState.listening,
+                      VoiceSearchPhase.preparing ||
+                      VoiceSearchPhase.downloading =>
+                        VoiceButtonVisualState.busy,
+                      VoiceSearchPhase.idle ||
+                      VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+                    };
+              final isListening =
+                  voiceState == VoiceButtonVisualState.listening;
+              return VoiceSearchBar(
+                key: const ValueKey('author-search-input'),
+                controller: _searchController,
+                hintText: l10n.searchOrReciteHint,
+                voiceState: voiceState,
+                isFinalizing: isReciting && _recitationController.isFinalizing,
+                audioLevel: isReciting
+                    ? _recitationController.audioLevel
+                    : _voice.audioLevel,
+                silenceProgress: isReciting ? null : _voice.silenceProgress,
+                voiceButtonKey: const ValueKey('author-voice-search-button'),
+                onVoicePressed: isReciting
+                    ? _recitationController.toggle
+                    : () => unawaited(_toggleVoiceSearch()),
+                onVoiceCancel: isListening
+                    ? (isReciting
+                          ? _recitationController.cancel
+                          : () =>
+                                unawaited(_voice.cancel(clearTranscript: true)))
+                    : null,
+                trailing: [
+                  if (_query.isNotEmpty && !isListening)
+                    IconButton(
+                      key: const ValueKey('author-search-clear'),
+                      style: _searchBarActionStyle,
+                      tooltip: l10n.clearSearch,
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: () {
+                        if (_activeRecitation != null) {
+                          setState(_closeInlineRecitation);
+                          _clearQueryState();
+                          return;
+                        }
+                        if (_voice.isOpen) {
+                          unawaited(_voice.cancel(clearTranscript: true));
+                          return;
+                        }
+                        _clearQueryState();
+                      },
+                    ),
+                ],
+                onChanged: (value) {
+                  _stopVoiceIfOpen();
+                  _voice.discardPendingFinalTranscript();
+                  setState(() {
+                    _closeInlineRecitation();
+                    _query = value;
+                  });
+                  widget.onQueryChanged?.call(value);
+                  _load();
                 },
-              ),
-            ],
-            hintText: l10n.searchOrReciteHint,
-            onChanged: (value) {
-              _stopVoiceIfOpen();
-              _voice.discardPendingFinalTranscript();
-              setState(() => _query = value);
-              widget.onQueryChanged?.call(value);
-              _load();
+              );
             },
           ),
         ),
-        _buildFilterPresetAndBar(horizontalPad: horizontalPad),
-        BlocBuilder<SearchCubit, SearchState>(
-          bloc: _cubit,
-          builder: (context, state) {
-            final studiedCount = state is SearchLoaded
-                ? (state.studiedCountByAuthor[widget.authorName] ?? 0)
-                : 0;
-            final stats = _stats;
-            final total = stats?.total ?? 0;
-            final downloaded = stats?.downloaded ?? 0;
-            final missing = total > 0 && downloaded < total;
-            final ratio = total > 0 ? downloaded / total : 1.0;
+        if (_activeRecitation == null) ...[
+          _buildFilterPresetAndBar(horizontalPad: horizontalPad),
+          BlocBuilder<SearchCubit, SearchState>(
+            bloc: _cubit,
+            builder: (context, state) {
+              final studiedCount = state is SearchLoaded
+                  ? (state.studiedCountByAuthor[widget.authorName] ?? 0)
+                  : 0;
+              final stats = _stats;
+              final total = stats?.total ?? 0;
+              final downloaded = stats?.downloaded ?? 0;
+              final missing = total > 0 && downloaded < total;
+              final ratio = total > 0 ? downloaded / total : 1.0;
 
-            return ColoredBox(
-              color: scheme.surfaceContainerLow,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      horizontalPad,
-                      10,
-                      horizontalPad,
-                      10,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 20,
-                              backgroundColor: scheme.primaryContainer,
-                              foregroundColor: scheme.onPrimaryContainer,
-                              child: Text(
-                                initials,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: scheme.onPrimaryContainer,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    widget.authorName,
-                                    style: theme.textTheme.titleSmall?.copyWith(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Wrap(
-                                    spacing: 6,
-                                    children: [
-                                      if (stats != null)
-                                        Text(
-                                          l10n.poemsCount(total),
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                color: scheme.onSurfaceVariant,
-                                              ),
-                                        ),
-                                      if (studiedCount > 0)
-                                        Text(
-                                          '· ${l10n.authorStudiedCount(
-                                            studiedCount,
-                                          )}',
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                color: semantics.success,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (stats != null && total > 0) ...[
-                          const SizedBox(height: 10),
+              return ColoredBox(
+                color: scheme.surfaceContainerLow,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontalPad,
+                        10,
+                        horizontalPad,
+                        10,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                           Row(
                             children: [
+                              CircleAvatar(
+                                radius: 20,
+                                backgroundColor: scheme.primaryContainer,
+                                foregroundColor: scheme.onPrimaryContainer,
+                                child: Text(
+                                  initials,
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onPrimaryContainer,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    if (!_downloading) ...[
-                                      Text(
-                                        l10n.offlineDownloadStatus(
-                                          downloaded,
-                                          total,
-                                        ),
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                              color: scheme.onSurfaceVariant,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                    ],
-                                    DownloadProgressBar(
-                                      key: _downloading
-                                          ? const ValueKey(
-                                              'author-download-progress',
-                                            )
-                                          : null,
-                                      progress:
-                                          _downloading && _downloadTotal > 0
-                                          ? _downloadDone / _downloadTotal
-                                          : ratio,
-                                      detailText: _downloading
-                                          ? l10n.downloadingProgress(
-                                              _downloadDone,
-                                              _downloadTotal,
-                                            )
-                                          : null,
-                                      isQueued: _downloading && _downloadQueued,
-                                      color: missing
-                                          ? scheme.primary
-                                          : semantics.success,
-                                      onCancel: _downloading
-                                          ? _cancelDownload
-                                          : null,
-                                      cancelKey: const ValueKey(
-                                        'author-download-cancel',
-                                      ),
+                                    Text(
+                                      widget.authorName,
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Wrap(
+                                      spacing: 6,
+                                      children: [
+                                        if (stats != null)
+                                          Text(
+                                            l10n.poemsCount(total),
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
+                                          ),
+                                        if (studiedCount > 0)
+                                          Text(
+                                            '· ${l10n.authorStudiedCount(
+                                              studiedCount,
+                                            )}',
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color: semantics.success,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                          ),
+                                      ],
                                     ),
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 12),
-                              if (_downloading)
-                                const SizedBox.shrink()
-                              else if (missing && canDownload)
-                                OutlinedButton.icon(
-                                  key: const ValueKey('author-download-all'),
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(0, 36),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                  ),
-                                  onPressed: () => unawaited(_downloadAll()),
-                                  icon: const Icon(Icons.download, size: 16),
-                                  label: Text(l10n.downloadAll),
-                                )
-                              else if (!missing)
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: semantics.successContainer,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    child: Text(
-                                      l10n.offlineReady,
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(
-                                            color: semantics.onSuccessContainer,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                    ),
-                                  ),
-                                ),
                             ],
                           ),
+                          if (stats != null && total > 0) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (!_downloading) ...[
+                                        Text(
+                                          l10n.offlineDownloadStatus(
+                                            downloaded,
+                                            total,
+                                          ),
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                              ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                      ],
+                                      DownloadProgressBar(
+                                        key: _downloading
+                                            ? const ValueKey(
+                                                'author-download-progress',
+                                              )
+                                            : null,
+                                        progress:
+                                            _downloading && _downloadTotal > 0
+                                            ? _downloadDone / _downloadTotal
+                                            : ratio,
+                                        detailText: _downloading
+                                            ? l10n.downloadingProgress(
+                                                _downloadDone,
+                                                _downloadTotal,
+                                              )
+                                            : null,
+                                        isQueued:
+                                            _downloading && _downloadQueued,
+                                        color: missing
+                                            ? scheme.primary
+                                            : semantics.success,
+                                        onCancel: _downloading
+                                            ? _cancelDownload
+                                            : null,
+                                        cancelKey: const ValueKey(
+                                          'author-download-cancel',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                if (_downloading)
+                                  const SizedBox.shrink()
+                                else if (missing && canDownload)
+                                  OutlinedButton.icon(
+                                    key: const ValueKey('author-download-all'),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 36),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    onPressed: () => unawaited(_downloadAll()),
+                                    icon: const Icon(Icons.download, size: 16),
+                                    label: Text(l10n.downloadAll),
+                                  )
+                                else if (!missing)
+                                  DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: semantics.successContainer,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      child: Text(
+                                        l10n.offlineReady,
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color:
+                                                  semantics.onSuccessContainer,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                  const Divider(height: 1),
-                ],
-              ),
-            );
-          },
-        ),
-        Expanded(
-          child: BlocBuilder<SearchCubit, SearchState>(
-            bloc: _cubit,
-            builder: (context, state) {
-              return switch (state) {
-                SearchInitial() || SearchLoading() => const Center(
-                  child: CircularProgressIndicator(),
+                    const Divider(height: 1),
+                  ],
                 ),
-                SearchError(:final message) => Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(message, textAlign: TextAlign.center),
-                  ),
-                ),
-                SearchLoaded() => _buildList(state),
-              };
+              );
             },
           ),
-        ),
-        VoiceSearchDock(
-          controller: _voice,
-          onStop: () => unawaited(_voice.stopAndKeepQuery()),
-          onCancel: () => unawaited(_voice.cancel()),
-          onRetry: () => unawaited(
-            _voice.retry(confirmDownload: _confirmVoiceModelDownload),
+        ],
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              fit: StackFit.expand,
+              alignment: Alignment.topCenter,
+              children: [
+                ...previousChildren,
+                ?currentChild,
+              ],
+            ),
+            child: _activeRecitation != null
+                ? RecitationPage(
+                    key: ObjectKey(_activeRecitation),
+                    embedded: true,
+                    sessionController: _recitationController,
+                    handoff: _activeRecitation,
+                    language: _recitationLanguage,
+                    availableLanguages: widget.activeLanguages,
+                    modelId: _recitationModelId,
+                    escalatedFromSearch: true,
+                    onStudyChanged: () {
+                      if (mounted) {
+                        widget.onStudyChanged?.call();
+                        _load(immediate: true);
+                      }
+                    },
+                    onPoemAdvanced: _clearQueryState,
+                    onBackToSearch: (query) {
+                      if (!mounted) return;
+                      setState(_closeInlineRecitation);
+                      _setQueryFromVoice(query);
+                      widget.onStudyChanged?.call();
+                      _load(immediate: true);
+                    },
+                  )
+                : BlocBuilder<SearchCubit, SearchState>(
+                    bloc: _cubit,
+                    builder: (context, state) {
+                      return switch (state) {
+                        SearchInitial() || SearchLoading() => const Center(
+                          child: CircularProgressIndicator(),
+                        ),
+                        SearchError(:final message) => Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(message, textAlign: TextAlign.center),
+                          ),
+                        ),
+                        SearchLoaded() => _buildList(state),
+                      };
+                    },
+                  ),
           ),
-          onLanguageSelected: (lang) => unawaited(
-            _voice.switchLanguage(
-              lang,
-              modelId: _resolveSpeechModelId(lang),
-              confirmDownload: _confirmVoiceModelDownload,
+        ),
+        if (_activeRecitation == null)
+          VoiceSearchDock(
+            controller: _voice,
+            onCancel: () => unawaited(_voice.cancel()),
+            onRetry: () => unawaited(
+              _voice.retry(confirmDownload: _confirmVoiceModelDownload),
+            ),
+            modelIdResolver: _resolveSpeechModelId,
+            onLanguageSelected: (lang) => unawaited(
+              _voice.switchLanguage(
+                lang,
+                modelId: _resolveSpeechModelId(lang),
+                confirmDownload: _confirmVoiceModelDownload,
+              ),
+            ),
+            footerBuilder: (context, lang, shellBuilder) => VoiceFtsIndexHint(
+              key: ValueKey('voice-fts-index-$lang'),
+              language: lang,
+              shellBuilder: shellBuilder,
             ),
           ),
-          footerBuilder: (context, lang) => VoiceFtsIndexHint(
-            key: ValueKey('voice-fts-index-$lang'),
-            language: lang,
-          ),
-        ),
       ],
     );
   }

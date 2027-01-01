@@ -520,23 +520,27 @@ void main() {
         expect(drivers.last.stopCalled, isTrue);
         expect(find.text('1/2'), findsOneWidget);
 
-        // Start again and clear via clear button while voice is open.
+        // Start again and cancel/clear via in-bar cancel button while listening.
         await tester.tap(
           find.byKey(const ValueKey('reader-voice-search-button')),
         );
         await tester.pumpAndSettle();
         await drivers.last.onTranscript('bright');
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        expect(find.byKey(const ValueKey('reader-search-clear')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('reader-search-count')), findsNothing);
 
-        // Exercise VoiceSearchDock stop and cancel callbacks.
+        // Exercise accent stop button and cancel callback while listening.
         await tester.tap(
           find.byKey(const ValueKey('reader-voice-search-button')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -569,6 +573,32 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.enterText(
+        find.byKey(const ValueKey('reader-search-input')),
+        'lantern',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('reader-voice-search-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-retry')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+      // Re-trigger error via another failing driver to cover dock cancel.
+      attempt = 0;
+      await tester.tap(
+        find.byKey(const ValueKey('reader-voice-search-button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+      attempt = 0;
       await tester.tap(
         find.byKey(const ValueKey('reader-voice-search-button')),
       );
@@ -674,10 +704,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('reader-search-input')),
               )
-              .controller!
+              .controller
               .text,
           'Pushkin lantern',
         );
@@ -701,10 +731,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('author-search-input')),
               )
-              .controller!
+              .controller
               .text,
           isEmpty,
         );
@@ -720,10 +750,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('reader-search-input')),
               )
-              .controller!
+              .controller
               .text,
           'lantern',
         );
@@ -734,10 +764,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('home-search-input')),
               )
-              .controller!
+              .controller
               .text,
           'Pushkin lantern',
         );
@@ -771,10 +801,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<SearchBar>(
+            .widget<VoiceSearchBar>(
               find.byKey(const ValueKey('author-search-input')),
             )
-            .controller!
+            .controller
             .text,
         isEmpty,
       );
@@ -982,24 +1012,23 @@ void main() {
         );
         expect(find.text('Search / recite'), findsOneWidget);
 
-        // 1. Open voice dock -> immediate Recite chip is visible before speech.
+        // 1. Start listening -> dock and manual Check poem chip stay hidden;
+        //    waveform and cancel live inside VoiceSearchBar.
         await tester.tap(
           find.byKey(const ValueKey('reader-voice-search-button')),
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
-        final chip = find.byKey(const ValueKey('voice-search-escalate-chip'));
-        expect(chip, findsOneWidget);
-        expect(find.text('Recite «Winter Lantern»'), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('voice-search-escalate-chip')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
 
-        // Tapping the chip hands off into targeted RecitationPage.
-        await tester.tap(chip);
-        await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsOneWidget);
-        expect(find.text('Recite'), findsWidgets);
-
-        // Return to reader search.
-        await tester.tap(find.byTooltip('Back'));
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
         expect(find.byType(ReaderPage), findsOneWidget);
 
@@ -1040,13 +1069,34 @@ void main() {
         expect(find.byType(ReaderPage), findsOneWidget);
         expect(
           tester
-              .widget<SearchBar>(
+              .widget<VoiceSearchBar>(
                 find.byKey(const ValueKey('reader-search-input')),
               )
               .controller
-              ?.text,
+              .text,
           contains('gentle dawn'),
         );
+
+        // Escalate again -> Stop saves/reloads study state; Clear exits inline.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await fakeDriver2.onTranscript(
+            'Line 1 about gentle dawn and quiet sky\n'
+            'Line 2 about gentle dawn and quiet sky',
+          );
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
       },
     );
 
