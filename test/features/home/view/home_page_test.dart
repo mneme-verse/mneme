@@ -15,6 +15,8 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
+import 'package:mneme/features/search/widgets/poem_list_tile.dart';
+import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
@@ -296,6 +298,11 @@ void main() {
           find.byKey(const ValueKey('search-section-authors')),
           findsOneWidget,
         );
+        expect(
+          find.byKey(const ValueKey('search-section-poems')),
+          findsNothing,
+        );
+        expect(find.byType(PoemListTile), findsNothing);
 
         // Tap "Search everywhere" -> clears strict status/source filters,
         // keeping query and revealing all 3 Pushkin poems.
@@ -1154,6 +1161,127 @@ void main() {
         await tester.tap(annabel.first);
         await tester.pumpAndSettle();
         expect(find.byType(ReaderView), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Due unified search renders whole-poem matches once without section '
+      'headers and shows all items when Passages is the only section',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        final localStudyDb = StudyDatabase(NativeDatabase.memory());
+        addTearDown(localStudyDb.close);
+        final localStudy = StudyRepository(localStudyDb);
+
+        await db.batchInsertAuthors([
+          {'id': 1, 'name': 'Александр Александрович Блок', 'poem_count': 4},
+        ]);
+        await db.batchInsertPoems([
+          {
+            'id': 1,
+            'title': 'Девушка пела в церковном хоре',
+            'author_names': 'Александр Александрович Блок',
+            'body': 'Девушка пела в церковном хоре',
+            'year': '1905',
+            'alt_titles': null,
+            'poemKey': 'ru:blok:choir',
+            'language': 'ru',
+            'contentHash': 'a' * 64,
+          },
+          for (var i = 2; i <= 5; i++)
+            {
+              'id': i,
+              'title': 'Звёздный напев $i',
+              'author_names': 'Александр Александрович Блок',
+              'body': 'Звёздный напев строка $i',
+              'year': '190$i',
+              'alt_titles': null,
+              'poemKey': 'ru:blok:star:$i',
+              'language': 'ru',
+              'contentHash': '$i' * 64,
+            },
+        ]);
+        await db.batchInsertPoemAuthors([
+          for (var i = 1; i <= 5; i++) {'poem_id': i, 'author_id': 1},
+        ]);
+
+        // Seed whole-poem due cards without chunks.
+        for (final key in [
+          'ru:blok:choir',
+          'ru:blok:star:2',
+          'ru:blok:star:3',
+          'ru:blok:star:4',
+          'ru:blok:star:5',
+        ]) {
+          await localStudyDb
+              .into(localStudyDb.studyCards)
+              .insert(
+                StudyCardsCompanion.insert(
+                  poemKey: key,
+                  state: 1,
+                  dueMillis: 0,
+                ),
+              );
+        }
+
+        final localPoetry = PoetryRepository(db);
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: localPoetry),
+              RepositoryProvider<StudyRepository>.value(value: localStudy),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: HomePage(language: 'ru', languages: ['ru']),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Single whole-poem due match appears once with no duplicate tile or
+        // redundant section headers.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Девушка пела в цер',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Девушка пела в церковном хоре'), findsOneWidget);
+        expect(find.byType(StudyPoemGroupTile), findsOneWidget);
+        expect(find.byType(PoemListTile), findsNothing);
+        expect(
+          find.byKey(const ValueKey('search-section-passages')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('search-section-poems')),
+          findsNothing,
+        );
+
+        // Four due matches with no matching authors display in full without
+        // a redundant Show all truncation button.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'Звёздный напев',
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('search-section-passages')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('search-section-passages-show-all')),
+          findsNothing,
+        );
+        expect(find.byType(StudyPoemGroupTile), findsNWidgets(4));
+        expect(find.byType(PoemListTile), findsNothing);
       },
     );
   });
