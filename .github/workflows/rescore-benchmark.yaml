@@ -1,0 +1,201 @@
+name: Acoustic rescoring benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      languages:
+        description: 'Comma-separated language codes (e.g. ru,en)'
+        required: true
+        default: 'ru,en'
+      clips_per_lang:
+        description: 'Target total clips per language (Layer 1 + Layer 2)'
+        required: true
+        default: '520'
+      ilm_weights:
+        description: 'Comma-separated ILM weights to sweep'
+        required: true
+        default: '0.0,0.2,0.4'
+      pad_ms:
+        description: 'Context padding around anchor word window in ms'
+        required: true
+        default: '160'
+      use_r2_cache:
+        description: 'Restore cached corpus bundle from private R2 if present'
+        type: boolean
+        default: true
+
+jobs:
+  rescore-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Init transcribe.cpp submodule
+        run: git submodule update --init third_party/transcribe.cpp
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build ffmpeg ccache
+
+      - name: Install Python benchmark deps
+        run: |
+          python3 -m venv tool/boosting/.venv
+          tool/boosting/.venv/bin/pip install --upgrade pip
+          tool/boosting/.venv/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch>=2.2,<3" "torchaudio>=2.2,<3"
+          tool/boosting/.venv/bin/pip install -r tool/boosting/requirements.txt
+
+      - name: Build mneme_gigaam_eval
+        run: |
+          cmake -S tool/cmake -B /tmp/mneme-rescore-eval \
+            -DTRANSCRIBE_SOURCE_DIR="$PWD/third_party/transcribe.cpp" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTRANSCRIBE_BUILD_SHARED=OFF \
+            -DTRANSCRIBE_BUILD_TESTS=OFF \
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF \
+            -DTRANSCRIBE_BUILD_TOOLS=OFF \
+            -DMNEME_BUILD_BENCH_TOOLS=ON \
+            -G Ninja
+          cmake --build /tmp/mneme-rescore-eval --target mneme_gigaam_eval -j 4
+          cmake -S /tmp/mneme-rescore-eval/transcribe-src -B /tmp/mneme-rescore-tests \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTRANSCRIBE_BUILD_SHARED=OFF \
+            -DTRANSCRIBE_BUILD_TESTS=ON \
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF \
+            -DTRANSCRIBE_BUILD_TOOLS=OFF \
+            -G Ninja
+          cmake --build /tmp/mneme-rescore-tests --target transcribe_gigaam_rnnt_stream_unit -j 4
+          /tmp/mneme-rescore-tests/bin/transcribe_gigaam_rnnt_stream_unit
+
+      - name: Download locked GigaAM-v4 GGUF model
+        run: |
+          mkdir -p tool/boosting/work/models
+          curl -fsSL \
+            "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf" \
+            -o tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf
+          echo "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29  tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf" | sha256sum -c -
+
+      - name: Restore or build corpus dataset
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+        run: |
+          PY=tool/boosting/.venv/bin/python
+          CORPUS_DIR=tool/boosting/work/corpus
+          if [ "${{ inputs.use_r2_cache }}" = "true" ] && [ -n "${CLOUDFLARE_R2_CACHE_BUCKET:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            "$PY" tool/boosting/r2_dataset_cache.py download --corpus-dir "$CORPUS_DIR" || true
+          fi
+          if [ ! -f "$CORPUS_DIR/manifest.jsonl" ]; then
+            "$PY" tool/boosting/build_corpus.py \
+              --languages "${{ inputs.languages }}" \
+              --clips-per-lang "${{ inputs.clips_per_lang }}" \
+              --out-dir "$CORPUS_DIR"
+          fi
+
+      - name: Restore encoder cache
+        id: enc_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tool/boosting/work/enc_cache
+          key: mneme-gigaam-enc-${{ inputs.languages }}-${{ inputs.clips_per_lang }}-v1
+          restore-keys: |
+            mneme-gigaam-enc-${{ inputs.languages }}-
+
+      - name: Encode val and test clips
+        run: |
+          mkdir -p tool/boosting/work/results tool/boosting/work/enc_cache
+          python3 - << 'EOF'
+          import json
+          from pathlib import Path
+          out = Path("tool/boosting/work/results/manifest_val_test.jsonl")
+          with open("tool/boosting/work/corpus/manifest.jsonl") as fin, open(out, "w") as fout:
+              for line in fin:
+                  if not line.strip():
+                      continue
+                  row = json.loads(line)
+                  if row.get("split") in ("val", "test"):
+                      fout.write(line)
+          EOF
+          /tmp/mneme-rescore-eval/mneme_gigaam_eval encode \
+            --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+            --manifest tool/boosting/work/results/manifest_val_test.jsonl \
+            --cache-dir tool/boosting/work/enc_cache \
+            --threads 4
+
+      - name: Save encoder cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: tool/boosting/work/enc_cache
+          key: mneme-gigaam-enc-${{ inputs.languages }}-${{ inputs.clips_per_lang }}-v1
+
+      - name: Evaluate with token timestamps and rescore disputed spans
+        run: |
+          RES=tool/boosting/work/results
+          ENC=tool/boosting/work/enc_cache
+          MODEL=tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf
+          EVAL=/tmp/mneme-rescore-eval/mneme_gigaam_eval
+
+          cat << 'EOF' > "$RES/rescore_config.jsonl"
+          {"id":"production_default","beam_size":2,"word_boost":0.237,"phrase_boost":0.213,"min_word_boost":0.521,"bigram_bonus":0.773,"ilm_weight":0.207,"ilm_mode":0,"acoustic_floor":1.522,"margin_gate":0.0,"entropy_gate":0.0,"gate_ilm":false}
+          {"id":"pr215_t011","beam_size":2,"word_boost":0.489,"phrase_boost":0.033,"min_word_boost":1.408,"bigram_bonus":0.149,"ilm_weight":0.153,"ilm_mode":0,"acoustic_floor":0.0,"margin_gate":0.0,"entropy_gate":0.0,"gate_ilm":false}
+          EOF
+
+          for MODE in stream offline; do
+            dart run tool/boosting/dart_bridge.dart prepare-jobs \
+              --manifest "$RES/manifest_val_test.jsonl" \
+              --out "$RES/jobs_${MODE}.jsonl" \
+              --mode "$MODE" \
+              --split val,test \
+              --include-unboosted
+
+            "$EVAL" eval \
+              --model "$MODEL" \
+              --jobs "$RES/jobs_${MODE}.jsonl" \
+              --cache-dir "$ENC" \
+              --configs "$RES/rescore_config.jsonl" \
+              --out "$RES/eval_tokens_${MODE}.jsonl" \
+              --threads 4 \
+              --emit-tokens
+
+            dart run tool/boosting/dart_bridge.dart extract-rescore-spans \
+              --manifest "$RES/manifest_val_test.jsonl" \
+              --results "$RES/eval_tokens_${MODE}.jsonl" \
+              --out "$RES/spans_${MODE}.jsonl" \
+              --pad-ms "${{ inputs.pad_ms }}"
+
+            "$EVAL" rescore \
+              --model "$MODEL" \
+              --spans "$RES/spans_${MODE}.jsonl" \
+              --cache-dir "$ENC" \
+              --out "$RES/rescore_${MODE}.jsonl" \
+              --threads 4 \
+              --ilm-weights "${{ inputs.ilm_weights }}"
+
+            dart run tool/boosting/dart_bridge.dart score-rescore \
+              --spans "$RES/spans_${MODE}.jsonl" \
+              --rescore "$RES/rescore_${MODE}.jsonl" \
+              --out "$RES/rescore_report_${MODE}.json"
+          done
+
+      - name: Upload rescore benchmark report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: acoustic-rescore-report
+          path: |
+            tool/boosting/work/results/rescore_report_*.json
+            tool/boosting/work/results/spans_*.jsonl
+            tool/boosting/work/results/rescore_*.jsonl
+          retention-days: 30

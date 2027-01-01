@@ -78,6 +78,7 @@ void main() {
     when(() => bindings.streamFeed(any(), any())).thenReturn(0);
     when(() => bindings.streamFinalize(any())).thenReturn(0);
     when(() => bindings.streamText(any())).thenReturn('heard words');
+    when(() => bindings.tokens(any())).thenReturn(const []);
   });
 
   RecitationDriver openDriver() => RecitationDriver(
@@ -149,16 +150,96 @@ void main() {
       await driver.start();
       final stopping = driver.stop();
       await Future<void>.delayed(Duration.zero);
-      // Native session is already freed, while stop waits for the async
-      // listener to finish processing the final transcript.
-      verify(() => bindings.freeSession(any())).called(1);
+      // Native session stays alive while stop waits for the async listener so
+      // final acoustic span rescoring can inspect encoder history before free.
+      verifyNever(() => bindings.freeSession(any()));
       expect(settled, isFalse);
 
       delivered.complete();
       await stopping;
+      verify(() => bindings.freeSession(any())).called(1);
       expect(settled, isTrue);
       expect(transcripts, ['heard words']);
     });
+
+    test(
+      'lastTokens, isFinalTranscript, and rescoreSpan stay live during final '
+      'onTranscript and clear afterward',
+      () async {
+        const finalTokens = [
+          TimedToken(text: 'heard ', t0Ms: 0, t1Ms: 200),
+          TimedToken(text: 'words', t0Ms: 200, t1Ms: 440),
+        ];
+        const score = AcousticRescoreResult(
+          expectedScore: -1,
+          heardScore: -2,
+          deltaScore: 1,
+          expectedMinTokenLogp: -0.3,
+          heardMinTokenLogp: -1.1,
+          expectedTokenCount: 1,
+          heardTokenCount: 1,
+          frameCount: 11,
+        );
+        when(() => bindings.tokens(any())).thenReturn(finalTokens);
+        when(() => bindings.supportsRescore).thenReturn(true);
+        when(
+          () => bindings.gigaamRescoreSpan(
+            any(),
+            t0Ms: any(named: 't0Ms'),
+            t1Ms: any(named: 't1Ms'),
+            expectedSpan: any(named: 'expectedSpan'),
+            heardSpan: any(named: 'heardSpan'),
+            leftContext: any(named: 'leftContext'),
+            rightContext: any(named: 'rightContext'),
+          ),
+        ).thenReturn(score);
+
+        bool? sawFinal;
+        List<TimedToken>? sawTokens;
+        AcousticRescoreResult? sawScore;
+        late RecitationDriver driver;
+        driver = RecitationDriver(
+          modelPath: 'model.gguf',
+          onTranscript: (text) async {
+            sawFinal = driver.isFinalTranscript;
+            sawTokens = driver.lastTokens;
+            if (driver.isFinalTranscript) {
+              sawScore = await driver.rescoreSpan(
+                t0Ms: 0,
+                t1Ms: 440,
+                leftContext: '',
+                expectedSpan: 'words',
+                heardSpan: 'heard',
+                rightContext: '',
+              );
+            }
+          },
+          audio: audio,
+          openEngine: (path) => TranscribeEngine(path, open: () => bindings),
+        );
+        addTearDown(driver.dispose);
+
+        await driver.start();
+        await driver.stop();
+
+        expect(sawFinal, isTrue);
+        expect(sawTokens, finalTokens);
+        expect(sawScore, score);
+        expect(driver.isFinalTranscript, isFalse);
+        expect(driver.lastTokens, isEmpty);
+        expect(
+          await driver.rescoreSpan(
+            t0Ms: 0,
+            t1Ms: 440,
+            leftContext: '',
+            expectedSpan: 'words',
+            heardSpan: 'heard',
+            rightContext: '',
+          ),
+          isNull,
+        );
+      },
+    );
 
     test(
       'concurrent stop calls share completion until final delivery',

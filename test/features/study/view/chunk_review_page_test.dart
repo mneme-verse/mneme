@@ -155,6 +155,7 @@ void main() {
     when(() => bindings.streamFeed(any(), any())).thenReturn(0);
     when(() => bindings.streamFinalize(any())).thenReturn(0);
     when(() => bindings.streamText(any())).thenReturn('Alpha beta gamma');
+    when(() => bindings.tokens(any())).thenReturn(const []);
   });
 
   RecitationDriver makeDriver() => RecitationDriver(
@@ -470,6 +471,34 @@ void main() {
 
         // 1) Take with a mistake -> shows mistakes banner.
         when(() => bindings.streamText(any())).thenReturn('Alpha wrong gamma');
+        when(() => bindings.supportsRescore).thenReturn(true);
+        when(() => bindings.tokens(any())).thenReturn(const [
+          TimedToken(text: 'Alpha ', t0Ms: 0, t1Ms: 160),
+          TimedToken(text: 'wrong ', t0Ms: 160, t1Ms: 360),
+          TimedToken(text: 'gamma', t0Ms: 360, t1Ms: 560),
+        ]);
+        when(
+          () => bindings.gigaamRescoreSpan(
+            any(),
+            t0Ms: any(named: 't0Ms'),
+            t1Ms: any(named: 't1Ms'),
+            expectedSpan: any(named: 'expectedSpan'),
+            heardSpan: any(named: 'heardSpan'),
+            leftContext: any(named: 'leftContext'),
+            rightContext: any(named: 'rightContext'),
+          ),
+        ).thenReturn(
+          const AcousticRescoreResult(
+            expectedScore: -3,
+            heardScore: -1,
+            deltaScore: -2,
+            expectedMinTokenLogp: -3,
+            heardMinTokenLogp: -0.5,
+            expectedTokenCount: 1,
+            heardTokenCount: 1,
+            frameCount: 5,
+          ),
+        );
         await pumpApp(
           tester,
           ChunkReviewPage(
@@ -492,6 +521,18 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('1 mistake · 67%'), findsOneWidget);
+        verify(
+          () => bindings.gigaamRescoreSpan(
+            any(),
+            t0Ms: any(named: 't0Ms'),
+            t1Ms: any(named: 't1Ms'),
+            expectedSpan: 'beta',
+            heardSpan: 'wrong',
+            leftContext: any(named: 'leftContext'),
+            rightContext: any(named: 'rightContext'),
+          ),
+        ).called(1);
+        when(() => bindings.tokens(any())).thenReturn(const []);
 
         // 2) Partial take -> shows percentage banner.
         when(() => bindings.streamText(any())).thenReturn('Alpha beta');

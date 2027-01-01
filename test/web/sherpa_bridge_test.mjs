@@ -72,6 +72,8 @@ function createHarness({
   function mockCreateVad(_module, cfg) {
     vadStats.configs.push(cfg);
     let activeSpeech = [];
+    let activeStart = 0;
+    let totalSamples = 0;
     const segments = [];
     return {
       acceptWaveform(samples) {
@@ -81,6 +83,7 @@ function createHarness({
           if (v > peak) peak = v;
         }
         if (peak >= 0.5) {
+          if (activeSpeech.length === 0) activeStart = totalSamples;
           activeSpeech.push(Float32Array.from(samples));
         } else if (activeSpeech.length > 0) {
           const total = activeSpeech.reduce((acc, c) => acc + c.length, 0);
@@ -90,9 +93,10 @@ function createHarness({
             merged.set(c, off);
             off += c.length;
           }
-          segments.push({ start: 0, samples: merged });
+          segments.push({ start: activeStart, samples: merged });
           activeSpeech = [];
         }
+        totalSamples += samples.length;
       },
       isEmpty() {
         return segments.length === 0;
@@ -113,13 +117,15 @@ function createHarness({
             merged.set(c, off);
             off += c.length;
           }
-          segments.push({ start: 0, samples: merged });
+          segments.push({ start: activeStart, samples: merged });
           activeSpeech = [];
         }
       },
       reset() {
         vadStats.resets++;
         activeSpeech = [];
+        activeStart = 0;
+        totalSamples = 0;
         segments.length = 0;
       },
       free() {
@@ -303,7 +309,11 @@ function createHarness({
         isReady: () => false,
         decode: () => {},
         getResult(s) {
-          return { text: `stream-${s.id}-chunks-${s.chunks.length}` };
+          return {
+            text: `stream-${s.id}-chunks-${s.chunks.length}`,
+            tokens: ['stream', `-${s.id}`],
+            timestamps: [0.08, 0.24],
+          };
         },
         free: () => {},
       };
@@ -326,6 +336,8 @@ function createHarness({
         const hwTag = s.hotwords ? `-hw` : '';
         return {
           text: `offline-${s.id}-dim${this.cfg.featConfig.featureDim}-samples-${s.totalSamples}${hwTag}`,
+          tokens: ['off', 'line'],
+          timestamps: [0.1, 0.3],
         };
       }
       free() {}
@@ -921,5 +933,59 @@ test('fetchCachedBytes does not amplify non-retryable HTTP errors into 16 reques
   await assert.rejects(() => h.bridge.prepare(h.config), /HTTP 404/);
   assert.equal(encoderAttempts, 1);
 });
+
+test('getTokensJson exposes timestamps for online and offline live+finalize and clears on begin', async () => {
+  // Online streaming mode.
+  const online = createHarness();
+  const s1 = await online.bridge.prepare(online.config);
+  assert.equal(online.bridge.getTokensJson(s1), '[]');
+  online.bridge.begin(s1);
+  online.bridge.feed(s1, new Float32Array(1600));
+  await new Promise((r) => setTimeout(r, 10));
+  const onlineLive = JSON.parse(online.bridge.getTokensJson(s1));
+  assert.equal(onlineLive.length, 2);
+  assert.equal(onlineLive[0].t0, 80);
+  assert.equal(onlineLive[0].t1, 240);
+  assert.equal(onlineLive[0].t, 'stream');
+  assert.equal(onlineLive[1].t, '-1');
+
+  await online.bridge.finalize(s1);
+  const onlineFinal = JSON.parse(online.bridge.getTokensJson(s1));
+  assert.equal(onlineFinal.length, 2);
+  assert.equal(onlineFinal[0].t, 'stream');
+
+  // begin() on a new session starts with cleared tokens.
+  const s2 = await online.bridge.prepare(online.config);
+  online.bridge.begin(s2);
+  assert.equal(online.bridge.getTokensJson(s2), '[]');
+  online.bridge.dispose(s1);
+  online.bridge.dispose(s2);
+
+  // Offline VAD mode with multiple segments accumulates frame offsets.
+  const offline = createHarness({ withVad: true });
+  const s3 = await offline.bridge.prepare(offline.offlineConfig);
+  const speech = () => new Float32Array(8192).fill(0.8);
+  const silence = () => new Float32Array(512).fill(0.0);
+  offline.bridge.begin(s3);
+  offline.bridge.feed(s3, speech());
+  offline.bridge.feed(s3, silence());
+  await new Promise((r) => setTimeout(r, 15));
+  const seg1Tokens = JSON.parse(offline.bridge.getTokensJson(s3));
+  assert.equal(seg1Tokens.length, 2);
+  assert.equal(seg1Tokens[0].t, 'off');
+  assert.equal(seg1Tokens[0].t0, 100);
+  assert.equal(seg1Tokens[0].t1, 300);
+
+  offline.bridge.feed(s3, speech());
+  await offline.bridge.finalize(s3);
+  const allTokens = JSON.parse(offline.bridge.getTokensJson(s3));
+  assert.equal(allTokens.length, 5);
+  assert.equal(allTokens[2].t, ' ');
+  assert.equal(allTokens[2].t0, seg1Tokens[1].t1);
+  assert.ok(allTokens[3].t0 >= seg1Tokens[1].t1);
+  assert.equal(allTokens[3].t, 'off');
+  offline.bridge.dispose(s3);
+});
+
 
 

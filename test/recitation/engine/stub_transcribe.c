@@ -368,3 +368,92 @@ const float *transcribe_vad_probs(const void *session) {
   if (session == NULL || stub_vad_last_count <= 0) return NULL;
   return &stub_vad_last_prob;
 }
+
+typedef struct {
+  uint64_t struct_size;
+  int32_t id;
+  float p;
+  int64_t t0_ms;
+  int64_t t1_ms;
+  int32_t seg_index;
+  int32_t word_index;
+  const char *text;
+} stub_token;
+
+typedef struct {
+  uint64_t struct_size;
+  float expected_score;
+  float heard_score;
+  float delta_score;
+  float expected_min_token_logp;
+  float heard_min_token_logp;
+  int32_t n_expected_tokens;
+  int32_t n_heard_tokens;
+  int32_t n_frames;
+} stub_gigaam_rescore_result;
+
+int transcribe_n_tokens(const void *session) {
+  if (session == NULL) return 0;
+  return 2;
+}
+
+void transcribe_token_init(stub_token *out) {
+  if (out == NULL) return;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = sizeof(*out);
+}
+
+int transcribe_get_token(const void *session, int i, stub_token *out) {
+  if (out == NULL) return 1;
+  if (out->struct_size < sizeof(stub_token)) return 2;
+  if (session == NULL || i < 0 || i >= 2) return 0;
+  out->id = i;
+  out->p = 0.9f;
+  if (i == 0) {
+    out->t0_ms = 0;
+    out->t1_ms = 80;
+    out->text = "stub ";
+  } else {
+    out->t0_ms = 80;
+    out->t1_ms = 240;
+    out->text = "transcript";
+  }
+  out->seg_index = 0;
+  out->word_index = i;
+  return 0;
+}
+
+#ifndef STUB_NO_RESCORE
+void transcribe_gigaam_rescore_result_init(stub_gigaam_rescore_result *out) {
+  if (out == NULL) return;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = sizeof(*out);
+}
+
+int transcribe_gigaam_rescore_span(void *session, int64_t t0_ms, int64_t t1_ms,
+                                   const char *left_context,
+                                   const char *expected_span,
+                                   const char *heard_span,
+                                   const char *right_context, float ilm_weight,
+                                   stub_gigaam_rescore_result *out) {
+  (void)left_context;
+  (void)right_context;
+  (void)ilm_weight;
+  if (session == NULL || out == NULL || expected_span == NULL ||
+      expected_span[0] == '\0') {
+    return 1;
+  }
+  if (out->struct_size < sizeof(stub_gigaam_rescore_result)) return 2;
+  if (t1_ms <= t0_ms) return 1;
+  const bool positive = strncmp(expected_span, "ok:", 3) == 0;
+  out->expected_score = positive ? -1.5f : -4.5f;
+  out->heard_score = -2.5f;
+  out->delta_score = out->expected_score - out->heard_score;
+  out->expected_min_token_logp = positive ? -0.8f : -3.8f;
+  out->heard_min_token_logp = -1.2f;
+  out->n_expected_tokens = 2;
+  out->n_heard_tokens = (heard_span != NULL && heard_span[0] != '\0') ? 1 : 0;
+  out->n_frames = (int32_t)((t1_ms - t0_ms) / 40);
+  return 0;
+}
+#endif

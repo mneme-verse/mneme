@@ -139,6 +139,7 @@ void main() {
     when(
       () => bindings.streamText(any()),
     ).thenReturn('Once upon a midnight dreary');
+    when(() => bindings.tokens(any())).thenReturn(const []);
   });
 
   RecitationDriver openDriver() => RecitationDriver(
@@ -249,6 +250,36 @@ void main() {
     testWidgets('a wrong word renders the wrong tally', (tester) async {
       final driver = openDriver();
       addTearDown(driver.dispose);
+      when(() => bindings.supportsRescore).thenReturn(true);
+      when(() => bindings.tokens(any())).thenReturn(const [
+        TimedToken(text: 'Once ', t0Ms: 0, t1Ms: 120),
+        TimedToken(text: 'upon ', t0Ms: 120, t1Ms: 240),
+        TimedToken(text: 'a ', t0Ms: 240, t1Ms: 320),
+        TimedToken(text: 'banana ', t0Ms: 320, t1Ms: 560),
+        TimedToken(text: 'dreary', t0Ms: 560, t1Ms: 800),
+      ]);
+      when(
+        () => bindings.gigaamRescoreSpan(
+          any(),
+          t0Ms: any(named: 't0Ms'),
+          t1Ms: any(named: 't1Ms'),
+          expectedSpan: any(named: 'expectedSpan'),
+          heardSpan: any(named: 'heardSpan'),
+          leftContext: any(named: 'leftContext'),
+          rightContext: any(named: 'rightContext'),
+        ),
+      ).thenReturn(
+        const AcousticRescoreResult(
+          expectedScore: -3,
+          heardScore: -1,
+          deltaScore: -2,
+          expectedMinTokenLogp: -3,
+          heardMinTokenLogp: -0.5,
+          expectedTokenCount: 1,
+          heardTokenCount: 1,
+          frameCount: 6,
+        ),
+      );
       await pumpPage(tester, driver);
       await tester.pump();
       await tester.pump();
@@ -258,6 +289,17 @@ void main() {
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('tally-substituted')), findsOneWidget);
+      verify(
+        () => bindings.gigaamRescoreSpan(
+          any(),
+          t0Ms: any(named: 't0Ms'),
+          t1Ms: any(named: 't1Ms'),
+          expectedSpan: 'midnight',
+          heardSpan: 'banana',
+          leftContext: any(named: 'leftContext'),
+          rightContext: any(named: 'rightContext'),
+        ),
+      ).called(1);
     });
 
     testWidgets(

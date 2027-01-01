@@ -27,6 +27,7 @@ void main() {
     ).thenReturn(0);
     when(() => bindings.streamFinalize(any())).thenReturn(0);
     when(() => bindings.streamText(any())).thenReturn('hello world');
+    when(() => bindings.tokens(any())).thenReturn(const []);
     when(
       () => bindings.streamSetVocabulary(
         any(),
@@ -739,6 +740,160 @@ void main() {
         ).called(1);
 
         engine.dispose();
+      },
+    );
+
+    test(
+      'lastTokens updates on stream text, offline run, and clears on '
+      'begin/dispose',
+      () async {
+        const sampleTokens = [
+          TimedToken(text: 'hello ', t0Ms: 0, t1Ms: 120),
+          TimedToken(text: 'world', t0Ms: 120, t1Ms: 320),
+        ];
+        when(() => bindings.tokens(any())).thenReturn(sampleTokens);
+
+        final engine = openEngine();
+        expect(engine.lastTokens, isEmpty);
+
+        engine
+          ..begin()
+          ..feed(Float32List(160));
+        expect(engine.text(), 'hello world');
+        expect(engine.lastTokens, sampleTokens);
+
+        expect(await engine.finalize(), 'hello world');
+        expect(engine.lastTokens, sampleTokens);
+
+        engine.begin();
+        expect(engine.lastTokens, isEmpty);
+
+        engine.dispose();
+        expect(engine.lastTokens, isEmpty);
+      },
+    );
+
+    test(
+      'rescoreSpan validates inputs, supports direct bindings, and returns '
+      'null when disposed or unsupported',
+      () async {
+        when(() => bindings.supportsRescore).thenReturn(true);
+        const expected = AcousticRescoreResult(
+          expectedScore: -1,
+          heardScore: -2,
+          deltaScore: 1,
+          expectedMinTokenLogp: -0.4,
+          heardMinTokenLogp: -1.2,
+          expectedTokenCount: 1,
+          heardTokenCount: 1,
+          frameCount: 10,
+        );
+        when(
+          () => bindings.gigaamRescoreSpan(
+            any(),
+            t0Ms: any(named: 't0Ms'),
+            t1Ms: any(named: 't1Ms'),
+            expectedSpan: any(named: 'expectedSpan'),
+            heardSpan: any(named: 'heardSpan'),
+            leftContext: any(named: 'leftContext'),
+            rightContext: any(named: 'rightContext'),
+          ),
+        ).thenReturn(expected);
+
+        final engine = openEngine()..begin();
+        expect(
+          await engine.rescoreSpan(
+            t0Ms: 0,
+            t1Ms: 400,
+            leftContext: '',
+            expectedSpan: '   ',
+            heardSpan: 'heard',
+            rightContext: '',
+          ),
+          isNull,
+        );
+        expect(
+          await engine.rescoreSpan(
+            t0Ms: 400,
+            t1Ms: 400,
+            leftContext: '',
+            expectedSpan: 'expected',
+            heardSpan: 'heard',
+            rightContext: '',
+          ),
+          isNull,
+        );
+        final res = await engine.rescoreSpan(
+          t0Ms: 100,
+          t1Ms: 500,
+          expectedSpan: 'чудное',
+          heardSpan: 'чудно',
+          leftContext: 'помню',
+          rightContext: 'мгновенье',
+        );
+        expect(res, expected);
+        verify(
+          () => bindings.gigaamRescoreSpan(
+            any(),
+            t0Ms: 100,
+            t1Ms: 500,
+            expectedSpan: 'чудное',
+            heardSpan: 'чудно',
+            leftContext: 'помню',
+            rightContext: 'мгновенье',
+          ),
+        ).called(1);
+
+        when(() => bindings.supportsRescore).thenReturn(false);
+        expect(
+          await engine.rescoreSpan(
+            t0Ms: 100,
+            t1Ms: 500,
+            leftContext: '',
+            expectedSpan: 'чудное',
+            heardSpan: 'чудно',
+            rightContext: '',
+          ),
+          isNull,
+        );
+
+        when(() => bindings.supportsRescore).thenReturn(true);
+        engine.dispose();
+        expect(
+          await engine.rescoreSpan(
+            t0Ms: 100,
+            t1Ms: 500,
+            leftContext: '',
+            expectedSpan: 'чудное',
+            heardSpan: 'чудно',
+            rightContext: '',
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'non-streaming offline finalize captures lastTokens from bindings',
+      () async {
+        const offlineTokens = [
+          TimedToken(text: 'привет ', t0Ms: 40, t1Ms: 200),
+          TimedToken(text: 'мир', t0Ms: 200, t1Ms: 400),
+        ];
+        when(
+          () => bindings.streamBegin(any()),
+        ).thenReturn(TranscribeBindings.statusNotImplemented);
+        when(() => bindings.run(any(), any())).thenReturn(0);
+        when(() => bindings.fullText(any())).thenReturn('привет мир');
+        when(() => bindings.tokens(any())).thenReturn(offlineTokens);
+
+        final engine = openEngine()
+          ..begin()
+          ..feed(Float32List.fromList([0.25, -0.25]));
+        expect(await engine.finalize(), 'привет мир');
+        expect(engine.lastTokens, offlineTokens);
+        engine.dispose();
+        expect(engine.lastTokens, isEmpty);
       },
     );
   });

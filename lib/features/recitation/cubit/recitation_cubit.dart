@@ -169,6 +169,18 @@ class RecitationState {
   }
 }
 
+/// Optional callback invoked to verify disputed word spans against cached
+/// acoustic encoder frames.
+typedef AcousticSpanRescorer = Future<AcousticRescoreResult?> Function({
+  required int t0Ms,
+  required int t1Ms,
+  required String leftContext,
+  required String expectedSpan,
+  required String rightContext,
+  String? heardSpan,
+  double ilmWeight,
+});
+
 /// Scores live transcripts against the corpus and reports word feedback.
 ///
 /// The cubit never invents transcript words: [onTranscript] takes recognizer
@@ -183,6 +195,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     this._numberNormalizer,
     this.autoDownloadGuard,
     this.onCellularAutoDownloadBlocked,
+    this.rescoreSpan,
     String? languageFilter,
     String? preferredAuthor,
   }) : _languageFilter = (languageFilter == null || languageFilter.isEmpty)
@@ -205,6 +218,9 @@ class RecitationCubit extends Cubit<RecitationState> {
   static const _anchorDriftOffsets = [0, -1, 1, -2, 2, -3, 3, -4, 4];
   static const _passagePrefetchRankRatio = 1.4;
   static const _passagePrefetchMinScore = 2.0;
+  static const _rescoreIlmWeight = 0.2;
+  static const _rescoreDeltaThreshold = 0.0;
+  static const _rescoreMinTokenLogpThreshold = -2.5;
 
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;
@@ -213,8 +229,11 @@ class RecitationCubit extends Cubit<RecitationState> {
   final AutoDownloadGuard? autoDownloadGuard;
   final void Function(VoidCallback onAllowAlways)?
   onCellularAutoDownloadBlocked;
+  final AcousticSpanRescorer? rescoreSpan;
   String? _languageFilter;
   final String? _normalizedPreferredAuthor;
+
+  final Map<String, bool> _rescoreCache = <String, bool>{};
 
   /// Updates the corpus language filter used by FTS candidate retrieval.
   void setLanguageFilter(String? languageFilter) {
@@ -288,6 +307,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     _segmentPrefixAnchor = const [];
     _segmentStartAnchor = const [];
     _lastFullKeys = const [];
+    _rescoreCache.clear();
   }
 
   /// Updates the focused practice target and resets the cubit to idle.
@@ -375,7 +395,11 @@ class RecitationCubit extends Cubit<RecitationState> {
   }
 
   /// Scores one recognizer transcript, interim or final.
-  Future<void> onTranscript(String text) async {
+  Future<void> onTranscript(
+    String text, {
+    List<TimedToken>? tokens,
+    bool isFinal = false,
+  }) async {
     if (isClosed || state.phase != RecitationPhase.listening) return;
     _latestTranscript = text;
 
@@ -436,6 +460,17 @@ class RecitationCubit extends Cubit<RecitationState> {
           score: located.score,
           trailingAfterEnd: false,
         ),
+      );
+      await _maybeVerifyDisputedSpans(
+        located: located,
+        fullNormalized: fullNormalized,
+        segStart: 0,
+        hypothesisKeys: fullKeys,
+        displayHypothesis: text,
+        tokens: tokens,
+        isFinal: isFinal,
+        attempt: attempt,
+        trailingAfterEnd: false,
       );
       return;
     }
@@ -503,7 +538,7 @@ class RecitationCubit extends Cubit<RecitationState> {
             ? minLocatedWords
             : _midPoemSwitchMinWords;
         if (tailLength < probeThreshold) {
-          _attempt++;
+          final attempt = ++_attempt;
           _pendingText = null;
           emit(
             state.copyWith(
@@ -515,15 +550,30 @@ class RecitationCubit extends Cubit<RecitationState> {
               trailingAfterEnd: nearEnd && tailLength > 0,
             ),
           );
+          await _maybeVerifyDisputedSpans(
+            located: extended,
+            fullNormalized: fullNormalized,
+            segStart: segStart,
+            hypothesisKeys: activeKeys,
+            displayHypothesis: activeText,
+            tokens: tokens,
+            isFinal: isFinal,
+            attempt: attempt,
+            trailingAfterEnd: nearEnd && tailLength > 0,
+          );
           return;
         }
       }
     }
 
-    await _runLookupLoop(text);
+    await _runLookupLoop(text, tokens: tokens, isFinal: isFinal);
   }
 
-  Future<void> _runLookupLoop(String initialText) async {
+  Future<void> _runLookupLoop(
+    String initialText, {
+    List<TimedToken>? tokens,
+    bool isFinal = false,
+  }) async {
     _lookupInFlight = true;
     final idle = Completer<void>();
     _lookupIdle = idle;
@@ -740,6 +790,17 @@ class RecitationCubit extends Cubit<RecitationState> {
                   score: located.score,
                   trailingAfterEnd: false,
                 ),
+              );
+              await _maybeVerifyDisputedSpans(
+                located: located,
+                fullNormalized: fullNormalized,
+                segStart: segStart,
+                hypothesisKeys: activeKeys,
+                displayHypothesis: displayHypothesis,
+                tokens: tokens,
+                isFinal: isFinal,
+                attempt: attempt,
+                trailingAfterEnd: false,
               );
             }
           }
@@ -1186,6 +1247,7 @@ class RecitationCubit extends Cubit<RecitationState> {
       longestCorrectRun: alignment.longestCorrectRun,
       matchedRunCount: alignment.matchedRunCount,
       isolatedMatches: alignment.isolatedMatches,
+      alignment: alignment,
     );
   }
 
@@ -1502,6 +1564,7 @@ class RecitationCubit extends Cubit<RecitationState> {
           longestCorrectRun: alignment.longestCorrectRun,
           matchedRunCount: alignment.matchedRunCount,
           isolatedMatches: alignment.isolatedMatches,
+          alignment: alignment,
         );
       }
     }
@@ -1589,6 +1652,130 @@ class RecitationCubit extends Cubit<RecitationState> {
     return passageId < best.passageId;
   }
 
+  Future<void> _maybeVerifyDisputedSpans({
+    required _Located located,
+    required NormalizedText fullNormalized,
+    required int segStart,
+    required List<String> hypothesisKeys,
+    required String displayHypothesis,
+    required List<TimedToken>? tokens,
+    required bool isFinal,
+    required int attempt,
+    required bool trailingAfterEnd,
+  }) async {
+    final rescorer = rescoreSpan;
+    if (rescorer == null || tokens == null || tokens.isEmpty) return;
+    final alignment = located.alignment;
+    if (alignment == null || alignment.disputedSpans.isEmpty) return;
+
+    final fullTimings = alignTokenTimingsToWords(
+      normalized: fullNormalized,
+      tokens: tokens,
+    );
+    final activeTimings = segStart == 0
+        ? fullTimings
+        : (segStart < fullTimings.length
+              ? fullTimings.sublist(segStart)
+              : const <WordTiming?>[]);
+    final passage = located.passage;
+    final expTokens = passage.normalizedText.tokens;
+    final expectedKeys = [
+      for (var i = passage.startToken; i < passage.endToken; i++)
+        expTokens[i].key,
+    ];
+
+    final confirmed = <int>{};
+    for (final span in alignment.disputedSpans) {
+      if (span.expEnd - span.expStart > 2) continue;
+      if (span.rightAnchorExpIndex == null && !isFinal) continue;
+      final window = span.computeAudioWindow(activeTimings);
+      if (window == null) continue;
+
+      final leftCtx = span.leftAnchorExpIndex != null
+          ? expectedKeys[span.leftAnchorExpIndex!]
+          : '';
+      final expSpan = expectedKeys
+          .sublist(span.expStart, span.expEnd)
+          .join(' ');
+      final heardSpan = span.hypEnd > span.hypStart
+          ? hypothesisKeys.sublist(span.hypStart, span.hypEnd).join(' ')
+          : null;
+      final rightCtx = span.rightAnchorExpIndex != null
+          ? expectedKeys[span.rightAnchorExpIndex!]
+          : '';
+      final cacheKey =
+          '${passage.poemId}:${passage.startToken}:${span.expStart}:'
+          '${span.expEnd}:${heardSpan ?? ""}:${window.t0Ms}:${window.t1Ms}';
+      bool accepted;
+      final cached = _rescoreCache[cacheKey];
+      if (cached != null) {
+        accepted = cached;
+      } else {
+        final result = await rescorer(
+          t0Ms: window.t0Ms,
+          t1Ms: window.t1Ms,
+          leftContext: leftCtx,
+          expectedSpan: expSpan,
+          heardSpan: heardSpan,
+          rightContext: rightCtx,
+          ilmWeight: _rescoreIlmWeight,
+        );
+        if (isClosed ||
+            attempt != _attempt ||
+            state.phase != RecitationPhase.listening) {
+          return;
+        }
+        accepted =
+            result != null &&
+            result.deltaScore >= _rescoreDeltaThreshold &&
+            result.expectedMinTokenLogp >= _rescoreMinTokenLogpThreshold;
+        _rescoreCache[cacheKey] = accepted;
+      }
+      if (accepted) {
+        for (var k = span.expStart; k < span.expEnd; k++) {
+          confirmed.add(k);
+        }
+      }
+    }
+    if (confirmed.isEmpty) return;
+    if (isClosed ||
+        attempt != _attempt ||
+        state.phase != RecitationPhase.listening) {
+      return;
+    }
+
+    final updated = applyAcousticConfirmations(
+      alignment: alignment,
+      confirmedExpectedIndices: confirmed,
+    );
+    final wrongWords = updated.words
+        .where((word) => word.verdict == WordVerdict.wrong)
+        .length;
+    final score = _alignmentScore(
+      alignment: updated,
+      expectedLength: expectedKeys.length,
+      hypothesisLength: hypothesisKeys.length,
+      wrongWords: wrongWords,
+    );
+    emit(
+      state.copyWith(
+        hypothesis: displayHypothesis,
+        located: passage,
+        feedback: [
+          for (final word in updated.words)
+            (
+              tokenIndex: word.tokenIndex + passage.startToken,
+              verdict: word.verdict,
+              heard: word.heard,
+            ),
+        ],
+        extraWords: updated.extraWords,
+        score: score,
+        trailingAfterEnd: trailingAfterEnd,
+      ),
+    );
+  }
+
   @override
   Future<void> close() {
     // Invalidate retrievals that outlive the widget: their attempt can no
@@ -1616,6 +1803,7 @@ class _Located {
     required this.longestCorrectRun,
     required this.matchedRunCount,
     required this.isolatedMatches,
+    this.alignment,
   });
 
   final LocatedPassage passage;
@@ -1631,4 +1819,5 @@ class _Located {
   final int longestCorrectRun;
   final int matchedRunCount;
   final int isolatedMatches;
+  final AlignmentResult? alignment;
 }

@@ -3,7 +3,10 @@ import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:mneme/recitation/engine/timed_transcript.dart';
 import 'package:path/path.dart' as p;
+
+export 'package:mneme/recitation/engine/timed_transcript.dart';
 
 /// Raw Dart FFI bindings for the transcribe.cpp C API subset the app uses.
 ///
@@ -207,6 +210,66 @@ class TranscribeBindings {
           ffi.Pointer<ffi.Float> Function(ffi.Pointer<ffi.Void>),
           ffi.Pointer<ffi.Float> Function(ffi.Pointer<ffi.Void>)
         >('transcribe_vad_probs');
+    _nTokens = _lib
+        .lookupFunction<
+          ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+          int Function(ffi.Pointer<ffi.Void>)
+        >('transcribe_n_tokens');
+    _tokenInit = _lib
+        .lookupFunction<
+          ffi.Void Function(ffi.Pointer<_TranscribeToken>),
+          void Function(ffi.Pointer<_TranscribeToken>)
+        >('transcribe_token_init');
+    _getToken = _lib
+        .lookupFunction<
+          ffi.Int32 Function(
+            ffi.Pointer<ffi.Void>,
+            ffi.Int32,
+            ffi.Pointer<_TranscribeToken>,
+          ),
+          int Function(
+            ffi.Pointer<ffi.Void>,
+            int,
+            ffi.Pointer<_TranscribeToken>,
+          )
+        >('transcribe_get_token');
+    try {
+      _rescoreResultInit = _lib
+          .lookupFunction<
+            ffi.Void Function(ffi.Pointer<_GigaamRescoreResult>),
+            void Function(ffi.Pointer<_GigaamRescoreResult>)
+          >('transcribe_gigaam_rescore_result_init');
+      _rescoreSpan = _lib
+          .lookupFunction<
+            ffi.Int32 Function(
+              ffi.Pointer<ffi.Void>,
+              ffi.Int64,
+              ffi.Int64,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Float,
+              ffi.Pointer<_GigaamRescoreResult>,
+            ),
+            int Function(
+              ffi.Pointer<ffi.Void>,
+              int,
+              int,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              double,
+              ffi.Pointer<_GigaamRescoreResult>,
+            )
+          >('transcribe_gigaam_rescore_span');
+      // Older native libraries may not export the rescore symbols yet.
+      // ignore: avoid_catching_errors
+    } on ArgumentError {
+      _rescoreResultInit = null;
+      _rescoreSpan = null;
+    }
   }
 
   /// Status code for success; every other code is a failure.
@@ -281,6 +344,28 @@ class TranscribeBindings {
   late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<_VadResult>)
   _vadGetResult;
   late final ffi.Pointer<ffi.Float> Function(ffi.Pointer<ffi.Void>) _vadProbs;
+  late final int Function(ffi.Pointer<ffi.Void>) _nTokens;
+  late final void Function(ffi.Pointer<_TranscribeToken>) _tokenInit;
+  late final int Function(
+    ffi.Pointer<ffi.Void>,
+    int,
+    ffi.Pointer<_TranscribeToken>,
+  )
+  _getToken;
+  late final void Function(ffi.Pointer<_GigaamRescoreResult>)?
+  _rescoreResultInit;
+  late final int Function(
+    ffi.Pointer<ffi.Void>,
+    int,
+    int,
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    double,
+    ffi.Pointer<_GigaamRescoreResult>,
+  )?
+  _rescoreSpan;
 
   /// Opens the platform library; throws [ArgumentError] when absent from
   /// every candidate location.
@@ -578,6 +663,93 @@ class TranscribeBindings {
       calloc.free(result);
     }
   }
+
+  /// Reads per-token timestamps from the most recent offline or streaming run.
+  List<TimedToken> tokens(ffi.Pointer<ffi.Void> session) {
+    final count = _nTokens(session);
+    if (count <= 0) return const [];
+    final row = calloc<_TranscribeToken>();
+    try {
+      final out = <TimedToken>[];
+      for (var i = 0; i < count; i++) {
+        _tokenInit(row);
+        if (_getToken(session, i, row) != statusOk) break;
+        final textPtr = row.ref.text;
+        if (textPtr == ffi.nullptr) continue;
+        out.add(
+          TimedToken(
+            text: textPtr.toDartString(),
+            t0Ms: row.ref.t0Ms,
+            t1Ms: row.ref.t1Ms,
+          ),
+        );
+      }
+      return out;
+    } finally {
+      calloc.free(row);
+    }
+  }
+
+  /// Whether the loaded native library exports GigaAM acoustic rescoring.
+  bool get supportsRescore =>
+      _rescoreResultInit != null && _rescoreSpan != null;
+
+  /// Scores `(leftContext + expectedSpan + rightContext)` vs
+  /// `(leftContext + heardSpan + rightContext)` over cached encoder frames in
+  /// `[t0Ms, t1Ms]`. Returns `null` when unsupported or rescoring fails.
+  AcousticRescoreResult? gigaamRescoreSpan(
+    ffi.Pointer<ffi.Void> session, {
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    String? heardSpan,
+    double ilmWeight = 0.2,
+  }) {
+    final init = _rescoreResultInit;
+    final fn = _rescoreSpan;
+    if (init == null || fn == null || expectedSpan.isEmpty) return null;
+    final leftPtr = leftContext.toNativeUtf8();
+    final expPtr = expectedSpan.toNativeUtf8();
+    final heardPtr = heardSpan == null || heardSpan.isEmpty
+        ? ffi.nullptr
+        : heardSpan.toNativeUtf8();
+    final rightPtr = rightContext.toNativeUtf8();
+    final out = calloc<_GigaamRescoreResult>();
+    try {
+      init(out);
+      final status = fn(
+        session,
+        t0Ms,
+        t1Ms,
+        leftPtr,
+        expPtr,
+        heardPtr,
+        rightPtr,
+        ilmWeight,
+        out,
+      );
+      if (status != statusOk) return null;
+      return AcousticRescoreResult(
+        expectedScore: out.ref.expectedScore,
+        heardScore: out.ref.heardScore,
+        deltaScore: out.ref.deltaScore,
+        expectedMinTokenLogp: out.ref.expectedMinTokenLogp,
+        heardMinTokenLogp: out.ref.heardMinTokenLogp,
+        expectedTokenCount: out.ref.nExpectedTokens,
+        heardTokenCount: out.ref.nHeardTokens,
+        frameCount: out.ref.nFrames,
+      );
+    } finally {
+      calloc
+        ..free(leftPtr)
+        ..free(expPtr)
+        ..free(rightPtr)
+        ..free(out);
+      if (heardPtr != ffi.nullptr) calloc.free(heardPtr);
+    }
+  }
 }
 
 /// Full layout of `transcribe_stream_text` from `transcribe.h`.
@@ -688,4 +860,61 @@ final class _SessionParams extends ffi.Struct {
 
   @ffi.Int32()
   external int nCtx;
+}
+
+/// Full layout of `transcribe_token` from `include/transcribe.h`.
+final class _TranscribeToken extends ffi.Struct {
+  @ffi.Uint64()
+  external int structSize;
+
+  @ffi.Int32()
+  external int id;
+
+  @ffi.Float()
+  external double p;
+
+  @ffi.Int64()
+  external int t0Ms;
+
+  @ffi.Int64()
+  external int t1Ms;
+
+  @ffi.Int32()
+  external int segIndex;
+
+  @ffi.Int32()
+  external int wordIndex;
+
+  external ffi.Pointer<Utf8> text;
+}
+
+/// Full layout of `transcribe_gigaam_rescore_result` from
+/// `include/transcribe.h`.
+final class _GigaamRescoreResult extends ffi.Struct {
+  @ffi.Uint64()
+  external int structSize;
+
+  @ffi.Float()
+  external double expectedScore;
+
+  @ffi.Float()
+  external double heardScore;
+
+  @ffi.Float()
+  external double deltaScore;
+
+  @ffi.Float()
+  external double expectedMinTokenLogp;
+
+  @ffi.Float()
+  external double heardMinTokenLogp;
+
+  @ffi.Int32()
+  external int nExpectedTokens;
+
+  @ffi.Int32()
+  external int nHeardTokens;
+
+  @ffi.Int32()
+  external int nFrames;
 }

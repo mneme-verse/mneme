@@ -8,6 +8,8 @@ import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/resources/wake_lock.dart';
 
+export 'package:mneme/recitation/engine/timed_transcript.dart';
+
 /// Microphone permission was denied.
 class RecitationPermissionDenied implements Exception {
   /// Creates a denial notice.
@@ -98,12 +100,45 @@ class RecitationDriver {
   var _disposed = false;
   var _keepAliveActive = false;
   String? _lastText;
+  List<TimedToken> _lastTokens = const [];
+  var _isFinalDelivery = false;
   BytesBuilder? _recordedPcm;
   RecordedAudio? _lastRecording;
   Future<void>? _stopping;
 
   /// The PCM16 audio captured during the most recent completed take, or null.
   RecordedAudio? get lastRecording => _lastRecording;
+
+  /// Token-level timestamps corresponding to the most recently delivered
+  /// transcript snapshot.
+  List<TimedToken> get lastTokens => _lastTokens;
+
+  /// True while the driver is delivering the finalized transcript snapshot.
+  bool get isFinalTranscript => _isFinalDelivery;
+
+  /// Scores a disputed span acoustically against the active native session,
+  /// returning `null` when idle, disposed, or unsupported.
+  Future<AcousticRescoreResult?> rescoreSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    String? heardSpan,
+    double ilmWeight = 0.2,
+  }) async {
+    final engine = _engine;
+    if (engine == null || _disposed) return null;
+    return engine.rescoreSpan(
+      t0Ms: t0Ms,
+      t1Ms: t1Ms,
+      leftContext: leftContext,
+      expectedSpan: expectedSpan,
+      heardSpan: heardSpan,
+      rightContext: rightContext,
+      ilmWeight: ilmWeight,
+    );
+  }
 
   /// Drops transcripts when no owner is wired.
   static void _ignore(String _) {}
@@ -191,6 +226,8 @@ class RecitationDriver {
         _engine = engine;
         _listening = true;
         _lastText = null;
+        _lastTokens = const [];
+        _isFinalDelivery = false;
         _lastRecording = null;
         _recordedPcm = BytesBuilder();
         _subscription = stream.listen(
@@ -268,6 +305,7 @@ class RecitationDriver {
   void _deliverTranscript(String text) {
     if (text != _lastText) {
       _lastText = text;
+      _lastTokens = _engine?.lastTokens ?? const [];
       final pending = onTranscript(text);
       if (pending is Future<void>) unawaited(pending);
     }
@@ -283,6 +321,8 @@ class RecitationDriver {
     if (!_listening) return;
     _listening = false;
     _lastText = null;
+    _lastTokens = const [];
+    _isFinalDelivery = false;
     _recordedPcm = null;
     onAudioLevel?.call(0);
     try {
@@ -352,29 +392,35 @@ class RecitationDriver {
     }
   }
 
-  /// Finalizes and frees the session, then delivers the final transcript
-  /// unless the driver was disposed while finalization was pending.
+  /// Finalizes the session, delivers the final transcript while keeping the
+  /// engine alive for optional post-take acoustic span rescoring, then frees
+  /// native resources.
   Future<void> _releaseEngine() async {
     final engine = _engine;
-    _engine = null;
     if (engine == null) return;
     engine
       ..onText = null
       ..onError = null;
-    final String finalText;
     try {
-      finalText = await engine.finalize();
+      final finalText = await engine.finalize();
+      if (_disposed) return;
+      _lastTokens = engine.lastTokens;
+      _isFinalDelivery = true;
+      await onTranscript(finalText);
     } finally {
+      _isFinalDelivery = false;
+      _lastTokens = const [];
+      if (identical(_engine, engine)) _engine = null;
       engine.dispose();
     }
-    if (_disposed) return;
-    await onTranscript(finalText);
   }
 
   Future<void> dispose() async {
     _disposed = true;
     _listening = false;
     _lastText = null;
+    _lastTokens = const [];
+    _isFinalDelivery = false;
     _recordedPcm = null;
     _lastRecording = null;
     await _subscription?.cancel();

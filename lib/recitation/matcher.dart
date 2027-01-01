@@ -10,9 +10,11 @@ library;
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/cross_script_phonetics.dart';
+import 'package:mneme/recitation/engine/timed_transcript.dart';
 import 'package:mneme/recitation/number_normalizer.dart';
 
 export 'package:mneme/recitation/cross_script_phonetics.dart';
+export 'package:mneme/recitation/engine/timed_transcript.dart';
 export 'package:mneme/recitation/number_normalizer.dart';
 
 /// Verdict for one expected word.
@@ -39,6 +41,100 @@ typedef WordFeedback = ({
   String? heard,
 });
 
+/// Contiguous wrong expected tokens paired with their aligned hypothesis span
+/// and nearest correct anchor words for acoustic rescoring.
+class DisputedSpan {
+  /// Creates a disputed span.
+  const DisputedSpan({
+    required this.expStart,
+    required this.expEnd,
+    required this.hypStart,
+    required this.hypEnd,
+    required this.isDeletion,
+    this.leftAnchorExpIndex,
+    this.rightAnchorExpIndex,
+    this.leftAnchorHypIndex,
+    this.rightAnchorHypIndex,
+  });
+
+  /// Inclusive start index in `expectedKeys`.
+  final int expStart;
+
+  /// Exclusive end index in `expectedKeys`.
+  final int expEnd;
+
+  /// Inclusive start index in `hypothesisKeys` (equals [hypEnd] on deletions).
+  final int hypStart;
+
+  /// Exclusive end index in `hypothesisKeys`.
+  final int hypEnd;
+
+  /// Whether no hypothesis tokens aligned to this span (pure omission).
+  final bool isDeletion;
+
+  /// Nearest preceding [WordVerdict.correct] expected token index, if any.
+  final int? leftAnchorExpIndex;
+
+  /// Nearest following [WordVerdict.correct] expected token index, if any.
+  final int? rightAnchorExpIndex;
+
+  /// Hypothesis token index corresponding to [leftAnchorExpIndex], if any.
+  final int? leftAnchorHypIndex;
+
+  /// Hypothesis token index corresponding to [rightAnchorExpIndex], if any.
+  final int? rightAnchorHypIndex;
+
+  /// Computes a padded millisecond audio window covering the disputed span and
+  /// its surrounding anchors using [hypTimings], or `null` if no usable timing
+  /// bounds exist.
+  WordTiming? computeAudioWindow(
+    List<WordTiming?> hypTimings, {
+    int padMs = 160,
+    int edgeFallbackMs = 450,
+  }) {
+    WordTiming? timingAt(int? idx) {
+      if (idx == null || idx < 0 || idx >= hypTimings.length) return null;
+      return hypTimings[idx];
+    }
+
+    WordTiming? firstInRange(int start, int end) {
+      for (var i = start; i < end && i < hypTimings.length; i++) {
+        if (i >= 0 && hypTimings[i] != null) return hypTimings[i];
+      }
+      return null;
+    }
+
+    WordTiming? lastInRange(int start, int end) {
+      final hi = end < hypTimings.length ? end : hypTimings.length;
+      for (var i = hi - 1; i >= start && i >= 0; i--) {
+        if (hypTimings[i] != null) return hypTimings[i];
+      }
+      return null;
+    }
+
+    final left = timingAt(leftAnchorHypIndex);
+    final right = timingAt(rightAnchorHypIndex);
+    final midFirst = firstInRange(hypStart, hypEnd);
+    final midLast = lastInRange(hypStart, hypEnd);
+
+    var rawStart = left?.t0Ms ?? midFirst?.t0Ms;
+    var rawEnd = right?.t1Ms ?? midLast?.t1Ms;
+
+    if (rawStart == null && rawEnd == null) return null;
+    if (rawStart == null) {
+      rawStart = rawEnd! - edgeFallbackMs;
+    } else {
+      rawEnd ??= rawStart + edgeFallbackMs;
+    }
+    final start = rawStart - padMs;
+    final end = rawEnd + padMs;
+    return WordTiming(
+      t0Ms: start < 0 ? 0 : start,
+      t1Ms: end > (start < 0 ? 0 : start) ? end : (start < 0 ? 0 : start) + 40,
+    );
+  }
+}
+
 /// Result of aligning one hypothesis against one expected token window.
 class AlignmentResult {
   const AlignmentResult({
@@ -50,6 +146,7 @@ class AlignmentResult {
     this.matchedRunCount = 0,
     this.isolatedMatches = 0,
     this.matchedHypothesisWords = 0,
+    this.disputedSpans = const [],
   });
 
   /// One entry per expected token, in poem-token order.
@@ -75,6 +172,9 @@ class AlignmentResult {
 
   /// Number of hypothesis tokens aligned to correct expected words.
   final int matchedHypothesisWords;
+
+  /// Grouped wrong spans with anchor indices for optional acoustic rescoring.
+  final List<DisputedSpan> disputedSpans;
 
   /// Expected words the recognizer produced.
   int get matchedWords =>
@@ -164,6 +264,9 @@ AlignmentResult alignRecitation({
   }
 
   final words = <WordFeedback>[];
+  final expToHypFirst = <int?>[];
+  final expToHypLast = <int?>[];
+  final expHypRanges = <(int hypStart, int hypEnd)>[];
   var extraWords = 0;
   var matchedHypothesisWords = 0;
   var tokenIndex = 0;
@@ -181,9 +284,13 @@ AlignmentResult alignRecitation({
           verdict: WordVerdict.correct,
           heard: null,
         ));
+        expToHypFirst.add(op.hypothesisIndex);
+        expToHypLast.add(op.hypothesisIndex);
+        expHypRanges.add((op.hypothesisIndex, op.hypothesisIndex + 1));
         tokenIndex++;
       case _OpType.split:
-        if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex - 1;
+        final hypStart = op.hypothesisIndex - 1;
+        if (firstMatchedHyp < 0) firstMatchedHyp = hypStart;
         lastMatchedHyp = op.hypothesisIndex;
         matchedHypothesisWords += 2;
         words.add((
@@ -191,6 +298,9 @@ AlignmentResult alignRecitation({
           verdict: WordVerdict.correct,
           heard: null,
         ));
+        expToHypFirst.add(hypStart);
+        expToHypLast.add(op.hypothesisIndex);
+        expHypRanges.add((hypStart, op.hypothesisIndex + 1));
         tokenIndex++;
       case _OpType.merge:
         if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex;
@@ -207,9 +317,19 @@ AlignmentResult alignRecitation({
             verdict: WordVerdict.correct,
             heard: null,
           ));
+        expToHypFirst
+          ..add(op.hypothesisIndex)
+          ..add(op.hypothesisIndex);
+        expToHypLast
+          ..add(op.hypothesisIndex)
+          ..add(op.hypothesisIndex);
+        expHypRanges
+          ..add((op.hypothesisIndex, op.hypothesisIndex + 1))
+          ..add((op.hypothesisIndex, op.hypothesisIndex + 1));
         tokenIndex += 2;
       case _OpType.resegment:
-        if (firstMatchedHyp < 0) firstMatchedHyp = op.hypothesisIndex - 1;
+        final hypStart = op.hypothesisIndex - 1;
+        if (firstMatchedHyp < 0) firstMatchedHyp = hypStart;
         lastMatchedHyp = op.hypothesisIndex;
         matchedHypothesisWords += 2;
         words
@@ -223,6 +343,15 @@ AlignmentResult alignRecitation({
             verdict: WordVerdict.correct,
             heard: null,
           ));
+        expToHypFirst
+          ..add(hypStart)
+          ..add(op.hypothesisIndex);
+        expToHypLast
+          ..add(hypStart)
+          ..add(op.hypothesisIndex);
+        expHypRanges
+          ..add((hypStart, op.hypothesisIndex + 1))
+          ..add((hypStart, op.hypothesisIndex + 1));
         tokenIndex += 2;
       case _OpType.crossScript:
       case _OpType.numberMatch:
@@ -236,6 +365,9 @@ AlignmentResult alignRecitation({
             verdict: WordVerdict.correct,
             heard: null,
           ));
+          expToHypFirst.add(hypStart);
+          expToHypLast.add(op.hypothesisIndex);
+          expHypRanges.add((hypStart, op.hypothesisIndex + 1));
         }
         tokenIndex += op.expLen;
       case _OpType.substitute:
@@ -244,6 +376,9 @@ AlignmentResult alignRecitation({
           verdict: WordVerdict.wrong,
           heard: hypothesisKeys[op.hypothesisIndex],
         ));
+        expToHypFirst.add(op.hypothesisIndex);
+        expToHypLast.add(op.hypothesisIndex);
+        expHypRanges.add((op.hypothesisIndex, op.hypothesisIndex + 1));
         tokenIndex++;
       case _OpType.delete:
         words.add((
@@ -251,11 +386,20 @@ AlignmentResult alignRecitation({
           verdict: i > lastHeardOp ? WordVerdict.pending : WordVerdict.wrong,
           heard: null,
         ));
+        expToHypFirst.add(null);
+        expToHypLast.add(null);
+        expHypRanges.add((0, 0));
         tokenIndex++;
       case _OpType.insert:
         extraWords++;
     }
   }
+  final disputedSpans = _extractDisputedSpans(
+    words: words,
+    expToHypFirst: expToHypFirst,
+    expToHypLast: expToHypLast,
+    expHypRanges: expHypRanges,
+  );
   var longestCorrectRun = 0;
   var matchedRunCount = 0;
   var isolatedMatches = 0;
@@ -283,6 +427,103 @@ AlignmentResult alignRecitation({
     matchedRunCount: matchedRunCount,
     isolatedMatches: isolatedMatches,
     matchedHypothesisWords: matchedHypothesisWords,
+    disputedSpans: disputedSpans,
+  );
+}
+
+List<DisputedSpan> _extractDisputedSpans({
+  required List<WordFeedback> words,
+  required List<int?> expToHypFirst,
+  required List<int?> expToHypLast,
+  required List<(int hypStart, int hypEnd)> expHypRanges,
+}) {
+  final spans = <DisputedSpan>[];
+  var i = 0;
+  while (i < words.length) {
+    if (words[i].verdict != WordVerdict.wrong) {
+      i++;
+      continue;
+    }
+    final expStart = i;
+    while (i < words.length && words[i].verdict == WordVerdict.wrong) {
+      i++;
+    }
+    final expEnd = i;
+    final leftAnchorExp =
+        expStart > 0 && words[expStart - 1].verdict == WordVerdict.correct
+        ? expStart - 1
+        : null;
+    final rightAnchorExp =
+        expEnd < words.length && words[expEnd].verdict == WordVerdict.correct
+        ? expEnd
+        : null;
+    final leftAnchorHyp = leftAnchorExp == null
+        ? null
+        : expToHypLast[leftAnchorExp];
+    final rightAnchorHyp = rightAnchorExp == null
+        ? null
+        : expToHypFirst[rightAnchorExp];
+
+    var hasSub = false;
+    var minHyp = 1 << 30;
+    var maxHyp = -1;
+    for (var k = expStart; k < expEnd; k++) {
+      final (hs, he) = expHypRanges[k];
+      if (he > hs) {
+        hasSub = true;
+        if (hs < minHyp) minHyp = hs;
+        if (he > maxHyp) maxHyp = he;
+      }
+    }
+    final hypStart = hasSub ? minHyp : (leftAnchorHyp ?? -1) + 1;
+    final hypEnd = hasSub ? maxHyp : hypStart;
+    spans.add(
+      DisputedSpan(
+        expStart: expStart,
+        expEnd: expEnd,
+        hypStart: hypStart,
+        hypEnd: hypEnd,
+        isDeletion: !hasSub,
+        leftAnchorExpIndex: leftAnchorExp,
+        rightAnchorExpIndex: rightAnchorExp,
+        leftAnchorHypIndex: leftAnchorHyp,
+        rightAnchorHypIndex: rightAnchorHyp,
+      ),
+    );
+  }
+  return spans;
+}
+
+/// Returns a copy of [alignment] with expected tokens in
+/// [confirmedExpectedIndices] promoted from [WordVerdict.wrong] to
+/// [WordVerdict.correct].
+AlignmentResult applyAcousticConfirmations({
+  required AlignmentResult alignment,
+  required Set<int> confirmedExpectedIndices,
+}) {
+  if (confirmedExpectedIndices.isEmpty) return alignment;
+  final updated = <WordFeedback>[
+    for (var i = 0; i < alignment.words.length; i++)
+      if (alignment.words[i].verdict == WordVerdict.wrong &&
+          confirmedExpectedIndices.contains(i))
+        (
+          tokenIndex: alignment.words[i].tokenIndex,
+          verdict: WordVerdict.correct,
+          heard: null,
+        )
+      else
+        alignment.words[i],
+  ];
+  return AlignmentResult(
+    words: updated,
+    extraWords: alignment.extraWords,
+    firstMatchedHypothesisIndex: alignment.firstMatchedHypothesisIndex,
+    lastMatchedHypothesisIndex: alignment.lastMatchedHypothesisIndex,
+    longestCorrectRun: alignment.longestCorrectRun,
+    matchedRunCount: alignment.matchedRunCount,
+    isolatedMatches: alignment.isolatedMatches,
+    matchedHypothesisWords: alignment.matchedHypothesisWords,
+    disputedSpans: alignment.disputedSpans,
   );
 }
 
