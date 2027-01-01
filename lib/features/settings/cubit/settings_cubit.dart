@@ -343,6 +343,7 @@ class SettingsCubit extends Cubit<SettingsState> {
   StreamSubscription<ResourceState>? _languageSubscription;
   StreamSubscription<DownloadManagerState>? _downloadManagerSub;
   String? _lastFailedSpeechModelId;
+  String? _lastFailedSpeechModelLanguage;
   var _canceled = false;
   final _activeModuleRuns = <String, _ModuleDownloadRun>{};
 
@@ -353,6 +354,9 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   /// Last speech model ID that failed downloading via the manager (for retry).
   String? get lastFailedSpeechModelId => _lastFailedSpeechModelId;
+
+  /// Language associated with [lastFailedSpeechModelId] (for retry).
+  String? get lastFailedSpeechModelLanguage => _lastFailedSpeechModelLanguage;
 
   void _syncFromDownloadManager(DownloadManagerState dlState) {
     if (isClosed) return;
@@ -388,6 +392,7 @@ class SettingsCubit extends Cubit<SettingsState> {
           } else if (task.isFailed && task.error != null) {
             speechError = task.error;
             _lastFailedSpeechModelId = task.modelId;
+            _lastFailedSpeechModelLanguage = task.language;
           }
         case DownloadTaskKind.languageCatalog:
           if (task.isActive && installingLang == null) {
@@ -519,10 +524,20 @@ class SettingsCubit extends Cubit<SettingsState> {
         next.add(language);
       }
       _languages = List<String>.unmodifiable(next);
+      final selectedMap = Map<String, String>.from(
+        state.selectedModelIdsByLanguage,
+      );
+      for (final lang in _languages) {
+        selectedMap.putIfAbsent(
+          lang,
+          () => _isWeb ? russianSpeechModelId : speechModelIdForLanguage(lang),
+        );
+      }
       emit(
         state.copyWith(
           languages: _languages,
           modelsByLanguage: _buildAllOptions(),
+          selectedModelIdsByLanguage: selectedMap,
           installedLanguages: _buildInstalledLanguages(),
           ftsInstalledByLanguage: _buildFtsPresence(),
           vectorsInstalledByLanguage: _buildVectorPresence(),
@@ -639,8 +654,8 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   /// Cancels an in-flight corpus language download, if any.
-  void cancelLanguageInstall() {
-    final lang = state.installingLanguage;
+  void cancelLanguageInstall([String? language]) {
+    final lang = language ?? state.installingLanguage;
     if (lang == null) return;
     final manager = _downloadManager;
     if (manager != null) {
@@ -1261,6 +1276,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       }
     } on Object catch (error) {
       _lastFailedSpeechModelId = model.id;
+      _lastFailedSpeechModelLanguage = targetLang;
       if (!isClosed) {
         emit(
           state.copyWith(

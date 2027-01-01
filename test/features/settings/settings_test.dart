@@ -12,6 +12,7 @@ import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
+import 'package:mneme/resources/download_manager_cubit.dart';
 import 'package:mneme/resources/resource_locks.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mocktail/mocktail.dart';
@@ -1538,6 +1539,308 @@ void main() {
 
         modGate.complete(File('/tmp/ru.fts.db.zst'));
         await modFuture;
+      },
+    );
+
+    test(
+      'direct speech model failure records lastFailedSpeechModelLanguage and '
+      'cancelLanguageInstall targets explicit language',
+      () async {
+        when(() => resources.installSpeechModel(defaultModel))
+            .thenThrow(StateError('boom'));
+
+        final prefs = await SharedPreferences.getInstance();
+        final cubit = SettingsCubit(
+          language: 'ru',
+          languages: const ['ru', 'en'],
+          resources: resources,
+          prefs: prefs,
+        );
+        addTearDown(cubit.close);
+
+        await cubit.selectModel(defaultSpeechModelId, language: 'fr');
+        expect(cubit.lastFailedSpeechModelId, defaultSpeechModelId);
+        expect(cubit.lastFailedSpeechModelLanguage, 'fr');
+
+        cubit.cancelLanguageInstall('en');
+        verify(() => resources.cancel(any(that: contains('en'))))
+            .called(greaterThanOrEqualTo(1));
+      },
+    );
+
+    test(
+      'managed DownloadManager populates selectedModelIdsByLanguage, records '
+      'failed speech language, and cancels explicit catalog language',
+      () async {
+        final manifestClient = MockCorpusManifestClient();
+        when(() => manifestClient.fetchManifestPreferCache(retry: false))
+            .thenAnswer(
+              (_) async => const CorpusManifest(
+                packs: {
+                  'en': CorpusPackInfo(
+                    language: 'en',
+                    file: 'en.catalog.db.zst',
+                    sha256: 'cat-en',
+                    sizeBytes: 1000,
+                    version: '1.0+16',
+                  ),
+                },
+              ),
+            );
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) =>
+              Uri.parse('https://example.test/${inv.positionalArguments[0]}'),
+        );
+        when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
+
+        final installed = <String>{'ru'};
+        when(() => resources.isLanguageInstalled(any())).thenAnswer(
+          (inv) => installed.contains(inv.positionalArguments[0] as String),
+        );
+        when(() => resources.installSpeechModel(defaultModel))
+            .thenThrow(StateError('speech failed'));
+
+        final dlManager = DownloadManagerCubit(
+          resources: resources,
+          manifestClient: manifestClient,
+          isWeb: false,
+        );
+        addTearDown(dlManager.close);
+
+        final prefs = await SharedPreferences.getInstance();
+        final cubit = SettingsCubit(
+          language: 'ru',
+          languages: const ['ru'],
+          resources: resources,
+          prefs: prefs,
+          manifestClient: manifestClient,
+          downloadManager: dlManager,
+          isWeb: false,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+
+        // Install 'en' via manager -> populates selectedModelIdsByLanguage.
+        await cubit.toggleLanguage(
+          'en',
+          enabled: true,
+          onToggleLanguage: (lang, {required enabled}) async {
+            if (enabled) installed.add(lang);
+          },
+        );
+        expect(
+          cubit.state.selectedModelIdsByLanguage['en'],
+          speechModelIdForLanguage('en'),
+        );
+
+        // Cancel explicit language via manager even when installingLanguage is null.
+        final cancelGate = Completer<void>();
+        when(() => resources.isLanguageInstalled('fr')).thenReturn(false);
+        when(() => manifestClient.fetchManifestPreferCache(retry: false))
+            .thenAnswer(
+              (_) async => const CorpusManifest(
+                packs: {
+                  'fr': CorpusPackInfo(
+                    language: 'fr',
+                    file: 'fr.catalog.db.zst',
+                    sha256: 'cat-fr',
+                    sizeBytes: 1000,
+                    version: '1.0+16',
+                  ),
+                },
+              ),
+            );
+        final frFuture = dlManager.enqueueLanguageCatalog(
+          'fr',
+          onToggleLanguage: (lang, {required enabled}) => cancelGate.future,
+        );
+        await Future<void>.delayed(Duration.zero);
+        cubit.cancelLanguageInstall('fr');
+        cancelGate.complete();
+        expect(await frFuture, isFalse);
+
+        // Managed speech model failure records both ID and language.
+        await cubit.selectModel(defaultSpeechModelId, language: 'fr');
+        await Future<void>.delayed(Duration.zero);
+        expect(cubit.lastFailedSpeechModelId, defaultSpeechModelId);
+        expect(cubit.lastFailedSpeechModelLanguage, 'fr');
+      },
+    );
+
+    testWidgets(
+      'SettingsPage renders semantic extracting/preparing states and retries '
+      'failed speech model with its recorded language',
+      (tester) async {
+        final manifestClient = MockCorpusManifestClient();
+        when(() => manifestClient.fetchManifest(retry: false)).thenAnswer(
+          (_) async => const CorpusManifest(
+            packs: {
+              'ru': CorpusPackInfo(
+                language: 'ru',
+                file: 'ru.catalog.db.zst',
+                sha256: 'cat-ru',
+                sizeBytes: 1000,
+                version: '1.0+16',
+                modules: CorpusModulesInfo(
+                  vectors: CorpusVectorInfo(
+                    file: 'ru.vectors.bin.zst',
+                    sha256: 'vec-ru',
+                    sizeBytes: 2000,
+                    modelId: 'emb-v1',
+                    dims: 384,
+                  ),
+                ),
+              ),
+            },
+          ),
+        );
+        when(() => manifestClient.fetchManifestPreferCache(retry: false))
+            .thenAnswer(
+              (_) async => const CorpusManifest(
+                packs: {
+                  'ru': CorpusPackInfo(
+                    language: 'ru',
+                    file: 'ru.catalog.db.zst',
+                    sha256: 'cat-ru',
+                    sizeBytes: 1000,
+                    version: '1.0+16',
+                    modules: CorpusModulesInfo(
+                      vectors: CorpusVectorInfo(
+                        file: 'ru.vectors.bin.zst',
+                        sha256: 'vec-ru',
+                        sizeBytes: 2000,
+                        modelId: 'emb-v1',
+                        dims: 384,
+                      ),
+                    ),
+                  ),
+                },
+              ),
+            );
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) =>
+              Uri.parse('https://example.test/${inv.positionalArguments[0]}'),
+        );
+        when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
+        when(() => resources.isLanguageInstalled('ru')).thenReturn(true);
+        when(
+          () => resources.isModulePresent(
+            defaultEmbeddingModelId,
+            isModel: true,
+          ),
+        ).thenReturn(true);
+
+        final semGate = Completer<File>();
+        when(
+          () => resources.installModule(
+            'ru.vectors.bin.zst',
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((_) => semGate.future);
+
+        final speechFailGate = Completer<File>();
+        var speechAttempts = 0;
+        when(() => resources.installSpeechModel(defaultModel)).thenAnswer((_) {
+          speechAttempts++;
+          if (speechAttempts == 1) {
+            return Future<File>.error(StateError('first attempt failed'));
+          }
+          return speechFailGate.future;
+        });
+
+        tester.view.physicalSize = const Size(1200, 2200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final prefs = await SharedPreferences.getInstance();
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider<CorpusManifestClient>.value(
+                value: manifestClient,
+              ),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: SettingsPage(
+                language: 'ru',
+                languages: const ['ru', 'fr'],
+                prefs: prefs,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Expand Russian language card so semantic search row is visible.
+        final expandRu = find.byKey(const ValueKey('settings-lang-expand-ru'));
+        await tester.ensureVisible(expandRu);
+        await tester.tap(expandRu);
+        await tester.pumpAndSettle();
+
+        final cubit = tester
+            .element(find.byType(SettingsView))
+            .read<SettingsCubit>();
+
+        // Trigger semantic install via the module button.
+        final semInstall = find.descendant(
+          of: find.byKey(const ValueKey('settings-module-semantic-ru')),
+          matching: find.byType(FilledButton),
+        );
+        await tester.ensureVisible(semInstall);
+        await tester.tap(semInstall);
+        await tester.pump();
+
+        statesController.add(
+          const ResourceState(
+            id: 'ru.vectors.bin.zst',
+            phase: ResourcePhase.extracting,
+            receivedBytes: 500,
+            totalBytes: 2000,
+          ),
+        );
+        await tester.pump();
+        expect(find.textContaining('Extracting'), findsOneWidget);
+
+        statesController.add(
+          const ResourceState(
+            id: 'ru.vectors.bin.zst',
+            phase: ResourcePhase.preparing,
+          ),
+        );
+        await tester.pump();
+        expect(find.textContaining('Preparing'), findsOneWidget);
+
+        semGate.complete(File('/tmp/ru.vectors.bin.zst'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(cubit.state.activeModules, isEmpty);
+
+        // Trigger speech failure for 'fr' and verify retry passes language 'fr'.
+        unawaited(cubit.selectModel(defaultSpeechModelId, language: 'fr'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(cubit.lastFailedSpeechModelLanguage, 'fr');
+
+        final retryBtn = find.byKey(const ValueKey('settings-speech-retry'));
+        expect(retryBtn, findsOneWidget);
+        await tester.ensureVisible(retryBtn);
+        await tester.tap(retryBtn);
+        await tester.pump();
+        expect(speechAttempts, 2);
+        expect(cubit.state.downloadingModelId, defaultSpeechModelId);
+
+        speechFailGate.complete(File('/tmp/default.model'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(cubit.state.isDownloading, isFalse);
       },
     );
   });

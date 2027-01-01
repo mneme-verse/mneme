@@ -341,7 +341,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final _eventsController =
       StreamController<DownloadCompletionEvent>.broadcast();
   final _foregroundWaiters = <String, int>{};
-  String? _activeBackgroundTaskId;
+  _ManagedEntry? _activeBackgroundEntry;
   bool _pumping = false;
   int _seq = 0;
 
@@ -562,8 +562,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (!entry.completer.isCompleted) {
       entry.completer.complete(false);
     }
-    if (_activeBackgroundTaskId == taskId) {
-      _activeBackgroundTaskId = null;
+    if (identical(_activeBackgroundEntry, entry)) {
+      _activeBackgroundEntry = null;
     }
     _entries.remove(taskId);
     final nextTasks = Map<String, DownloadTask>.from(state.tasks)
@@ -702,7 +702,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   }
 
   void _pumpQueue() {
-    if (_pumping || isClosed || _activeBackgroundTaskId != null) return;
+    if (_pumping || isClosed || _activeBackgroundEntry != null) return;
     _pumping = true;
     try {
       final queued = state.activeTasks
@@ -712,7 +712,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       final nextTask = queued.first;
       final entry = _entries[nextTask.id];
       if (entry == null || entry.canceled || entry.started) return;
-      _activeBackgroundTaskId = nextTask.id;
+      _activeBackgroundEntry = entry;
       unawaited(_startEntry(entry, isBackgroundSlot: true));
     } finally {
       _pumping = false;
@@ -750,8 +750,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     } finally {
       await entry.subscription?.cancel();
       entry.subscription = null;
-      if (isBackgroundSlot && _activeBackgroundTaskId == entry.task.id) {
-        _activeBackgroundTaskId = null;
+      if (isBackgroundSlot && identical(_activeBackgroundEntry, entry)) {
+        _activeBackgroundEntry = null;
       }
     }
 
