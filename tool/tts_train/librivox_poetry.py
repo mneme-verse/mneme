@@ -90,6 +90,18 @@ CURATED_RU_POETRY_BOOKS: tuple[dict[str, str], ...] = (
 
 CURATED_IDS: frozenset[str] = frozenset(b["identifier"] for b in CURATED_RU_POETRY_BOOKS)
 
+# Confirmed prose / literary-criticism / mixed-prose items that mention "poetry" in metadata.
+EXCLUDED_RU_POETRY_IDS: frozenset[str] = frozenset(
+    {
+        "russianfairytales1_2007_librivox",   # Afanasyev prose fairy tales
+        "russianfairytales2_2103_librivox",   # Afanasyev prose fairy tales
+        "russianfairytales3_2412_librivox",   # Afanasyev prose fairy tales
+        "stepnyyeskazki_2204_librivox",       # Danilevsky prose fairy tales
+        "portraitsrussianpoets_1612_librivox",  # Ehrenburg literary criticism (mostly prose)
+        "poetry_and_prose_1511_librivox",     # Mixed prose/letters + poetry (14 h)
+    }
+)
+
 _POETRY_POSITIVE_RE = re.compile(
     r"(?i)"
     r"(\bpoetry\b|\bpoems?\b|\bverse\b|\bverses\b|\bballads?\b|\bsonnets?\b|"
@@ -104,9 +116,10 @@ _POETRY_POSITIVE_RE = re.compile(
 _PROSE_NEGATIVE_RE = re.compile(
     r"(?i)"
     r"(\bshort\s+stories\b|\bnovels?\b|\bessays?\b|\bbiograph\w*\b|\bmemoirs?\b|"
+    r"\bliterary\s+criticism\b|\bfairy\s+tales?\b|\bfolk\s*tales?\b|"
     r"\bmultilingual\b|\btranslated\s+from\s+the\s+russian\b|\bread\s+in\s+english\b|"
     r"\bread\s+in\s+ukrainian\b|\bповесть\b|\bповести\b|\bрассказ\w*\b|\bстатьи\b|\bпроза\b|"
-    r"\bочерк\w*\b|\bдневник\w*\b|\bвоспоминан\w*\b|\bистория\b|\bбиблия\b|\bевангели\w*\b)"
+    r"\bсказки\b|\bочерк\w*\b|\bдневник\w*\b|\bвоспоминан\w*\b|\bистория\b|\bбиблия\b|\bевангели\w*\b)"
 )
 
 _VERSE_OVERRIDE_RE = re.compile(
@@ -281,7 +294,7 @@ def is_russian_language(lang_field: Any) -> bool:
 def is_russian_poetry_doc(doc: dict[str, Any]) -> bool:
     """Classify whether an Archive.org LibriVox catalog doc is Russian poetry/verse."""
     identifier = str(doc.get("identifier") or "").strip()
-    if not identifier:
+    if not identifier or identifier in EXCLUDED_RU_POETRY_IDS:
         return False
     if identifier in CURATED_IDS:
         return True
@@ -1033,7 +1046,7 @@ def prepare_librivox_poetry(
     explicit_identifiers: list[str] | None = None,
     delay_s: float = DEFAULT_DELAY_S,
     max_books: int = 0,
-    max_hours: float = 30.0,
+    max_hours: float = 0.0,
     whisper_model: str = DEFAULT_WHISPER_MODEL,
     whisper_device: str = "auto",
     audio_format: str = "flac",
@@ -1178,7 +1191,7 @@ def main() -> None:
     ap.add_argument("--refresh-catalog", action="store_true", help="Force refresh of cached Archive.org catalog JSON")
     ap.add_argument("--delay", type=float, default=DEFAULT_DELAY_S, help="Seconds to wait between Archive.org requests")
     ap.add_argument("--max-books", type=int, default=0, help="Cap number of books (0 = unlimited)")
-    ap.add_argument("--max-hours", type=float, default=30.0, help="Cap total segmented hours (0 = unlimited)")
+    ap.add_argument("--max-hours", type=float, default=0.0, help="Cap total segmented hours (0 = unlimited)")
     ap.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL, help="faster-whisper model for alignment/slicing")
     ap.add_argument("--whisper-device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--audio-format", default="flac", choices=["flac", "wav"])

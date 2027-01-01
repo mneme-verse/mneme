@@ -124,6 +124,25 @@ class LibriVoxPoetryTests(unittest.TestCase):
             )
         )
 
+        # Confirmed prose fairy tales, criticism, and mixed works are excluded.
+        for bad_id in (
+            "russianfairytales1_2007_librivox",
+            "stepnyyeskazki_2204_librivox",
+            "portraitsrussianpoets_1612_librivox",
+            "poetry_and_prose_1511_librivox",
+        ):
+            self.assertFalse(
+                lp.is_russian_poetry_doc(
+                    {
+                        "identifier": bad_id,
+                        "language": "Russian",
+                        "title": "Народные русские сказки",
+                        "subject": ["poetry", "russian"],
+                        "description": "Read in Russian.",
+                    }
+                )
+            )
+
     def test_extract_reader_name(self) -> None:
         self.assertEqual(
             lp.extract_reader_name(

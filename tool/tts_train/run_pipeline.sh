@@ -36,7 +36,7 @@
 #   LIBRIVOX_DISCOVER=1               1 = 1 cached Archive.org catalog query + curated list; 0 = curated list only
 #   LIBRIVOX_DELAY=3.0                Polite delay (seconds) between Archive.org HTTP requests
 #   LIBRIVOX_MAX_BOOKS=0              Optional cap on number of LibriVox poetry books (0 = unlimited)
-#   LIBRIVOX_MAX_HOURS=30             Cap on total LibriVox poetry hours (0 = unlimited)
+#   LIBRIVOX_MAX_HOURS=0              Cap on total LibriVox poetry hours (0 = unlimited; ~43 h raw -> ~25 h clean)
 #   LIBRIVOX_MAX_SPEAKER_HOURS=8      Cap hours per LibriVox reader to prevent speaker skew (0 = unlimited)
 #   LIBRIVOX_WHISPER_MODEL=large-v3-turbo
 #   LIBRIVOX_WHISPER_DEVICE=auto      auto | cuda | cpu
@@ -98,7 +98,7 @@ LIBRIVOX_IDENTIFIERS="${LIBRIVOX_IDENTIFIERS:-}"
 LIBRIVOX_DISCOVER="${LIBRIVOX_DISCOVER:-1}"
 LIBRIVOX_DELAY="${LIBRIVOX_DELAY:-3.0}"
 LIBRIVOX_MAX_BOOKS="${LIBRIVOX_MAX_BOOKS:-0}"
-LIBRIVOX_MAX_HOURS="${LIBRIVOX_MAX_HOURS:-30}"
+LIBRIVOX_MAX_HOURS="${LIBRIVOX_MAX_HOURS:-0}"
 LIBRIVOX_MAX_SPEAKER_HOURS="${LIBRIVOX_MAX_SPEAKER_HOURS:-8}"
 LIBRIVOX_WHISPER_MODEL="${LIBRIVOX_WHISPER_MODEL:-large-v3-turbo}"
 LIBRIVOX_WHISPER_DEVICE="${LIBRIVOX_WHISPER_DEVICE:-auto}"

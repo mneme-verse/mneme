@@ -2226,7 +2226,7 @@ def main() -> None:
         default=3.0,
         help="Polite delay in seconds between Archive.org HTTP requests (default: 3.0)",
     )
-    ap.add_argument("--librivox-max-hours", type=float, default=30.0, help="Cap total LibriVox poetry hours (0 = unlimited)")
+    ap.add_argument("--librivox-max-hours", type=float, default=0.0, help="Cap total LibriVox poetry hours (0 = unlimited)")
     ap.add_argument(
         "--librivox-max-speaker-hours",
         type=float,
