@@ -53,6 +53,16 @@ class _FakeRecitationDriver implements RecitationDriver {
   }) async => null;
 
   @override
+  Future<String?> redecodeSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+  }) async => null;
+
+  @override
   FutureOr<void> Function(String text) onTranscript = (_) {};
 
   @override

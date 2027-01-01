@@ -65,4 +65,63 @@ void main() {
       expect(res.frameCount, 18);
     });
   });
+
+  group('matchesRedecodedSpan', () {
+    test('requires exact contiguous normalized left+expected+right match', () {
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'Достался в плен Драгой, залог!',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isTrue,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'еж в лесу',
+          leftContext: '',
+          expectedSpan: 'ёж',
+          rightContext: '',
+        ),
+        isTrue,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'плен дорогой залог',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isFalse,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'иной драгой залог',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isFalse,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'плен драгой',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isFalse,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'драгой',
+          leftContext: '',
+          expectedSpan: '   ',
+          rightContext: '',
+        ),
+        isFalse,
+      );
+    });
+  });
 }

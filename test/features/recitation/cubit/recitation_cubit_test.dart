@@ -1907,6 +1907,67 @@ void main() {
       expect(cubit.state.phase, RecitationPhase.idle);
       expect(cubit.state.feedback[1].verdict, WordVerdict.wrong);
     });
+
+    test('redecodeSpan promotes exact match, caches, rejects mismatch, and '
+        'discards stale results', () async {
+      var calls = 0;
+      String? reply = 'мороз и солнце';
+      final cubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: makeTarget(),
+        redecodeSpan:
+            ({
+              required t0Ms,
+              required t1Ms,
+              required leftContext,
+              required expectedSpan,
+              required rightContext,
+              beamSize = 4,
+            }) async {
+              calls++;
+              expect(beamSize, 4);
+              return reply;
+            },
+      )..start();
+      addTearDown(cubit.close);
+
+      const hyp = 'мороз а солнце день чудесный';
+      await cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
+      expect(calls, 1);
+
+      // Cached verdict avoids calling redecodeSpan again.
+      await cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      expect(calls, 1);
+
+      // Wrong word / anchor mismatch keeps error wrong.
+      reply = 'мороз у солнце';
+      const hypMismatch = 'мороз у солнце день чудесный';
+      await cubit.onTranscript(hypMismatch, tokens: tokensFor(hypMismatch));
+      expect(cubit.state.feedback[1].verdict, WordVerdict.wrong);
+
+      // Stale async result after stop() is ignored.
+      final gate = Completer<String?>();
+      final staleCubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: makeTarget(),
+        redecodeSpan: ({
+          required t0Ms,
+          required t1Ms,
+          required leftContext,
+          required expectedSpan,
+          required rightContext,
+          beamSize = 4,
+        }) => gate.future,
+      )..start();
+      addTearDown(staleCubit.close);
+      final pending = staleCubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      staleCubit.stop();
+      gate.complete('мороз и солнце');
+      await pending;
+      expect(staleCubit.state.phase, RecitationPhase.idle);
+      expect(staleCubit.state.feedback[1].verdict, WordVerdict.wrong);
+    });
   });
 }
 

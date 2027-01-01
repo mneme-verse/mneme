@@ -874,6 +874,92 @@ void main() {
     );
 
     test(
+      'redecodeSpan validates inputs, supports direct bindings, and returns '
+      'null when disposed or unsupported',
+      () async {
+        when(() => bindings.supportsRedecode).thenReturn(true);
+        when(
+          () => bindings.gigaamRedecodeSpan(
+            any(),
+            t0Ms: any(named: 't0Ms'),
+            t1Ms: any(named: 't1Ms'),
+            leftContext: any(named: 'leftContext'),
+            expectedSpan: any(named: 'expectedSpan'),
+            rightContext: any(named: 'rightContext'),
+            beamSize: any(named: 'beamSize'),
+          ),
+        ).thenReturn('плен драгой залог');
+
+        final engine = openEngine()..begin();
+        expect(
+          await engine.redecodeSpan(
+            t0Ms: 0,
+            t1Ms: 400,
+            leftContext: '',
+            expectedSpan: '   ',
+            rightContext: '',
+          ),
+          isNull,
+        );
+        expect(
+          await engine.redecodeSpan(
+            t0Ms: 400,
+            t1Ms: 400,
+            leftContext: '',
+            expectedSpan: 'драгой',
+            rightContext: '',
+          ),
+          isNull,
+        );
+        expect(
+          await engine.redecodeSpan(
+            t0Ms: 100,
+            t1Ms: 500,
+            leftContext: 'плен',
+            expectedSpan: 'драгой',
+            rightContext: 'залог',
+          ),
+          'плен драгой залог',
+        );
+        verify(
+          () => bindings.gigaamRedecodeSpan(
+            any(),
+            t0Ms: 100,
+            t1Ms: 500,
+            leftContext: 'плен',
+            expectedSpan: 'драгой',
+            rightContext: 'залог',
+          ),
+        ).called(1);
+
+        when(() => bindings.supportsRedecode).thenReturn(false);
+        expect(
+          await engine.redecodeSpan(
+            t0Ms: 100,
+            t1Ms: 500,
+            leftContext: '',
+            expectedSpan: 'драгой',
+            rightContext: '',
+          ),
+          isNull,
+        );
+
+        when(() => bindings.supportsRedecode).thenReturn(true);
+        engine.dispose();
+        expect(
+          await engine.redecodeSpan(
+            t0Ms: 100,
+            t1Ms: 500,
+            leftContext: '',
+            expectedSpan: 'драгой',
+            rightContext: '',
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
       'non-streaming offline finalize captures lastTokens from bindings',
       () async {
         const offlineTokens = [

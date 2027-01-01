@@ -333,23 +333,21 @@ class _RecitationPageState extends State<RecitationPage> {
               onAllowAlways: onAllowAlways,
             );
           },
-          rescoreSpan:
+          redecodeSpan:
               ({
                 required t0Ms,
                 required t1Ms,
                 required leftContext,
                 required expectedSpan,
                 required rightContext,
-                heardSpan,
-                ilmWeight = 0.2,
-              }) => _driver.rescoreSpan(
+                beamSize = 4,
+              }) => _driver.redecodeSpan(
                 t0Ms: t0Ms,
                 t1Ms: t1Ms,
                 leftContext: leftContext,
                 expectedSpan: expectedSpan,
-                heardSpan: heardSpan,
                 rightContext: rightContext,
-                ilmWeight: ilmWeight,
+                beamSize: beamSize,
               ),
         );
     _player = widget.player ?? createRecordingPlayer();

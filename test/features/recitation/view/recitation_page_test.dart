@@ -258,28 +258,18 @@ void main() {
         TimedToken(text: 'banana ', t0Ms: 320, t1Ms: 560),
         TimedToken(text: 'dreary', t0Ms: 560, t1Ms: 800),
       ]);
+      when(() => bindings.supportsRedecode).thenReturn(true);
       when(
-        () => bindings.gigaamRescoreSpan(
+        () => bindings.gigaamRedecodeSpan(
           any(),
           t0Ms: any(named: 't0Ms'),
           t1Ms: any(named: 't1Ms'),
-          expectedSpan: any(named: 'expectedSpan'),
-          heardSpan: any(named: 'heardSpan'),
           leftContext: any(named: 'leftContext'),
+          expectedSpan: any(named: 'expectedSpan'),
           rightContext: any(named: 'rightContext'),
+          beamSize: any(named: 'beamSize'),
         ),
-      ).thenReturn(
-        const AcousticRescoreResult(
-          expectedScore: -3,
-          heardScore: -1,
-          deltaScore: -2,
-          expectedMinTokenLogp: -3,
-          heardMinTokenLogp: -0.5,
-          expectedTokenCount: 1,
-          heardTokenCount: 1,
-          frameCount: 6,
-        ),
-      );
+      ).thenReturn('a banana dreary');
       await pumpPage(tester, driver);
       await tester.pump();
       await tester.pump();
@@ -290,13 +280,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('tally-substituted')), findsOneWidget);
       verify(
-        () => bindings.gigaamRescoreSpan(
+        () => bindings.gigaamRedecodeSpan(
           any(),
           t0Ms: any(named: 't0Ms'),
           t1Ms: any(named: 't1Ms'),
-          expectedSpan: 'midnight',
-          heardSpan: 'banana',
           leftContext: any(named: 'leftContext'),
+          expectedSpan: 'midnight',
           rightContext: any(named: 'rightContext'),
         ),
       ).called(1);

@@ -181,6 +181,17 @@ typedef AcousticSpanRescorer = Future<AcousticRescoreResult?> Function({
   double ilmWeight,
 });
 
+/// Callback that re-decodes a disputed span locally using cached encoder
+/// frames and returns the trimmed transcript, or `null` when unavailable.
+typedef AcousticSpanRedecoder = Future<String?> Function({
+  required int t0Ms,
+  required int t1Ms,
+  required String leftContext,
+  required String expectedSpan,
+  required String rightContext,
+  int beamSize,
+});
+
 /// Scores live transcripts against the corpus and reports word feedback.
 ///
 /// The cubit never invents transcript words: [onTranscript] takes recognizer
@@ -196,6 +207,7 @@ class RecitationCubit extends Cubit<RecitationState> {
     this.autoDownloadGuard,
     this.onCellularAutoDownloadBlocked,
     this.rescoreSpan,
+    this.redecodeSpan,
     String? languageFilter,
     String? preferredAuthor,
   }) : _languageFilter = (languageFilter == null || languageFilter.isEmpty)
@@ -218,6 +230,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   static const _anchorDriftOffsets = [0, -1, 1, -2, 2, -3, 3, -4, 4];
   static const _passagePrefetchRankRatio = 1.4;
   static const _passagePrefetchMinScore = 2.0;
+  static const _redecodeBeamSize = 4;
   static const _rescoreIlmWeight = 0.2;
   static const _rescoreDeltaThreshold = 0.0;
   static const _rescoreMinTokenLogpThreshold = -2.5;
@@ -230,6 +243,7 @@ class RecitationCubit extends Cubit<RecitationState> {
   final void Function(VoidCallback onAllowAlways)?
   onCellularAutoDownloadBlocked;
   final AcousticSpanRescorer? rescoreSpan;
+  final AcousticSpanRedecoder? redecodeSpan;
   String? _languageFilter;
   final String? _normalizedPreferredAuthor;
 
@@ -1663,8 +1677,13 @@ class RecitationCubit extends Cubit<RecitationState> {
     required int attempt,
     required bool trailingAfterEnd,
   }) async {
+    final redecoder = redecodeSpan;
     final rescorer = rescoreSpan;
-    if (rescorer == null || tokens == null || tokens.isEmpty) return;
+    if ((redecoder == null && rescorer == null) ||
+        tokens == null ||
+        tokens.isEmpty) {
+      return;
+    }
     final alignment = located.alignment;
     if (alignment == null || alignment.disputedSpans.isEmpty) return;
 
@@ -1704,14 +1723,38 @@ class RecitationCubit extends Cubit<RecitationState> {
           ? expectedKeys[span.rightAnchorExpIndex!]
           : '';
       final cacheKey =
-          '${passage.poemId}:${passage.startToken}:${span.expStart}:'
-          '${span.expEnd}:${heardSpan ?? ""}:${window.t0Ms}:${window.t1Ms}';
+          '${redecoder != null ? "rd" : "rs"}:${passage.poemId}:'
+          '${passage.startToken}:${span.expStart}:${span.expEnd}:'
+          '${heardSpan ?? ""}:${window.t0Ms}:${window.t1Ms}';
       bool accepted;
       final cached = _rescoreCache[cacheKey];
       if (cached != null) {
         accepted = cached;
+      } else if (redecoder != null) {
+        final text = await redecoder(
+          t0Ms: window.t0Ms,
+          t1Ms: window.t1Ms,
+          leftContext: leftCtx,
+          expectedSpan: expSpan,
+          rightContext: rightCtx,
+          beamSize: _redecodeBeamSize,
+        );
+        if (isClosed ||
+            attempt != _attempt ||
+            state.phase != RecitationPhase.listening) {
+          return;
+        }
+        accepted =
+            text != null &&
+            matchesRedecodedSpan(
+              redecodedText: text,
+              leftContext: leftCtx,
+              expectedSpan: expSpan,
+              rightContext: rightCtx,
+            );
+        _rescoreCache[cacheKey] = accepted;
       } else {
-        final result = await rescorer(
+        final result = await rescorer!(
           t0Ms: window.t0Ms,
           t1Ms: window.t1Ms,
           leftContext: leftCtx,

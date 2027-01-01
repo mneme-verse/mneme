@@ -154,3 +154,40 @@ List<WordTiming?> alignTokenTimingsToWords({
   }
   return out;
 }
+
+/// Returns `true` when [redecodedText] contains the exact contiguous sequence
+/// of normalized words `[...leftContext, ...expectedSpan, ...rightContext]`
+/// (or `[...expectedSpan]` when no anchor context is provided).
+bool matchesRedecodedSpan({
+  required String redecodedText,
+  required String leftContext,
+  required String expectedSpan,
+  required String rightContext,
+}) {
+  final expKeys = [
+    for (final t in normalizeRecitationText(expectedSpan).tokens) t.key,
+  ];
+  if (expKeys.isEmpty) return false;
+  final leftKeys = [
+    for (final t in normalizeRecitationText(leftContext).tokens) t.key,
+  ];
+  final rightKeys = [
+    for (final t in normalizeRecitationText(rightContext).tokens) t.key,
+  ];
+  final needle = [...leftKeys, ...expKeys, ...rightKeys];
+  final hay = [
+    for (final t in normalizeRecitationText(redecodedText).tokens) t.key,
+  ];
+  if (needle.length > hay.length) return false;
+  for (var i = 0; i <= hay.length - needle.length; i++) {
+    var matched = true;
+    for (var j = 0; j < needle.length; j++) {
+      if (hay[i + j] != needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}

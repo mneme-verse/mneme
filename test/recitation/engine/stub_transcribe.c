@@ -456,4 +456,39 @@ int transcribe_gigaam_rescore_span(void *session, int64_t t0_ms, int64_t t1_ms,
   out->n_frames = (int32_t)((t1_ms - t0_ms) / 40);
   return 0;
 }
+
+int transcribe_gigaam_redecode_span(void *session, int64_t t0_ms, int64_t t1_ms,
+                                    const char *left_context,
+                                    const char *expected_span,
+                                    const char *right_context,
+                                    int32_t beam_size, char *out_text,
+                                    size_t out_cap, int32_t *out_n_frames) {
+  (void)beam_size;
+  if (out_text == NULL || out_cap == 0) return 1;
+  out_text[0] = '\0';
+  if (out_n_frames != NULL) *out_n_frames = 0;
+  if (session == NULL || expected_span == NULL || expected_span[0] == '\0' ||
+      t1_ms <= t0_ms) {
+    return 1;
+  }
+  const bool positive = strncmp(expected_span, "ok:", 3) == 0;
+  const char *mid = positive ? (expected_span + 3) : "wrong";
+  int written = snprintf(out_text, out_cap, "%s%s%s%s%s",
+                         (left_context != NULL && left_context[0] != '\0')
+                             ? left_context
+                             : "",
+                         (left_context != NULL && left_context[0] != '\0')
+                             ? " "
+                             : "",
+                         mid,
+                         (right_context != NULL && right_context[0] != '\0')
+                             ? " "
+                             : "",
+                         (right_context != NULL && right_context[0] != '\0')
+                             ? right_context
+                             : "");
+  if (out_n_frames != NULL) *out_n_frames = (int32_t)((t1_ms - t0_ms) / 40);
+  if (written < 0 || (size_t)written >= out_cap) return 18;
+  return 0;
+}
 #endif
