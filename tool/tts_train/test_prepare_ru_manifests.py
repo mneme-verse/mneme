@@ -183,6 +183,116 @@ class TestPrepareRuManifests(unittest.TestCase):
             self.assertFalse((cache_dir / "ruls.jsonl").exists())
             self.assertFalse((cache_dir / "ruls.meta.json").exists())
 
+    def test_text_accentizer_v2_uses_process_all_only(self) -> None:
+        calls: list[tuple[str, object]] = []
+
+        class _FakeRUAccent:
+            def load(self, **kwargs):
+                calls.append(("load", kwargs))
+
+            def process_yo(self, text: str) -> str:
+                calls.append(("yo", text))
+                return text
+
+            def process_all(self, text: str) -> str:
+                calls.append(("all", text))
+                return f"+{text}"
+
+        fake_mod = types.ModuleType("ruaccent")
+        fake_mod.RUAccent = _FakeRUAccent
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"ruaccent": fake_mod}):
+            wd = Path(tmp) / "ruaccent_cache"
+            acc = pm.TextAccentizer(enabled=True, model_size="cascade", threads=3, workdir=wd)
+            out = acc.accentize("елка")
+            self.assertEqual(out, "+елка")
+            self.assertEqual(
+                calls,
+                [
+                    ("load", {"model": "cascade", "use_dictionary": True, "threads": 3, "workdir": str(wd)}),
+                    ("all", "елка"),
+                ],
+            )
+
+    def test_text_accentizer_legacy_uses_yo_and_all(self) -> None:
+        calls: list[tuple[str, object]] = []
+
+        class _FakeRUAccent:
+            def load(self, **kwargs):
+                calls.append(("load", kwargs))
+
+            def process_yo(self, text: str) -> str:
+                calls.append(("yo", text))
+                return text.replace("е", "ё")
+
+            def process_all(self, text: str) -> str:
+                calls.append(("all", text))
+                return f"+{text}"
+
+        fake_mod = types.ModuleType("ruaccent")
+        fake_mod.RUAccent = _FakeRUAccent
+        with mock.patch.dict(sys.modules, {"ruaccent": fake_mod}):
+            acc = pm.TextAccentizer(enabled=True, model_size="big_poetry", device="cpu")
+            out = acc.accentize("елка")
+            self.assertEqual(out, "+ёлка")
+            self.assertEqual(
+                calls,
+                [
+                    ("load", {"omograph_model_size": "big_poetry", "use_dictionary": True, "device": "cpu", "workdir": None}),
+                    ("yo", "елка"),
+                    ("all", "ёлка"),
+                ],
+            )
+
+    def test_download_hf_snapshot_cached_local_first_and_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_dir = Path(tmp) / "snap"
+            snap_dir.mkdir()
+            calls: list[dict] = []
+
+            def _fake_snapshot_download(**kwargs):
+                calls.append(kwargs)
+                return str(snap_dir)
+
+            fake_hf = types.ModuleType("huggingface_hub")
+            fake_hf.snapshot_download = _fake_snapshot_download
+
+            with mock.patch.dict(sys.modules, {"huggingface_hub": fake_hf}):
+                # Valid local cache: single call with local_files_only=True.
+                res = pm.download_hf_snapshot_cached(
+                    "org/repo",
+                    allow_patterns=["data/*"],
+                    validator=lambda d: d == snap_dir,
+                    tag="test",
+                )
+                self.assertEqual(res, snap_dir)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].get("local_files_only"))
+
+                # Partial/invalid cache: falls back to online call without local_files_only.
+                calls.clear()
+                res = pm.download_hf_snapshot_cached(
+                    "org/repo",
+                    allow_patterns=["data/*"],
+                    validator=lambda _d: False,
+                    tag="test",
+                )
+                self.assertEqual(res, snap_dir)
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(calls[0].get("local_files_only"))
+                self.assertNotIn("local_files_only", calls[1])
+
+                # force_refresh=True skips local_files_only probe entirely.
+                calls.clear()
+                res = pm.download_hf_snapshot_cached(
+                    "org/repo",
+                    allow_patterns=["data/*"],
+                    force_refresh=True,
+                    tag="test",
+                )
+                self.assertEqual(res, snap_dir)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn("local_files_only", calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import concurrent.futures
 import csv
 import io
 import json
@@ -48,6 +47,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from ru_text import clean_ru_typography, get_runorm, normalize_ru_text, strip_stress_marks
 
 TARGET_SR = 24000
+RUACCENT_V2_MODELS = ("small", "medium", "large", "cascade")
 
 # Actor gender mapping for langswap/dialogs-ru-emotional-conversations.
 DIALOGS_GENDER_MAP = {
@@ -223,28 +223,60 @@ def dedup_key(text: str) -> str:
 
 
 class TextAccentizer:
-    """Lazy wrapper around MIT-licensed `Den4ikAI/ruaccent` (`big_poetry` + `process_yo`)."""
+    """Lazy wrapper around MIT-licensed `Den4ikAI/ruaccent` (v2 ONNX engine or legacy 1.x)."""
 
-    def __init__(self, enabled: bool = True, model_size: str = "big_poetry", device: str = "auto"):
+    def __init__(
+        self,
+        enabled: bool = True,
+        model_size: str = "cascade",
+        device: str = "auto",
+        threads: int = 4,
+        workdir: Path | None = None,
+    ):
         self.enabled = enabled
         self.model_size = model_size
         self.device = device
+        self.threads = threads
+        self.workdir = Path(workdir) if workdir else None
         self._accentizer = None
+        self._is_v2 = model_size in RUACCENT_V2_MODELS
 
-    def _ensure_loaded(self) -> None:
+    def ensure_loaded(self) -> None:
         if not self.enabled or self._accentizer is not None:
             return
         from ruaccent import RUAccent
 
+        if self.workdir is not None:
+            self.workdir.mkdir(parents=True, exist_ok=True)
+        workdir_str = str(self.workdir) if self.workdir is not None else None
+
         acc = RUAccent()
-        acc.load(omograph_model_size=self.model_size, use_dictionary=True, device=self.device)
+        if self.model_size in RUACCENT_V2_MODELS:
+            self._is_v2 = True
+            acc.load(
+                model=self.model_size,
+                use_dictionary=True,
+                threads=self.threads,
+                workdir=workdir_str,
+            )
+        else:
+            self._is_v2 = False
+            acc.load(
+                omograph_model_size=self.model_size,
+                use_dictionary=True,
+                device=self.device,
+                workdir=workdir_str,
+            )
         self._accentizer = acc
 
     def accentize(self, text: str) -> str:
         if not self.enabled:
             return text
-        self._ensure_loaded()
+        self.ensure_loaded()
         assert self._accentizer is not None
+        if self._is_v2:
+            # v2 process_all restores 'ё' and marks '+' stress in a single pass.
+            return self._accentizer.process_all(text)
         out = self._accentizer.process_yo(text)
         out = self._accentizer.process_all(out)
         return out
@@ -356,6 +388,48 @@ def save_source_cache(
     write_json_atomic(cache_dir / f"{source}.meta.json", meta)
 
 
+def download_hf_snapshot_cached(
+    repo_id: str,
+    *,
+    allow_patterns: list[str],
+    cache_dir: Path | None = None,
+    force_refresh: bool = False,
+    validator=None,
+    tag: str = "",
+) -> Path:
+    """Return a local cached HF dataset snapshot without network calls when valid."""
+    from huggingface_hub import snapshot_download
+
+    label = tag or repo_id
+    cache_dir_str = str(cache_dir) if cache_dir else None
+    if not force_refresh:
+        try:
+            local_dir = Path(
+                snapshot_download(
+                    repo_id=repo_id,
+                    repo_type="dataset",
+                    allow_patterns=allow_patterns,
+                    cache_dir=cache_dir_str,
+                    local_files_only=True,
+                )
+            )
+            if validator is None or validator(local_dir):
+                print(f"[{label}] Using local cached HF snapshot: {local_dir}", flush=True)
+                return local_dir
+        except (FileNotFoundError, OSError, Exception):
+            pass
+
+    print(f"[{label}] Downloading {repo_id} ...", flush=True)
+    return Path(
+        snapshot_download(
+            repo_id=repo_id,
+            repo_type="dataset",
+            allow_patterns=allow_patterns,
+            cache_dir=cache_dir_str,
+        )
+    )
+
+
 def ingest_dialogs(
     *,
     audio_dir: Path,
@@ -366,18 +440,20 @@ def ingest_dialogs(
     min_snr_db: float,
     max_hours: float,
     hf_cache_dir: Path | None,
+    no_cache: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Download and process `langswap/dialogs-ru-emotional-conversations` (OpenRAIL)."""
-    from huggingface_hub import snapshot_download
-
-    print("[dialogs] Downloading langswap/dialogs-ru-emotional-conversations ...", flush=True)
-    local_dir = Path(
-        snapshot_download(
-            repo_id="langswap/dialogs-ru-emotional-conversations",
-            repo_type="dataset",
-            allow_patterns=["metadata.csv", "train.csv", "val.csv", "test.csv", "wavs/*", "LICENSE*", "README.md"],
-            cache_dir=str(hf_cache_dir) if hf_cache_dir else None,
-        )
+    local_dir = download_hf_snapshot_cached(
+        "langswap/dialogs-ru-emotional-conversations",
+        allow_patterns=["metadata.csv", "train.csv", "val.csv", "test.csv", "wavs/*", "LICENSE*", "README.md"],
+        cache_dir=hf_cache_dir,
+        force_refresh=no_cache,
+        tag="dialogs",
+        validator=lambda d: (
+            (d / "metadata.csv").is_file()
+            and (d / "wavs").is_dir()
+            and sum(1 for _ in (d / "wavs").iterdir()) >= 9900
+        ),
     )
 
     records: list[dict] = []
@@ -418,46 +494,16 @@ def ingest_dialogs(
                 or ""
             ).strip()
 
-        # HF snapshot_download caps listings near 10,000 files; fetch any missing wavs listed in metadata.csv.
-        missing_rel_wavs = sorted(
-            {
-                rel
-                for row in raw_rows
-                if (rel := _row_rel_wav(row)) and _resolve_dialog_wav(rel) is None
-            }
+        # The HF repo genuinely contains 9,996 wavs (10k-file dir limit) while metadata.csv lists 11,796 rows.
+        missing_count = sum(
+            1
+            for row in raw_rows
+            if not (rel := _row_rel_wav(row)) or _resolve_dialog_wav(rel) is None
         )
-        fetched_paths: dict[str, Path] = {}
-        if missing_rel_wavs:
-            from huggingface_hub import hf_hub_download
-
+        if missing_count > 0:
             print(
-                f"[dialogs] {len(missing_rel_wavs)} wavs missing from snapshot cache; fetching via hf_hub_download ...",
-                flush=True,
-            )
-
-            def _fetch_one(rel: str) -> tuple[str, Path | None]:
-                repo_rel = rel if rel.startswith("wavs/") else f"wavs/{Path(rel).name}"
-                try:
-                    p = hf_hub_download(
-                        repo_id="langswap/dialogs-ru-emotional-conversations",
-                        filename=repo_rel,
-                        repo_type="dataset",
-                        cache_dir=str(hf_cache_dir) if hf_cache_dir else None,
-                    )
-                    return rel, Path(p)
-                except Exception:
-                    return rel, None
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                for rel, fetched in tqdm(
-                    pool.map(_fetch_one, missing_rel_wavs),
-                    total=len(missing_rel_wavs),
-                    desc="dialogs-fetch",
-                ):
-                    if fetched is not None and fetched.is_file():
-                        fetched_paths[rel] = fetched
-            print(
-                f"[dialogs] Fetched {len(fetched_paths)}/{len(missing_rel_wavs)} missing wavs",
+                f"[dialogs] {len(raw_rows) - missing_count}/{len(raw_rows)} metadata rows have wav files "
+                f"({missing_count} absent in HF repo); skipping missing.",
                 flush=True,
             )
 
@@ -467,7 +513,7 @@ def ingest_dialogs(
             rel_wav = _row_rel_wav(row)
             if not rel_wav:
                 continue
-            src_wav = _resolve_dialog_wav(rel_wav) or fetched_paths.get(rel_wav)
+            src_wav = _resolve_dialog_wav(rel_wav)
             if src_wav is None or not src_wav.is_file():
                 continue
 
@@ -606,11 +652,30 @@ def ingest_ruls(
     max_dur: float,
     min_snr_db: float,
     max_hours: float,
+    hf_cache_dir: Path | None = None,
+    no_cache: bool = False,
 ) -> list[dict]:
-    """Stream and process `istupakov/russian_librispeech` (PD / CC-BY-4.0, ~98 h)."""
+    """Download/cache and process `istupakov/russian_librispeech` (PD / CC-BY-4.0, ~98 h)."""
     from datasets import load_dataset
 
-    print("[ruls] Streaming istupakov/russian_librispeech ...", flush=True)
+    local_dir: Path | None = None
+    try:
+        local_dir = download_hf_snapshot_cached(
+            "istupakov/russian_librispeech",
+            allow_patterns=["data/*.parquet"],
+            cache_dir=hf_cache_dir,
+            force_refresh=no_cache,
+            tag="ruls",
+            validator=lambda d: (
+                (d / "data").is_dir()
+                and len(list((d / "data").glob("train-*.parquet"))) >= 24
+                and len(list((d / "data").glob("validation-*.parquet"))) >= 1
+                and len(list((d / "data").glob("test-*.parquet"))) >= 1
+            ),
+        )
+    except Exception as exc:
+        print(f"[ruls] Snapshot cache unavailable ({exc}); falling back to HTTP streaming.", flush=True)
+
     records: list[dict] = []
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
@@ -620,7 +685,20 @@ def ingest_ruls(
         if total_s >= max_s:
             break
         try:
-            ds = load_dataset("istupakov/russian_librispeech", split=split_name, streaming=True)
+            split_files = (
+                sorted((local_dir / "data").glob(f"{split_name}-*.parquet"))
+                if local_dir is not None and (local_dir / "data").is_dir()
+                else []
+            )
+            if split_files:
+                ds = load_dataset(
+                    "parquet",
+                    data_files=[str(p) for p in split_files],
+                    split="train",
+                    streaming=True,
+                )
+            else:
+                ds = load_dataset("istupakov/russian_librispeech", split=split_name, streaming=True)
             ds = cast_audio_decode_false(ds, "audio")
         except Exception as exc:
             print(f"[ruls] Skipping split {split_name}: {exc}", flush=True)
@@ -1127,7 +1205,8 @@ def main() -> None:
     ap.add_argument("--max-cv-hours", type=float, default=60.0)
     ap.add_argument("--max-balalaika-hours", type=float, default=80.0)
     ap.add_argument("--runorm-model", default="base", choices=["base", "lite", "rules", "none"], help="RUNorm contextual normalization model")
-    ap.add_argument("--ruaccent-model", default="big_poetry", help="RUAccent omograph model size")
+    ap.add_argument("--ruaccent-model", default="cascade", help="RUAccent model: v2 tiers (small|medium|cascade|large) or legacy 1.x name")
+    ap.add_argument("--ruaccent-threads", type=int, default=min(4, os.cpu_count() or 1), help="ONNX Runtime threads for RUAccent v2")
     ap.add_argument("--ruaccent-device", default="auto", choices=["auto", "cpu", "cuda"])
     ap.add_argument("--skip-ruaccent", action="store_true", help="Skip stress/yo annotation (fast smoke test)")
     ap.add_argument("--no-cache", action="store_true", help="Ignore per-source cache under <out-dir>/cache and re-ingest")
@@ -1145,11 +1224,17 @@ def main() -> None:
     audio_dir.mkdir(parents=True, exist_ok=True)
     sources = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
 
+    hf_home = os.environ.get("HF_HOME")
+    ruaccent_workdir = (Path(hf_home) / "ruaccent") if hf_home else (cache_dir / "ruaccent")
     accentizer = TextAccentizer(
         enabled=not args.skip_ruaccent,
         model_size=args.ruaccent_model,
         device=args.ruaccent_device,
+        threads=args.ruaccent_threads,
+        workdir=ruaccent_workdir,
     )
+    # Fail fast before downloading large datasets if RUAccent is misconfigured.
+    accentizer.ensure_loaded()
 
     all_records: list[dict] = []
     dialog_refs: list[dict] = []
@@ -1181,6 +1266,7 @@ def main() -> None:
                 min_snr_db=args.min_snr_db,
                 max_hours=args.max_hours_per_source,
                 hf_cache_dir=hf_cache,
+                no_cache=args.no_cache,
             )
             save_source_cache(cache_dir, "dialogs", dialogs_meta, recs, refs=refs)
         all_records.extend(recs)
@@ -1201,6 +1287,8 @@ def main() -> None:
                 max_dur=args.max_dur,
                 min_snr_db=args.min_snr_db,
                 max_hours=args.max_hours_per_source,
+                hf_cache_dir=hf_cache,
+                no_cache=args.no_cache,
             )
             save_source_cache(cache_dir, "ruls", ruls_meta, recs)
         all_records.extend(recs)

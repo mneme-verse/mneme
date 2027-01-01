@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import re
 import sqlite3
@@ -33,6 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from ru_text import chunk_poem_for_tts, clean_ru_typography, get_runorm, normalize_ru_text, strip_stress_marks
 
 TARGET_SR = 24000
+RUACCENT_V2_MODELS = ("small", "medium", "large", "cascade")
 
 # Built-in fallback public-domain stanzas & short hints for smoke tests when --poems-source is omitted.
 FALLBACK_POEMS = [
@@ -188,7 +190,8 @@ def main() -> None:
     ap.add_argument("--max-stanzas", type=int, default=4000)
     ap.add_argument("--max-short-hints", type=int, default=2000)
     ap.add_argument("--runorm-model", default="base", choices=["base", "lite", "rules", "none"], help="RUNorm model for contextual Russian normalization")
-    ap.add_argument("--ruaccent-model", default="big_poetry")
+    ap.add_argument("--ruaccent-model", default="cascade", help="RUAccent model: v2 tiers (small|medium|cascade|large) or legacy 1.x name")
+    ap.add_argument("--ruaccent-threads", type=int, default=min(4, os.cpu_count() or 1))
     ap.add_argument("--skip-ruaccent", action="store_true")
     ap.add_argument("--asr-backend", default="faster-whisper", choices=["faster-whisper", "none"])
     ap.add_argument("--whisper-model", default="large-v3-turbo")
@@ -210,11 +213,28 @@ def main() -> None:
 
     runorm = get_runorm(args.runorm_model)
     accentizer = None
+    accentizer_is_v2 = args.ruaccent_model in RUACCENT_V2_MODELS
     if not args.skip_ruaccent:
         from ruaccent import RUAccent
 
+        hf_home = os.environ.get("HF_HOME")
+        ruaccent_workdir = (Path(hf_home) / "ruaccent") if hf_home else (out_dir / "ruaccent_cache")
+        ruaccent_workdir.mkdir(parents=True, exist_ok=True)
         accentizer = RUAccent()
-        accentizer.load(omograph_model_size=args.ruaccent_model, use_dictionary=True, device="auto")
+        if accentizer_is_v2:
+            accentizer.load(
+                model=args.ruaccent_model,
+                use_dictionary=True,
+                threads=args.ruaccent_threads,
+                workdir=str(ruaccent_workdir),
+            )
+        else:
+            accentizer.load(
+                omograph_model_size=args.ruaccent_model,
+                use_dictionary=True,
+                device="auto",
+                workdir=str(ruaccent_workdir),
+            )
 
     import torch
     from qwen_tts import Qwen3TTSModel
@@ -256,8 +276,11 @@ def main() -> None:
 
             train_text = cleaned
             if accentizer is not None:
-                train_text = accentizer.process_yo(train_text)
-                train_text = accentizer.process_all(train_text)
+                if accentizer_is_v2:
+                    train_text = accentizer.process_all(train_text)
+                else:
+                    train_text = accentizer.process_yo(train_text)
+                    train_text = accentizer.process_all(train_text)
             train_text = normalize_ru_text(
                 train_text,
                 keep_stress=True,

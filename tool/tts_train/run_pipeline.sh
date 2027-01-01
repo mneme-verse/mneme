@@ -33,6 +33,8 @@
 #   MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64
 #   PYTHON_TAG=cp312-cp312
 #   PREPARE_NO_CACHE=0                Set to 1 to bypass per-source cache in prepare
+#   RUACCENT_MODEL=cascade            RUAccent v2 tier: cascade | large | medium | small (or legacy 1.x name)
+#   RUACCENT_THREADS=4                ONNX Runtime threads for RUAccent v2
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -73,6 +75,8 @@ MANYLINUX_IMAGE="${MANYLINUX_IMAGE:-quay.io/pypa/manylinux_2_28_x86_64}"
 PYTHON_TAG="${PYTHON_TAG:-cp312-cp312}"
 RUNORM_MODEL="${RUNORM_MODEL:-base}"
 export RUNORM_MODEL
+RUACCENT_MODEL="${RUACCENT_MODEL:-cascade}"
+RUACCENT_THREADS="${RUACCENT_THREADS:-4}"
 SKIP_RUACCENT="${SKIP_RUACCENT:-0}"
 SKIP_SYNTH="${SKIP_SYNTH:-0}"
 
@@ -120,7 +124,11 @@ stage_setup() {
 
 stage_prepare() {
   activate_venv
-  local extra_args=(--runorm-model "${RUNORM_MODEL}")
+  local extra_args=(
+    --runorm-model "${RUNORM_MODEL}"
+    --ruaccent-model "${RUACCENT_MODEL}"
+    --ruaccent-threads "${RUACCENT_THREADS}"
+  )
   if [ -n "${MAILABS_DIR}" ]; then
     extra_args+=(--mailabs-dir "${MAILABS_DIR}")
   fi
@@ -169,7 +177,11 @@ stage_synth() {
     echo "ERROR: ${refs} missing. Ensure 'dialogs' was included in SOURCES during 'prepare'." >&2
     exit 1
   fi
-  local extra_args=(--runorm-model "${RUNORM_MODEL}")
+  local extra_args=(
+    --runorm-model "${RUNORM_MODEL}"
+    --ruaccent-model "${RUACCENT_MODEL}"
+    --ruaccent-threads "${RUACCENT_THREADS}"
+  )
   if [ -n "${POEMS_SOURCE}" ]; then
     extra_args+=(--poems-source "${POEMS_SOURCE}")
   fi

@@ -15,7 +15,7 @@
 | Файл | Назначение |
 |---|---|
 | `ru_text.py` | Тонкая обёртка вокруг **`RUNorm` (MIT)** и **`RUAccent` (MIT)**: типографика/паузы на `\n`, `+`→`\u0301`, восстановление `\u0301` для омографов при вызове `RUNorm`, stress-dropout (`--custom-normalizer`), нарезка стихов на строфы с `word_map`. |
-| `prepare_ru_manifests.py` | Скачивание/стриминг датасетов (`dialogs`, `ruls`, `mailabs`, `common_voice`, `balalaika_longform`, `fleurs_val`), ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0, нормализация **`RUNorm base`** (`RUNORM_MODEL=base|lite|rules`) → ударения и `ё` через **`RUAccent big_poetry`**, создание `train.jsonl`, `val.jsonl`, `audit_20.jsonl`, `refs_dialogs.jsonl`. |
+| `prepare_ru_manifests.py` | Скачивание/кэширование датасетов (`dialogs`, `ruls`, `mailabs`, `common_voice`, `balalaika_longform`, `fleurs_val`), ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0, нормализация **`RUNorm base`** (`RUNORM_MODEL=base|lite|rules`) → ударения и `ё` через **`RUAccent v2 cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`), создание `train.jsonl`, `val.jsonl`, `audit_20.jsonl`, `refs_dialogs.jsonl`. |
 | `generate_poetry_synth.py` | Генерация синтетических строф и коротких подсказок голосами Masha/Dima/Sveta через Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base` (с `RUNorm` перед `RUAccent`) и фильтрацией по `faster-whisper` WER. |
 | `patches/russian_normaliser.patch` | Патч для `neuphonic/neutts` (регистрация `language="ru"` в C++ `LightNormaliser` для офлайн-инференса на Android/Web, сохранение `\u0301`, числа/даты/аббревиатуры, безопасный AVX2 check). |
 | `benchmarks/ru_poetry_prompts.jsonl` | 60 промптов для оценки: 20 классических строф, 15 коротких подсказок, 15 омографов с `\u0301` и 10 тех же омографов без ударений. |
@@ -122,7 +122,7 @@ MAILABS_DIR=/path/to/ru_RU \
 tool/tts_train/run_pipeline.sh prepare
 ```
 Для быстрого smoke-теста можно добавить `SKIP_RUACCENT=1`.
-Повторный запуск `prepare` использует кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
+Повторный запуск `prepare` использует локальные HF-снэпшоты (`dialogs`, `ruls`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Модель ударений по умолчанию — **RUAccent v2 `cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`, `RUACCENT_THREADS=4`, без зависимости от `transformers`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
 
 ### 3. Gate 0 — аудит базовой модели и декодера (`audit`, ~10 мин)
 **Обязательно выполни до долгого обучения!**
