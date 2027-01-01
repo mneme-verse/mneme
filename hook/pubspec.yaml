@@ -12,5 +12,5 @@ dependencies:
   code_assets: ^2.2.0
   hooks: ^2.2.0
   logging: ^1.3.0
-  native_toolchain_cmake: ^0.3.2
+  native_toolchain_cmake: ^0.3.4
   path: ^1.9.1
