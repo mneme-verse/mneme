@@ -772,6 +772,12 @@ def select_status(page: Page, status_name: str) -> None:
     click_semantic(page, status_name, exact=True, min_x=396)
     expected = "Status" if status_name == "All" else f"Status: {status_name}"
     wait_for_text(page, expected, timeout_s=10)
+    dismiss_deadline = time.monotonic() + 5
+    while time.monotonic() < dismiss_deadline:
+        if not any("Not started" in s for s in all_labels(page)):
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(200)
 
 
 def run_e2e(
