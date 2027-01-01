@@ -155,6 +155,7 @@ class CachedRuTokenizer:
 def build_trainable_pokka(
     init_checkpoint: Path,
     model_config: Path,
+    pokka_repo: Path,
     device: torch.device,
     *,
     eos_pos_weight: float = 8.0,
@@ -178,6 +179,14 @@ def build_trainable_pokka(
         _tr.make_prefix_lm_block_mask = _build_prefix_lm_dense_mask
 
     cfg = load_model_config(str(model_config), {})
+    tok_raw = str(cfg.flow_lm.lookup_table.tokenizer_path)
+    if not Path(tok_raw).is_file():
+        cand = pokka_repo / tok_raw
+        if not cand.is_file():
+            cand = pokka_repo / "pokka" / "frontend" / "tokenizer-v5.json"
+        if cand.is_file():
+            cfg.flow_lm.lookup_table.tokenizer_path = str(cand.resolve())
+
     fl = FlowLMModel.from_pydantic_config(
         cfg.flow_lm, latent_dim=32, insert_bos_before_voice=True
     )
@@ -548,6 +557,7 @@ def main(argv: list[str] | None = None) -> None:
     tts, mimi_tensors = build_trainable_pokka(
         args.init_checkpoint,
         model_config,
+        args.pokka_repo,
         device,
         eos_pos_weight=args.eos_pos_weight,
         eos_loss_weight=args.eos_loss_weight,

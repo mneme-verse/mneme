@@ -278,13 +278,16 @@ stage_optimize_voices() {
       continue
     fi
     echo "[optimize-voices] Optimizing ${name} from ${npz} against ${ckpt_for_opt} ..."
-    PYTHONPATH="${POCKET_TTS_REPO}:${POKKA_REPO}:${PYTHONPATH:-}" \
-      "${PYTHON}" "${POKKA_REPO}/post-training/optimize_voice.py" \
-      "${opt_args[@]}" \
-      --clips-npz "${npz}" \
-      --out "${out_st}" \
-      --steps "${VOICE_OPT_STEPS:-240}" \
-      --batch-size "${VOICE_OPT_BS:-8}"
+    (
+      cd "${POKKA_REPO}"
+      PYTHONPATH="${POCKET_TTS_REPO}:${POKKA_REPO}:${PYTHONPATH:-}" \
+        "${PYTHON}" "${POKKA_REPO}/post-training/optimize_voice.py" \
+        "${opt_args[@]}" \
+        --clips-npz "${npz}" \
+        --out "${out_st}" \
+        --steps "${VOICE_OPT_STEPS:-240}" \
+        --batch-size "${VOICE_OPT_BS:-8}"
+    )
   done
   printf '%s' "${ckpt_sig}" > "${stamp_file}"
 
@@ -382,26 +385,29 @@ stage_export() {
     voices_arg=(--voices-dir "${POKKA_BASE_DIR}/voices" --voices-scope shared15)
   fi
 
-  PYTHONPATH="${POCKET_TTS_REPO}:${POKKA_REPO}:${PYTHONPATH:-}" \
-    "${PYTHON}" "${POKKA_REPO}/post-training/export_bundle.py" \
-    --checkpoint "${ckpt}" \
-    --model-config "${MODEL_CFG}" \
-    --vocos "${VOCOS_CKPT}" \
-    --mode "${EXPORT_MODE}" \
-    --vocos-mode q8 \
-    --default-cfg 1.0 \
-    --out-dir "${RELEASE_DIR}" \
-    --verify-backend cpu \
-    "${voices_arg[@]}"
-
-  if [[ "${VARIANT}" == "mini" ]]; then
-    echo "[export] Exporting slim Web WASM bundle -> ${WEB_RELEASE_DIR}"
+  (
+    cd "${POKKA_REPO}"
     PYTHONPATH="${POCKET_TTS_REPO}:${POKKA_REPO}:${PYTHONPATH:-}" \
-      "${PYTHON}" "${POKKA_REPO}/post-training/export_web_bundle.py" \
-      "${RELEASE_DIR}" \
-      "${WEB_RELEASE_DIR}" \
-      --all-dicts
-  fi
+      "${PYTHON}" "${POKKA_REPO}/post-training/export_bundle.py" \
+      --checkpoint "${ckpt}" \
+      --model-config "${MODEL_CFG}" \
+      --vocos "${VOCOS_CKPT}" \
+      --mode "${EXPORT_MODE}" \
+      --vocos-mode q8 \
+      --default-cfg 1.0 \
+      --out-dir "${RELEASE_DIR}" \
+      --verify-backend cpu \
+      "${voices_arg[@]}"
+
+    if [[ "${VARIANT}" == "mini" ]]; then
+      echo "[export] Exporting slim Web WASM bundle -> ${WEB_RELEASE_DIR}"
+      PYTHONPATH="${POCKET_TTS_REPO}:${POKKA_REPO}:${PYTHONPATH:-}" \
+        "${PYTHON}" "${POKKA_REPO}/post-training/export_web_bundle.py" \
+        "${RELEASE_DIR}" \
+        "${WEB_RELEASE_DIR}" \
+        --all-dicts
+    fi
+  )
 }
 
 stage_preview() {
