@@ -326,6 +326,55 @@ void main() {
     });
 
     testWidgets(
+      'desktop HomePage shows inline recitation in right pane without back '
+      'button and closes it when switching in left pane',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1200, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            HomePage(
+              language: 'en',
+              languages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(
+          tester.getRect(find.byType(RecitationPage)).left,
+          greaterThanOrEqualTo(396),
+        );
+        expect(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+          findsNothing,
+        );
+
+        // Switching preset in the left pane closes inline recitation cleanly.
+        await tester.tap(find.text('Due'));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
+      },
+    );
+
+    testWidgets(
       'voice dock warns about a missing full-text index even after the home '
       'index card was dismissed and installs it in place',
       (tester) async {
