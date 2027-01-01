@@ -535,6 +535,191 @@ class TestPrepareRuManifests(unittest.TestCase):
         transitions = sum(1 for a, b in zip(val_sources, val_sources[1:]) if a != b)
         self.assertGreater(transitions, 10)
 
+    def test_download_mdc_dataset_cached_fresh_and_cached(self) -> None:
+        import urllib.error
+
+        class _FakeResp:
+            def __init__(self, data: bytes, status: int = 200, headers: dict | None = None) -> None:
+                self._buf = io.BytesIO(data)
+                self.status = status
+                self.headers = headers or {}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        seen_reqs: list[tuple[str, str, dict]] = []
+        payload_bytes = b"0123456789"
+
+        def _fake_urlopen(req, timeout=None):
+            seen_reqs.append((req.get_method(), req.full_url, dict(req.header_items())))
+            if req.get_method() == "POST":
+                body = json.dumps(
+                    {
+                        "downloadUrl": "https://storage.example/presigned.tar.gz?sig=1",
+                        "sizeBytes": len(payload_bytes),
+                        "checksum": "abc123",
+                        "expiresAt": "2099-01-01T00:00:00Z",
+                    }
+                ).encode("utf-8")
+                return _FakeResp(body, status=200)
+            return _FakeResp(payload_bytes, status=200, headers={"Content-Length": str(len(payload_bytes))})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dl_dir = Path(tmp) / "downloads"
+            with mock.patch.object(pm.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                out = pm.download_mdc_dataset_cached("ds123", dl_dir, api_key="secret-token")
+                self.assertEqual(out, dl_dir / "mdc_ds123.tar.gz")
+                self.assertEqual(out.read_bytes(), payload_bytes)
+                self.assertFalse((dl_dir / "mdc_ds123.resume.json").exists())
+                self.assertEqual(len(seen_reqs), 2)
+                self.assertEqual(seen_reqs[0][0], "POST")
+                self.assertEqual(seen_reqs[0][2].get("Authorization"), "Bearer secret-token")
+                self.assertEqual(seen_reqs[1][0], "GET")
+                # Presigned URL must NOT receive the MDC Authorization header.
+                self.assertNotIn("Authorization", seen_reqs[1][2])
+
+                # Second call uses cached archive without any HTTP calls or API key.
+                seen_reqs.clear()
+                out2 = pm.download_mdc_dataset_cached("ds123", dl_dir, api_key="")
+                self.assertEqual(out2, out)
+                self.assertEqual(seen_reqs, [])
+
+            # 403 error produces an actionable browser-terms message.
+            def _raise_403(req, timeout=None):
+                raise urllib.error.HTTPError(
+                    req.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"message":"terms required"}')
+                )
+
+            with (
+                mock.patch.object(pm.urllib.request, "urlopen", side_effect=_raise_403),
+                self.assertRaisesRegex(RuntimeError, "accept its terms in a browser"),
+            ):
+                pm.download_mdc_dataset_cached("ds403", dl_dir, api_key="secret-token")
+
+    def test_download_mdc_dataset_cached_resumes_unexpired_part(self) -> None:
+        class _FakeResp:
+            def __init__(self, data: bytes, status: int = 206) -> None:
+                self._buf = io.BytesIO(data)
+                self.status = status
+                self.headers = {}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        seen_reqs: list[tuple[str, str, dict]] = []
+
+        def _fake_urlopen(req, timeout=None):
+            seen_reqs.append((req.get_method(), req.full_url, dict(req.header_items())))
+            return _FakeResp(b"456789", status=206)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dl_dir = Path(tmp) / "downloads"
+            dl_dir.mkdir()
+            (dl_dir / "mdc_ds_res.tar.gz.part").write_bytes(b"0123")
+            (dl_dir / "mdc_ds_res.resume.json").write_text(
+                json.dumps(
+                    {
+                        "download_url": "https://storage.example/resumable.tar.gz",
+                        "size_bytes": 10,
+                        "checksum": "chk1",
+                        "expires_at": "2099-01-01T00:00:00Z",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(pm.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                out = pm.download_mdc_dataset_cached("ds_res", dl_dir, api_key="")
+                self.assertEqual(out.read_bytes(), b"0123456789")
+                self.assertEqual(len(seen_reqs), 1)
+                self.assertEqual(seen_reqs[0][0], "GET")
+                self.assertEqual(seen_reqs[0][2].get("Range"), "bytes=4-")
+
+    def test_ingest_common_voice_local_archive_excludes_test_and_verifies_f0(self) -> None:
+        import tarfile
+
+        class _FakeWav:
+            def __init__(self, n: int) -> None:
+                self.size = n
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "common-voice-scripted-speech-28-0-russia.tar.gz"
+            prefix = "cv-corpus-28.0-2026-12-04/ru"
+            validated_tsv = (
+                "client_id\tpath\tsentence\tdown_votes\tgender\n"
+                "spk_male_000001\tc1.mp3\tПервая фраза.\t0\tmale_masculine\n"
+                "spk_male_000001\tc2.mp3\tВторая фраза.\t0\tmale_masculine\n"
+                "spk_male_000001\tc3.mp3\tТретья фраза.\t0\tmale_masculine\n"
+                "spk_male_000001\tc_test.mp3\tТестовая фраза.\t0\tmale_masculine\n"
+                "spk_small_00001\ts1.mp3\tМало клипов раз.\t0\tfemale_feminine\n"
+                "spk_small_00001\ts2.mp3\tМало клипов два.\t0\tfemale_feminine\n"
+            ).encode("utf-8")
+            test_tsv = (
+                "client_id\tpath\tsentence\tdown_votes\tgender\n"
+                "spk_male_000001\tc_test.mp3\tТестовая фраза.\t0\tmale_masculine\n"
+            ).encode("utf-8")
+
+            with tarfile.open(archive, "w:gz") as tf:
+                for rel, data in [
+                    (f"{prefix}/validated.tsv", validated_tsv),
+                    (f"{prefix}/test.tsv", test_tsv),
+                    (f"{prefix}/clips/c1.mp3", b"mp3-1"),
+                    (f"{prefix}/clips/c2.mp3", b"mp3-2"),
+                    (f"{prefix}/clips/c3.mp3", b"mp3-3"),
+                    (f"{prefix}/clips/c_test.mp3", b"mp3-test"),
+                    (f"{prefix}/clips/s1.mp3", b"mp3-s1"),
+                    (f"{prefix}/clips/s2.mp3", b"mp3-s2"),
+                ]:
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+
+            extracted = pm.extract_cv_archive_cached(archive)
+            self.assertTrue((extracted / ".extracted.ok").is_file())
+            locale_dir = pm.find_local_cv_locale_dir(extracted, locale="ru")
+            self.assertEqual(locale_dir.name, "ru")
+
+            audio_dir = root / "audio"
+            fake_acc = pm.TextAccentizer(enabled=False)
+            with (
+                mock.patch.object(pm, "decode_audio_bytes", return_value=(_FakeWav(48000), 24000)),
+                mock.patch.object(pm, "resample_mono_24k", side_effect=lambda arr, sr: arr),
+                mock.patch.object(pm, "is_clipped", return_value=False),
+                mock.patch.object(pm, "compute_snr_proxy_db", return_value=25.0),
+                mock.patch.object(pm, "estimate_median_f0_hz", return_value=120.0),
+                mock.patch.object(pm, "prepare_text", side_effect=lambda text, _acc: text),
+                mock.patch.object(pm, "save_audio_if_missing"),
+                mock.patch.object(pm.np, "median", create=True, side_effect=lambda vals: vals[0]),
+            ):
+                recs = pm.ingest_common_voice(
+                    cv_repo="unused",
+                    audio_dir=audio_dir,
+                    audio_format="flac",
+                    accentizer=fake_acc,
+                    min_dur=1.2,
+                    max_dur=14.5,
+                    min_snr_db=16.0,
+                    max_hours=60.0,
+                    splits=("validated",),
+                    cv_dir=archive,
+                )
+
+            self.assertEqual(len(recs), 3)
+            self.assertEqual({r["id"] for r in recs}, {"cv_validated_c1", "cv_validated_c2", "cv_validated_c3"})
+            self.assertTrue(all(r["gender"] == "male" for r in recs))
+
 
 if __name__ == "__main__":
     unittest.main()

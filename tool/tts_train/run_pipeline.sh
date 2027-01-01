@@ -23,8 +23,12 @@
 #   WORK_DIR=.tts_train_work          Working directory on NVMe SSD (~150-200 GB free recommended)
 #   SOURCES=dialogs,ruls,common_voice Full clean set: dialogs,ruls,common_voice,mailabs,fleurs_val
 #   DIALOGS_EMOTIONS=neutral,poem     Filter Dialogs emotions (set 'all' to disable filtering)
-#   CV_REPO=fsicoli/common_voice_17_0 Ungated CC0-1.0 Common Voice 17.0 mirror
-#   CV_SPLITS=train,dev               Common Voice splits to include (excludes test by default)
+#   MDC_API_KEY=""                    Mozilla Data Collective API key (auto-downloads CV 28.0 Russian)
+#   CV_MDC_ID=""                      MDC dataset ID (defaults to cmxnw26pm00dh06mnrvfgbm1t when MDC_API_KEY set)
+#   CV_DIR=""                         Optional local path to official Common Voice .tar.gz or extracted ru/ dir
+#   CV_REPO=fsicoli/common_voice_17_0 Fallback ungated CC0-1.0 Common Voice 17.0 HF mirror
+#   CV_SPLITS=""                      CV splits (auto: validated for MDC/local CV, train,dev for HF mirror)
+#   MAX_CV_HOURS=60                   Cap on Common Voice hours ingested (0 = unlimited)
 #   MAILABS_DIR=""                    Optional local path to extracted M-AILABS ru_RU
 #   POEMS_SOURCE=""                   Optional path to .poetree/ru, Mneme .db, or .txt/.jsonl
 #   MNEME_STRESS_KEEP_PROB=0.40       Full-stress probability (default 40% full / 20% partial / 40% plain)
@@ -69,8 +73,11 @@ VOICES_DIR="${VOICES_DIR:-${RELEASE_DIR}/voices}"
 
 SOURCES="${SOURCES:-dialogs,ruls,common_voice}"
 DIALOGS_EMOTIONS="${DIALOGS_EMOTIONS:-neutral,poem}"
+CV_DIR="${CV_DIR:-}"
+CV_MDC_ID="${CV_MDC_ID:-}"
 CV_REPO="${CV_REPO:-fsicoli/common_voice_17_0}"
-CV_SPLITS="${CV_SPLITS:-train,dev}"
+CV_SPLITS="${CV_SPLITS:-}"
+MAX_CV_HOURS="${MAX_CV_HOURS:-60}"
 MAILABS_DIR="${MAILABS_DIR:-}"
 POEMS_SOURCE="${POEMS_SOURCE:-}"
 AUDIO_FORMAT="${AUDIO_FORMAT:-flac}"
@@ -302,8 +309,17 @@ stage_prepare() {
     && [ -s "${DATA_DIR}/val.jsonl" ] \
     && [ -s "${DATA_DIR}/audit_20.jsonl" ] \
     && [ -s "${DATA_DIR}/manifest_summary.json" ]; then
-    if python3 - "${DATA_DIR}/manifest_summary.json" "${SOURCES}" "${DATA_DIR}" "${DIALOGS_EMOTIONS}" <<'PY'
-import json, sys
+    if python3 - \
+      "${DATA_DIR}/manifest_summary.json" \
+      "${SOURCES}" \
+      "${DATA_DIR}" \
+      "${DIALOGS_EMOTIONS}" \
+      "${CV_DIR}" \
+      "${CV_MDC_ID}" \
+      "${CV_REPO}" \
+      "${CV_SPLITS}" \
+      "${MAX_CV_HOURS}" <<'PY'
+import json, os, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 if summary.get("pipeline_v") != 2:
@@ -312,13 +328,38 @@ wanted = sorted({s.strip().lower() for s in sys.argv[2].split(",") if s.strip()}
 have = sorted({str(s).strip().lower() for s in summary.get("sources", [])})
 if have != wanted:
     sys.exit(1)
+data_dir = Path(sys.argv[3]).resolve()
 if "dialogs" in wanted:
     want_em = [e.strip().lower() for e in sys.argv[4].split(",") if e.strip()]
     want_em = ["all"] if (not want_em or "all" in want_em) else sorted(set(want_em))
     have_em = sorted({str(e).strip().lower() for e in summary.get("dialogs_emotions", [])})
     if have_em != want_em:
         sys.exit(1)
-    if not (Path(sys.argv[3]) / "refs_dialogs.jsonl").is_file():
+    if not (data_dir / "refs_dialogs.jsonl").is_file():
+        sys.exit(1)
+if "common_voice" in wanted:
+    default_mdc_id = "cmxnw26pm00dh06mnrvfgbm1t"
+    cv_dir_arg, cv_mdc_arg, cv_repo_arg, cv_splits_arg, max_cv_arg = sys.argv[5:10]
+    mdc_dl_env = os.environ.get("MDC_DOWNLOAD_PATH", "").strip()
+    downloads_dir = Path(mdc_dl_env).expanduser().resolve() if mdc_dl_env else (data_dir.parent / "downloads")
+    effective_mdc = ""
+    if cv_dir_arg.strip():
+        want_cv_source = f"local:{Path(cv_dir_arg).expanduser().resolve()}"
+    elif cv_mdc_arg.strip():
+        effective_mdc = cv_mdc_arg.strip()
+        want_cv_source = f"mdc:{effective_mdc}"
+    elif os.environ.get("MDC_API_KEY", "").strip() or (downloads_dir / f"mdc_{default_mdc_id}.tar.gz").is_file():
+        effective_mdc = default_mdc_id
+        want_cv_source = f"mdc:{effective_mdc}"
+    else:
+        want_cv_source = f"hf:{cv_repo_arg}"
+    if summary.get("cv_source") != want_cv_source:
+        sys.exit(1)
+    parsed_splits = [s.strip().lower() for s in cv_splits_arg.split(",") if s.strip()]
+    want_splits = parsed_splits or (["validated"] if (cv_dir_arg.strip() or effective_mdc) else ["train", "dev"])
+    if summary.get("cv_splits") != want_splits:
+        sys.exit(1)
+    if float(summary.get("max_cv_hours", -1)) != float(max_cv_arg):
         sys.exit(1)
 PY
     then
@@ -330,11 +371,20 @@ PY
   local extra_args=(
     --dialogs-emotions "${DIALOGS_EMOTIONS}"
     --cv-repo "${CV_REPO}"
-    --cv-splits "${CV_SPLITS}"
+    --max-cv-hours "${MAX_CV_HOURS}"
     --runorm-model "${RUNORM_MODEL}"
     --ruaccent-model "${RUACCENT_MODEL}"
     --ruaccent-threads "${RUACCENT_THREADS}"
   )
+  if [ -n "${CV_DIR}" ]; then
+    extra_args+=(--cv-dir "${CV_DIR}")
+  fi
+  if [ -n "${CV_MDC_ID}" ]; then
+    extra_args+=(--cv-mdc-id "${CV_MDC_ID}")
+  fi
+  if [ -n "${CV_SPLITS}" ]; then
+    extra_args+=(--cv-splits "${CV_SPLITS}")
+  fi
   if [ -n "${MAILABS_DIR}" ]; then
     extra_args+=(--mailabs-dir "${MAILABS_DIR}")
   fi

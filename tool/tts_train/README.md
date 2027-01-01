@@ -6,7 +6,7 @@
 - **поэтической декламации по строфам** (2–4 строки с мягкими паузами на переносе строки);
 - **коротких подсказок** (1–3 слова без затухания и скачков F0);
 - **2–3 встроенных студийных голосов `.mtv`** из `langswap/dialogs-ru-emotional-conversations` (`OpenRAIL`, фильтр `DIALOGS_EMOTIONS=neutral,poem` с предпочтением повествовательных референсов);
-- **чистого датасет-стека без NC-ND и SA** (`Dialogs` + `RuLS` + `Common Voice 17.0 ru` `CC0-1.0` + опционально `M-AILABS` `BSD-3-Clause`, `fleurs_val` `CC-BY-4.0`, синтетика от Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base`).
+- **чистого датасет-стека без NC-ND и SA** (`Dialogs` + `RuLS` + `Common Voice 28.0 ru` `CC0-1.0` через Mozilla Data Collective или fallback `fsicoli/common_voice_17_0` + опционально `M-AILABS` `BSD-3-Clause`, `fleurs_val` `CC-BY-4.0`, синтетика от Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base`).
 
 ---
 
@@ -15,7 +15,8 @@
 | Источник | Лицензия | Статус | Примечания |
 |---|---|---|---|
 | `istupakov/russian_librispeech` (`ruls`) | Public Domain (LibriVox) / `CC-BY-4.0` | ✅ Используется (по умолчанию) | ~98 ч, `speaker_id` из пути, пол проверяется по F0 (`pyin` + автокорреляция). |
-| `fsicoli/common_voice_17_0` (`common_voice`) | `CC0-1.0` (Public Domain) | ✅ Используется (по умолчанию) | Негейченное зеркало (`transcript/ru/{train,dev,test}.tsv` + `audio/ru/{train,dev,test}/*.tar`), по умолчанию `CV_SPLITS=train,dev`. |
+| `Common Voice Scripted Speech 28.0 — Russian` (`common_voice`, `MDC_API_KEY` / `CV_DIR`) | `CC0-1.0` (Public Domain) + условия MDC | ✅ Рекомендуется | `cmxnw26pm00dh06mnrvfgbm1t` на [Mozilla Data Collective](https://mozilladatacollective.com/datasets/cmxnw26pm00dh06mnrvfgbm1t) (257.49 ч validated, 3 800 дикторов, 6.64 GB). По умолчанию берётся `validated` (за вычетом `test.tsv`), лимит `MAX_CV_HOURS=60`. **Важно:** MDC запрещает идентификацию дикторов, рехостинг и клонирование голосов CV — встроенные `.mtv` делаются только из `Dialogs`. |
+| `fsicoli/common_voice_17_0` (`common_voice`, fallback без `MDC_API_KEY`) | `CC0-1.0` (Public Domain) | ✅ Fallback | Негейченное HF-зеркало (`CV_SPLITS=train,dev`), используется автоматически, если не заданы `MDC_API_KEY` и `CV_DIR`. |
 | `langswap/dialogs-ru-emotional-conversations` (`dialogs`) | `OpenRAIL` | ✅ Используется (по умолчанию) | Royalty-free, коммерческое использование бесплатно, письменное согласие актёров, стандартные ограничения ответственного ИИ (тот же класс, что у базовой модели под NeuTTS Open License v1.1; не является SPDX permissive-лицензией). По умолчанию берём `neutral,poem`. |
 | `M-AILABS ru_RU` (`mailabs`) | Modified `BSD-3-Clause` | ✅ Опционально (локально) | Архив `https://ics.tau-ceti.space/data/Training/stt_tts/ru_RU.tgz` (~46ч 47м, 3 диктора LibriVox, 16 kHz WAV с 0.5 с тишины). |
 | `google/fleurs` (`fleurs_val`) | `CC-BY-4.0` | ✅ Только eval | Отложенная валидация. |
@@ -33,16 +34,16 @@
 | Файл | Назначение |
 |---|---|
 | `ru_text.py` | Тонкая обёртка вокруг **`RUNorm` (MIT)** и **`RUAccent` (MIT)**: типографика/паузы на `\n`, `+`→`\u0301`, восстановление `\u0301` для омографов при вызове `RUNorm`, 3-режимный stress-dropout (`full` / `partial` / `plain`, `40/20/40`), нарезка стихов на строфы с `word_map`. |
-| `prepare_ru_manifests.py` | Скачивание/кэширование датасетов (`dialogs`, `ruls`, `common_voice`, опционально `mailabs`, `fleurs_val`), декодирование через `soundfile` с fallback на `ffmpeg`, ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0 (с автокорреляционным NumPy fallback), нормализация **`RUNorm base`** (`RUNORM_MODEL=base|lite|rules`) → ударения и `ё` через **`RUAccent v2 cascade`**, создание `train.jsonl`, `val.jsonl` (1M+1F RuLS + 2M+2F CV + Dialogs), `audit_20.jsonl`, `refs_dialogs.jsonl`. |
+| `prepare_ru_manifests.py` | Скачивание/кэширование датасетов (`dialogs`, `ruls`, `common_voice` через прямой REST API Mozilla Data Collective с докачкой `.part` / локальный `--cv-dir` / fallback HF, опционально `mailabs`, `fleurs_val`), декодирование через `soundfile` с fallback на `ffmpeg`, ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0 (с автокорреляционным NumPy fallback), нормализация **`RUNorm base`** → ударения и `ё` через **`RUAccent v2 cascade`**, создание `train.jsonl`, `val.jsonl` (1M+1F RuLS + 2M+2F CV + Dialogs), `audit_20.jsonl`, `refs_dialogs.jsonl`. |
 | `generate_poetry_synth.py` | Генерация синтетических строф и коротких подсказок голосами Masha/Dima/Sveta через Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base` (с `RUNorm` перед `RUAccent`) и фильтрацией по `faster-whisper` WER. |
 | `patches/russian_normaliser.patch` | Патч для `neuphonic/neutts` (регистрация `language="ru"` в C++ `LightNormaliser` для офлайн-инференса на Android/Web, сохранение `\u0301`, числа/даты/аббревиатуры, безопасный AVX2 check). |
 | `benchmarks/ru_poetry_prompts.jsonl` | 60 промптов для оценки: 20 классических строф, 15 коротких подсказок, 15 омографов с `\u0301` и 10 тех же омографов без ударений. |
 | `eval_ru_poetry.py` | Автооценка: WER/CER (`faster-whisper`), тишина/обрывы, F0 gender-flips, speaker cosine similarity, CPU RTF и вердикт Go/No-Go. |
 | `Containerfile` | Образ `docker.io/nvidia/cuda:12.6.3-devel-ubuntu24.04` с преднастроенными системными утилитами для запуска обучения в **Podman** с RTX 4090. |
-| `run_pipeline.sh` | Пошаговый оркестратор v2 (`SOURCES=dialogs,ruls,common_voice`, `DIALOGS_EMOTIONS=neutral,poem`, `40/20/40` stress-dropout, `R1_STEPS=12000`, `R2_STEPS=1500`, авто-подбор весов источников, warm-start из EMA `backbone_fp32.safetensors`). |
+| `run_pipeline.sh` | Пошаговый оркестратор v2 (`SOURCES=dialogs,ruls,common_voice`, `DIALOGS_EMOTIONS=neutral,poem`, `MDC_API_KEY` / `CV_DIR` для CV 28.0, `40/20/40` stress-dropout, `R1_STEPS=12000`, `R2_STEPS=1500`, авто-подбор весов источников, warm-start из EMA `backbone_fp32.safetensors`). |
 | `requirements-ru.txt` | Python-зависимости (`torchcodec`, `runorm[ml,download]`, `ruaccent`, `uroman` и др.). |
 | `test_ru_text.py` | Юнит-тесты для `ru_text.py`, 40/20/40 stress-dropout, JSONL-бенчмарка и целостности C++-патча. |
-| `test_prepare_ru_manifests.py` | Юнит-тесты для парсинга TSV/CSV, фильтра эмоций, `ffmpeg`/F0 fallback и multi-source `split_train_val`. |
+| `test_prepare_ru_manifests.py` | Юнит-тесты для парсинга TSV/CSV, MDC API/докачки, локального архива CV 28.0, фильтра эмоций, `ffmpeg`/F0 fallback и multi-source `split_train_val`. |
 
 ---
 
@@ -52,9 +53,9 @@
 2. **~150–200 GB свободного места на NVMe SSD** (при использовании `AUDIO_FORMAT=flac` и локального кэша `dialogs`, `ruls`, `common_voice`).
    - Если рабочую папку лучше держать на другом диске, задай `export WORK_DIR=/mnt/nvme/neutts_ru`.
 3. **Системные утилиты:** `podman` + `nvidia-container-toolkit` (CDI: `nvidia.com/gpu=all`). При запуске через `tool/tts_train/Containerfile` утилиты `git`, `python3`, `ffmpeg`, `cmake`, `ninja` уже предустановлены внутри образа (при нативном запуске на хосте поставь их отдельно).
-4. **Доступ к Hugging Face:**
-   - Прими лицензионные условия **NeuTTS Open License v1.1** на странице [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1).
-   - Выполни авторизацию: `hf auth login` (или экспортируй `HF_TOKEN`).
+4. **Доступ к Hugging Face и Mozilla Data Collective:**
+   - Прими лицензионные условия **NeuTTS Open License v1.1** на странице [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1) и выполни `hf auth login` (или экспортируй `HF_TOKEN`).
+   - Для **Common Voice 28.0 Russian**: прими условия датасета в браузере на [Mozilla Data Collective](https://mozilladatacollective.com/datasets/cmxnw26pm00dh06mnrvfgbm1t) и задай `MDC_API_KEY` (пайплайн скачает архив напрямую через REST API без сторонних MPL-зависимостей и закэширует в `/work/downloads/`).
 5. **Лицензионный статус:** базовые веса `neutts-mini-1` и производный чекпоинт подчиняются **NeuTTS Open License v1.1** (бесплатно для исследований и коммерции до \$1M/год). Не добавляйте NC/ND-веса в `docs/model-lock.json` без явного обновления политики лицензий Mneme.
 
 ---
@@ -92,9 +93,10 @@
      -e HF_HOME=/work/hf_cache \
      -e PIP_CACHE_DIR=/work/pip_cache \
      -e HF_TOKEN="${HF_TOKEN:-}" \
+     -e MDC_API_KEY="${MDC_API_KEY:-}" \
      mneme-tts-train sleep infinity
    ```
-   *(Если запускаешь через rootful `sudo podman`, убери флаг `--userns=keep-id`.)*
+   *(Если запускаешь через rootful `sudo podman`, убери флаг `--userns=keep-id`. Если контейнер уже создан, `MDC_API_KEY` можно передать разово через `podman exec -e MDC_API_KEY="..." mneme-tts ...`.)*
 
 4. **Запуск этапов внутри контейнера и управление:**
    ```bash
@@ -104,7 +106,7 @@
    # Или напрямую с хоста:
    podman exec mneme-tts tool/tts_train/run_pipeline.sh setup
    podman exec mneme-tts /work/venv/bin/pip install qwen-tts
-   podman exec -d mneme-tts tool/tts_train/run_pipeline.sh prepare   # долгий этап в фоне
+   podman exec -e MDC_API_KEY="${MDC_API_KEY}" mneme-tts tool/tts_train/run_pipeline.sh prepare
 
    # Управление жизненным циклом
    podman ps
@@ -143,18 +145,23 @@ tool/tts_train/run_pipeline.sh setup
 ```
 
 ### 2. Подготовка данных (`prepare`)
-По умолчанию (v2) готовятся `dialogs` (`DIALOGS_EMOTIONS=neutral,poem`, `OpenRAIL`) + `ruls` (~98 ч, PD/CC-BY-4.0) + `common_voice` (`CV_REPO=fsicoli/common_voice_17_0`, `CV_SPLITS=train,dev`, `CC0-1.0`):
+По умолчанию (v2) готовятся `dialogs` (`DIALOGS_EMOTIONS=neutral,poem`, `OpenRAIL`) + `ruls` (~98 ч, PD/CC-BY-4.0) + `common_voice` (`CC0-1.0`):
+- Если задан **`MDC_API_KEY`** — автоматически скачивается **Common Voice 28.0 Russian** (`cmxnw26pm00dh06mnrvfgbm1t`, сплит `validated` без `test.tsv`, до `MAX_CV_HOURS=60` ч) и кэшируется в `$WORK_DIR/downloads/`.
+- Если архив уже скачан вручную — можно передать `CV_DIR=/work/downloads/common-voice-scripted-speech-28-0-russia-*.tar.gz` (или путь к распакованной папке `ru/`).
+- Если не заданы ни `MDC_API_KEY`, ни `CV_DIR`, используется fallback HF-зеркало `CV_REPO=fsicoli/common_voice_17_0` (`CV_SPLITS=train,dev`).
+
 ```bash
-tool/tts_train/run_pipeline.sh prepare
+MDC_API_KEY="mdc_..." tool/tts_train/run_pipeline.sh prepare
 ```
 Полный чистый набор (дополнительно локальный `M-AILABS` из `https://ics.tau-ceti.space/data/Training/stt_tts/ru_RU.tgz` и held-out `fleurs_val`):
 ```bash
 SOURCES=dialogs,ruls,common_voice,mailabs,fleurs_val \
 MAILABS_DIR=/path/to/ru_RU \
+MDC_API_KEY="mdc_..." \
 tool/tts_train/run_pipeline.sh prepare
 ```
 Для быстрого smoke-теста можно добавить `SKIP_RUACCENT=1`.
-Повторный запуск `prepare` проверяет `pipeline_v == 2`, `sources` и `dialogs_emotions` в `manifest_summary.json`, использует локальные HF-снэпшоты (`dialogs`, `ruls`, `common_voice`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Модель ударений по умолчанию — **RUAccent v2 `cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`, `RUACCENT_THREADS=4`, без зависимости от `transformers`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
+Повторный запуск `prepare` проверяет `pipeline_v == 2`, `sources`, `dialogs_emotions`, `cv_source`, `cv_splits` и `max_cv_hours` в `manifest_summary.json`, использует локальные кэши (`dialogs`, `ruls`, `downloads/mdc_*.tar.gz`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Модель ударений по умолчанию — **RUAccent v2 `cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`, `RUACCENT_THREADS=4`, без зависимости от `transformers`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
 
 ### 3. Gate 0 — аудит базовой модели и декодера (`audit`, ~10 мин)
 **Обязательно выполни до долгого обучения!**

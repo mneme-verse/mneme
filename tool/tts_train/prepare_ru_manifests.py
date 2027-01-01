@@ -7,7 +7,8 @@ Outputs JSONL files compatible with `ekremcet/neutts-mini-1-finetune/scripts/ali
 Supported `--sources` (comma-separated, default: `dialogs,ruls,common_voice`):
   - `dialogs`      : langswap/dialogs-ru-emotional-conversations (OpenRAIL, 3 actors: M/D/S)
   - `ruls`         : istupakov/russian_librispeech (PD/CC-BY-4.0, ~98 h)
-  - `common_voice` : fsicoli/common_voice_17_0 Russian mirror (CC0-1.0, F0-verified multi-clip speakers)
+  - `common_voice` : Mozilla Data Collective Common Voice 28.0 (`--cv-mdc-id` / `MDC_API_KEY` or `--cv-dir`),
+                     or fallback HF mirror `fsicoli/common_voice_17_0` (CC0-1.0, F0-verified multi-clip speakers)
   - `mailabs`      : optional local M-AILABS Russian directory via `--mailabs-dir` (Modified BSD-3-Clause, ~46.8 h)
   - `fleurs_val`   : google/fleurs ru_ru (CC-BY-4.0) — WRITTEN ONLY TO eval_fleurs.jsonl!
 
@@ -24,6 +25,7 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import datetime as dt
 import io
 import json
 import math
@@ -33,6 +35,9 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Iterable
 
@@ -49,6 +54,9 @@ from ru_text import clean_ru_typography, get_runorm, normalize_ru_text, strip_st
 
 TARGET_SR = 24000
 RUACCENT_V2_MODELS = ("small", "medium", "large", "cascade")
+DEFAULT_MDC_API_URL = "https://mozilladatacollective.com/api"
+# Common Voice Scripted Speech 28.0 - Russian (CC0-1.0, 257.49 h validated, 6.64 GB).
+DEFAULT_CV_MDC_DATASET_ID = "cmxnw26pm00dh06mnrvfgbm1t"
 _PYIN_WARNED = False
 
 # Actor gender mapping for langswap/dialogs-ru-emotional-conversations.
@@ -1018,6 +1026,288 @@ def parse_cv_tsv(tsv_path: Path) -> list[dict]:
     return rows
 
 
+def _parse_iso_utc(raw: str | None) -> dt.datetime | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _extract_http_error_detail(exc: urllib.error.HTTPError) -> str:
+    try:
+        raw = exc.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    try:
+        body = json.loads(raw)
+        if isinstance(body, dict):
+            return str(body.get("message") or body.get("error") or raw)
+    except ValueError:
+        pass
+    return raw
+
+
+def _request_mdc_download_session(dataset_id: str, api_key: str, api_url: str) -> dict:
+    session_url = f"{api_url.rstrip('/')}/datasets/{dataset_id}/download"
+    req = urllib.request.Request(
+        session_url,
+        data=b"",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+            "User-Agent": "mneme-tts-train/2.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = _extract_http_error_detail(exc)
+        suffix = f" — {detail}" if detail else ""
+        if exc.code == 401:
+            raise RuntimeError(
+                f"[mdc] Authentication failed (401): check MDC_API_KEY{suffix}"
+            ) from exc
+        if exc.code == 403:
+            raise RuntimeError(
+                f"[mdc] Access denied (403) for dataset {dataset_id}: accept its terms in a browser at "
+                f"https://mozilladatacollective.com/datasets/{dataset_id} and complete your MDC profile{suffix}"
+            ) from exc
+        if exc.code in (404, 410):
+            raise FileNotFoundError(
+                f"[mdc] Dataset {dataset_id} not found or removed ({exc.code}){suffix}"
+            ) from exc
+        if exc.code == 429:
+            raise RuntimeError(f"[mdc] Rate limit exceeded (429); retry later{suffix}") from exc
+        raise RuntimeError(f"[mdc] Download session request failed ({exc.code}){suffix}") from exc
+
+    download_url = str(payload.get("downloadUrl") or "").strip()
+    if not download_url:
+        raise RuntimeError(f"[mdc] Unexpected download session response: {payload}")
+    size_bytes = int(payload["sizeBytes"]) if payload.get("sizeBytes") else 0
+    return {
+        "download_url": download_url,
+        "size_bytes": size_bytes,
+        "checksum": str(payload.get("checksum") or "").strip() or None,
+        "expires_at": str(payload.get("expiresAt") or "").strip() or None,
+    }
+
+
+def _stream_presigned_url_to_part(
+    download_url: str,
+    part_path: Path,
+    *,
+    expected_size: int = 0,
+    max_attempts: int = 3,
+) -> None:
+    chunk_size = 1 << 20  # 1 MiB
+    for attempt in range(1, max_attempts + 1):
+        offset = part_path.stat().st_size if part_path.exists() else 0
+        if expected_size > 0 and offset >= expected_size:
+            return
+        headers = {"User-Agent": "mneme-tts-train/2.0"}
+        if offset > 0:
+            headers["Range"] = f"bytes={offset}-"
+        # Presigned storage URL: never send MDC Authorization header here.
+        req = urllib.request.Request(download_url, method="GET", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                status = getattr(resp, "status", 200)
+                if offset > 0 and status != 206:
+                    mode = "wb"
+                    offset = 0
+                else:
+                    mode = "ab" if offset > 0 else "wb"
+                total = expected_size
+                if total <= 0:
+                    cl = resp.headers.get("Content-Length") if resp.headers else None
+                    if cl and str(cl).isdigit():
+                        total = offset + int(cl)
+                pbar = None
+                try:
+                    cand = tqdm(
+                        total=total or None,
+                        initial=offset,
+                        unit="B",
+                        unit_scale=True,
+                        unit_divisor=1024,
+                        desc=part_path.name,
+                    )
+                    if hasattr(cand, "update") and hasattr(cand, "close"):
+                        pbar = cand
+                except Exception:
+                    pbar = None
+                try:
+                    with part_path.open(mode) as fh:
+                        while True:
+                            chunk = resp.read(chunk_size)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            if pbar is not None:
+                                pbar.update(len(chunk))
+                finally:
+                    if pbar is not None:
+                        pbar.close()
+            return
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt >= max_attempts:
+                raise RuntimeError(
+                    f"[mdc] Interrupted downloading {part_path.name} after {attempt} attempts: {exc}"
+                ) from exc
+            wait_s = 2 * attempt
+            print(
+                f"[mdc] Stream interrupted ({exc}); retrying in {wait_s}s "
+                f"(attempt {attempt + 1}/{max_attempts}) ...",
+                flush=True,
+            )
+            time.sleep(wait_s)
+
+
+def download_mdc_dataset_cached(
+    dataset_id: str,
+    download_dir: Path,
+    *,
+    api_key: str | None = None,
+    api_url: str | None = None,
+    force_refresh: bool = False,
+    max_attempts: int = 3,
+) -> Path:
+    """Download a Mozilla Data Collective archive once with .part resume and atomic finalization."""
+    download_dir.mkdir(parents=True, exist_ok=True)
+    target_path = download_dir / f"mdc_{dataset_id}.tar.gz"
+    if not force_refresh and target_path.is_file() and target_path.stat().st_size > 0:
+        print(f"[common_voice] Using cached MDC archive: {target_path}", flush=True)
+        return target_path
+
+    part_path = download_dir / f"{target_path.name}.part"
+    resume_path = download_dir / f"mdc_{dataset_id}.resume.json"
+    stored_state: dict = {}
+    if not force_refresh and resume_path.is_file():
+        try:
+            loaded = json.loads(resume_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                stored_state = loaded
+        except Exception:
+            stored_state = {}
+
+    # Try resuming an unexpired presigned URL without consuming a new download session.
+    plan: dict | None = None
+    if not force_refresh and part_path.is_file() and stored_state.get("download_url"):
+        expires_at = _parse_iso_utc(stored_state.get("expires_at"))
+        if expires_at is not None and expires_at > dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=30):
+            print(f"[common_voice] Resuming interrupted MDC download: {part_path}", flush=True)
+            try:
+                _stream_presigned_url_to_part(
+                    str(stored_state["download_url"]),
+                    part_path,
+                    expected_size=int(stored_state.get("size_bytes") or 0),
+                    max_attempts=max_attempts,
+                )
+                plan = stored_state
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (401, 403, 410):
+                    raise
+                print(
+                    f"[common_voice] Stored MDC presigned URL expired ({exc.code}); requesting fresh session ...",
+                    flush=True,
+                )
+
+    if plan is None:
+        key = (api_key if api_key is not None else os.environ.get("MDC_API_KEY", "")).strip()
+        if not key:
+            raise RuntimeError(
+                f"[common_voice] MDC_API_KEY is required to download dataset {dataset_id} "
+                f"(or pass --cv-dir /path/to/archive.tar.gz)."
+            )
+        base_url = (api_url or os.environ.get("MDC_API_URL") or DEFAULT_MDC_API_URL).strip()
+        print(f"[common_voice] Requesting Mozilla Data Collective download for {dataset_id} ...", flush=True)
+        plan = _request_mdc_download_session(dataset_id, key, base_url)
+        prev_checksum = stored_state.get("checksum")
+        new_checksum = plan.get("checksum")
+        if force_refresh or not new_checksum or prev_checksum != new_checksum:
+            part_path.unlink(missing_ok=True)
+        write_json_atomic(resume_path, plan)
+        _stream_presigned_url_to_part(
+            str(plan["download_url"]),
+            part_path,
+            expected_size=int(plan.get("size_bytes") or 0),
+            max_attempts=max_attempts,
+        )
+
+    expected_size = int(plan.get("size_bytes") or 0)
+    actual_size = part_path.stat().st_size if part_path.is_file() else 0
+    if expected_size > 0 and actual_size < expected_size:
+        raise RuntimeError(
+            f"[mdc] Incomplete download for {dataset_id}: got {actual_size}/{expected_size} bytes. "
+            f"Re-run to resume from {part_path}."
+        )
+    os.replace(part_path, target_path)
+    resume_path.unlink(missing_ok=True)
+    print(f"[common_voice] Downloaded MDC archive: {target_path} ({actual_size / (1024 ** 3):.2f} GiB)", flush=True)
+    return target_path
+
+
+def extract_cv_archive_cached(archive_path: Path, *, force_refresh: bool = False) -> Path:
+    """Safely extract an official Mozilla Common Voice tar/tar.gz archive once."""
+    name = archive_path.name
+    for suffix in (".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    extract_dir = archive_path.parent / f"{name}_extracted"
+    stamp = extract_dir / ".extracted.ok"
+    if not force_refresh and stamp.is_file():
+        return extract_dir
+
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[common_voice] Extracting {archive_path} -> {extract_dir} ...", flush=True)
+    with tarfile.open(archive_path, mode="r:*") as tf:
+        try:
+            tf.extractall(extract_dir, filter="data")
+        except TypeError:
+            # Python < 3.12 fallback: validate against path traversal manually.
+            resolved_root = extract_dir.resolve()
+            for member in tf.getmembers():
+                dest = (resolved_root / member.name).resolve()
+                if not str(dest).startswith(str(resolved_root)):
+                    raise RuntimeError(f"Unsafe tar member path: {member.name!r}")
+            tf.extractall(extract_dir)
+    write_text_atomic(stamp, f"{archive_path.name}\n")
+    return extract_dir
+
+
+def find_local_cv_locale_dir(root: Path, locale: str = "ru") -> Path:
+    """Locate the Common Voice locale directory containing *.tsv and clips/."""
+    if (root / "clips").is_dir() and any(root.glob("*.tsv")):
+        return root
+    candidates: list[Path] = []
+    for clips_dir in root.rglob("clips"):
+        if clips_dir.is_dir() and any(clips_dir.parent.glob("*.tsv")):
+            candidates.append(clips_dir.parent)
+    if not candidates:
+        raise FileNotFoundError(
+            f"[common_voice] Could not find Common Voice TSVs + clips/ under {root}"
+        )
+    locale_matches = [c for c in candidates if c.name.lower() == locale.lower()]
+    pool = locale_matches or candidates
+    pool.sort(key=lambda p: len(p.parts))
+    return pool[0]
+
+
 def ingest_common_voice(
     *,
     cv_repo: str,
@@ -1031,35 +1321,13 @@ def ingest_common_voice(
     hf_cache_dir: Path | None = None,
     no_cache: bool = False,
     splits: tuple[str, ...] = ("train", "dev"),
+    cv_dir: Path | None = None,
+    cv_mdc_id: str = "",
+    downloads_dir: Path | None = None,
+    seed: int = 42,
 ) -> list[dict]:
-    """Load Russian Common Voice (CC0-1.0), preferring cached TAR+TSV snapshots, F0-verifying speakers."""
-    active_splits = tuple(s.strip().lower() for s in splits if s.strip()) or ("train", "dev")
+    """Load Russian Common Voice (CC0-1.0) from local/MDC archive or HF mirror, F0-verifying speakers."""
     min_cv_snr = max(min_snr_db, 18.0)
-
-    local_dir: Path | None = None
-    allow_patterns = (
-        [f"transcript/ru/{s}.tsv" for s in active_splits]
-        + [f"audio/ru/{s}/*.tar" for s in active_splits]
-    )
-    try:
-        local_dir = download_hf_snapshot_cached(
-            cv_repo,
-            allow_patterns=allow_patterns,
-            cache_dir=hf_cache_dir,
-            force_refresh=no_cache,
-            tag="common_voice",
-            validator=lambda d: (
-                (d / "transcript" / "ru" / f"{active_splits[0]}.tsv").is_file()
-                and bool(list((d / "audio" / "ru" / active_splits[0]).glob("*.tar")))
-            ),
-        )
-    except Exception as exc:
-        print(f"[common_voice] Snapshot cache unavailable ({exc}); falling back to HTTP streaming.", flush=True)
-
-    has_tar_layout = local_dir is not None and (
-        (local_dir / "transcript" / "ru" / f"{active_splits[0]}.tsv").is_file()
-        and bool(list((local_dir / "audio" / "ru" / active_splits[0]).glob("*.tar")))
-    )
 
     records: list[dict] = []
     spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
@@ -1075,121 +1343,79 @@ def ingest_common_voice(
         elif declared in ("female", "female_feminine"):
             spk_declared[speaker_id] = "female"
 
-    if has_tar_layout:
-        assert local_dir is not None
-        split_rows: dict[str, list[dict]] = {}
-        global_client_counts: collections.Counter[str] = collections.Counter()
+    local_cv_source: Path | None = None
+    if cv_dir is not None:
+        local_cv_source = Path(cv_dir).expanduser().resolve()
+    elif cv_mdc_id.strip():
+        dl_dir = downloads_dir or (audio_dir.parent.parent / "downloads")
+        local_cv_source = download_mdc_dataset_cached(
+            cv_mdc_id.strip(),
+            dl_dir,
+            force_refresh=no_cache,
+        )
+
+    if local_cv_source is not None:
+        active_splits = tuple(s.strip().lower() for s in splits if s.strip()) or ("validated",)
+        if local_cv_source.is_file():
+            extracted_root = extract_cv_archive_cached(local_cv_source, force_refresh=no_cache)
+            locale_dir = find_local_cv_locale_dir(extracted_root, locale="ru")
+        elif local_cv_source.is_dir():
+            locale_dir = find_local_cv_locale_dir(local_cv_source, locale="ru")
+        else:
+            raise FileNotFoundError(f"[common_voice] Local CV path does not exist: {local_cv_source}")
+
+        clips_dir = locale_dir / "clips"
+        excluded_paths: set[str] = set()
+        test_tsv = locale_dir / "test.tsv"
+        if "test" not in active_splits and test_tsv.is_file():
+            excluded_paths = {Path(str(r["path"]).strip()).name for r in parse_cv_tsv(test_tsv)}
+
+        seen_clips: set[str] = set()
+        merged_rows: list[tuple[str, dict]] = []
+        client_counts: collections.Counter[str] = collections.Counter()
         for sp in active_splits:
-            tsv_path = local_dir / "transcript" / "ru" / f"{sp}.tsv"
+            tsv_path = locale_dir / f"{sp}.tsv"
             if not tsv_path.is_file():
                 print(f"[common_voice] Missing TSV for split {sp}: {tsv_path}", flush=True)
                 continue
-            rows = parse_cv_tsv(tsv_path)
-            split_rows[sp] = rows
-            for r in rows:
-                global_client_counts[str(r["client_id"]).strip()] += 1
+            for r in parse_cv_tsv(tsv_path):
+                clip_name = Path(str(r["path"]).strip()).name
+                if clip_name in seen_clips or clip_name in excluded_paths:
+                    continue
+                seen_clips.add(clip_name)
+                merged_rows.append((sp, r))
+                client_counts[str(r["client_id"]).strip()] += 1
 
-        eligible_clients = sum(1 for cnt in global_client_counts.values() if cnt >= 3)
+        eligible_rows = [
+            (sp, r) for sp, r in merged_rows if client_counts[str(r["client_id"]).strip()] >= 3
+        ]
+        eligible_speakers = sum(1 for cnt in client_counts.values() if cnt >= 3)
         print(
-            f"[common_voice] Parsed splits={list(split_rows)} "
-            f"({eligible_clients}/{len(global_client_counts)} speakers have >=3 clips)",
+            f"[common_voice] Local corpus {locale_dir} splits={list(active_splits)}: "
+            f"{len(eligible_rows)}/{len(merged_rows)} clips across "
+            f"{eligible_speakers}/{len(client_counts)} speakers (>=3 clips, excluded_test={len(excluded_paths)})",
             flush=True,
         )
+        rng = random.Random(seed)
+        rng.shuffle(eligible_rows)
 
-        for sp in active_splits:
+        for sp, row in tqdm(eligible_rows, desc="cv:local"):
             if total_s >= max_s:
                 break
-            rows = split_rows.get(sp) or []
-            if not rows:
+            rel_path = str(row["path"]).strip()
+            clip_path = clips_dir / rel_path
+            if not clip_path.is_file():
+                clip_path = clips_dir / Path(rel_path).name
+            if not clip_path.is_file():
                 continue
-            meta_by_basename = {
-                Path(str(r["path"]).strip()).name: r
-                for r in rows
-                if global_client_counts[str(r["client_id"]).strip()] >= 3
-            }
-            tar_paths = sorted((local_dir / "audio" / "ru" / sp).glob("*.tar"))
-            for tar_path in tar_paths:
-                if total_s >= max_s:
-                    break
-                with tarfile.open(tar_path, mode="r:*") as tf:
-                    for member in tqdm(tf, desc=f"cv:{sp}:{tar_path.name}"):
-                        if total_s >= max_s:
-                            break
-                        if not member.isfile():
-                            continue
-                        base_name = Path(member.name).name
-                        row = meta_by_basename.get(base_name)
-                        if row is None:
-                            continue
-                        extracted = tf.extractfile(member)
-                        if extracted is None:
-                            continue
-                        raw_bytes = extracted.read()
-                        try:
-                            arr, sr = decode_audio_bytes(raw_bytes, filename=member.name)
-                        except Exception:
-                            decode_failures += 1
-                            if decode_failures >= 5 and not records:
-                                raise RuntimeError(
-                                    f"[common_voice] Failed to decode audio member {member.name!r}."
-                                )
-                            continue
-                        w24 = resample_mono_24k(arr, sr)
-                        dur = w24.size / TARGET_SR
-                        if dur < min_dur or dur > max_dur or is_clipped(w24):
-                            continue
-                        snr = compute_snr_proxy_db(w24)
-                        if snr < min_cv_snr:
-                            continue
-                        raw_text = str(row.get("sentence") or "").strip()
-                        client_id = str(row.get("client_id") or "").strip()
-                        if not raw_text or not client_id:
-                            continue
-                        speaker_id = f"cv_{client_id[:12]}"
-                        _record_declared_gender(speaker_id, row)
-                        if len(spk_f0_samples[speaker_id]) < 8:
-                            f0 = estimate_median_f0_hz(w24)
-                            if f0 is not None:
-                                spk_f0_samples[speaker_id].append(f0)
-                        norm_text = prepare_text(raw_text, accentizer)
-                        if not norm_text:
-                            continue
-                        utt_id = f"cv_{sp}_{Path(str(row['path']).strip()).stem}"
-                        out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
-                        save_audio_if_missing(out_path, w24, audio_format)
-                        records.append(
-                            {
-                                "id": utt_id,
-                                "audio_path": str(out_path.resolve()),
-                                "text": norm_text,
-                                "speaker_id": speaker_id,
-                                "gender": "unknown",
-                                "source": "common_voice",
-                                "snr_proxy_db": snr,
-                                "duration_s": round(dur, 3),
-                            }
-                        )
-                        total_s += dur
-    else:
-        from datasets import load_dataset
-
-        print(f"[common_voice] Streaming {cv_repo} (ru) ...", flush=True)
-        ds = load_dataset(cv_repo, "ru", split="train", streaming=True)
-        ds = cast_audio_decode_false(ds, "audio")
-        for idx, row in enumerate(tqdm(ds, desc="common_voice")):
-            if total_s >= max_s:
-                break
-            audio_field = row.get("audio")
-            decoded = extract_hf_audio(audio_field)
-            if decoded is None:
-                if audio_field is not None:
-                    decode_failures += 1
-                    if decode_failures >= 5 and not records:
-                        raise RuntimeError(
-                            f"[common_voice] Failed to decode audio field (type={type(audio_field).__name__})."
-                        )
+            try:
+                arr, sr = decode_audio_bytes(clip_path.read_bytes(), filename=clip_path.name)
+            except Exception:
+                decode_failures += 1
+                if decode_failures >= 5 and not records:
+                    raise RuntimeError(f"[common_voice] Failed to decode local clip {clip_path}.")
                 continue
-            w24 = resample_mono_24k(decoded[0], decoded[1])
+            w24 = resample_mono_24k(arr, sr)
             dur = w24.size / TARGET_SR
             if dur < min_dur or dur > max_dur or is_clipped(w24):
                 continue
@@ -1209,7 +1435,7 @@ def ingest_common_voice(
             norm_text = prepare_text(raw_text, accentizer)
             if not norm_text:
                 continue
-            utt_id = f"cv_{idx:07d}"
+            utt_id = f"cv_{sp}_{Path(rel_path).stem}"
             out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
             save_audio_if_missing(out_path, w24, audio_format)
             records.append(
@@ -1225,6 +1451,183 @@ def ingest_common_voice(
                 }
             )
             total_s += dur
+    else:
+        active_splits = tuple(s.strip().lower() for s in splits if s.strip()) or ("train", "dev")
+        local_dir: Path | None = None
+        allow_patterns = (
+            [f"transcript/ru/{s}.tsv" for s in active_splits]
+            + [f"audio/ru/{s}/*.tar" for s in active_splits]
+        )
+        try:
+            local_dir = download_hf_snapshot_cached(
+                cv_repo,
+                allow_patterns=allow_patterns,
+                cache_dir=hf_cache_dir,
+                force_refresh=no_cache,
+                tag="common_voice",
+                validator=lambda d: (
+                    (d / "transcript" / "ru" / f"{active_splits[0]}.tsv").is_file()
+                    and bool(list((d / "audio" / "ru" / active_splits[0]).glob("*.tar")))
+                ),
+            )
+        except Exception as exc:
+            print(f"[common_voice] Snapshot cache unavailable ({exc}); falling back to HTTP streaming.", flush=True)
+
+        has_tar_layout = local_dir is not None and (
+            (local_dir / "transcript" / "ru" / f"{active_splits[0]}.tsv").is_file()
+            and bool(list((local_dir / "audio" / "ru" / active_splits[0]).glob("*.tar")))
+        )
+
+        if has_tar_layout:
+            assert local_dir is not None
+            split_rows: dict[str, list[dict]] = {}
+            global_client_counts: collections.Counter[str] = collections.Counter()
+            for sp in active_splits:
+                tsv_path = local_dir / "transcript" / "ru" / f"{sp}.tsv"
+                if not tsv_path.is_file():
+                    print(f"[common_voice] Missing TSV for split {sp}: {tsv_path}", flush=True)
+                    continue
+                rows = parse_cv_tsv(tsv_path)
+                split_rows[sp] = rows
+                for r in rows:
+                    global_client_counts[str(r["client_id"]).strip()] += 1
+
+            eligible_clients = sum(1 for cnt in global_client_counts.values() if cnt >= 3)
+            print(
+                f"[common_voice] Parsed splits={list(split_rows)} "
+                f"({eligible_clients}/{len(global_client_counts)} speakers have >=3 clips)",
+                flush=True,
+            )
+
+            for sp in active_splits:
+                if total_s >= max_s:
+                    break
+                rows = split_rows.get(sp) or []
+                if not rows:
+                    continue
+                meta_by_basename = {
+                    Path(str(r["path"]).strip()).name: r
+                    for r in rows
+                    if global_client_counts[str(r["client_id"]).strip()] >= 3
+                }
+                tar_paths = sorted((local_dir / "audio" / "ru" / sp).glob("*.tar"))
+                for tar_path in tar_paths:
+                    if total_s >= max_s:
+                        break
+                    with tarfile.open(tar_path, mode="r:*") as tf:
+                        for member in tqdm(tf, desc=f"cv:{sp}:{tar_path.name}"):
+                            if total_s >= max_s:
+                                break
+                            if not member.isfile():
+                                continue
+                            base_name = Path(member.name).name
+                            row = meta_by_basename.get(base_name)
+                            if row is None:
+                                continue
+                            extracted = tf.extractfile(member)
+                            if extracted is None:
+                                continue
+                            raw_bytes = extracted.read()
+                            try:
+                                arr, sr = decode_audio_bytes(raw_bytes, filename=member.name)
+                            except Exception:
+                                decode_failures += 1
+                                if decode_failures >= 5 and not records:
+                                    raise RuntimeError(
+                                        f"[common_voice] Failed to decode audio member {member.name!r}."
+                                    )
+                                continue
+                            w24 = resample_mono_24k(arr, sr)
+                            dur = w24.size / TARGET_SR
+                            if dur < min_dur or dur > max_dur or is_clipped(w24):
+                                continue
+                            snr = compute_snr_proxy_db(w24)
+                            if snr < min_cv_snr:
+                                continue
+                            raw_text = str(row.get("sentence") or "").strip()
+                            client_id = str(row.get("client_id") or "").strip()
+                            if not raw_text or not client_id:
+                                continue
+                            speaker_id = f"cv_{client_id[:12]}"
+                            _record_declared_gender(speaker_id, row)
+                            if len(spk_f0_samples[speaker_id]) < 8:
+                                f0 = estimate_median_f0_hz(w24)
+                                if f0 is not None:
+                                    spk_f0_samples[speaker_id].append(f0)
+                            norm_text = prepare_text(raw_text, accentizer)
+                            if not norm_text:
+                                continue
+                            utt_id = f"cv_{sp}_{Path(str(row['path']).strip()).stem}"
+                            out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
+                            save_audio_if_missing(out_path, w24, audio_format)
+                            records.append(
+                                {
+                                    "id": utt_id,
+                                    "audio_path": str(out_path.resolve()),
+                                    "text": norm_text,
+                                    "speaker_id": speaker_id,
+                                    "gender": "unknown",
+                                    "source": "common_voice",
+                                    "snr_proxy_db": snr,
+                                    "duration_s": round(dur, 3),
+                                }
+                            )
+                            total_s += dur
+        else:
+            from datasets import load_dataset
+
+            print(f"[common_voice] Streaming {cv_repo} (ru) ...", flush=True)
+            ds = load_dataset(cv_repo, "ru", split="train", streaming=True)
+            ds = cast_audio_decode_false(ds, "audio")
+            for idx, row in enumerate(tqdm(ds, desc="common_voice")):
+                if total_s >= max_s:
+                    break
+                audio_field = row.get("audio")
+                decoded = extract_hf_audio(audio_field)
+                if decoded is None:
+                    if audio_field is not None:
+                        decode_failures += 1
+                        if decode_failures >= 5 and not records:
+                            raise RuntimeError(
+                                f"[common_voice] Failed to decode audio field (type={type(audio_field).__name__})."
+                            )
+                    continue
+                w24 = resample_mono_24k(decoded[0], decoded[1])
+                dur = w24.size / TARGET_SR
+                if dur < min_dur or dur > max_dur or is_clipped(w24):
+                    continue
+                snr = compute_snr_proxy_db(w24)
+                if snr < min_cv_snr:
+                    continue
+                raw_text = str(row.get("sentence") or "").strip()
+                client_id = str(row.get("client_id") or "").strip()
+                if not raw_text or not client_id:
+                    continue
+                speaker_id = f"cv_{client_id[:12]}"
+                _record_declared_gender(speaker_id, row)
+                if len(spk_f0_samples[speaker_id]) < 8:
+                    f0 = estimate_median_f0_hz(w24)
+                    if f0 is not None:
+                        spk_f0_samples[speaker_id].append(f0)
+                norm_text = prepare_text(raw_text, accentizer)
+                if not norm_text:
+                    continue
+                utt_id = f"cv_{idx:07d}"
+                out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
+                save_audio_if_missing(out_path, w24, audio_format)
+                records.append(
+                    {
+                        "id": utt_id,
+                        "audio_path": str(out_path.resolve()),
+                        "text": norm_text,
+                        "speaker_id": speaker_id,
+                        "gender": "unknown",
+                        "source": "common_voice",
+                        "snr_proxy_db": snr,
+                        "duration_s": round(dur, 3),
+                    }
+                )
+                total_s += dur
 
     # Drop isolated speakers (< 3 clips) and F0/label mismatches to protect pitch prior.
     counts = collections.Counter(r["speaker_id"] for r in records)
@@ -1438,8 +1841,25 @@ def main() -> None:
         help="Comma-separated Dialogs emotions to keep (default: neutral,poem; 'all' disables filtering)",
     )
     ap.add_argument("--mailabs-dir", default=None, help="Local path to extracted M-AILABS Russian corpus")
-    ap.add_argument("--cv-repo", default="fsicoli/common_voice_17_0", help="HF repo for Common Voice ru (CC0-1.0)")
-    ap.add_argument("--cv-splits", default="train,dev", help="Comma-separated Common Voice splits (default: train,dev)")
+    ap.add_argument(
+        "--cv-dir",
+        default=None,
+        help="Optional local path to official Common Voice .tar.gz archive or extracted ru/ directory",
+    )
+    ap.add_argument(
+        "--cv-mdc-id",
+        default="",
+        help=(
+            f"Mozilla Data Collective dataset ID for Common Voice (auto-defaults to {DEFAULT_CV_MDC_DATASET_ID} "
+            "for CV 28.0 ru when MDC_API_KEY is set)"
+        ),
+    )
+    ap.add_argument("--cv-repo", default="fsicoli/common_voice_17_0", help="Fallback HF repo for Common Voice ru (CC0-1.0)")
+    ap.add_argument(
+        "--cv-splits",
+        default="",
+        help="Comma-separated Common Voice splits (default: validated for MDC/local CV, train,dev for HF mirror)",
+    )
     ap.add_argument("--audio-format", default="flac", choices=["flac", "wav"], help="Saved audio format (flac saves ~50% SSD)")
     ap.add_argument("--min-dur", type=float, default=1.2)
     ap.add_argument("--max-dur", type=float, default=14.5)
@@ -1463,11 +1883,35 @@ def main() -> None:
     out_dir = Path(args.out_dir).resolve()
     audio_dir = out_dir / "audio"
     cache_dir = out_dir / "cache"
+    mdc_dl_env = os.environ.get("MDC_DOWNLOAD_PATH", "").strip()
+    downloads_dir = Path(mdc_dl_env).expanduser().resolve() if mdc_dl_env else (out_dir.parent / "downloads")
     audio_dir.mkdir(parents=True, exist_ok=True)
     sources = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
     allowed_emotions = parse_allowed_emotions(args.dialogs_emotions)
     dialogs_emotions_meta = sorted(allowed_emotions) if allowed_emotions is not None else ["all"]
-    cv_splits = tuple(s.strip().lower() for s in args.cv_splits.split(",") if s.strip()) or ("train", "dev")
+
+    cv_dir_path = Path(args.cv_dir).expanduser().resolve() if args.cv_dir else None
+    effective_cv_mdc_id = ""
+    if cv_dir_path is not None:
+        cv_source_id = f"local:{cv_dir_path}"
+    elif args.cv_mdc_id.strip():
+        effective_cv_mdc_id = args.cv_mdc_id.strip()
+        cv_source_id = f"mdc:{effective_cv_mdc_id}"
+    elif os.environ.get("MDC_API_KEY", "").strip() or (
+        downloads_dir / f"mdc_{DEFAULT_CV_MDC_DATASET_ID}.tar.gz"
+    ).is_file():
+        effective_cv_mdc_id = DEFAULT_CV_MDC_DATASET_ID
+        cv_source_id = f"mdc:{effective_cv_mdc_id}"
+    else:
+        cv_source_id = f"hf:{args.cv_repo}"
+
+    parsed_cv_splits = tuple(s.strip().lower() for s in args.cv_splits.split(",") if s.strip())
+    if parsed_cv_splits:
+        cv_splits = parsed_cv_splits
+    elif cv_dir_path is not None or effective_cv_mdc_id:
+        cv_splits = ("validated",)
+    else:
+        cv_splits = ("train", "dev")
 
     hf_home = os.environ.get("HF_HOME")
     ruaccent_workdir = (Path(hf_home) / "ruaccent") if hf_home else (cache_dir / "ruaccent")
@@ -1576,14 +2020,14 @@ def main() -> None:
         cv_meta = {
             **base_meta,
             "max_hours": args.max_cv_hours,
-            "cv_repo": args.cv_repo,
+            "cv_source": cv_source_id,
             "cv_splits": list(cv_splits),
             "schema_v": 3,
         }
         cached = None if args.no_cache else load_source_cache(cache_dir, "common_voice", cv_meta)
         if cached is not None:
             recs = cached[0]
-            print(f"[common_voice] Loaded {len(recs)} clips from cache", flush=True)
+            print(f"[common_voice] Loaded {len(recs)} clips from cache ({cv_source_id})", flush=True)
         else:
             recs = ingest_common_voice(
                 cv_repo=args.cv_repo,
@@ -1597,6 +2041,10 @@ def main() -> None:
                 hf_cache_dir=hf_cache,
                 no_cache=args.no_cache,
                 splits=cv_splits,
+                cv_dir=cv_dir_path,
+                cv_mdc_id=effective_cv_mdc_id,
+                downloads_dir=downloads_dir,
+                seed=args.seed,
             )
             save_source_cache(cache_dir, "common_voice", cv_meta, recs)
         all_records.extend(recs)
@@ -1677,6 +2125,10 @@ def main() -> None:
             for g in sorted({r["gender"] for r in train_rows})
         },
     }
+    if "common_voice" in sources:
+        summary["cv_source"] = cv_source_id
+        summary["cv_splits"] = list(cv_splits)
+        summary["max_cv_hours"] = args.max_cv_hours
     write_json_atomic(out_dir / "manifest_summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
