@@ -58,20 +58,72 @@ def edit_distance(a: list | str, b: list | str) -> int:
     return prev[-1]
 
 
-def median_f0_hz(wav_24k: np.ndarray) -> float | None:
-    try:
-        import librosa
-    except ImportError:
+_EVAL_PYIN_FAILED = False
+
+
+def _median_f0_autocorr(w16: np.ndarray, sr: int = 16000, fmin: float = 60.0, fmax: float = 400.0) -> float | None:
+    frame_len = 640
+    hop = 160
+    if w16.size < frame_len:
         return None
+    n_frames = 1 + (w16.size - frame_len) // hop
+    frames = np.stack([w16[i * hop : i * hop + frame_len] for i in range(n_frames)], axis=0)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    voiced_gate = max(1e-3, 0.2 * float(np.percentile(rms, 90)))
+    min_lag = max(1, int(sr / fmax))
+    max_lag = min(frame_len - 2, int(sr / fmin))
+    if max_lag <= min_lag:
+        return None
+    nfft = 2048
+    vals: list[float] = []
+    for i in range(n_frames):
+        if rms[i] < voiced_gate:
+            continue
+        seg = frames[i] - float(np.mean(frames[i]))
+        spec = np.fft.rfft(seg, n=nfft)
+        ac = np.fft.irfft(spec * np.conjugate(spec), n=nfft)[:frame_len]
+        if ac[0] <= 1e-12:
+            continue
+        nac = ac / ac[0]
+        region = nac[min_lag : max_lag + 1]
+        max_val = float(np.max(region))
+        if max_val < 0.45:
+            continue
+        thresh = 0.85 * max_val
+        best_lag = None
+        for lag in range(min_lag, max_lag + 1):
+            v = float(nac[lag])
+            if v >= thresh and v >= float(nac[lag - 1]) and v >= float(nac[lag + 1]):
+                best_lag = lag
+                break
+        if best_lag is None:
+            best_lag = min_lag + int(np.argmax(region))
+        lag_f = float(best_lag)
+        if 1 <= best_lag < nac.size - 1:
+            y0, y1, y2 = float(nac[best_lag - 1]), float(nac[best_lag]), float(nac[best_lag + 1])
+            denom = 2.0 * (y0 - 2.0 * y1 + y2)
+            if abs(denom) > 1e-9:
+                lag_f = best_lag + max(-0.5, min(0.5, (y0 - y2) / denom))
+        if lag_f > 0.0:
+            vals.append(float(sr) / lag_f)
+    return float(np.median(vals)) if len(vals) >= 4 else None
+
+
+def median_f0_hz(wav_24k: np.ndarray) -> float | None:
+    global _EVAL_PYIN_FAILED
     if wav_24k.size < 4096:
         return None
     w16 = resample_poly(wav_24k, 2, 3).astype(np.float32)
-    try:
-        f0, voiced, _ = librosa.pyin(w16, fmin=60.0, fmax=400.0, sr=16000, frame_length=1024)
-    except Exception:
-        return None
-    vals = f0[voiced & np.isfinite(f0)]
-    return float(np.median(vals)) if vals.size >= 3 else None
+    if not _EVAL_PYIN_FAILED:
+        try:
+            import librosa
+
+            f0, voiced, _ = librosa.pyin(w16, fmin=60.0, fmax=400.0, sr=16000, frame_length=1024)
+            vals = f0[voiced & np.isfinite(f0)]
+            return float(np.median(vals)) if vals.size >= 3 else None
+        except Exception:
+            _EVAL_PYIN_FAILED = True
+    return _median_f0_autocorr(w16, sr=16000)
 
 
 def load_voice_encoder(model_dir: Path, finetune_repo: Path | None):
@@ -209,7 +261,14 @@ def main() -> None:
             hyp = ""
             if not is_silent:
                 w16 = resample_poly(wav, 2, 3).astype(np.float32)
-                segs, _ = asr.transcribe(w16, language="ru", beam_size=1, vad_filter=False)
+                segs, _ = asr.transcribe(
+                    w16,
+                    language="ru",
+                    beam_size=1,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 400},
+                    condition_on_previous_text=False,
+                )
                 hyp = " ".join(s.text for s in segs).strip()
 
             ref_fold = fold_for_wer(norm_text)

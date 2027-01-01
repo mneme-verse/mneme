@@ -5,16 +5,18 @@ Outputs JSONL files compatible with `ekremcet/neutts-mini-1-finetune/scripts/ali
   {"id", "audio_path", "text", "speaker_id", "gender", "source", "snr_proxy_db"}
 
 Supported `--sources` (comma-separated, default: `dialogs,ruls,common_voice`):
-  - `dialogs`      : langswap/dialogs-ru-emotional-conversations (OpenRAIL, 3 actors: M/D/S)
-  - `ruls`         : istupakov/russian_librispeech (PD/CC-BY-4.0, ~98 h)
-  - `common_voice` : Mozilla Data Collective Common Voice 28.0 (`--cv-mdc-id` / `MDC_API_KEY` or `--cv-dir`),
-                     or fallback HF mirror `fsicoli/common_voice_17_0` (CC0-1.0, F0-verified multi-clip speakers)
-  - `mailabs`      : optional local M-AILABS Russian directory via `--mailabs-dir` (Modified BSD-3-Clause, ~46.8 h)
-  - `fleurs_val`   : google/fleurs ru_ru (CC-BY-4.0) — WRITTEN ONLY TO eval_fleurs.jsonl!
+  - `dialogs`         : langswap/dialogs-ru-emotional-conversations (OpenRAIL, 3 actors: M/D/S)
+  - `ruls`            : istupakov/russian_librispeech (PD/CC-BY-4.0, ~98 h)
+  - `common_voice`    : Mozilla Data Collective Common Voice 28.0 (`--cv-mdc-id` / `MDC_API_KEY` or `--cv-dir`),
+                        or fallback HF mirror `fsicoli/common_voice_17_0` (CC0-1.0, F0-verified multi-clip speakers)
+  - `librivox_poetry` : Public Domain Russian poetry on LibriVox / Archive.org (polite sequential download +
+                        Whisper poetic-chunk segmentation, cached under `<downloads>/librivox_poetry`)
+  - `mailabs`         : optional local M-AILABS Russian directory via `--mailabs-dir` (Modified BSD-3-Clause, ~46.8 h)
+  - `fleurs_val`      : google/fleurs ru_ru (CC-BY-4.0) — WRITTEN ONLY TO eval_fleurs.jsonl!
 
 Also generates:
   - `train.jsonl`       (speaker-disjoint from val/eval)
-  - `val.jsonl`         (held-out 1M+1F RuLS, up to 2M+2F CV, and stratified Dialogs clips, shuffled)
+  - `val.jsonl`         (held-out 1M+1F RuLS, up to 2M+2F CV, LibriVox poetry, and stratified Dialogs clips)
   - `eval_fleurs.jsonl` (when `fleurs_val` is enabled)
   - `refs_dialogs.jsonl`(best 5-8 s clean declarative `poem`/`neutral` reference clip per actor M/D/S)
   - `audit_20.jsonl`    (20 diverse Russian clips for Gate 0 `audit_base_model.py`)
@@ -1872,6 +1874,127 @@ def ingest_common_voice(
     return filtered
 
 
+def ingest_librivox_poetry(
+    *,
+    cache_dir: Path,
+    audio_dir: Path,
+    audio_format: str,
+    accentizer: TextAccentizer,
+    min_dur: float,
+    max_dur: float,
+    min_snr_db: float,
+    max_hours: float = 30.0,
+    max_speaker_hours: float = 8.0,
+    discover: bool = True,
+    explicit_identifiers: list[str] | None = None,
+    delay_s: float = 3.0,
+    whisper_model: str = "large-v3-turbo",
+    whisper_device: str = "auto",
+    workers: int = 1,
+) -> list[dict]:
+    """Ingest Public Domain Russian LibriVox poetry with polite downloading, Whisper slicing, and RUAccent."""
+    from librivox_poetry import prepare_librivox_poetry
+
+    raw_rows = prepare_librivox_poetry(
+        cache_dir=cache_dir,
+        discover=discover,
+        explicit_identifiers=explicit_identifiers,
+        delay_s=delay_s,
+        max_hours=max_hours,
+        whisper_model=whisper_model,
+        whisper_device=whisper_device,
+        audio_format=audio_format,
+        min_dur=max(1.5, min_dur),
+        max_dur=min(14.0, max_dur),
+    )
+    if not raw_rows:
+        print("[librivox_poetry] No segmented clips available.", flush=True)
+        return []
+
+    # Slightly relaxed SNR floor for clean amateur LibriVox mics (still drops noisy recordings).
+    poetry_min_snr = min(min_snr_db, 14.0)
+    max_spk_s = max_speaker_hours * 3600.0 if max_speaker_hours > 0 else float("inf")
+    max_total_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+
+    # Apply per-speaker hour cap before accentization so prolific readers don't skew the mix.
+    spk_dur_pre: dict[str, float] = collections.defaultdict(float)
+    capped_rows: list[dict] = []
+    for row in raw_rows:
+        spk = str(row.get("speaker_id") or "")
+        dur = float(row.get("duration_s") or 0.0)
+        if not spk or dur <= 0:
+            continue
+        if spk_dur_pre[spk] >= max_spk_s:
+            continue
+        spk_dur_pre[spk] += dur
+        capped_rows.append(row)
+
+    def _task_iter() -> Iterable[dict]:
+        for row in capped_rows:
+            utt_id = str(row["id"])
+            out_path = audio_dir / "librivox_poetry" / f"{utt_id}.{audio_format}"
+            yield {
+                "src_path": str(row["audio_path"]),
+                "read_via_sf": True,
+                "raw_text": str(row["text"]),
+                "utt_id": utt_id,
+                "speaker_id": str(row["speaker_id"]),
+                "gender": "unknown",
+                "source": "librivox_poetry",
+                "out_path": str(out_path),
+                "audio_format": audio_format,
+                "min_dur": min_dur,
+                "max_dur": max_dur,
+                "min_snr_db": poetry_min_snr,
+                "need_f0": True,
+                "extra_fields": {"book_id": str(row.get("book_id") or "")},
+            }
+
+    records: list[dict] = []
+    spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
+    total_s = 0.0
+    for res in _iter_processed_tasks(
+        _task_iter(),
+        workers=workers,
+        accentizer=accentizer,
+        desc="librivox_poetry",
+        total=len(capped_rows),
+    ):
+        if res["status"] != "ok":
+            continue
+        rec = res["record"]
+        f0 = res.get("f0")
+        if f0 is not None and len(spk_f0_samples[rec["speaker_id"]]) < 12:
+            spk_f0_samples[rec["speaker_id"]].append(float(f0))
+        records.append(rec)
+        total_s += float(rec["duration_s"])
+        if total_s >= max_total_s:
+            break
+
+    counts = collections.Counter(r["speaker_id"] for r in records)
+    spk_gender: dict[str, str] = {}
+    for spk, cnt in counts.items():
+        if cnt < 3:
+            continue
+        f0s = spk_f0_samples.get(spk) or []
+        spk_gender[spk] = infer_gender_from_f0(float(np.median(f0s))) if f0s else "unknown"
+
+    filtered = [
+        {**r, "gender": spk_gender[r["speaker_id"]]}
+        for r in records
+        if r["speaker_id"] in spk_gender
+    ]
+    kept_s = sum(r["duration_s"] for r in filtered)
+    gender_counts = collections.Counter(spk_gender.values())
+    print(
+        f"[librivox_poetry] Kept {len(filtered)}/{len(records)} clips ({kept_s / 3600:.2f} h) "
+        f"across {len(spk_gender)} speakers "
+        f"(male={gender_counts['male']}, female={gender_counts['female']}, unknown={gender_counts['unknown']})",
+        flush=True,
+    )
+    return filtered
+
+
 def ingest_fleurs_eval(
     *,
     audio_dir: Path,
@@ -1936,8 +2059,9 @@ def split_train_val(
     val_ruls_per_spk: int = 80,
     val_cv_per_spk: int = 20,
     val_cv_spks_per_gender: int = 2,
+    val_poetry_per_spk: int = 40,
 ) -> tuple[list[dict], list[dict], list[str]]:
-    """Hold out 1M+1F RuLS speakers, up to 2M+2F CV speakers, and stratified Dialogs clips."""
+    """Hold out 1M+1F RuLS speakers, up to 2M+2F CV speakers, LibriVox poetry val, and stratified Dialogs clips."""
     rng = random.Random(seed)
     holdout_speakers: list[str] = []
     val_rows: list[dict] = []
@@ -1946,6 +2070,8 @@ def split_train_val(
     ruls_spk_gender: dict[str, str] = {}
     cv_by_spk: dict[str, list[dict]] = collections.defaultdict(list)
     cv_spk_gender: dict[str, str] = {}
+    poetry_by_spk: dict[str, list[dict]] = collections.defaultdict(list)
+    poetry_spk_gender: dict[str, str] = {}
     dialogs_by_spk: dict[str, list[dict]] = collections.defaultdict(list)
 
     for r in records:
@@ -1956,6 +2082,9 @@ def split_train_val(
         elif src == "common_voice":
             cv_by_spk[r["speaker_id"]].append(r)
             cv_spk_gender[r["speaker_id"]] = r["gender"]
+        elif src == "librivox_poetry":
+            poetry_by_spk[r["speaker_id"]].append(r)
+            poetry_spk_gender[r["speaker_id"]] = r["gender"]
         elif src == "dialogs":
             dialogs_by_spk[r["speaker_id"]].append(r)
 
@@ -1987,6 +2116,28 @@ def split_train_val(
             rng.shuffle(spk_items)
             val_rows.extend(spk_items[:val_cv_per_spk])
 
+    # For LibriVox poetry, only hold out a full speaker when >= 3 speakers of that gender exist
+    # so we never starve train of a rare female poetry voice; otherwise take stratified clips.
+    for target_gender in ("male", "female"):
+        cands = [
+            (len(items), spk)
+            for spk, items in poetry_by_spk.items()
+            if poetry_spk_gender.get(spk) == target_gender and len(items) >= 25
+        ]
+        if len(cands) >= 3:
+            cands.sort()
+            chosen_spk = cands[len(cands) // 2][1]
+            holdout_speakers.append(chosen_spk)
+            spk_items = list(poetry_by_spk[chosen_spk])
+            rng.shuffle(spk_items)
+            val_rows.extend(spk_items[:val_poetry_per_spk])
+        else:
+            for _, spk in sorted(cands):
+                spk_items = list(poetry_by_spk[spk])
+                rng.shuffle(spk_items)
+                n_take = min(15, max(1, len(spk_items) // 20))
+                val_rows.extend(spk_items[:n_take])
+
     for spk, items in sorted(dialogs_by_spk.items()):
         shuffled = list(items)
         rng.shuffle(shuffled)
@@ -2014,12 +2165,12 @@ def split_train_val(
 
 
 def build_audit_20(records: list[dict], seed: int = 42) -> list[dict]:
-    """Select 20 diverse Russian clips (preferring Dialogs poem/neutral + RuLS) for Gate 0."""
+    """Select 20 diverse Russian clips (preferring poetry + Dialogs neutral + RuLS) for Gate 0."""
     rng = random.Random(seed)
-    poems = [r for r in records if r.get("emotion") == "poem"]
+    poems = [r for r in records if r.get("emotion") == "poem" or r["source"] == "librivox_poetry"]
     dialogs_other = [r for r in records if r["source"] == "dialogs" and r.get("emotion") != "poem"]
     ruls_items = [r for r in records if r["source"] == "ruls"]
-    other_items = [r for r in records if r["source"] not in ("dialogs", "ruls")]
+    other_items = [r for r in records if r["source"] not in ("dialogs", "ruls", "librivox_poetry")]
 
     rng.shuffle(poems)
     rng.shuffle(dialogs_other)
@@ -2046,7 +2197,7 @@ def main() -> None:
     ap.add_argument(
         "--sources",
         default="dialogs,ruls,common_voice",
-        help="Comma-separated: dialogs,ruls,common_voice,mailabs,fleurs_val",
+        help="Comma-separated: dialogs,ruls,common_voice,librivox_poetry,mailabs,fleurs_val",
     )
     ap.add_argument(
         "--dialogs-emotions",
@@ -2054,6 +2205,36 @@ def main() -> None:
         help="Comma-separated Dialogs emotions to keep (default: neutral,poem; 'all' disables filtering)",
     )
     ap.add_argument("--mailabs-dir", default=None, help="Local path to extracted M-AILABS Russian corpus")
+    ap.add_argument(
+        "--librivox-poetry-dir",
+        default="",
+        help="Persistent cache dir for LibriVox Russian poetry (defaults to <downloads>/librivox_poetry)",
+    )
+    ap.add_argument(
+        "--librivox-identifiers",
+        default="",
+        help="Optional comma-separated Archive.org identifiers override for librivox_poetry",
+    )
+    ap.add_argument(
+        "--librivox-no-discover",
+        action="store_true",
+        help="Only use curated verified Russian LibriVox poetry books (skip Archive.org catalog query)",
+    )
+    ap.add_argument(
+        "--librivox-delay",
+        type=float,
+        default=3.0,
+        help="Polite delay in seconds between Archive.org HTTP requests (default: 3.0)",
+    )
+    ap.add_argument("--librivox-max-hours", type=float, default=30.0, help="Cap total LibriVox poetry hours (0 = unlimited)")
+    ap.add_argument(
+        "--librivox-max-speaker-hours",
+        type=float,
+        default=8.0,
+        help="Cap hours per LibriVox poetry reader to prevent speaker skew (0 = unlimited)",
+    )
+    ap.add_argument("--librivox-whisper-model", default="large-v3-turbo", help="faster-whisper model for LibriVox slicing")
+    ap.add_argument("--librivox-whisper-device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument(
         "--cv-dir",
         default=None,
@@ -2134,6 +2315,17 @@ def main() -> None:
         cv_splits = ("validated",)
     else:
         cv_splits = ("train", "dev")
+
+    librivox_cache_dir = (
+        Path(args.librivox_poetry_dir).expanduser().resolve()
+        if args.librivox_poetry_dir.strip()
+        else (downloads_dir / "librivox_poetry")
+    )
+    librivox_explicit = (
+        [x.strip() for x in args.librivox_identifiers.split(",") if x.strip()]
+        if args.librivox_identifiers.strip()
+        else None
+    )
 
     hf_home = os.environ.get("HF_HOME")
     ruaccent_workdir = (Path(hf_home) / "ruaccent") if hf_home else (cache_dir / "ruaccent")
@@ -2275,6 +2467,42 @@ def main() -> None:
             save_source_cache(cache_dir, "common_voice", cv_meta, recs)
         all_records.extend(recs)
 
+    if "librivox_poetry" in sources:
+        lvp_meta = {
+            **base_meta,
+            "cache_dir": str(librivox_cache_dir),
+            "discover": not args.librivox_no_discover,
+            "identifiers": librivox_explicit or [],
+            "max_hours": args.librivox_max_hours,
+            "max_speaker_hours": args.librivox_max_speaker_hours,
+            "whisper_model": args.librivox_whisper_model,
+            "schema_v": 3,
+        }
+        cached = None if args.no_cache else load_source_cache(cache_dir, "librivox_poetry", lvp_meta)
+        if cached is not None:
+            recs = cached[0]
+            print(f"[librivox_poetry] Loaded {len(recs)} clips from cache", flush=True)
+        else:
+            recs = ingest_librivox_poetry(
+                cache_dir=librivox_cache_dir,
+                audio_dir=audio_dir,
+                audio_format=args.audio_format,
+                accentizer=accentizer,
+                min_dur=args.min_dur,
+                max_dur=args.max_dur,
+                min_snr_db=args.min_snr_db,
+                max_hours=args.librivox_max_hours,
+                max_speaker_hours=args.librivox_max_speaker_hours,
+                discover=not args.librivox_no_discover,
+                explicit_identifiers=librivox_explicit,
+                delay_s=args.librivox_delay,
+                whisper_model=args.librivox_whisper_model,
+                whisper_device=args.librivox_whisper_device,
+                workers=num_workers,
+            )
+            save_source_cache(cache_dir, "librivox_poetry", lvp_meta, recs)
+        all_records.extend(recs)
+
     eval_fleurs_rows: list[dict] = []
     if "fleurs_val" in sources:
         fleurs_meta = {
@@ -2355,6 +2583,11 @@ def main() -> None:
         summary["cv_source"] = cv_source_id
         summary["cv_splits"] = list(cv_splits)
         summary["max_cv_hours"] = args.max_cv_hours
+    if "librivox_poetry" in sources:
+        summary["librivox_poetry_dir"] = str(librivox_cache_dir)
+        summary["librivox_max_hours"] = args.librivox_max_hours
+        summary["librivox_max_speaker_hours"] = args.librivox_max_speaker_hours
+        summary["librivox_discover"] = not args.librivox_no_discover
     write_json_atomic(out_dir / "manifest_summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 

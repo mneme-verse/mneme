@@ -6,7 +6,8 @@
 #
 # Stages:
 #   setup          Clone ekremcet/neutts-mini-1-finetune, create venv, install deps
-#   prepare        Download/stream clean RU datasets (Dialogs + RuLS [+ optional sources]) & RUAccent
+#   fetch-poetry   Politely download & Whisper-segment Public Domain Russian LibriVox poetry
+#   prepare        Download/stream clean RU datasets (Dialogs + RuLS + CV + LibriVox poetry) & RUAccent
 #   audit          Gate 0: download neuphonic/neutts-mini-1 and audit frozen 10M minidec on 20 RU clips
 #   synth          Generate Apache-2.0 Qwen3-TTS synthetic poetry stanzas & short hints (WER-gated)
 #   pack           Force-align via MMS_FA (custom RU romanizer) & pack 12.5 Hz x_gt shards
@@ -21,7 +22,8 @@
 #
 # Key env overrides:
 #   WORK_DIR=.tts_train_work          Working directory on NVMe SSD (~150-200 GB free recommended)
-#   SOURCES=dialogs,ruls,common_voice Full clean set: dialogs,ruls,common_voice,mailabs,fleurs_val
+#   SOURCES=dialogs,ruls,common_voice,librivox_poetry
+#                                     Clean set (+ optional mailabs,fleurs_val)
 #   DIALOGS_EMOTIONS=neutral,poem     Filter Dialogs emotions (set 'all' to disable filtering)
 #   MDC_API_KEY=""                    Mozilla Data Collective API key (auto-downloads CV 28.0 Russian)
 #   CV_MDC_ID=""                      MDC dataset ID (defaults to cmxnw26pm00dh06mnrvfgbm1t when MDC_API_KEY set)
@@ -29,6 +31,17 @@
 #   CV_REPO=fsicoli/common_voice_17_0 Fallback ungated CC0-1.0 Common Voice 17.0 HF mirror
 #   CV_SPLITS=""                      CV splits (auto: validated for MDC/local CV, train,dev for HF mirror)
 #   MAX_CV_HOURS=60                   Cap on Common Voice hours ingested (0 = unlimited)
+#   LIBRIVOX_POETRY_DIR=""            Persistent cache dir for LibriVox poetry (defaults to WORK_DIR/downloads/librivox_poetry)
+#   LIBRIVOX_IDENTIFIERS=""           Optional comma-separated Archive.org identifiers override
+#   LIBRIVOX_DISCOVER=1               1 = 1 cached Archive.org catalog query + curated list; 0 = curated list only
+#   LIBRIVOX_DELAY=3.0                Polite delay (seconds) between Archive.org HTTP requests
+#   LIBRIVOX_MAX_BOOKS=0              Optional cap on number of LibriVox poetry books (0 = unlimited)
+#   LIBRIVOX_MAX_HOURS=30             Cap on total LibriVox poetry hours (0 = unlimited)
+#   LIBRIVOX_MAX_SPEAKER_HOURS=8      Cap hours per LibriVox reader to prevent speaker skew (0 = unlimited)
+#   LIBRIVOX_WHISPER_MODEL=large-v3-turbo
+#   LIBRIVOX_WHISPER_DEVICE=auto      auto | cuda | cpu
+#   LIBRIVOX_LIST_ONLY=0              Set 1 with 'fetch-poetry' to preview discovered books without downloading
+#   LIBRIVOX_DOWNLOAD_ONLY=0          Set 1 with 'fetch-poetry' to download archives without Whisper slicing
 #   MAILABS_DIR=""                    Optional local path to extracted M-AILABS ru_RU
 #   POEMS_SOURCE=""                   Optional path to .poetree/ru, Mneme .db, or .txt/.jsonl
 #   MNEME_STRESS_KEEP_PROB=0.40       Full-stress probability (default 40% full / 20% partial / 40% plain)
@@ -73,13 +86,24 @@ RELEASE_DIR="${RELEASE_DIR:-${WORK_DIR}/release_ru}"
 WHEELS_DIR="${WHEELS_DIR:-${WORK_DIR}/wheels}"
 VOICES_DIR="${VOICES_DIR:-${RELEASE_DIR}/voices}"
 
-SOURCES="${SOURCES:-dialogs,ruls,common_voice}"
+SOURCES="${SOURCES:-dialogs,ruls,common_voice,librivox_poetry}"
 DIALOGS_EMOTIONS="${DIALOGS_EMOTIONS:-neutral,poem}"
 CV_DIR="${CV_DIR:-}"
 CV_MDC_ID="${CV_MDC_ID:-}"
 CV_REPO="${CV_REPO:-fsicoli/common_voice_17_0}"
 CV_SPLITS="${CV_SPLITS:-}"
 MAX_CV_HOURS="${MAX_CV_HOURS:-60}"
+LIBRIVOX_POETRY_DIR="${LIBRIVOX_POETRY_DIR:-${WORK_DIR}/downloads/librivox_poetry}"
+LIBRIVOX_IDENTIFIERS="${LIBRIVOX_IDENTIFIERS:-}"
+LIBRIVOX_DISCOVER="${LIBRIVOX_DISCOVER:-1}"
+LIBRIVOX_DELAY="${LIBRIVOX_DELAY:-3.0}"
+LIBRIVOX_MAX_BOOKS="${LIBRIVOX_MAX_BOOKS:-0}"
+LIBRIVOX_MAX_HOURS="${LIBRIVOX_MAX_HOURS:-30}"
+LIBRIVOX_MAX_SPEAKER_HOURS="${LIBRIVOX_MAX_SPEAKER_HOURS:-8}"
+LIBRIVOX_WHISPER_MODEL="${LIBRIVOX_WHISPER_MODEL:-large-v3-turbo}"
+LIBRIVOX_WHISPER_DEVICE="${LIBRIVOX_WHISPER_DEVICE:-auto}"
+LIBRIVOX_LIST_ONLY="${LIBRIVOX_LIST_ONLY:-0}"
+LIBRIVOX_DOWNLOAD_ONLY="${LIBRIVOX_DOWNLOAD_ONLY:-0}"
 MAILABS_DIR="${MAILABS_DIR:-}"
 POEMS_SOURCE="${POEMS_SOURCE:-}"
 AUDIO_FORMAT="${AUDIO_FORMAT:-flac}"
@@ -207,24 +231,6 @@ import json, sys
 from pathlib import Path
 
 stage, summary_path, sources_env, has_synth = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "1"
-if stage == "r1":
-    weights_map = {
-        "dialogs": "0.15",
-        "ruls": "0.45",
-        "common_voice": "0.40",
-        "mailabs": "0.20",
-        "synth_stanza": "0.10",
-        "synth_short_hint": "0.05",
-    }
-else:
-    weights_map = {
-        "dialogs": "0.35",
-        "ruls": "0.40",
-        "common_voice": "0.25",
-        "mailabs": "0.20",
-        "synth_stanza": "0.25",
-        "synth_short_hint": "0.10",
-    }
 
 present = set()
 if summary_path.is_file():
@@ -240,6 +246,48 @@ else:
 present.discard("fleurs_val")
 if has_synth:
     present.update({"synth_stanza", "synth_short_hint"})
+
+has_poetry = "librivox_poetry" in present
+if stage == "r1":
+    if has_poetry:
+        weights_map = {
+            "dialogs": "0.15",
+            "librivox_poetry": "0.25",
+            "ruls": "0.35",
+            "common_voice": "0.25",
+            "mailabs": "0.15",
+            "synth_stanza": "0.10",
+            "synth_short_hint": "0.05",
+        }
+    else:
+        weights_map = {
+            "dialogs": "0.15",
+            "ruls": "0.45",
+            "common_voice": "0.40",
+            "mailabs": "0.20",
+            "synth_stanza": "0.10",
+            "synth_short_hint": "0.05",
+        }
+else:
+    if has_poetry:
+        weights_map = {
+            "dialogs": "0.35",
+            "librivox_poetry": "0.35",
+            "ruls": "0.20",
+            "common_voice": "0.10",
+            "mailabs": "0.15",
+            "synth_stanza": "0.20",
+            "synth_short_hint": "0.10",
+        }
+    else:
+        weights_map = {
+            "dialogs": "0.35",
+            "ruls": "0.40",
+            "common_voice": "0.25",
+            "mailabs": "0.20",
+            "synth_stanza": "0.25",
+            "synth_short_hint": "0.10",
+        }
 
 if len(present) >= 2 and present.issubset(weights_map):
     print(",".join(f"{k}={weights_map[k]}" for k in sorted(present)))
@@ -306,6 +354,35 @@ stage_setup() {
   echo "[setup] Optional for synth stage (SKIP_SYNTH=0): pip install qwen-tts"
 }
 
+stage_fetch_poetry() {
+  activate_venv
+  local extra_args=(
+    --cache-dir "${LIBRIVOX_POETRY_DIR}"
+    --delay "${LIBRIVOX_DELAY}"
+    --max-books "${LIBRIVOX_MAX_BOOKS}"
+    --max-hours "${LIBRIVOX_MAX_HOURS}"
+    --whisper-model "${LIBRIVOX_WHISPER_MODEL}"
+    --whisper-device "${LIBRIVOX_WHISPER_DEVICE}"
+    --audio-format "${AUDIO_FORMAT}"
+  )
+  if [ -n "${LIBRIVOX_IDENTIFIERS}" ]; then
+    extra_args+=(--identifiers "${LIBRIVOX_IDENTIFIERS}")
+  fi
+  if [ "${LIBRIVOX_DISCOVER}" = "0" ]; then
+    extra_args+=(--no-discover)
+  fi
+  if is_forced; then
+    extra_args+=(--refresh-catalog)
+  fi
+  if [ "${LIBRIVOX_LIST_ONLY}" = "1" ]; then
+    extra_args+=(--list-only)
+  fi
+  if [ "${LIBRIVOX_DOWNLOAD_ONLY}" = "1" ]; then
+    extra_args+=(--download-only)
+  fi
+  python3 "${SCRIPT_DIR}/librivox_poetry.py" "${extra_args[@]}"
+}
+
 stage_prepare() {
   if ! is_forced \
     && [ "${PREPARE_NO_CACHE:-0}" != "1" ] \
@@ -322,7 +399,11 @@ stage_prepare() {
       "${CV_MDC_ID}" \
       "${CV_REPO}" \
       "${CV_SPLITS}" \
-      "${MAX_CV_HOURS}" <<'PY'
+      "${MAX_CV_HOURS}" \
+      "${LIBRIVOX_POETRY_DIR}" \
+      "${LIBRIVOX_MAX_HOURS}" \
+      "${LIBRIVOX_MAX_SPEAKER_HOURS}" \
+      "${LIBRIVOX_DISCOVER}" <<'PY'
 import json, os, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -365,6 +446,17 @@ if "common_voice" in wanted:
         sys.exit(1)
     if float(summary.get("max_cv_hours", -1)) != float(max_cv_arg):
         sys.exit(1)
+if "librivox_poetry" in wanted:
+    lvp_dir_arg, lvp_max_h, lvp_max_spk_h, lvp_disc = sys.argv[10:14]
+    want_lvp_dir = str(Path(lvp_dir_arg).expanduser().resolve())
+    if summary.get("librivox_poetry_dir") != want_lvp_dir:
+        sys.exit(1)
+    if float(summary.get("librivox_max_hours", -1)) != float(lvp_max_h):
+        sys.exit(1)
+    if float(summary.get("librivox_max_speaker_hours", -1)) != float(lvp_max_spk_h):
+        sys.exit(1)
+    if bool(summary.get("librivox_discover", True)) != (lvp_disc != "0"):
+        sys.exit(1)
 PY
     then
       echo "[prepare] Manifests already match v2 SOURCES=${SOURCES} DIALOGS_EMOTIONS=${DIALOGS_EMOTIONS} in ${DATA_DIR}; skipping (set FORCE=1 or PREPARE_NO_CACHE=1 to rebuild)."
@@ -376,6 +468,12 @@ PY
     --dialogs-emotions "${DIALOGS_EMOTIONS}"
     --cv-repo "${CV_REPO}"
     --max-cv-hours "${MAX_CV_HOURS}"
+    --librivox-poetry-dir "${LIBRIVOX_POETRY_DIR}"
+    --librivox-delay "${LIBRIVOX_DELAY}"
+    --librivox-max-hours "${LIBRIVOX_MAX_HOURS}"
+    --librivox-max-speaker-hours "${LIBRIVOX_MAX_SPEAKER_HOURS}"
+    --librivox-whisper-model "${LIBRIVOX_WHISPER_MODEL}"
+    --librivox-whisper-device "${LIBRIVOX_WHISPER_DEVICE}"
     --runorm-model "${RUNORM_MODEL}"
     --ruaccent-model "${RUACCENT_MODEL}"
     --ruaccent-threads "${RUACCENT_THREADS}"
@@ -389,6 +487,12 @@ PY
   fi
   if [ -n "${CV_SPLITS}" ]; then
     extra_args+=(--cv-splits "${CV_SPLITS}")
+  fi
+  if [ -n "${LIBRIVOX_IDENTIFIERS}" ]; then
+    extra_args+=(--librivox-identifiers "${LIBRIVOX_IDENTIFIERS}")
+  fi
+  if [ "${LIBRIVOX_DISCOVER}" = "0" ]; then
+    extra_args+=(--librivox-no-discover)
   fi
   if [ -n "${MAILABS_DIR}" ]; then
     extra_args+=(--mailabs-dir "${MAILABS_DIR}")
@@ -915,6 +1019,7 @@ stage_eval() {
 stage="${1:-}"
 case "${stage}" in
   setup) stage_setup ;;
+  fetch-poetry) stage_fetch_poetry ;;
   prepare) stage_prepare ;;
   audit) stage_audit ;;
   synth) stage_synth ;;
@@ -940,7 +1045,7 @@ case "${stage}" in
     stage_eval
     ;;
   *)
-    echo "Usage: $0 {setup|prepare|audit|synth|pack|train-r1|train-r2|soup|patch-runtime|voices|preview|eval|all}" >&2
+    echo "Usage: $0 {setup|fetch-poetry|prepare|audit|synth|pack|train-r1|train-r2|soup|patch-runtime|voices|preview|eval|all}" >&2
     exit 1
     ;;
 esac
