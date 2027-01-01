@@ -821,7 +821,8 @@ void main() {
     // and cancel.
     await tester.tap(find.byKey(const ValueKey('home-voice-search-button')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
     await tester.pumpAndSettle();
