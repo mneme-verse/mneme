@@ -67,10 +67,12 @@ VARIANT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def _add_repo_paths(pokka_repo: Path, pocket_tts_repo: Path) -> None:
-    for p in (pocket_tts_repo, pokka_repo):
-        s = str(p.resolve())
-        if s not in sys.path:
-            sys.path.insert(0, s)
+    pocket_s = str(pocket_tts_repo.resolve())
+    if pocket_s not in sys.path:
+        sys.path.insert(0, pocket_s)
+    pokka_s = str(pokka_repo.resolve())
+    if pokka_s not in sys.path:
+        sys.path.append(pokka_s)
 
 
 def parse_source_weights(spec: str) -> dict[str, float]:

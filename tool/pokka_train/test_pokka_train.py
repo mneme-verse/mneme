@@ -124,13 +124,13 @@ class TestPokkaRuPurePython(unittest.TestCase):
                     "audio_path": str(wav),
                 },
                 {
-                    "clip_id": "ruls1",
+                    "id": "ruls1",
                     "source": "ruls",
                     "speaker_id": "r1",
                     "gender": "female",
-                    "duration_s": 6.2,
                     "text": "Беле\u0301ет па\u0301рус одино\u0301кий",
                     "audio_path": str(wav),
+                    "snr_proxy_db": 28.4,
                 },
             ]
             manifest.write_text(
@@ -139,6 +139,7 @@ class TestPokkaRuPurePython(unittest.TestCase):
 
             kept, stats = filter_manifest_records(manifest)
             self.assertEqual([k["clip_key"] for k in kept], ["lv1", "ruls1"])
+            self.assertIsNone(kept[1]["duration_s"])
             self.assertEqual(stats["skip_source"], 1)
             self.assertEqual(stats["skip_dup"], 1)
             self.assertEqual(stats["skip_duration"], 1)

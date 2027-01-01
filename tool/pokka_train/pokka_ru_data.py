@@ -153,10 +153,15 @@ def filter_manifest_records(
                 stats["skip_source"] += 1
                 continue
 
-            dur = float(rec.get("duration_s") or 0.0)
-            if dur < min_dur_s or dur > max_dur_s:
-                stats["skip_duration"] += 1
-                continue
+            raw_dur = rec.get("duration_s")
+            if raw_dur is None:
+                raw_dur = rec.get("duration")
+            dur: float | None = None
+            if raw_dur is not None:
+                dur = float(raw_dur)
+                if dur < min_dur_s or dur > max_dur_s:
+                    stats["skip_duration"] += 1
+                    continue
 
             raw_text = str(rec.get("text") or "").strip()
             norm_text = normalize_ru_for_pokka(raw_text)
@@ -280,6 +285,9 @@ class MimiShardWriter:
         if not (np.isfinite(lat).all() and np.isfinite(voc).all()):
             raise ValueError(f"Non-finite Mimi latent for {rec.get('clip_key')}")
 
+        dur_val = rec.get("duration_s")
+        if dur_val is None:
+            dur_val = lat.shape[0] * MIMI_FRAME_SAMPLES / float(MIMI_SAMPLE_RATE)
         self._buf_meta.append(
             {
                 "clip_key": str(rec["clip_key"]),
@@ -287,7 +295,7 @@ class MimiShardWriter:
                 "source": str(rec["source"]),
                 "gender": str(rec.get("gender", "unknown")),
                 "text": str(rec["text"]),
-                "duration_s": round(float(rec["duration_s"]), 3),
+                "duration_s": round(float(dur_val), 3),
                 "n_frames": int(lat.shape[0]),
                 "voice_frames": int(voc.shape[0]),
             }

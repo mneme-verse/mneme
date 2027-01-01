@@ -46,10 +46,14 @@ from pokka_ru_data import (  # noqa: E402
 
 
 def _add_repo_paths(pokka_repo: Path, pocket_tts_repo: Path) -> None:
-    for p in (pocket_tts_repo, pokka_repo):
-        s = str(p.resolve())
-        if s not in sys.path:
-            sys.path.insert(0, s)
+    # Put pocket-tts first for `training.*`, but APPEND pokka_repo so the installed `pokka-tts`
+    # wheel (with compiled `pokka._native*.so`) takes priority over the unbuilt source checkout.
+    pocket_s = str(pocket_tts_repo.resolve())
+    if pocket_s not in sys.path:
+        sys.path.insert(0, pocket_s)
+    pokka_s = str(pokka_repo.resolve())
+    if pokka_s not in sys.path:
+        sys.path.append(pokka_s)
 
 
 def decode_audio_24k_mono(path: str) -> np.ndarray:
@@ -235,6 +239,7 @@ def encode_split(
 
     t0 = time.perf_counter()
     encoded = 0
+    skipped_dur = 0
     failed = 0
     verified = False
 
@@ -258,10 +263,16 @@ def encode_split(
                 if wave is None:
                     failed += 1
                     continue
+                dur_s = len(wave) / float(MIMI_SAMPLE_RATE)
+                if dur_s < min_dur_s or dur_s > max_dur_s:
+                    skipped_dur += 1
+                    continue
                 n_frames = math.ceil(len(wave) / MIMI_FRAME_SAMPLES)
                 if n_frames < 8 or n_frames >= MIMI_MAX_FRAMES:
-                    failed += 1
+                    skipped_dur += 1
                     continue
+                rec = dict(rec)
+                rec["duration_s"] = round(dur_s, 3)
                 valid_recs.append(rec)
                 full_waves.append(wave)
                 voice_waves.append(make_voice_prefix_samples(wave, rec["clip_key"]))
@@ -286,11 +297,12 @@ def encode_split(
                     print(f"[{split_name}] WARN skipping {rec['clip_key']}: {exc}", flush=True)
 
             elapsed = time.perf_counter() - t0
-            rate = encoded / max(elapsed, 1e-3)
-            eta_s = (len(todo) - (start + len(batch_recs))) / max(rate, 1e-3)
+            processed = min(len(todo), start + len(batch_recs))
+            rate = processed / max(elapsed, 1e-3)
+            eta_s = (len(todo) - processed) / max(rate, 1e-3)
             print(
-                f"[{split_name}] {encoded + failed}/{len(todo)} "
-                f"(encoded={encoded}, failed={failed}, {rate:.1f} clips/s, ETA={eta_s/60:.1f}m)",
+                f"[{split_name}] {processed}/{len(todo)} "
+                f"(encoded={encoded}, skip_dur={skipped_dur}, failed={failed}, {rate:.1f} clips/s, ETA={eta_s/60:.1f}m)",
                 flush=True,
             )
 

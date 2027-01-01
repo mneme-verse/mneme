@@ -102,6 +102,36 @@ else
   EXCLUDE_SOURCES="${EXCLUDE_SOURCES:-}"
 fi
 
+link_pokka_native() {
+  # Ensure compiled `pokka._native*.so` from the installed `pokka-tts` wheel is visible inside
+  # `${POKKA_REPO}/pokka/` so `PYTHONPATH=${POKKA_REPO}` scripts (`optimize_voice.py`,
+  # `export_bundle.py`, `export_web_bundle.py`) can import both `pokka.train_lib` and `pokka._native`.
+  [[ -d "${POKKA_REPO}/pokka" ]] || return 0
+  "${PYTHON}" - <<PY
+import sysconfig
+from pathlib import Path
+
+dst_dir = Path("${POKKA_REPO}/pokka")
+for plat in {sysconfig.get_path("platlib"), sysconfig.get_path("purelib")}:
+    if not plat:
+        continue
+    src_dir = Path(plat) / "pokka"
+    if not src_dir.is_dir():
+        continue
+    for so in src_dir.glob("_native*.so"):
+        target = dst_dir / so.name
+        if not target.exists():
+            target.symlink_to(so)
+            print(f"[setup] Linked {target} -> {so}", flush=True)
+PY
+}
+
+shards_have_clips() {
+  local idx="$1"
+  [[ -f "${idx}" ]] || return 1
+  "${PYTHON}" -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if int(d.get('num_clips',0))>0 else 1)" "${idx}" 2>/dev/null
+}
+
 stage_setup() {
   echo "=== [pokka:setup] Preparing bgub/pokka + bgub/pocket-tts + checkpoints ==="
   mkdir -p "${POKKA_BASE_DIR}"
@@ -149,6 +179,8 @@ stage_setup() {
     fi
   fi
 
+  link_pokka_native
+
   # Download canonical Pokka 1.1 PyTorch weights + Pokka Vocos + built-in voices (Apache-2.0 / CC-BY-4.0).
   "${PYTHON}" - <<PY
 from pathlib import Path
@@ -184,6 +216,7 @@ stage_encode() {
     echo "ERROR: Base checkpoint missing (${BASE_CKPT}). Run 'setup' first." >&2
     exit 1
   fi
+  link_pokka_native
   if [[ "${FORCE}" == "1" ]]; then
     rm -rf "${SHARDS_DIR}/train" "${SHARDS_DIR}/val"
   fi
@@ -202,6 +235,7 @@ stage_encode() {
 
 stage_optimize_voices() {
   echo "=== [pokka:optimize-voices] Optimizing 8.4 KB Russian poetry voice presets ==="
+  link_pokka_native
   local clips_dir="${VOICES_WORK_DIR}/clips"
   local presets_dir="${VOICES_WORK_DIR}/presets"
   mkdir -p "${presets_dir}"
@@ -302,8 +336,9 @@ PY
 
 stage_train() {
   echo "=== [pokka:train] Fine-tuning Pokka (${VARIANT}) -> ${RUN_DIR} ==="
-  if [[ ! -f "${SHARDS_DIR}/train/index.json" ]]; then
-    echo "ERROR: Missing ${SHARDS_DIR}/train/index.json. Run 'encode' first." >&2
+  link_pokka_native
+  if ! shards_have_clips "${SHARDS_DIR}/train/index.json"; then
+    echo "ERROR: Missing or empty ${SHARDS_DIR}/train/index.json. Run 'encode' first." >&2
     exit 1
   fi
   local resume_flag=()
@@ -333,6 +368,7 @@ stage_train() {
 
 stage_export() {
   echo "=== [pokka:export] Exporting Q8 + Web WASM bundles -> ${RELEASE_DIR} ==="
+  link_pokka_native
   local ckpt="${EXPORT_CKPT:-${RUN_DIR}/best/model.safetensors}"
   if [[ ! -f "${ckpt}" ]]; then
     echo "ERROR: Checkpoint not found at ${ckpt}. Run 'train' first (or set EXPORT_CKPT)." >&2
@@ -442,9 +478,10 @@ case "${STAGE}" in
       stage_setup
     else
       echo "[all] Skipping setup (base weights present in ${POKKA_BASE_DIR})"
+      link_pokka_native
     fi
 
-    if [[ "${FORCE}" == "1" || ! -f "${SHARDS_DIR}/train/index.json" || ! -f "${SHARDS_DIR}/val/index.json" ]]; then
+    if [[ "${FORCE}" == "1" ]] || ! shards_have_clips "${SHARDS_DIR}/train/index.json" || ! shards_have_clips "${SHARDS_DIR}/val/index.json"; then
       stage_encode
     else
       echo "[all] Skipping encode (Mimi shards present in ${SHARDS_DIR})"
