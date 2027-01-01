@@ -2687,9 +2687,11 @@ class _HomeViewState extends State<HomeView> {
         : null;
     final indexPrompt = _buildSearchIndexPrompt(state.queryText);
 
+    final isChunkQueue = state.filters.status.isChunkQueue;
+    final visiblePoems = isChunkQueue ? const <Poem>[] : state.poems;
     final hasAuthors = state.authors.isNotEmpty;
     final hasPassages = state.studyGroups.isNotEmpty;
-    final hasPoems = state.poems.isNotEmpty;
+    final hasPoems = visiblePoems.isNotEmpty;
     final nonEmptyCount =
         (hasAuthors ? 1 : 0) + (hasPassages ? 1 : 0) + (hasPoems ? 1 : 0);
 
@@ -2722,7 +2724,7 @@ class _HomeViewState extends State<HomeView> {
           ),
         );
       }
-      final visibleAuthors = _authorsExpanded
+      final visibleAuthors = _authorsExpanded || !showSectionHeaders
           ? state.authors
           : state.authors.take(previewCount).toList();
       for (final item in visibleAuthors) {
@@ -2737,7 +2739,9 @@ class _HomeViewState extends State<HomeView> {
           ),
         );
       }
-      if (!_authorsExpanded && state.authors.length > previewCount) {
+      if (showSectionHeaders &&
+          !_authorsExpanded &&
+          state.authors.length > previewCount) {
         prefixWidgets.add(
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
@@ -2765,7 +2769,7 @@ class _HomeViewState extends State<HomeView> {
           ),
         );
       }
-      final visibleGroups = _passagesExpanded
+      final visibleGroups = _passagesExpanded || !showSectionHeaders
           ? state.studyGroups
           : state.studyGroups.take(previewCount).toList();
       prefixWidgets.addAll(
@@ -2776,7 +2780,9 @@ class _HomeViewState extends State<HomeView> {
           showLangBadge: showLangBadge,
         ),
       );
-      if (!_passagesExpanded && state.studyGroups.length > previewCount) {
+      if (showSectionHeaders &&
+          !_passagesExpanded &&
+          state.studyGroups.length > previewCount) {
         prefixWidgets.add(
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
@@ -2793,7 +2799,7 @@ class _HomeViewState extends State<HomeView> {
       }
     }
 
-    if (_filters.status.isChunkQueue) {
+    if (isChunkQueue) {
       appendPassages();
       appendAuthors();
     } else {
@@ -2806,7 +2812,7 @@ class _HomeViewState extends State<HomeView> {
         _SearchSectionHeader(
           key: const ValueKey('search-section-poems'),
           title: l10n.searchTabPoems,
-          count: state.poems.length,
+          count: visiblePoems.length,
           hasMore: state.hasMorePoems,
         ),
       );
@@ -2818,18 +2824,18 @@ class _HomeViewState extends State<HomeView> {
         'home-search-unified-${state.queryText}-${state.filters.hashCode}',
       ),
       padding: EdgeInsets.only(bottom: bottomPad),
-      itemCount: prefixWidgets.length + state.poems.length + footerCount,
+      itemCount: prefixWidgets.length + visiblePoems.length + footerCount,
       itemBuilder: (context, index) {
         if (index < prefixWidgets.length) return prefixWidgets[index];
         final poemIndex = index - prefixWidgets.length;
-        if (poemIndex >= state.poems.length) {
+        if (poemIndex >= visiblePoems.length) {
           return AutoLoadMoreTrigger(
-            key: ValueKey('home-auto-load-${state.poems.length}'),
+            key: ValueKey('home-auto-load-${visiblePoems.length}'),
             onLoadMore: context.read<SearchCubit>().loadMore,
           );
         }
         return _buildPoemTile(
-          state.poems[poemIndex],
+          visiblePoems[poemIndex],
           state,
           isDesktop: isDesktop,
           showLangBadge: showLangBadge,
