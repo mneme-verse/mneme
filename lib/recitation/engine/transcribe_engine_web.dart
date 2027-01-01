@@ -97,8 +97,15 @@ class TranscribeEngine {
       if (_active && !_disposed) onText?.call(text.toDart);
     }).toJS;
     final onWorkerError = ((JSString error) {
-      if (_active && !_disposed) {
-        onError?.call(TranscribeEngineException(error.toDart));
+      if (_disposed) return;
+      final message = error.toDart;
+      final wasActive = _active;
+      if (message.contains('worker crashed')) {
+        _sessionId = null;
+        _active = false;
+      }
+      if (wasActive) {
+        onError?.call(TranscribeEngineException(message));
       }
     }).toJS;
     _jsSetCallbacks(sessionId.toJS, onTranscript, onWorkerError);
@@ -222,7 +229,11 @@ class TranscribeEngine {
     _requireLive();
     final id = _sessionId;
     if (!_active || id == null || pcm.isEmpty) return;
-    _jsFeed(id.toJS, pcm.toJS);
+    try {
+      _jsFeed(id.toJS, pcm.toJS);
+    } on Object catch (error) {
+      throw TranscribeEngineException('sherpa-onnx feed failed: $error');
+    }
   }
 
   String text() {

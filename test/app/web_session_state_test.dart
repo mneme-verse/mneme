@@ -173,8 +173,14 @@ void main() {
         'language': 'fr',
       });
       expect(importRoute.editorMode, 'text');
-      expect(importRoute.language, 'ru');
+      expect(importRoute.language, 'fr');
       expect(importRoute.addToStudy, isTrue);
+
+      final blankLangRoute = SavedImportPoemRoute.fromJson(const {
+        'type': 'import',
+        'language': '   ',
+      });
+      expect(blankLangRoute.language, 'ru');
     });
   });
 

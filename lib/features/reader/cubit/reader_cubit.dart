@@ -80,10 +80,17 @@ class ReaderCubit extends Cubit<ReaderState> {
   int? _lastPoemId;
   String? _lastLanguage;
   String? _lastPoemKey;
+  int _loadVersion = 0;
 
   void _safeEmit(ReaderState next) {
     if (!isClosed) emit(next);
   }
+
+  bool _isCurrentLoaded(int version, String poemKey) =>
+      !isClosed &&
+      version == _loadVersion &&
+      state is ReaderLoaded &&
+      (state as ReaderLoaded).poem.poemKey == poemKey;
 
   /// Retries loading the most recently requested poem.
   Future<void> retry() async {
@@ -95,7 +102,7 @@ class ReaderCubit extends Cubit<ReaderState> {
   /// Loads the poem with [poemId] (disambiguated by [language] or [poemKey]
   /// when multiple language packs are active).
   Future<void> load(int poemId, {String? language, String? poemKey}) async {
-    if (state is ReaderLoading) return;
+    final version = ++_loadVersion;
     _lastPoemId = poemId;
     _lastLanguage = language;
     _lastPoemKey = poemKey;
@@ -104,6 +111,7 @@ class ReaderCubit extends Cubit<ReaderState> {
       var poem = poemKey != null
           ? await _poetry.getPoemByKey(poemKey, language: language)
           : await _poetry.getPoemById(poemId, language: language);
+      if (version != _loadVersion || isClosed) return;
       if (poem == null) {
         _safeEmit(const ReaderMissing());
         return;
@@ -124,14 +132,21 @@ class ReaderCubit extends Cubit<ReaderState> {
           poem,
           language: language,
         );
-        if (hydrated != null) poem = hydrated;
+        if (version != _loadVersion || isClosed) return;
+        if (hydrated == null || !hydrated.bodyDownloaded) {
+          _safeEmit(const ReaderError('Failed to download poem text'));
+          return;
+        }
+        poem = hydrated;
       }
       final inStudy = await inStudyFuture;
       final isEditedCorpus = await isEditedFuture;
       final userSourceUrl = await userSourceUrlFuture;
+      if (version != _loadVersion || isClosed) return;
       final intervals = (study != null && inStudy)
           ? await study.previewPoemIntervals(poem.poemKey)
           : const <fsrs.Rating, Duration>{};
+      if (version != _loadVersion || isClosed) return;
       if (study != null) {
         try {
           unawaited(
@@ -157,6 +172,7 @@ class ReaderCubit extends Cubit<ReaderState> {
         ),
       );
     } on Object catch (e) {
+      if (version != _loadVersion || isClosed) return;
       _safeEmit(ReaderError(e.toString()));
     }
   }
@@ -168,11 +184,15 @@ class ReaderCubit extends Cubit<ReaderState> {
     final current = state;
     final study = _study;
     if (current is! ReaderLoaded || study == null) return false;
+    final version = _loadVersion;
+    final poemKey = current.poem.poemKey;
     await study.addPoemToStudy(
-      poemKey: current.poem.poemKey,
+      poemKey: poemKey,
       poemBody: current.poem.body,
     );
-    final intervals = await study.previewPoemIntervals(current.poem.poemKey);
+    if (!_isCurrentLoaded(version, poemKey)) return false;
+    final intervals = await study.previewPoemIntervals(poemKey);
+    if (!_isCurrentLoaded(version, poemKey)) return false;
     _safeEmit(
       ReaderLoaded(
         current.poem,
@@ -190,7 +210,10 @@ class ReaderCubit extends Cubit<ReaderState> {
     final current = state;
     final study = _study;
     if (current is! ReaderLoaded || study == null) return false;
-    await study.removePoemFromStudy(current.poem.poemKey);
+    final version = _loadVersion;
+    final poemKey = current.poem.poemKey;
+    await study.removePoemFromStudy(poemKey);
+    if (!_isCurrentLoaded(version, poemKey)) return false;
     _safeEmit(
       ReaderLoaded(
         current.poem,
@@ -206,9 +229,23 @@ class ReaderCubit extends Cubit<ReaderState> {
     final current = state;
     final study = _study;
     if (current is! ReaderLoaded || study == null) return;
+    final version = _loadVersion;
+    final poemKey = current.poem.poemKey;
     await study.submitReview(
-      poemKey: current.poem.poemKey,
+      poemKey: poemKey,
       rating: rating,
+    );
+    if (!_isCurrentLoaded(version, poemKey)) return;
+    final intervals = await study.previewPoemIntervals(poemKey);
+    if (!_isCurrentLoaded(version, poemKey)) return;
+    _safeEmit(
+      ReaderLoaded(
+        current.poem,
+        isInStudy: current.isInStudy,
+        isEditedCorpus: current.isEditedCorpus,
+        userSourceUrl: current.userSourceUrl,
+        reviewIntervals: intervals,
+      ),
     );
   }
 }

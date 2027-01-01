@@ -135,6 +135,7 @@ class WebSessionController {
   }
 
   void _syncRoutes() {
+    if (_pendingRestore != null) return;
     _state = _state.copyWith(
       routes: [for (final entry in _routes) entry.state],
     );

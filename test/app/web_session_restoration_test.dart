@@ -636,7 +636,7 @@ void main() {
         final saved = session.state.routes.single as SavedImportPoemRoute;
         expect(saved.title, 'Test Title');
 
-        // Switch to blocks mode and toggle addToStudy checkbox.
+        // Switch to blocks mode, edit block body, and toggle addToStudy.
         await tester.tap(find.byKey(const ValueKey('import-mode-blocks')));
         await tester.pumpAndSettle();
         expect(
@@ -644,7 +644,22 @@ void main() {
           'blocks',
         );
 
-        await tester.tap(find.byKey(const ValueKey('import-add-to-study')));
+        await tester.tap(find.byKey(const ValueKey('import-block-add-bottom')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('import-block-input-0')),
+          'Edited in blocks mode',
+        );
+        bridge.beforeReloadHandler!.call();
+        expect(
+          (session.state.routes.single as SavedImportPoemRoute).body,
+          'Edited in blocks mode',
+        );
+
+        final addToStudy = find.byKey(const ValueKey('import-add-to-study'));
+        await tester.ensureVisible(addToStudy);
+        await tester.pumpAndSettle();
+        await tester.tap(addToStudy);
         await tester.pumpAndSettle();
         expect(
           (session.state.routes.single as SavedImportPoemRoute).addToStudy,

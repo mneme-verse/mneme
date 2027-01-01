@@ -148,6 +148,7 @@ void main() {
       expect: () => [
         const ReaderLoading(),
         isA<ReaderLoaded>(),
+        isA<ReaderLoaded>(),
       ],
       verify: (_) => verify(
         () => study.submitReview(

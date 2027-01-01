@@ -124,7 +124,6 @@ Future<void> prepareCorpusDatabase({
       driftWorkerUri: Uri.parse('drift_worker.js'),
       databaseName: dbName,
     );
-    if (probe.existingDatabases.any((e) => e.$2 == dbName)) return;
     final recordedPrev = readActiveCorpusDbSync(name);
     final prefix = 'corpus_${name}_v';
     for (final entry in probe.existingDatabases) {
@@ -134,6 +133,17 @@ Future<void> prepareCorpusDatabase({
       } else if (entry.$2.startsWith(prefix)) {
         staleEntries.add(entry);
       }
+    }
+    if (probe.existingDatabases.any((e) => e.$2 == dbName)) {
+      for (final stale in staleEntries) {
+        try {
+          await probe.deleteDatabase(stale);
+        } on Object catch (e) {
+          debugPrint('Failed to delete stale corpus DB "${stale.$2}": $e');
+        }
+      }
+      writeActiveCorpusDbSync(name, dbName);
+      return;
     }
   } on Object catch (e) {
     debugPrint('Corpus DB probe skipped for "$name": $e');
@@ -218,13 +228,12 @@ QueryExecutor openCorpusConnection({
   bool demoMode = false,
   String? corpusVersion,
 }) {
-  final dbName = _corpusDbName(
-    name: name,
-    demoMode: demoMode,
-    corpusVersion: corpusVersion,
-  );
-
   return LazyDatabase(() async {
+    final dbName = _corpusDbName(
+      name: name,
+      demoMode: demoMode,
+      corpusVersion: corpusVersion,
+    );
     WasmProbeResult? probe;
     var alreadyExists = false;
     final staleEntries = <ExistingDatabase>[];
@@ -385,37 +394,13 @@ Future<FtsDatabase?> openFtsConnection({
 }) async {
   if (demoMode) return null;
   String? ftsId;
-  Uint8List? bytes;
   for (final candidate in ftsPackCandidates(name)) {
     if (readCachedCorpusShaSync(candidate) == null) continue;
     ftsId = candidate;
-    try {
-      bytes = await readCachedCorpusBytes(
-        candidate,
-        cancelToken: cancelToken,
-        onProgress: (processed, total) {
-          onProgress?.call(
-            ExtractionProgress(
-              stage: ExtractionStage.extracting,
-              processedBytes: processed,
-              totalBytes: total,
-            ),
-          );
-        },
-      );
-    } on InstallCanceledException {
-      unmarkReadyCachedResource('corpora', candidate);
-      rethrow;
-    }
-    if (bytes != null) break;
+    break;
   }
-  if (bytes == null || ftsId == null) return null;
-  if (cancelToken?.isCanceled ?? false) {
-    unmarkReadyCachedResource('corpora', ftsId);
-    throw InstallCanceledException(ftsId);
-  }
+  if (ftsId == null) return null;
 
-  onProgress?.call(const ExtractionProgress(stage: ExtractionStage.preparing));
   final versionSlug = (corpusVersion ?? corpusDataVersion).replaceAll(
     RegExp('[^A-Za-z0-9]'),
     '_',
@@ -425,57 +410,104 @@ Future<FtsDatabase?> openFtsConnection({
       ? '_${ftsSha.substring(0, 8)}'
       : '';
   final ftsDbName = 'fts_${name}_v$versionSlug$shaTag';
-  var result = await WasmDatabase.open(
+
+  WasmProbeResult? probe;
+  var alreadyExists = false;
+  ExistingDatabase? existingEntry;
+  try {
+    probe = await WasmDatabase.probe(
+      sqlite3Uri: Uri.parse('sqlite3.wasm'),
+      driftWorkerUri: Uri.parse('drift_worker.js'),
+      databaseName: ftsDbName,
+    );
+    existingEntry = probe.existingDatabases
+        .where((e) => e.$2 == ftsDbName)
+        .firstOrNull;
+    alreadyExists = existingEntry != null;
+  } on Object catch (e) {
+    debugPrint('FTS DB probe skipped for "$name": $e');
+  }
+
+  Future<void> deleteStaleFtsDatabases() async {
+    final activeProbe = probe;
+    if (activeProbe == null) return;
+    final prefix = 'fts_${name}_v';
+    for (final stale in activeProbe.existingDatabases) {
+      if (stale.$2 == ftsDbName || !stale.$2.startsWith(prefix)) continue;
+      try {
+        await activeProbe.deleteDatabase(stale);
+      } on Object catch (e) {
+        debugPrint('Failed to delete stale FTS DB "${stale.$2}": $e');
+      }
+    }
+  }
+
+  if (alreadyExists) {
+    final existingResult = await WasmDatabase.open(
+      databaseName: ftsDbName,
+      sqlite3Uri: Uri.parse('sqlite3.wasm'),
+      driftWorkerUri: Uri.parse('drift_worker.js'),
+    );
+    var corrupt = false;
+    try {
+      await existingResult.resolvedExecutor.ensureOpen(
+        _NoopQueryExecutorUser(),
+      );
+      await existingResult.resolvedExecutor.runSelect(
+        'PRAGMA user_version;',
+        [],
+      );
+    } on Object catch (e) {
+      debugPrint('Recovering corrupt web FTS DB "$ftsDbName": $e');
+      corrupt = true;
+    }
+    if (!corrupt) {
+      await deleteStaleFtsDatabases();
+      return ExecutorFtsDatabase(existingResult.resolvedExecutor);
+    }
+    try {
+      await existingResult.resolvedExecutor.close();
+    } on Object catch (_) {}
+    if (probe != null && existingEntry != null) {
+      try {
+        await probe.deleteDatabase(existingEntry);
+      } on Object catch (_) {}
+    }
+  }
+
+  Uint8List? bytes;
+  try {
+    bytes = await readCachedCorpusBytes(
+      ftsId,
+      cancelToken: cancelToken,
+      onProgress: (processed, total) {
+        onProgress?.call(
+          ExtractionProgress(
+            stage: ExtractionStage.extracting,
+            processedBytes: processed,
+            totalBytes: total,
+          ),
+        );
+      },
+    );
+  } on InstallCanceledException {
+    unmarkReadyCachedResource('corpora', ftsId);
+    rethrow;
+  }
+  if (bytes == null) return null;
+  if (cancelToken?.isCanceled ?? false) {
+    unmarkReadyCachedResource('corpora', ftsId);
+    throw InstallCanceledException(ftsId);
+  }
+
+  onProgress?.call(const ExtractionProgress(stage: ExtractionStage.preparing));
+  final result = await WasmDatabase.open(
     databaseName: ftsDbName,
     sqlite3Uri: Uri.parse('sqlite3.wasm'),
     driftWorkerUri: Uri.parse('drift_worker.js'),
     initializeDatabase: () async => bytes,
   );
-  try {
-    final probe = await WasmDatabase.probe(
-      sqlite3Uri: Uri.parse('sqlite3.wasm'),
-      driftWorkerUri: Uri.parse('drift_worker.js'),
-      databaseName: ftsDbName,
-    );
-    final existingEntry = probe.existingDatabases
-        .where((e) => e.$2 == ftsDbName)
-        .firstOrNull;
-    if (existingEntry != null) {
-      var corrupt = false;
-      try {
-        await result.resolvedExecutor.ensureOpen(_NoopQueryExecutorUser());
-        await result.resolvedExecutor.runSelect('PRAGMA user_version;', []);
-      } on Object catch (e) {
-        debugPrint('Recovering corrupt web FTS DB "$ftsDbName": $e');
-        corrupt = true;
-      }
-      if (corrupt) {
-        try {
-          await result.resolvedExecutor.close();
-        } on Object catch (_) {}
-        try {
-          await probe.deleteDatabase(existingEntry);
-        } on Object catch (_) {}
-        result = await WasmDatabase.open(
-          databaseName: ftsDbName,
-          sqlite3Uri: Uri.parse('sqlite3.wasm'),
-          driftWorkerUri: Uri.parse('drift_worker.js'),
-          initializeDatabase: () async => bytes,
-        );
-      }
-    }
-    final prefix = 'fts_${name}_v';
-    for (final stale in probe.existingDatabases) {
-      if (stale.$2 == ftsDbName || !stale.$2.startsWith(prefix)) continue;
-      try {
-        await probe.deleteDatabase(stale);
-      } on Object catch (e) {
-        debugPrint('Failed to delete stale FTS DB "${stale.$2}": $e');
-      }
-    }
-  } on Object catch (e) {
-    debugPrint('FTS DB cleanup skipped for "$name": $e');
-  }
+  await deleteStaleFtsDatabases();
   return ExecutorFtsDatabase(result.resolvedExecutor);
 }
 
