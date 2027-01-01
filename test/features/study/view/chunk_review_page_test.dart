@@ -1789,6 +1789,14 @@ void main() {
           find.byKey(const ValueKey('voice-search-retry')),
           findsOneWidget,
         );
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
         audio.permission = true;
         await tester.tap(find.byKey(const ValueKey('voice-search-retry')));
         await tester.pumpAndSettle();
@@ -2343,6 +2351,14 @@ void main() {
               .widget<RecitationPoemText>(find.byType(RecitationPoemText))
               .peekedLines,
           {0},
+        );
+        poemText.onTogglePeekLine?.call(0);
+        await tester.pump();
+        expect(
+          tester
+              .widget<RecitationPoemText>(find.byType(RecitationPoemText))
+              .peekedLines,
+          isEmpty,
         );
 
         await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));

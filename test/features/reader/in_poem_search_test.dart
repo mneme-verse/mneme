@@ -573,6 +573,32 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.enterText(
+        find.byKey(const ValueKey('reader-search-input')),
+        'lantern',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('reader-voice-search-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-retry')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+      // Re-trigger error via another failing driver to cover dock cancel.
+      attempt = 0;
+      await tester.tap(
+        find.byKey(const ValueKey('reader-voice-search-button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+      attempt = 0;
       await tester.tap(
         find.byKey(const ValueKey('reader-voice-search-button')),
       );

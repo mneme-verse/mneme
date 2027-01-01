@@ -735,7 +735,12 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Triggers error state in dock -> Retry succeeds.
+        // Triggers error state with query -> Clear cancels error dock.
+        await tester.enterText(
+          find.byKey(const ValueKey('home-search-input')),
+          'old',
+        );
+        await tester.pump();
         await tester.tap(
           find.byKey(const ValueKey('home-voice-search-button')),
         );
@@ -746,7 +751,16 @@ void main() {
           findsOneWidget,
         );
         expect(driver!.language, 'ru');
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
 
+        // Triggers error state in dock -> Retry succeeds.
+        failFirst = true;
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('voice-search-retry')));
         await tester.pumpAndSettle();
         expect(
@@ -854,7 +868,32 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        // Error with query -> Clear cancels error dock.
+        await tester.enterText(
+          find.byKey(const ValueKey('author-search-input')),
+          'old',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('author-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+        // Error -> dock Cancel closes dock.
+        failFirst = true;
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
         // Error -> Retry -> Language switch -> Stop.
+        failFirst = true;
         await tester.tap(
           find.byKey(const ValueKey('author-voice-search-button')),
         );
@@ -1014,7 +1053,6 @@ void main() {
         when(() => mockVoice.locatedMatch).thenReturn(null);
         when(() => mockVoice.availableLanguages).thenReturn(const <String>[]);
         when(() => mockVoice.activeLanguage).thenReturn('en');
-        when(() => mockVoice.transcript).thenReturn('');
         when(() => mockVoice.errorMessage).thenReturn(null);
         when(() => mockVoice.downloadError).thenReturn(null);
         when(() => mockVoice.isPermissionDenied).thenReturn(false);
@@ -1148,6 +1186,8 @@ void main() {
       (tester) async {
         final controller = TextEditingController();
         addTearDown(controller.dispose);
+        final externalFocusNode = FocusNode();
+        addTearDown(externalFocusNode.dispose);
         final audioLevel = ValueNotifier<double>(0.6);
         addTearDown(audioLevel.dispose);
         final silence = ValueNotifier<double?>(0.4);
@@ -1191,6 +1231,7 @@ void main() {
             Scaffold(
               body: VoiceSearchBar(
                 controller: controller,
+                focusNode: externalFocusNode,
                 voiceState: VoiceButtonVisualState.listening,
                 audioLevel: audioLevel,
                 silenceProgress: silence,
@@ -1231,6 +1272,7 @@ void main() {
             Scaffold(
               body: VoiceSearchBar(
                 controller: controller,
+                focusNode: externalFocusNode,
                 voiceState: VoiceButtonVisualState.busy,
                 isFinalizing: true,
                 voiceButtonKey: const ValueKey('test-mic-btn'),
@@ -1240,6 +1282,15 @@ void main() {
         );
         expect(find.byType(CircularProgressIndicator), findsOneWidget);
         expect(find.byKey(const ValueKey('voice-search-cancel')), findsNothing);
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceWaveform(audioLevel: audioLevel, barCount: 7),
+            ),
+          ),
+        );
+        expect(find.byType(VoiceWaveform), findsOneWidget);
       },
     );
   });

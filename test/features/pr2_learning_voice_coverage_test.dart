@@ -893,7 +893,6 @@ void main() {
         when(() => mockVoice.locatedMatch).thenReturn(null);
         when(() => mockVoice.availableLanguages).thenReturn(const <String>[]);
         when(() => mockVoice.activeLanguage).thenReturn('en');
-        when(() => mockVoice.transcript).thenReturn('');
         when(() => mockVoice.errorMessage)
             .thenReturn('Microphone permission denied');
         when(() => mockVoice.isPermissionDenied).thenReturn(true);

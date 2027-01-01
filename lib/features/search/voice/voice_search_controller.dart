@@ -141,9 +141,6 @@ class VoiceSearchController extends ChangeNotifier {
   /// True while the bottom voice search dock should be displayed.
   bool get isOpen => _phase != VoiceSearchPhase.idle;
 
-  /// Latest recognized transcript text.
-  String get transcript => _transcript;
-
   /// Human-readable error message when [phase] is [VoiceSearchPhase.error].
   String? get errorMessage => _errorMessage;
 
