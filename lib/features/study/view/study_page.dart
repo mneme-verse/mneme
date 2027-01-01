@@ -160,9 +160,8 @@ class StudyDetailPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = selection;
     if (current is StudyChunkSelection) {
-      final chunk = current.chunks[current.index];
       return ChunkReviewPage(
-        key: ValueKey('embedded-chunk-${chunk.chunkId}'),
+        key: const ValueKey('embedded-chunk-review'),
         chunks: current.chunks,
         initialIndex: current.index,
         speechModelId: speechModelId,
