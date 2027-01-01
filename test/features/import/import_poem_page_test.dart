@@ -1316,5 +1316,48 @@ void main() {
       expect(prefs.getBool('onboarding_completed'), isTrue);
       expect(prefs.getBool('corpus_skipped'), isTrue);
     });
+
+    testWidgets(
+      'editing text in block mode triggers discard dialog on back',
+      (tester) async {
+        final created = await study.createUserPoem(
+          title: 'Block Dirty Test',
+          body: 'First line here\nSecond line here',
+          language: 'en',
+        );
+        await tester.pumpWidget(
+          _wrap(
+            poetry: poetry,
+            study: study,
+            child: Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      ImportPoemPage.route(editingPoem: created),
+                    );
+                  },
+                  child: const Text('Open Edit'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Edit'));
+        await tester.pumpAndSettle();
+
+        // Edit text directly inside the first block without adding/removing.
+        await tester.enterText(
+          find.byKey(const ValueKey('import-block-input-0')),
+          'First line modified\nSecond line here',
+        );
+        await tester.pumpAndSettle();
+
+        // Attempt to pop via back button -> Discard dialog must appear.
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(find.text('Discard'), findsOneWidget);
+      },
+    );
   });
 }

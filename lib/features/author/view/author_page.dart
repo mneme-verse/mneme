@@ -433,6 +433,7 @@ class _AuthorViewState extends State<AuthorView> {
 
   void _clearQueryState() {
     if (!mounted) return;
+    _voice.discardPendingFinalTranscript();
     _searchController.clear();
     setState(() => _query = '');
     widget.onQueryChanged?.call('');
@@ -958,6 +959,7 @@ class _AuthorViewState extends State<AuthorView> {
             hintText: l10n.searchOrReciteHint,
             onChanged: (value) {
               _stopVoiceIfOpen();
+              _voice.discardPendingFinalTranscript();
               setState(() => _query = value);
               widget.onQueryChanged?.call(value);
               _load();

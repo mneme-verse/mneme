@@ -1886,6 +1886,382 @@ void main() {
         expect(find.byKey(const ValueKey('chunk-voice-error')), findsNothing);
       },
     );
+
+    testWidgets(
+      'clean voice take on mistake chunk switches mode to revealed without '
+      'SegmentedButton crash',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final normalized = normalizeRecitationText(poem.body);
+        await study.recordRecitation(
+          poemKey: poem.poemKey,
+          normalizedText: normalized,
+          feedback: const [
+            (tokenIndex: 0, verdict: WordVerdict.wrong, heard: 'oops'),
+            (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+          ],
+        );
+        final rows = await study.chunksForPoem(poem.poemKey);
+        final first = rows.first;
+        final item = StudyChunkItem(
+          chunkId: first.id,
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          poemTitle: poem.title,
+          authorNames: poem.authorNames,
+          language: poem.language,
+          poemBody: poem.body,
+          chunkIndex: first.chunkIndex,
+          startToken: first.startToken,
+          endToken: first.endToken,
+          startLine: first.startLine,
+          endLine: first.endLine,
+          excerpt: first.excerpt,
+          status: StudyChunkStatus.fromValue(first.status),
+          wrongWordsCount: first.wrongWordsCount,
+          totalWordsCount: first.totalWordsCount,
+          lastScore: first.lastScore,
+          mistakes: decodeMistakesJson(first.lastMistakesJson),
+        );
+        final driver = makeDriver();
+        addTearDown(driver.dispose);
+        final player = _FakeRecordingPlayer();
+        when(
+          () => bindings.streamText(any()),
+        ).thenReturn(
+          poem.body.split('\n\n').first,
+        );
+
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: [item],
+            recitationDriver: driver,
+            recordingPlayer: player,
+            autoStopGraceDuration: const Duration(seconds: 10),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        audio.controller.add(Uint8List(320));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), equals(null));
+        expect(find.byKey(const ValueKey('chunk-revealed-text')), findsOne);
+      },
+    );
+
+    testWidgets(
+      'author tap while listening stops mic and clears listening dock',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final rows = await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        final first = rows.first;
+        final item = StudyChunkItem(
+          chunkId: first.id,
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          poemTitle: poem.title,
+          authorNames: poem.authorNames,
+          language: poem.language,
+          poemBody: poem.body,
+          chunkIndex: first.chunkIndex,
+          startToken: first.startToken,
+          endToken: first.endToken,
+          startLine: first.startLine,
+          endLine: first.endLine,
+          excerpt: first.excerpt,
+          status: StudyChunkStatus.unlearned,
+          wrongWordsCount: 0,
+          totalWordsCount: first.totalWordsCount,
+          lastScore: 0,
+          mistakes: const [],
+        );
+        String? tapped;
+        final driver = makeDriver();
+        addTearDown(driver.dispose);
+
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: [item],
+            recitationDriver: driver,
+            recordingPlayer: _FakeRecordingPlayer(),
+            onAuthorTap: (a) => tapped = a,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(driver.isListening, isTrue);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-author-link')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tapped, 'Test Poet');
+        expect(driver.isListening, isFalse);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'search match counter clamps when switching to hidden mode',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final rows = await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        final first = rows.first;
+        final item = StudyChunkItem(
+          chunkId: first.id,
+          poemId: poem.id,
+          poemKey: poem.poemKey,
+          poemTitle: poem.title,
+          authorNames: poem.authorNames,
+          language: poem.language,
+          poemBody: poem.body,
+          chunkIndex: first.chunkIndex,
+          startToken: first.startToken,
+          endToken: first.endToken,
+          startLine: first.startLine,
+          endLine: first.endLine,
+          excerpt: first.excerpt,
+          status: StudyChunkStatus.unlearned,
+          wrongWordsCount: 0,
+          totalWordsCount: first.totalWordsCount,
+          lastScore: 0,
+          mistakes: const [],
+        );
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: [item],
+            initialDisplayMode: ChunkDisplayMode.revealed,
+            recordingPlayer: _FakeRecordingPlayer(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('chunk-search-input')),
+          'a',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chunk-search-next')));
+        await tester.pumpAndSettle();
+
+        // Hide chunk text -> totalMatches drops to 0, counter must be 0/0.
+        await tester.tap(find.text('Hide'));
+        await tester.pumpAndSettle();
+        final count = tester.widget<Text>(
+          find.byKey(const ValueKey('chunk-search-count')),
+        );
+        expect(count.data, '0/0');
+      },
+    );
+
+    testWidgets(
+      'embedded ChunkReviewPage keeps undo after grading and triggers '
+      'onUndone',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final rows = await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        final items = [
+          for (final r in rows)
+            StudyChunkItem(
+              chunkId: r.id,
+              poemId: poem.id,
+              poemKey: poem.poemKey,
+              poemTitle: poem.title,
+              authorNames: poem.authorNames,
+              language: poem.language,
+              poemBody: poem.body,
+              chunkIndex: r.chunkIndex,
+              startToken: r.startToken,
+              endToken: r.endToken,
+              startLine: r.startLine,
+              endLine: r.endLine,
+              excerpt: r.excerpt,
+              status: StudyChunkStatus.unlearned,
+              wrongWordsCount: 0,
+              totalWordsCount: r.totalWordsCount,
+              lastScore: 0,
+              mistakes: const [],
+            ),
+        ];
+        var currentIndex = 0;
+        int? undoneId;
+        late StateSetter outerSetState;
+        await pumpApp(
+          tester,
+          StatefulBuilder(
+            builder: (context, setState) {
+              outerSetState = setState;
+              return Scaffold(
+                body: ChunkReviewPage(
+                  key: const ValueKey('embedded-chunk-review'),
+                  chunks: items,
+                  initialIndex: currentIndex,
+                  embedded: true,
+                  recordingPlayer: _FakeRecordingPlayer(),
+                  onCompleted: () {
+                    outerSetState(() => currentIndex = 1);
+                  },
+                  onUndone: (id) => undoneId = id,
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('chunk-undo-grade')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('chunk-undo-grade')));
+        await tester.pumpAndSettle();
+        expect(undoneId, items.first.chunkId);
+      },
+    );
+
+    testWidgets(
+      'remove clears undo so deleted chunk cannot be undone',
+      (tester) async {
+        final poem = (await poetry.getPoemByKey('test:two-stanzas'))!;
+        final rows = await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        final items = [
+          for (final r in rows)
+            StudyChunkItem(
+              chunkId: r.id,
+              poemId: poem.id,
+              poemKey: poem.poemKey,
+              poemTitle: poem.title,
+              authorNames: poem.authorNames,
+              language: poem.language,
+              poemBody: poem.body,
+              chunkIndex: r.chunkIndex,
+              startToken: r.startToken,
+              endToken: r.endToken,
+              startLine: r.startLine,
+              endLine: r.endLine,
+              excerpt: r.excerpt,
+              status: StudyChunkStatus.unlearned,
+              wrongWordsCount: 0,
+              totalWordsCount: r.totalWordsCount,
+              lastScore: 0,
+              mistakes: const [],
+            ),
+        ];
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: items,
+            recordingPlayer: _FakeRecordingPlayer(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Grade first chunk so undo button appears on chunk 2.
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-undo-grade')), findsOneWidget);
+
+        // Open overflow menu and remove chunk 2 -> undo cleared / pops back.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-review-overflow-menu')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove chunk from study'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-undo-grade')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'undo stops active voice listener and shorter hidden chunk disposes '
+      'unused recognizers',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-undo-listening',
+          title: 'Undo Listening',
+          body: 'Alpha beta gamma delta\n\nSolo',
+        );
+        expect(items.length, 2);
+        final driver = makeDriver();
+        addTearDown(driver.dispose);
+
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: items,
+            recitationDriver: driver,
+            recordingPlayer: _FakeRecordingPlayer(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hide chunk 1 (4 hidden tokens -> 4 recognizers), then lower
+        // concealment in place so unused recognizers are disposed.
+        await tester.tap(find.text('Hide'));
+        await tester.pumpAndSettle();
+        final slider = tester.widget<Slider>(
+          find.byKey(const ValueKey('chunk-concealment-slider')),
+        );
+        slider.onChanged!(0.1);
+        await tester.pumpAndSettle();
+
+        // Grade chunk 1 -> moves to chunk 2 with undo available.
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-undo-grade')), findsOneWidget);
+
+        // Start listening on chunk 2, then tap Undo -> stops active driver.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(driver.isListening, isTrue);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-undo-grade')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+        expect(driver.isListening, isFalse);
+        expect(find.text('Chunk 1 of 2'), findsOneWidget);
+      },
+    );
   });
 }
 

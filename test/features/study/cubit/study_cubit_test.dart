@@ -160,5 +160,63 @@ void main() {
         expect(await study.chunksForPoem(poem.poemKey), hasLength(1));
       },
     );
+
+    test('queues concurrent load calls instead of dropping them', () async {
+      final cubit = StudyCubit(study, poetry);
+      addTearDown(cubit.close);
+      final first = cubit.load();
+      // Add a study card while the first load is still in flight.
+      final mutation = study.getOrCreateCard('poetree:en:raven');
+      final second = cubit.load();
+      await Future.wait([first, mutation, second]);
+      final loaded = cubit.state as StudyLoaded;
+      expect(loaded.due, hasLength(1));
+    });
+
+    test(
+      'filters disabled languages before pacing and excludes paced poems from '
+      'whole-poem due',
+      () async {
+        final poem = (await poetry.getPoemByKey('poetree:en:raven'))!;
+        await study.addPoemToStudy(
+          poemKey: poem.poemKey,
+          poemBody: poem.body,
+        );
+        await study.getOrCreateCard(poem.poemKey);
+        // Add a Russian poem (disabled when activeLanguages is ['en']).
+        await study.addPoemToStudy(
+          poemKey: 'poetree:ru:missing_lang',
+          poemBody: 'Line one\nLine two',
+        );
+
+        final cubit = StudyCubit(
+          study,
+          poetry,
+          activeLanguages: const ['en'],
+          dailyNewChunkLimit: 1,
+        );
+        addTearDown(cubit.close);
+        await cubit.load();
+        final loaded = cubit.state as StudyLoaded;
+        // Disabled-language chunk must not consume today's EN slot.
+        expect(loaded.dueChunks, hasLength(1));
+        expect(loaded.dueChunks.first.poemKey, poem.poemKey);
+
+        // With limit 0, the EN chunk is paced out, yet its poem must not leak
+        // into whole-poem due.
+        final zeroCubit = StudyCubit(
+          study,
+          poetry,
+          activeLanguages: const ['en'],
+          dailyNewChunkLimit: 0,
+        );
+        addTearDown(zeroCubit.close);
+        await zeroCubit.load();
+        final zeroLoaded = zeroCubit.state as StudyLoaded;
+        expect(zeroLoaded.dueChunks, isEmpty);
+        expect(zeroLoaded.due, isEmpty);
+        expect(zeroLoaded.hiddenNewChunksCount, 1);
+      },
+    );
   });
 }

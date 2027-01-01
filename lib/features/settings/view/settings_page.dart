@@ -729,7 +729,15 @@ class _SettingsViewState extends State<SettingsView> {
                 isInstalled: semanticInstalled,
                 isDownloading:
                     task?.isDownloading ??
-                    (progress != null && task?.isQueued != true),
+                    (progress != null &&
+                        progress.phase == ResourcePhase.downloading &&
+                        task?.isQueued != true),
+                isExtracting:
+                    task?.isExtracting ??
+                    (progress?.phase == ResourcePhase.extracting),
+                isPreparing:
+                    task?.isPreparing ??
+                    (progress?.phase == ResourcePhase.preparing),
                 isQueued: task?.isQueued ?? false,
                 isBusy: task?.isActive ?? progress != null,
                 receivedBytes:
@@ -784,7 +792,7 @@ class _SettingsViewState extends State<SettingsView> {
             onInstallCatalog: widget.onToggleLanguage == null
                 ? null
                 : () => unawaited(_toggleLanguage(context, state, lang, true)),
-            onCancelCatalog: cubit.cancelLanguageInstall,
+            onCancelCatalog: () => cubit.cancelLanguageInstall(lang),
             onRetryCatalog: widget.onToggleLanguage == null
                 ? null
                 : () => unawaited(_toggleLanguage(context, state, lang, true)),
@@ -994,7 +1002,10 @@ class _SettingsViewState extends State<SettingsView> {
               onRetry: cubit.lastFailedSpeechModelId == null
                   ? null
                   : () => unawaited(
-                      cubit.selectModel(cubit.lastFailedSpeechModelId!),
+                      cubit.selectModel(
+                        cubit.lastFailedSpeechModelId!,
+                        language: cubit.lastFailedSpeechModelLanguage,
+                      ),
                     ),
               retryKey: const ValueKey('settings-speech-retry'),
             ),

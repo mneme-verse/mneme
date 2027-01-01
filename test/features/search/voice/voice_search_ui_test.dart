@@ -1042,5 +1042,35 @@ void main() {
         expect(find.textContaining('huggingface.co'), findsNothing);
       },
     );
+
+    testWidgets(
+      'VoiceDockPanel renders only one Cancel control in downloading and '
+      'error phases',
+      (tester) async {
+        for (final phase in [
+          VoiceSearchPhase.downloading,
+          VoiceSearchPhase.error,
+        ]) {
+          await tester.pumpWidget(
+            wrap(
+              Scaffold(
+                body: VoiceDockPanel(
+                  isOpen: true,
+                  phase: phase,
+                  statusLabel: 'Status',
+                  transcript: '',
+                  onStop: () {},
+                  onCancel: () {},
+                  onRetry: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(find.byTooltip('Cancel'), findsOneWidget);
+          expect(find.text('Cancel'), findsNothing);
+        }
+      },
+    );
   });
 }

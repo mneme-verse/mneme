@@ -897,5 +897,135 @@ void main() {
         expect(await catFuture, isTrue);
       },
     );
+
+    test(
+      'cancel followed by immediate re-enqueue preserves single background '
+      'slot',
+      () async {
+        final resources = _MockResourceRepository();
+        final manifestClient = _MockCorpusManifestClient();
+        final states = StreamController<ResourceState>.broadcast(sync: true);
+        addTearDown(states.close);
+        when(() => resources.states).thenAnswer((_) => states.stream);
+        when(() => resources.cancel(any())).thenReturn(null);
+        when(
+          () =>
+              resources.isModulePresent(any(), isModel: any(named: 'isModel')),
+        ).thenReturn(false);
+        when(() => manifestClient.fetchManifestPreferCache(retry: false))
+            .thenAnswer(
+              (_) async => const CorpusManifest(
+                packs: {
+                  'ru': CorpusPackInfo(
+                    language: 'ru',
+                    file: 'ru.catalog.db.zst',
+                    sha256: 'cat',
+                    sizeBytes: 1000,
+                    version: '1.0+16',
+                    modules: CorpusModulesInfo(
+                      fts: ResourceFileInfo(
+                        file: 'ru.fts.db.zst',
+                        sha256: 'fts',
+                        sizeBytes: 2000,
+                      ),
+                      vectors: CorpusVectorInfo(
+                        file: 'ru.vectors.bin.zst',
+                        sha256: 'vec',
+                        sizeBytes: 3000,
+                        modelId: 'emb-v1',
+                        dims: 384,
+                      ),
+                    ),
+                  ),
+                },
+              ),
+            );
+        when(() => manifestClient.resourceUrl(any())).thenAnswer(
+          (inv) =>
+              Uri.parse('https://example.test/${inv.positionalArguments[0]}'),
+        );
+        when(() => manifestClient.fallbackResourceUrl(any())).thenReturn(null);
+
+        final gate1 = Completer<void>();
+        final gate2 = Completer<void>();
+        final gate3 = Completer<void>();
+        var ftsRuns = 0;
+        var semRuns = 0;
+        when(
+          () => resources.installModule(
+            any(),
+            any(),
+            any(),
+            sizeBytes: any(named: 'sizeBytes'),
+            isModel: any(named: 'isModel'),
+            fallbackUrl: any(named: 'fallbackUrl'),
+          ),
+        ).thenAnswer((inv) async {
+          final id = inv.positionalArguments[0] as String;
+          if (id == 'ru.fts.db.zst') {
+            ftsRuns++;
+            final run = ftsRuns;
+            if (run == 1) {
+              await gate1.future;
+            } else {
+              await gate2.future;
+            }
+            return File('/tmp/fts');
+          }
+          if (id == 'ru.vectors.bin.zst') {
+            semRuns++;
+            await gate3.future;
+            return File('/tmp/vec');
+          }
+          return File('/tmp/$id');
+        });
+
+        final cubit = DownloadManagerCubit(
+          resources: resources,
+          manifestClient: manifestClient,
+          isWeb: false,
+        );
+        addTearDown(cubit.close);
+
+        final f1 = cubit.enqueueFts('ru');
+        await Future<void>.delayed(Duration.zero);
+        expect(ftsRuns, 1);
+
+        // Cancel f1 while gate1 is still suspended, then immediately re-enqueue
+        // the same FTS task AND a queued semantic task.
+        cubit.cancelTask(DownloadManagerCubit.ftsTaskId('ru'));
+        final f2 = cubit.enqueueFts('ru');
+        final sem = cubit.enqueueSemantic('ru');
+        await Future<void>.delayed(Duration.zero);
+        expect(ftsRuns, 2);
+        expect(semRuns, 0);
+        expect(
+          cubit.state
+              .taskFor(DownloadManagerCubit.semanticTaskId('ru'))!
+              .isQueued,
+          isTrue,
+        );
+
+        // Unwinding f1 must NOT clear f2's active background slot or launch sem
+        // concurrently with f2.
+        gate1.complete();
+        await f1;
+        await Future<void>.delayed(Duration.zero);
+        expect(semRuns, 0);
+        expect(
+          cubit.state
+              .taskFor(DownloadManagerCubit.semanticTaskId('ru'))!
+              .isQueued,
+          isTrue,
+        );
+
+        gate2.complete();
+        await f2;
+        await Future<void>.delayed(Duration.zero);
+        expect(semRuns, 1);
+        gate3.complete();
+        expect(await sem, isTrue);
+      },
+    );
   });
 }

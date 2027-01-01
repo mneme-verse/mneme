@@ -126,6 +126,14 @@ class VoiceSearchController extends ChangeNotifier {
   bool _suppressEscalation = false;
   bool _disposed = false;
   int _sessionEpoch = 0;
+  Future<void>? _pendingFinalization;
+
+  /// Discards any final transcript arriving from a background
+  /// [stopAndKeepQuery] finalization so manual typing or clearing is never
+  /// overwritten.
+  void discardPendingFinalTranscript() {
+    if (_pendingFinalization != null) _sessionEpoch++;
+  }
 
   /// Current lifecycle phase.
   VoiceSearchPhase get phase => _phase;
@@ -184,16 +192,7 @@ class VoiceSearchController extends ChangeNotifier {
     bool persistLanguage = false,
   }) async {
     if (_disposed) return;
-    final epoch = ++_sessionEpoch;
-    _activeLanguage = language;
-    _availableLanguages = List<String>.unmodifiable(availableLanguages);
-    _activeModelId = modelId;
-    _languageFilter = languageFilter;
-    _preferredAuthor = preferredAuthor;
-    _target = target;
-    _notificationText = notificationText;
-    _permissionDeniedMessage = permissionDeniedMessage;
-
+    final preConfirmEpoch = _sessionEpoch;
     final repo = resources;
     final missing = (!kIsWeb && repo != null && driverFactory == null)
         ? missingSpeechModelsForLanguage(
@@ -205,14 +204,35 @@ class VoiceSearchController extends ChangeNotifier {
 
     if (missing.isNotEmpty) {
       final resolvedId = modelId ?? speechModelIdForLanguage(language);
-      final modelName = modelNameResolver?.call(resolvedId) ?? resolvedId;
-      final sizeMb = totalDownloadSizeMb(missing);
-      final approved = await confirmDownload(modelName, sizeMb);
-      if (!approved || _disposed || epoch != _sessionEpoch) return;
+      final taskId = DownloadManagerCubit.speechModelTaskId(resolvedId);
+      final alreadyActive =
+          downloadManager?.state.taskFor(taskId)?.isActive ?? false;
+      if (!alreadyActive) {
+        final modelName = modelNameResolver?.call(resolvedId) ?? resolvedId;
+        final sizeMb = totalDownloadSizeMb(missing);
+        final approved = await confirmDownload(modelName, sizeMb);
+        if (!approved || _disposed || preConfirmEpoch != _sessionEpoch) return;
+      }
     }
+
+    final epoch = ++_sessionEpoch;
+    _activeLanguage = language;
+    _availableLanguages = List<String>.unmodifiable(availableLanguages);
+    _activeModelId = modelId;
+    _languageFilter = languageFilter;
+    _preferredAuthor = preferredAuthor;
+    _target = target;
+    _notificationText = notificationText;
+    _permissionDeniedMessage = permissionDeniedMessage;
 
     if (persistLanguage) {
       onLanguagePersisted?.call(language);
+    }
+
+    final pendingFinalization = _pendingFinalization;
+    if (pendingFinalization != null) {
+      await pendingFinalization;
+      if (_disposed || epoch != _sessionEpoch) return;
     }
 
     await _teardownOwnedSession();
@@ -525,24 +545,36 @@ class VoiceSearchController extends ChangeNotifier {
       unawaited(cubitSub.cancel());
     }
 
-    if (driver != null) {
-      driver.onTranscript = (text) {
-        if (_disposed || epoch != _sessionEpoch) return;
-        _applyFinalTranscript(text);
-      };
-      try {
-        await driver.stop();
-      } on Object catch (_) {}
-      driver
-        ..onTranscript = (_) {}
-        ..onError = (_) {}
-        ..onPrepareProgress = null
-        ..onAudioLevel = null;
-      await driver.dispose();
+    Future<void> finalize() async {
+      if (driver != null) {
+        driver.onTranscript = (text) {
+          if (_disposed || epoch != _sessionEpoch) return;
+          _applyFinalTranscript(text);
+        };
+        try {
+          await driver.stop();
+        } on Object catch (_) {}
+        driver
+          ..onTranscript = (_) {}
+          ..onError = (_) {}
+          ..onPrepareProgress = null
+          ..onAudioLevel = null;
+        await driver.dispose();
+      }
+      if (cubit != null) {
+        cubit.stop();
+        await cubit.close();
+      }
     }
-    if (cubit != null) {
-      cubit.stop();
-      await cubit.close();
+
+    final future = finalize();
+    _pendingFinalization = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_pendingFinalization, future)) {
+        _pendingFinalization = null;
+      }
     }
   }
 

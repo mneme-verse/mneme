@@ -213,8 +213,15 @@ class RecitationCubit extends Cubit<RecitationState> {
   final AutoDownloadGuard? autoDownloadGuard;
   final void Function(VoidCallback onAllowAlways)?
   onCellularAutoDownloadBlocked;
-  final String? _languageFilter;
+  String? _languageFilter;
   final String? _normalizedPreferredAuthor;
+
+  /// Updates the corpus language filter used by FTS candidate retrieval.
+  void setLanguageFilter(String? languageFilter) {
+    _languageFilter = (languageFilter == null || languageFilter.isEmpty)
+        ? null
+        : languageFilter;
+  }
 
   /// Monotonic id of the latest listening attempt. Retrieval is async, so
   /// a newer transcript (or [stop]/[start]) must invalidate results that
@@ -463,6 +470,14 @@ class RecitationCubit extends Cubit<RecitationState> {
 
     final currentLocated = state.located;
     if (currentLocated != null) {
+      final toLoad = _unloadedNumberLanguagesForPassage(
+        currentLocated,
+        activeKeys,
+      );
+      if (toLoad.isNotEmpty) {
+        final attempt = ++_attempt;
+        if (!await _ensureNumberLanguagesLoaded(toLoad, attempt)) return;
+      }
       final extended = _tryExtendLocated(currentLocated, activeKeys);
       if (extended != null) {
         final tailStart = extended.lastMatchedHypIndex + 1;
@@ -525,6 +540,14 @@ class RecitationCubit extends Cubit<RecitationState> {
 
         final currentLocated = state.located;
         if (currentLocated != null) {
+          final toLoad = _unloadedNumberLanguagesForPassage(
+            currentLocated,
+            activeKeys,
+          );
+          if (toLoad.isNotEmpty &&
+              !await _ensureNumberLanguagesLoaded(toLoad, attempt)) {
+            break;
+          }
           final prefixMatch =
               _tryExtendLocated(currentLocated, activeKeys) ??
               _matchPrefixOfLocated(currentLocated, activeKeys);
@@ -964,6 +987,32 @@ class RecitationCubit extends Cubit<RecitationState> {
     return toLoad.toList();
   }
 
+  List<String> _unloadedNumberLanguagesForPassage(
+    LocatedPassage current,
+    List<String> hypothesisKeys,
+  ) {
+    final normalizer = _numberNormalizer;
+    if (normalizer == null) return const [];
+    final total = current.normalizedText.tokens.length;
+    final start = current.startToken.clamp(0, total);
+    final minEnd = current.endToken.clamp(start, total);
+    final desiredEnd = hypothesisKeys.length > (minEnd - start)
+        ? (start + hypothesisKeys.length + 32).clamp(minEnd, total)
+        : minEnd;
+    final expectedKeys = [
+      for (var i = start; i < desiredEnd; i++)
+        current.normalizedText.tokens[i].key,
+    ];
+    final lang = current.language.isNotEmpty
+        ? current.language
+        : _languageFilter;
+    return _unloadedNumberLanguages(
+      hypothesisKeys: hypothesisKeys,
+      expectedKeys: expectedKeys,
+      language: lang,
+    );
+  }
+
   List<String> _unloadedNumberLanguagesForCandidates(
     List<RecitationCandidate> candidates,
     List<String> hypothesisKeys,
@@ -1043,6 +1092,25 @@ class RecitationCubit extends Cubit<RecitationState> {
     );
   }
 
+  static double _alignmentScore({
+    required AlignmentResult alignment,
+    required int expectedLength,
+    required int hypothesisLength,
+    required int wrongWords,
+  }) {
+    if (expectedLength == 0 || hypothesisLength == 0) return 0;
+    if (hypothesisLength < expectedLength) {
+      final hypPrecision = alignment.matchedHypothesisWords / hypothesisLength;
+      final covered = alignment.matchedWords + wrongWords;
+      final coveredAccuracy = covered == 0
+          ? 0.0
+          : alignment.matchedWords / covered;
+      return (hypPrecision < coveredAccuracy ? hypPrecision : coveredAccuracy)
+          .clamp(0.0, 1.0);
+    }
+    return (alignment.matchedWords / expectedLength).clamp(0.0, 1.0);
+  }
+
   _Located _alignSpan({
     required LocatedPassage base,
     required int start,
@@ -1063,15 +1131,15 @@ class RecitationCubit extends Cubit<RecitationState> {
       numberNormalizer: _numberNormalizer,
       language: base.language.isNotEmpty ? base.language : _languageFilter,
     );
-    final span = expectedKeys.isEmpty
-        ? hypothesisKeys.length
-        : (hypothesisKeys.length < expectedKeys.length
-              ? hypothesisKeys.length
-              : expectedKeys.length);
-    final score = (alignment.matchedWords / span).clamp(0.0, 1.0);
     final wrongWords = alignment.words
         .where((word) => word.verdict == WordVerdict.wrong)
         .length;
+    final score = _alignmentScore(
+      alignment: alignment,
+      expectedLength: expectedKeys.length,
+      hypothesisLength: hypothesisKeys.length,
+      wrongWords: wrongWords,
+    );
     return _Located(
       passage: LocatedPassage(
         poemId: base.poemId,
@@ -1358,19 +1426,21 @@ class RecitationCubit extends Cubit<RecitationState> {
               ? candidate.language
               : _languageFilter,
         );
-        // Precision against the window being aligned: a transcript
-        // longer than the window scores its best window-sized span, so
-        // long recitations still locate. Short transcripts are unchanged.
-        final span = hypothesisKeys.length < expectedKeys.length
-            ? hypothesisKeys.length
-            : expectedKeys.length;
-        final score = (alignment.matchedWords / span).clamp(0.0, 1.0);
-        if (!isLocated(matchedWords: alignment.matchedWords, score: score)) {
-          continue;
-        }
         final wrongWords = alignment.words
             .where((word) => word.verdict == WordVerdict.wrong)
             .length;
+        // Precision against the window being aligned: a transcript
+        // longer than the window scores its best window-sized span, so
+        // long recitations still locate. Short transcripts are unchanged.
+        final score = _alignmentScore(
+          alignment: alignment,
+          expectedLength: expectedKeys.length,
+          hypothesisLength: hypothesisKeys.length,
+          wrongWords: wrongWords,
+        );
+        if (!isLocated(matchedWords: alignment.matchedWords, score: score)) {
+          continue;
+        }
         if (best != null &&
             !_beats(
               matchedWords: alignment.matchedWords,

@@ -336,6 +336,10 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     _syncingBody = false;
     _blocksFieldKey.currentState?.didChange(joined);
     _updateChunkPreview(notifyState: notifyState);
+    _scheduleSessionSync();
+    if (notifyState && _existingChunks.isNotEmpty && mounted) {
+      setState(() {});
+    }
     if (!_languageManuallySet && joined.trim().isNotEmpty) {
       final detected = detectPoemLanguage('${_titleController.text}\n$joined');
       if (detected != _language && mounted) {
@@ -398,13 +402,18 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
     _syncSessionNow();
   }
 
-  void _applyDraft(ImportedWorkDraft draft) {
+  void _applyDraft(
+    ImportedWorkDraft draft, {
+    bool resetManualLanguage = true,
+  }) {
     if (draft.title.isNotEmpty) _titleController.text = draft.title;
     if (draft.author.isNotEmpty) _authorController.text = draft.author;
     if (draft.year.isNotEmpty) _yearController.text = draft.year;
     _sourceUrl = draft.sourceUrl ?? _sourceUrl;
     final nextLang = draft.language == 'en' ? 'en' : 'ru';
-    _languageManuallySet = false;
+    if (resetManualLanguage) {
+      _languageManuallySet = false;
+    }
     setState(() {
       _hiddenBlocks = List<HiddenImportBlock>.of(draft.hiddenBlocks);
       _hiddenExpanded = false;
@@ -538,6 +547,7 @@ class _ImportPoemPageState extends State<ImportPoemPage> {
             ? _language
             : detectPoemLanguage('${cleaned.title}\n${cleaned.body}'),
       ),
+      resetManualLanguage: !_languageManuallySet,
     );
   }
 

@@ -16,6 +16,7 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
+import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
@@ -1054,6 +1055,105 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.getSize(leftPane).width, 480);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'desktop AuthorView keeps selected chunk open when Home is on All '
+      'and resets to ReaderView on poem select',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final raven = (await poetry.searchPoems('Raven', ['en'])).first;
+        await study.addPoemToStudy(
+          poemKey: raven.poemKey,
+          poemBody: raven.body,
+        );
+        await studyDb
+            .update(studyDb.studyChunks)
+            .write(const StudyChunksCompanion(dueMillis: Value(0)));
+
+        await tester.pumpWidget(
+          buildSubject(
+            languages: const ['en'],
+            size: const Size(1280, 800),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch Home status filter to All so state.chunks is empty.
+        await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('picker-option-status-all')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('The Raven').first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ReaderView), findsOneWidget);
+
+        // Open embedded AuthorView in left pane.
+        await tester.tap(find.byKey(const ValueKey('reader-author-link')));
+        await tester.pumpAndSettle();
+        expect(find.byType(AuthorView), findsOneWidget);
+
+        // Filter AuthorView to Due and select a chunk; right pane should show
+        // ChunkReviewPage even though Home is still on All.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AuthorView),
+            matching: find.byKey(const ValueKey('filter-chip-status')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('picker-option-status-due')),
+        );
+        await tester.pumpAndSettle();
+
+        final chunkTile = find.descendant(
+          of: find.byType(AuthorView),
+          matching: find.textContaining('Once upon a midnight'),
+        );
+        expect(chunkTile, findsWidgets);
+        await tester.ensureVisible(chunkTile.first);
+        await tester.tap(chunkTile.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChunkReviewPage), findsOneWidget);
+
+        // Grade and undo to exercise desktop embedded onUndone callback.
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
+        await tester.pumpAndSettle();
+        final undoBtn = find.byKey(const ValueKey('chunk-undo-grade'));
+        if (undoBtn.evaluate().isNotEmpty) {
+          await tester.tap(undoBtn);
+          await tester.pumpAndSettle();
+        }
+
+        // Switch AuthorView back to All and select Annabel Lee -> ReaderView.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AuthorView),
+            matching: find.byKey(const ValueKey('filter-chip-status')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('picker-option-status-all')),
+        );
+        await tester.pumpAndSettle();
+        final annabel = find.descendant(
+          of: find.byType(AuthorView),
+          matching: find.text('Annabel Lee'),
+        );
+        await tester.ensureVisible(annabel.first);
+        await tester.tap(annabel.first);
+        await tester.pumpAndSettle();
+        expect(find.byType(ReaderView), findsOneWidget);
       },
     );
   });

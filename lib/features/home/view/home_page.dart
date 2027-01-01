@@ -1467,6 +1467,7 @@ class _HomeViewState extends State<HomeView> {
 
   void _clearQueryState() {
     if (!mounted) return;
+    _voice?.discardPendingFinalTranscript();
     _searchController.clear();
     setState(() {
       _query = '';
@@ -1852,6 +1853,9 @@ class _HomeViewState extends State<HomeView> {
         ];
         return (live, refreshed, safeIdx, null);
       }
+      if (_desktopAuthorStack.isNotEmpty || liveById.isEmpty) {
+        return (target, selChunks, safeIdx, null);
+      }
     }
     if (_pendingChunkId != null) {
       final idx = state.chunks.indexWhere((c) => c.chunkId == _pendingChunkId);
@@ -1971,8 +1975,10 @@ class _HomeViewState extends State<HomeView> {
                               onSelectPoem: (poem) {
                                 setState(() {
                                   _selectedPoem = poem;
+                                  _selectedPoemReviewMode = false;
                                   _selectedChunks = null;
                                 });
+                                _syncHomeSession();
                               },
                               onSelectChunks: (chunks, idx) {
                                 setState(() {
@@ -2329,6 +2335,7 @@ class _HomeViewState extends State<HomeView> {
       hintText: l10n.searchOrReciteHint,
       onChanged: (value) {
         _stopVoiceIfOpen();
+        _voice?.discardPendingFinalTranscript();
         setState(() {
           _query = value;
           _authorsExpanded = false;
@@ -2471,7 +2478,11 @@ class _HomeViewState extends State<HomeView> {
           ? () {
               final manager = maybeReadDownloadManager(context);
               if (manager != null) {
-                unawaited(manager.retryTask(failedTask.id));
+                unawaited(
+                  manager.retryTask(failedTask.id).then((ok) {
+                    if (ok && mounted) _load(immediate: true);
+                  }),
+                );
               }
             }
           : (_indexLastKind == 'semantic'
@@ -2623,11 +2634,14 @@ class _HomeViewState extends State<HomeView> {
     final isCustom = isUserPoemKey(poem.poemKey);
     final isEdited = state.editedCorpusPoemKeys.contains(poem.poemKey);
     final showActions = _hasStudy && (isCustom || isEdited);
+    final resolvedPoemKey = isDesktop
+        ? _resolveDesktopDetail(state).$4?.poemKey
+        : null;
     return PoemListTile(
       poem: poem,
       inStudy: state.studiedPoemKeys.contains(poem.poemKey),
       showLangBadge: showLangBadge,
-      selected: isDesktop && _selectedPoem?.poemKey == poem.poemKey,
+      selected: isDesktop && resolvedPoemKey == poem.poemKey,
       onAuthorTap: (author) => _openAuthor(author, isDesktop: isDesktop),
       onEdit: showActions ? () => unawaited(_editPoemFromList(poem)) : null,
       onDelete: (_hasStudy && isCustom)
@@ -2641,8 +2655,10 @@ class _HomeViewState extends State<HomeView> {
         if (isDesktop) {
           setState(() {
             _selectedPoem = poem;
+            _selectedPoemReviewMode = false;
             _selectedChunks = null;
           });
+          _syncHomeSession();
         } else {
           _openReaderMobile(poem);
         }
@@ -2927,14 +2943,9 @@ class _HomeViewState extends State<HomeView> {
     final l10n = context.l10n;
     final effectiveGroups = groups ?? state.studyGroups;
     final allChunks = [for (final g in effectiveGroups) ...g.chunks];
-    final selectedChunkId =
-        isDesktop && _selectedChunks != null && _selectedChunks!.isNotEmpty
-        ? _selectedChunks![_selectedChunkIndex.clamp(
-                0,
-                _selectedChunks!.length - 1,
-              )]
-              .chunkId
-        : null;
+    final resolved = isDesktop ? _resolveDesktopDetail(state) : null;
+    final selectedChunkId = resolved?.$1?.chunkId;
+    final selectedWholePoemKey = resolved?.$4?.poemKey;
 
     return [
       if (allChunks.isNotEmpty)
@@ -2953,7 +2964,7 @@ class _HomeViewState extends State<HomeView> {
           statusFilter: _filters.status,
           expanded: _expandedGroups[group.poemKey] ?? group.defaultExpanded,
           selectedChunkId: selectedChunkId,
-          selectedWholePoemKey: isDesktop ? _selectedPoem?.poemKey : null,
+          selectedWholePoemKey: selectedWholePoemKey,
           showLangBadge: showLangBadge,
           onToggleExpanded: () {
             setState(() {
@@ -3031,12 +3042,14 @@ class _HomeViewState extends State<HomeView> {
     int chunkId,
     List<StudyChunkItem> currentList,
   ) {
+    final oldIdx = currentList.indexWhere((c) => c.chunkId == chunkId);
     final remaining = currentList.where((c) => c.chunkId != chunkId).toList();
     if (remaining.isNotEmpty) {
+      final nextIdx = oldIdx < 0 ? 0 : oldIdx.clamp(0, remaining.length - 1);
       setState(() {
         _selectedChunks = remaining;
-        _selectedChunkIndex = 0;
-        _pendingChunkId = remaining.first.chunkId;
+        _selectedChunkIndex = nextIdx;
+        _pendingChunkId = remaining[nextIdx].chunkId;
       });
       _syncHomeSession();
     }
@@ -3064,7 +3077,7 @@ class _HomeViewState extends State<HomeView> {
               _lastDesktopChunkId = chunk.chunkId;
             }
             return ChunkReviewPage(
-              key: ValueKey('desktop-chunk-${chunk.chunkId}'),
+              key: const ValueKey('desktop-chunk-review'),
               chunks: chunkList,
               initialIndex: chunkIdx,
               speechModelId: _resolveSpeechModelId(chunk.language),
@@ -3072,6 +3085,13 @@ class _HomeViewState extends State<HomeView> {
               onAuthorTap: (author) => _openAuthor(author, isDesktop: true),
               onCompleted: () =>
                   _handleDesktopChunkCompleted(chunk.chunkId, chunkList),
+              onUndone: (restoredId) {
+                setState(() {
+                  _pendingChunkId = restoredId;
+                  _selectedChunks = null;
+                });
+                _refreshAfterChange();
+              },
               initialDisplayMode: _embeddedChunkDisplayMode,
               initialBeforeContext: _embeddedChunkBeforeContext,
               initialAfterContext: _embeddedChunkAfterContext,

@@ -152,6 +152,7 @@ class _RecitationPageState extends State<RecitationPage> {
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
   bool _starting = false;
+  int _startEpoch = 0;
   bool _returningToSearch = false;
   int _pendingSaves = 0;
   final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0);
@@ -312,6 +313,8 @@ class _RecitationPageState extends State<RecitationPage> {
         await _cubit.onTranscript(text);
         if (!_returningToSearch &&
             _cubit.state.completed.length > _savedCompletedCount) {
+          _lastScrolledPoemId = null;
+          _lastScrolledFrontier = -1;
           unawaited(_persistCompletedPoems());
         }
         _applyVocabularyForCurrentState();
@@ -320,6 +323,7 @@ class _RecitationPageState extends State<RecitationPage> {
           final frontier = _readingFrontier(
             _cubit.state.feedback,
             fallback: -1,
+            deferTrailingError: _driver.isListening || _finalizing,
           );
           if (located.poemId != _lastScrolledPoemId ||
               frontier > _lastScrolledFrontier) {
@@ -380,6 +384,7 @@ class _RecitationPageState extends State<RecitationPage> {
     final frontier = _readingFrontier(
       _cubit.state.feedback,
       fallback: located.startToken,
+      deferTrailingError: _driver.isListening || _finalizing,
     );
     final poemChanged = located.poemId != _boostedPoemId;
     final frontierMoved = (frontier - _boostedFrontier).abs() >= 20;
@@ -412,17 +417,19 @@ class _RecitationPageState extends State<RecitationPage> {
   }
 
   void _switchLanguage(String language) {
-    if (language == _activeLanguage) return;
+    if (language == _activeLanguage || _finalizing) return;
+    _cubit.setLanguageFilter(language);
     if (widget.driver != null) {
       setState(() => _activeLanguage = language);
       _syncSessionRoute();
       return;
     }
     final shouldRestart = _driver.isListening || _starting;
+    final epoch = ++_startEpoch;
     final oldDriver = _driver
       ..onPrepareProgress = null
       ..onAudioLevel = null;
-    unawaited(oldDriver.dispose());
+    final disposeFuture = oldDriver.dispose();
     _cubit.stop();
     _audioLevel.value = 0;
     _starting = false;
@@ -436,17 +443,34 @@ class _RecitationPageState extends State<RecitationPage> {
     _syncSessionRoute();
     _syncSessionBusy();
     if (shouldRestart) {
-      unawaited(_start());
+      unawaited(_restartAfterDispose(disposeFuture, epoch));
+    }
+  }
+
+  Future<void> _restartAfterDispose(
+    Future<void> disposeFuture,
+    int epoch,
+  ) async {
+    await disposeFuture;
+    if (mounted && epoch == _startEpoch) {
+      await _start();
     }
   }
 
   static int _readingFrontier(
     List<WordFeedback> feedback, {
     required int fallback,
+    bool deferTrailingError = false,
   }) {
+    final deferredToken = deferredTrailingErrorToken(
+      feedback,
+      deferTrailingError: deferTrailingError,
+    );
     for (var i = feedback.length - 1; i >= 0; i--) {
-      if (feedback[i].verdict != WordVerdict.pending) {
-        return feedback[i].tokenIndex;
+      final item = feedback[i];
+      if (item.tokenIndex == deferredToken) continue;
+      if (item.verdict != WordVerdict.pending) {
+        return item.tokenIndex;
       }
     }
     return fallback;
@@ -509,6 +533,8 @@ class _RecitationPageState extends State<RecitationPage> {
     final committed = _cubit.nextPoem();
     if (committed == null) return;
     _clearDriverBiasing();
+    _lastScrolledPoemId = null;
+    _lastScrolledFrontier = -1;
     setState(() {
       _peekedLines = const <int>{};
       _peekedPoemId = null;
@@ -517,6 +543,7 @@ class _RecitationPageState extends State<RecitationPage> {
   }
 
   void _cancelDownload() {
+    _startEpoch++;
     final taskId = _activeDownloadTaskId;
     final resourceId = _activeDownloadResourceId;
     _activeDownloadTaskId = null;
@@ -541,13 +568,14 @@ class _RecitationPageState extends State<RecitationPage> {
   Future<void> _start() async {
     if (_starting || _driver.isListening) return;
     unawaited(HapticFeedback.selectionClick());
+    final epoch = ++_startEpoch;
     _starting = true;
     _syncSessionBusy();
     final l10n = context.l10n;
     final driver = _driver..notificationText = l10n.recitationNotificationText;
     _audioLevel.value = 0;
     await _player.clear();
-    if (!mounted || !identical(driver, _driver)) return;
+    if (!mounted || epoch != _startEpoch || !identical(driver, _driver)) return;
     _savedCompletedCount = 0;
     _savedPoemsCount = 0;
     _lastScrolledPoemId = null;
@@ -596,7 +624,11 @@ class _RecitationPageState extends State<RecitationPage> {
               modelName: localizedSpeechModelName(l10n, modelId),
               sizeMb: totalDownloadSizeMb(missing),
             );
-            if (!mounted || !identical(driver, _driver)) return;
+            if (!mounted ||
+                epoch != _startEpoch ||
+                !identical(driver, _driver)) {
+              return;
+            }
             if (!confirmed) {
               _starting = false;
               _cubit.stop();
@@ -619,7 +651,7 @@ class _RecitationPageState extends State<RecitationPage> {
               priority: DownloadPriority.urgent,
             );
             final initialTask = manager.state.taskFor(taskId);
-            if (mounted && identical(driver, _driver)) {
+            if (mounted && epoch == _startEpoch && identical(driver, _driver)) {
               setState(() {
                 _prepareProgress = TranscribePrepareProgress(
                   stage: TranscribePrepareStage.downloading,
@@ -631,7 +663,11 @@ class _RecitationPageState extends State<RecitationPage> {
               });
             }
             final managerSub = manager.stream.listen((s) {
-              if (!mounted || !identical(driver, _driver)) return;
+              if (!mounted ||
+                  epoch != _startEpoch ||
+                  !identical(driver, _driver)) {
+                return;
+              }
               final task = s.taskFor(taskId);
               if (task == null || !task.isActive) return;
               setState(() {
@@ -672,6 +708,7 @@ class _RecitationPageState extends State<RecitationPage> {
             });
             downloadSub = resources.states.listen((update) {
               if (!mounted ||
+                  epoch != _startEpoch ||
                   update.id != activeResourceId ||
                   update.phase != ResourcePhase.downloading) {
                 return;
@@ -686,7 +723,11 @@ class _RecitationPageState extends State<RecitationPage> {
             });
             try {
               for (final resource in missing) {
-                if (!mounted || !identical(driver, _driver)) return;
+                if (!mounted ||
+                    epoch != _startEpoch ||
+                    !identical(driver, _driver)) {
+                  return;
+                }
                 activeResourceId = resource.id;
                 _activeDownloadResourceId = resource.id;
                 await resources.installSpeechModel(resource);
@@ -703,7 +744,9 @@ class _RecitationPageState extends State<RecitationPage> {
               }
             }
           }
-          if (!mounted || !identical(driver, _driver)) return;
+          if (!mounted || epoch != _startEpoch || !identical(driver, _driver)) {
+            return;
+          }
           if (downloadCanceled) {
             _starting = false;
             _cubit.stop();
@@ -733,7 +776,7 @@ class _RecitationPageState extends State<RecitationPage> {
     } finally {
       await downloadSub?.cancel();
     }
-    if (!mounted || !identical(driver, _driver)) return;
+    if (!mounted || epoch != _startEpoch || !identical(driver, _driver)) return;
     _starting = false;
     if (startError != null) {
       _cubit.stop();
@@ -840,6 +883,11 @@ class _RecitationPageState extends State<RecitationPage> {
         await _driver.stop();
       } on Object catch (_) {}
       _cubit.stop();
+      _audioLevel.value = 0;
+      if (mounted) {
+        setState(() {});
+        _syncSessionBusy();
+      }
     }
     if (!mounted) return;
     final callback = widget.onAuthorTap;
@@ -1122,6 +1170,7 @@ class _RecitationView extends StatelessWidget {
                           _FeedbackSummary(
                             score: state.score,
                             feedback: state.feedback,
+                            deferTrailingError: isListening || isFinalizing,
                           ),
                           const SizedBox(height: 8),
                           Text(
@@ -1138,7 +1187,7 @@ class _RecitationView extends StatelessWidget {
                                 normalizedText: located.normalizedText,
                                 feedback: state.feedback,
                                 hidePending: isListening,
-                                deferTrailingError: isListening,
+                                deferTrailingError: isListening || isFinalizing,
                                 peekedLines: peekedPoemId == located.poemId
                                     ? peekedLines
                                     : const <int>{},
@@ -1691,10 +1740,15 @@ String formatPrepareLabel(
 }
 
 class _FeedbackSummary extends StatelessWidget {
-  const _FeedbackSummary({required this.score, required this.feedback});
+  const _FeedbackSummary({
+    required this.score,
+    required this.feedback,
+    this.deferTrailingError = false,
+  });
 
   final double score;
   final List<WordFeedback> feedback;
+  final bool deferTrailingError;
 
   @override
   Widget build(BuildContext context) {
@@ -1702,10 +1756,15 @@ class _FeedbackSummary extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final semantics = MnemeSemanticColors.of(context);
+    final deferredToken = deferredTrailingErrorToken(
+      feedback,
+      deferTrailingError: deferTrailingError,
+    );
     var correct = 0;
     var skipped = 0;
     var substituted = 0;
     for (final word in feedback) {
+      if (word.tokenIndex == deferredToken) continue;
       switch (word.verdict) {
         case WordVerdict.correct:
           correct++;
@@ -1717,6 +1776,10 @@ class _FeedbackSummary extends StatelessWidget {
           break;
       }
     }
+    final evaluated = correct + skipped + substituted;
+    final effectiveScore = deferredToken == null
+        ? score
+        : (evaluated == 0 ? 0.0 : (correct / evaluated).clamp(0.0, 1.0));
     return AnimatedSize(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
@@ -1731,7 +1794,7 @@ class _FeedbackSummary extends StatelessWidget {
             backgroundColor: scheme.secondaryContainer,
             side: BorderSide.none,
             label: Text(
-              '${(score * 100).round()}%',
+              '${(effectiveScore * 100).round()}%',
               style: TextStyle(
                 color: scheme.onSecondaryContainer,
                 fontWeight: FontWeight.w600,

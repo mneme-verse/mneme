@@ -1049,5 +1049,42 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'embedded externalSearchQuery shows controls and Clear dismisses '
+      'highlights',
+      (tester) async {
+        final readerCubit = ReaderCubit(poetry, study);
+        addTearDown(readerCubit.close);
+        await readerCubit.load(
+          1,
+          language: 'en',
+          poemKey: 'test:en:winter-lantern',
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BlocProvider<ReaderCubit>.value(
+              value: readerCubit,
+              child: const Scaffold(
+                body: ReaderView(
+                  reviewMode: false,
+                  embedded: true,
+                  externalSearchQuery: 'lantern',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('reader-search-count')), findsOne);
+        expect(find.text('1/2'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('reader-search-count')), findsNothing);
+      },
+    );
   });
 }

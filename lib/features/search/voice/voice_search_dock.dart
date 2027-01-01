@@ -364,7 +364,6 @@ class _VoiceDockBody extends StatelessWidget {
                         receivedBytes: progress?.receivedBytes ?? 0,
                         totalBytes: progress?.totalBytes ?? 0,
                         compact: true,
-                        onCancel: onCancel,
                       ),
                     ] else if (phase == VoiceSearchPhase.listening) ...[
                       if (transcript.isNotEmpty) ...[
@@ -452,10 +451,6 @@ class _VoiceDockBody extends StatelessWidget {
                               ),
                               label: Text(l10n.openAppSettings),
                             ),
-                          TextButton(
-                            onPressed: onCancel,
-                            child: Text(l10n.voiceSearchCancel),
-                          ),
                           FilledButton.tonalIcon(
                             key: retryKey,
                             onPressed: onRetry,

@@ -233,8 +233,10 @@ class _ReaderViewState extends State<ReaderView> {
   String? _restoredPoemKey;
   double _currentScrollOffset = 0;
   double _lastSavedOffset = 0;
+  double? _pendingRestoreOffset;
 
   String _query = '';
+  bool _externalSearchDismissed = false;
   String? _cachedMatchBody;
   String? _cachedMatchQuery;
   List<PoemTextMatch> _matches = const [];
@@ -348,6 +350,7 @@ class _ReaderViewState extends State<ReaderView> {
           )
           .then((_) async {
             if (!mounted || poem == null) return;
+            _prepareReloadRestore();
             await context.read<ReaderCubit>().load(
               poem.id,
               poemKey: poem.poemKey,
@@ -376,15 +379,17 @@ class _ReaderViewState extends State<ReaderView> {
   void didUpdateWidget(covariant ReaderView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.embedded &&
-        _query.trim().isEmpty &&
         widget.externalSearchQuery != oldWidget.externalSearchQuery) {
-      final body = _activePoemBody;
-      final nextQuery = (widget.externalSearchQuery ?? '').trim();
-      if (body != null) {
-        _syncMatches(body, nextQuery);
-        if (_matches.isNotEmpty) {
-          _activeMatchIndex = 0;
-          _scheduleScrollToMatch(0);
+      _externalSearchDismissed = false;
+      if (_query.trim().isEmpty) {
+        final body = _activePoemBody;
+        final nextQuery = (widget.externalSearchQuery ?? '').trim();
+        if (body != null) {
+          _syncMatches(body, nextQuery);
+          if (_matches.isNotEmpty) {
+            _activeMatchIndex = 0;
+            _scheduleScrollToMatch(0);
+          }
         }
       }
     }
@@ -407,7 +412,9 @@ class _ReaderViewState extends State<ReaderView> {
   String get _effectiveQuery {
     if (reviewMode) return '';
     if (embedded && _query.trim().isEmpty) {
-      return (widget.externalSearchQuery ?? '').trim();
+      return _externalSearchDismissed
+          ? ''
+          : (widget.externalSearchQuery ?? '').trim();
     }
     return _query.trim();
   }
@@ -434,7 +441,7 @@ class _ReaderViewState extends State<ReaderView> {
 
   void _activateSearch() {
     if (reviewMode) return;
-    if (embedded && _query.isEmpty) {
+    if (embedded && _query.isEmpty && !_externalSearchDismissed) {
       final external = (widget.externalSearchQuery ?? '').trim();
       if (external.isNotEmpty) {
         setState(() {
@@ -459,10 +466,16 @@ class _ReaderViewState extends State<ReaderView> {
   }
 
   void _clearSearchQuery() {
+    _voice?.discardPendingFinalTranscript();
     _searchController.clear();
     setState(() {
       _query = '';
+      _externalSearchDismissed = true;
       _activeMatchIndex = 0;
+      final body = _activePoemBody;
+      if (body != null) {
+        _syncMatches(body, '');
+      }
     });
   }
 
@@ -474,6 +487,7 @@ class _ReaderViewState extends State<ReaderView> {
     );
     setState(() {
       _query = value;
+      if (value.trim().isNotEmpty) _externalSearchDismissed = false;
       _activeMatchIndex = 0;
     });
     final body = _activePoemBody;
@@ -487,8 +501,10 @@ class _ReaderViewState extends State<ReaderView> {
 
   void _onSearchChanged(String value) {
     _stopVoiceIfOpen();
+    _voice?.discardPendingFinalTranscript();
     setState(() {
       _query = value;
+      if (value.trim().isNotEmpty) _externalSearchDismissed = false;
       _activeMatchIndex = 0;
     });
     final body = _activePoemBody;
@@ -621,6 +637,12 @@ class _ReaderViewState extends State<ReaderView> {
     unawaited(_prefsCubit?.saveReaderScrollOffset(poemKey, offset));
   }
 
+  void _prepareReloadRestore() {
+    _saveOffsetIfChanged(_activePoemKey, _currentScrollOffset);
+    _pendingRestoreOffset = _currentScrollOffset;
+    _restoredPoemKey = null;
+  }
+
   void _maybeRestoreScrollOffset(
     String poemKey, {
     required bool hasInitialMatches,
@@ -628,14 +650,16 @@ class _ReaderViewState extends State<ReaderView> {
     if (_restoredPoemKey == poemKey) return;
     _activePoemKey = poemKey;
     _restoredPoemKey = poemKey;
-    if (hasInitialMatches && !_didAutoScrollInitialQuery) {
+    final pending = _pendingRestoreOffset;
+    _pendingRestoreOffset = null;
+    if (pending == null && hasInitialMatches && !_didAutoScrollInitialQuery) {
       _didAutoScrollInitialQuery = true;
       _currentScrollOffset = 0;
       _lastSavedOffset = 0;
       _scheduleScrollToMatch(0);
       return;
     }
-    final saved = _prefsCubit?.getReaderScrollOffset(poemKey) ?? 0;
+    final saved = pending ?? (_prefsCubit?.getReaderScrollOffset(poemKey) ?? 0);
     _currentScrollOffset = saved;
     _lastSavedOffset = saved;
     if (saved <= 0) return;
@@ -780,7 +804,7 @@ class _ReaderViewState extends State<ReaderView> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final voice = _voice;
-    final hasQuery = _query.trim().isNotEmpty;
+    final hasQuery = _effectiveQuery.isNotEmpty;
     final countText = _matches.isEmpty
         ? '0/0'
         : '${_activeMatchIndex + 1}/${_matches.length}';
@@ -1023,7 +1047,21 @@ class _ReaderViewState extends State<ReaderView> {
             matches: _matches,
             activeMatchIndex: _activeMatchIndex,
             onRetry: () => unawaited(context.read<ReaderCubit>().retry()),
-            onAuthorTap: onAuthorTap,
+            onAuthorTap: (author) {
+              _stopVoiceIfOpen();
+              final callback = onAuthorTap;
+              if (callback != null) {
+                callback(author);
+              } else {
+                Navigator.of(context).push(
+                  AuthorPage.route(
+                    authorName: author,
+                    activeLanguages: [loaded!.poem.language],
+                    speechModelId: widget.speechModelId,
+                  ),
+                );
+              }
+            },
           ),
         );
 
@@ -1260,10 +1298,12 @@ class _ReaderViewState extends State<ReaderView> {
     BuildContext context,
     ReaderLoaded loaded,
   ) async {
+    _stopVoiceIfOpen();
     final result = await Navigator.of(context)
         .push(ImportPoemPage.route(editingPoem: loaded.poem));
     if (!context.mounted || result == null) return;
     final poem = result.poem;
+    _prepareReloadRestore();
     await context.read<ReaderCubit>().load(
       poem.id,
       poemKey: poem.poemKey,
@@ -1330,6 +1370,7 @@ class _ReaderViewState extends State<ReaderView> {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(l10n.workReverted)));
+    _prepareReloadRestore();
     await context.read<ReaderCubit>().load(
       original.id,
       poemKey: original.poemKey,
@@ -1383,6 +1424,7 @@ class _ReaderViewState extends State<ReaderView> {
   }
 
   Future<void> _recite(BuildContext context, ReaderLoaded loaded) async {
+    _stopVoiceIfOpen();
     final poem = loaded.poem;
     final cubit = context.read<ReaderCubit>();
     await Navigator.of(context).push(
@@ -1400,11 +1442,13 @@ class _ReaderViewState extends State<ReaderView> {
       ),
     );
     if (!context.mounted) return;
+    _prepareReloadRestore();
     await cubit.load(poem.id, poemKey: poem.poemKey, language: poem.language);
     onStudyChanged?.call();
   }
 
   Future<void> _practice(BuildContext context, ReaderLoaded loaded) async {
+    _stopVoiceIfOpen();
     StudyRepository? study;
     try {
       study = context.read<StudyRepository>();
@@ -1449,6 +1493,7 @@ class _ReaderViewState extends State<ReaderView> {
     await Navigator.of(context)
         .push(ChunkReviewPage.route(chunks: items, onAuthorTap: onAuthorTap));
     if (!context.mounted) return;
+    _prepareReloadRestore();
     await cubit.load(poem.id, poemKey: poem.poemKey, language: poem.language);
     onStudyChanged?.call();
   }
@@ -1738,7 +1783,6 @@ class _ReaderBody extends StatelessWidget {
     final scheme = theme.colorScheme;
     final authorNames = poem.authorNames;
     final year = poem.year;
-    final language = poem.language;
     return Wrap(
       spacing: 10,
       runSpacing: 6,
@@ -1747,18 +1791,7 @@ class _ReaderBody extends StatelessWidget {
         if (authorNames.trim().isNotEmpty)
           AuthorLinks(
             authorNames: authorNames,
-            onAuthorTap: (author) {
-              if (onAuthorTap != null) {
-                onAuthorTap!(author);
-                return;
-              }
-              Navigator.of(context).push(
-                AuthorPage.route(
-                  authorName: author,
-                  activeLanguages: [language],
-                ),
-              );
-            },
+            onAuthorTap: onAuthorTap,
             style: theme.textTheme.titleMedium,
             keyPrefix: 'reader-author-link',
           ),

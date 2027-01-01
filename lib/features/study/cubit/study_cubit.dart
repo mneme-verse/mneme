@@ -194,6 +194,9 @@ class StudyCubit extends Cubit<StudyState> {
   final StudyTab initialTab;
   final int dailyNewChunkLimit;
   int _extraNewChunksToday = 0;
+  bool _loading = false;
+  bool _reloadPending = false;
+  List<String>? _pendingLanguages;
 
   /// Unlocks one additional batch of new chunks for the current session.
   Future<void> unlockMoreNewChunks() {
@@ -223,7 +226,12 @@ class StudyCubit extends Cubit<StudyState> {
 
   /// Reloads due reviews, mistake chunks, and unlearned chunks.
   Future<void> load({List<String>? languages}) async {
-    if (state is StudyLoading) return;
+    if (_loading) {
+      _reloadPending = true;
+      _pendingLanguages = languages;
+      return;
+    }
+    _loading = true;
     final previousTab = state is StudyLoaded
         ? (state as StudyLoaded).activeTab
         : initialTab;
@@ -292,8 +300,17 @@ class StudyCubit extends Cubit<StudyState> {
         return true;
       }
 
+      final allowedDueRows = <StudyChunk>[];
+      final dueChunkPoemKeys = <String>{};
+      for (final row in dueChunkRows) {
+        final poem = await resolvePoem(row.poemKey);
+        if (!isAllowed(poem, row.poemKey) || poem == null) continue;
+        allowedDueRows.add(row);
+        dueChunkPoemKeys.add(poem.poemKey);
+      }
+
       final pacedDue = applyDailyNewChunkPacing(
-        dueChunkRows,
+        allowedDueRows,
         dailyLimit: dailyNewChunkLimit,
         newLearnedToday: stats.newLearnedToday,
         extraAllowance: _extraNewChunksToday,
@@ -334,7 +351,6 @@ class StudyCubit extends Cubit<StudyState> {
       final mistakeChunks = await mapChunks(mistakeRows);
       final unlearnedChunks = await mapChunks(unlearnedRows);
 
-      final dueChunkPoemKeys = {for (final c in dueChunks) c.poemKey};
       final due = <DueReview>[];
       for (final key in keys) {
         if (dueChunkPoemKeys.contains(key)) continue;
@@ -365,6 +381,14 @@ class StudyCubit extends Cubit<StudyState> {
       );
     } on Object catch (e) {
       _safeEmit(StudyError(e.toString()));
+    } finally {
+      _loading = false;
+      if (_reloadPending && !isClosed) {
+        final nextLanguages = _pendingLanguages;
+        _reloadPending = false;
+        _pendingLanguages = null;
+        await load(languages: nextLanguages);
+      }
     }
   }
 

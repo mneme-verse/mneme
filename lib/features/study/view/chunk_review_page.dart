@@ -81,6 +81,7 @@ class ChunkReviewPage extends StatefulWidget {
     this.recordingPlayer,
     this.embedded = false,
     this.onCompleted,
+    this.onUndone,
     this.onAuthorTap,
     this.initialDisplayMode,
     this.initialBeforeContext = 0,
@@ -103,6 +104,10 @@ class ChunkReviewPage extends StatefulWidget {
 
   /// Called when a review completes or updates in [embedded] mode.
   final VoidCallback? onCompleted;
+
+  /// Called with the restored chunk id when the last grade is undone in
+  /// [embedded] mode.
+  final ValueChanged<int>? onUndone;
 
   /// Optional callback invoked when the learner taps an author name.
   final ValueChanged<String>? onAuthorTap;
@@ -383,27 +388,34 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
   @override
   void didUpdateWidget(ChunkReviewPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.embedded &&
-        (oldWidget.initialIndex != widget.initialIndex ||
-            oldWidget.chunks.firstOrNull?.chunkId !=
-                widget.chunks.firstOrNull?.chunkId)) {
-      _voiceSessionEpoch++;
-      _detachManagedDownload();
-      if (_driver?.isListening ?? false) {
-        unawaited(_driver?.stop());
-        _recitationCubit.stop();
+    if (widget.embedded && widget.chunks.isNotEmpty) {
+      final oldChunkId = oldWidget
+          .chunks[oldWidget.initialIndex.clamp(0, oldWidget.chunks.length - 1)]
+          .chunkId;
+      final newChunkId = widget
+          .chunks[widget.initialIndex.clamp(0, widget.chunks.length - 1)]
+          .chunkId;
+      if (oldWidget.initialIndex != widget.initialIndex ||
+          oldChunkId != newChunkId ||
+          oldWidget.chunks.length != widget.chunks.length) {
+        _voiceSessionEpoch++;
+        _detachManagedDownload();
+        if (_driver?.isListening ?? false) {
+          unawaited(_driver?.stop());
+          _recitationCubit.stop();
+        }
+        unawaited(_player.clear());
+        _chunks = List<StudyChunkItem>.of(widget.chunks);
+        _index = widget.initialIndex.clamp(0, _chunks.length - 1);
+        _applyDefaultDisplayForCurrent(explicitMode: widget.initialDisplayMode);
+        _beforeContextCount = widget.initialBeforeContext;
+        _afterContextCount = widget.initialAfterContext;
+        _clearSearchState();
+        _resetVoiceTakeState();
+        _prepareProgress = null;
+        _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+        unawaited(_loadIntervalPreviews());
       }
-      unawaited(_player.clear());
-      _chunks = List<StudyChunkItem>.of(widget.chunks);
-      _index = widget.initialIndex.clamp(0, _chunks.length - 1);
-      _applyDefaultDisplayForCurrent(explicitMode: widget.initialDisplayMode);
-      _beforeContextCount = widget.initialBeforeContext;
-      _afterContextCount = widget.initialAfterContext;
-      _clearSearchState();
-      _resetVoiceTakeState();
-      _prepareProgress = null;
-      _recitationCubit.setTarget(_targetFor(_chunks[_index]));
-      unawaited(_loadIntervalPreviews());
     }
   }
 
@@ -500,15 +512,23 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             await _recitationCubit.onTranscript(text);
             if (!mounted ||
                 _finalizingVoice ||
-                !(_driver?.isListening ?? false) ||
-                _autoStopTimer != null) {
+                !(_driver?.isListening ?? false)) {
               return;
             }
-            final lastToken = _current.endToken - 1;
-            final reachedEnd = _recitationCubit.state.feedback.any(
-              (w) =>
-                  w.tokenIndex == lastToken && w.verdict != WordVerdict.pending,
+            final feedback = _recitationCubit.state.feedback;
+            final deferredToken = deferredTrailingErrorToken(
+              feedback,
+              deferTrailingError: true,
             );
+            final lastToken = _current.endToken - 1;
+            final reachedEnd = feedback.any(
+              (w) =>
+                  w.tokenIndex == lastToken &&
+                  w.tokenIndex != deferredToken &&
+                  w.verdict != WordVerdict.pending,
+            );
+            _autoStopTimer?.cancel();
+            _autoStopTimer = null;
             if (reachedEnd) {
               _autoStopTimer = Timer(widget.autoStopGraceDuration, () {
                 _autoStopTimer = null;
@@ -895,7 +915,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     setState(() {
       _hasPendingVoiceTake = true;
       if (eval == null || !eval.wasAttempted) {
-        _pendingVoiceMistakes = const <SavedWordMistake>[];
+        _pendingVoiceMistakes = null;
         _pendingVoiceScore = 0;
         _suggestedRating = null;
       } else {
@@ -905,11 +925,14 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             ? fsrs.Rating.good
             : fsrs.Rating.again;
       }
+      final activeMistakes = _pendingVoiceMistakes ?? _current.mistakes;
       if (_mode == ChunkDisplayMode.hidden) {
-        final activeMistakes = _pendingVoiceMistakes ?? _current.mistakes;
         _mode = activeMistakes.isNotEmpty
             ? ChunkDisplayMode.mistakes
             : ChunkDisplayMode.revealed;
+      } else if (_mode == ChunkDisplayMode.mistakes && activeMistakes.isEmpty) {
+        _mode = ChunkDisplayMode.revealed;
+        _concealment = 0.0;
       }
     });
   }
@@ -940,6 +963,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         await _driver?.stop();
       } on Object catch (_) {}
       _recitationCubit.stop();
+      if (mounted) _evaluateVoiceCheck();
     }
     try {
       final previousRow = await study.getChunkById(_current.chunkId);
@@ -1007,23 +1031,46 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     final undo = _lastUndo;
     if (undo == null || _submitting) return;
     final study = context.read<StudyRepository>();
-    await study.restoreChunkSnapshot(undo.previousRow);
-    if (!mounted) return;
-    setState(() {
-      _lastUndo = null;
-      _chunks = List<StudyChunkItem>.of(undo.previousChunks);
-      _index = undo.previousIndex.clamp(0, _chunks.length - 1);
-      _mode = undo.previousMode;
-      _concealment = undo.previousConcealment;
-      _peekedTokens.clear();
-      _clearSearchState();
-      _resetVoiceTakeState();
-    });
-    _recitationCubit.setTarget(_targetFor(_chunks[_index]));
-    unawaited(_loadIntervalPreviews());
-    _syncSessionViewState();
-    if (widget.embedded) {
-      widget.onCompleted?.call();
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
+    setState(() => _submitting = true);
+    _syncSessionBusy();
+    await _player.clear();
+    if (_driver?.isListening ?? false) {
+      try {
+        await _driver?.stop();
+      } on Object catch (_) {}
+      _recitationCubit.stop();
+      _audioLevel.value = 0;
+    }
+    try {
+      await study.restoreChunkSnapshot(undo.previousRow);
+      if (!mounted) return;
+      setState(() {
+        _lastUndo = null;
+        _chunks = List<StudyChunkItem>.of(undo.previousChunks);
+        _index = undo.previousIndex.clamp(0, _chunks.length - 1);
+        _mode = undo.previousMode;
+        _concealment = undo.previousConcealment;
+        _peekedTokens.clear();
+        _clearSearchState();
+        _resetVoiceTakeState();
+      });
+      _recitationCubit.setTarget(_targetFor(_chunks[_index]));
+      unawaited(_loadIntervalPreviews());
+      _syncSessionViewState();
+      if (widget.embedded) {
+        if (widget.onUndone != null) {
+          widget.onUndone!(undo.previousRow.id);
+        } else {
+          widget.onCompleted?.call();
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+        _syncSessionBusy();
+      }
     }
   }
 
@@ -1056,11 +1103,18 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
 
   Future<void> _handleAuthorTap(String authorName) async {
     unawaited(_player.pause());
+    _autoStopTimer?.cancel();
+    _autoStopTimer = null;
     if (_driver?.isListening ?? false) {
       try {
         await _driver?.stop();
       } on Object catch (_) {}
       _recitationCubit.stop();
+      _audioLevel.value = 0;
+      if (mounted) {
+        setState(() {});
+        _syncSessionBusy();
+      }
     }
     if (!mounted) return;
     final callback = widget.onAuthorTap;
@@ -1187,6 +1241,7 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
         ? remaining.length - 1
         : _index;
     setState(() {
+      _lastUndo = null;
       _chunks = remaining;
       _index = nextIndex;
       _applyDefaultDisplayForCurrent();
@@ -1200,16 +1255,20 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     _syncSessionViewState();
   }
 
-  Widget _buildSearchBar(BuildContext context, {required bool isListening}) {
+  Widget _buildSearchBar(
+    BuildContext context, {
+    required bool isListening,
+    required int activeMatchIndex,
+  }) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final hasQuery = _query.trim().isNotEmpty;
     final isVoiceActive =
         isListening || _prepareProgress != null || _finalizingVoice;
-    final countText = _totalMatchCount == 0
+    final countText = activeMatchIndex < 0
         ? '0/0'
-        : '${_activeMatchIndex + 1}/$_totalMatchCount';
+        : '${activeMatchIndex + 1}/$_totalMatchCount';
 
     return SearchBar(
       key: const ValueKey('chunk-search-input'),
@@ -1402,7 +1461,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: _buildSearchBar(context, isListening: isListening),
+                      child: _buildSearchBar(
+                        context,
+                        isListening: isListening,
+                        activeMatchIndex: effectiveActiveIndex,
+                      ),
                     ),
                     if (_lastUndo != null) ...[
                       const SizedBox(width: 4),
@@ -1426,7 +1489,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             else
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: _buildSearchBar(context, isListening: isListening),
+                child: _buildSearchBar(
+                  context,
+                  isListening: isListening,
+                  activeMatchIndex: effectiveActiveIndex,
+                ),
               ),
             if (_chunks.length > 1)
               LinearProgressIndicator(value: (_index + 1) / _chunks.length),
@@ -2067,10 +2134,11 @@ class _ConcealableChunkText extends StatefulWidget {
 }
 
 class _ConcealableChunkTextState extends State<_ConcealableChunkText> {
-  final List<TapGestureRecognizer> _recognizers = <TapGestureRecognizer>[];
+  final Map<int, TapGestureRecognizer> _recognizers =
+      <int, TapGestureRecognizer>{};
 
   void _disposeRecognizers() {
-    for (final recognizer in _recognizers) {
+    for (final recognizer in _recognizers.values) {
       recognizer.dispose();
     }
     _recognizers.clear();
@@ -2084,10 +2152,10 @@ class _ConcealableChunkTextState extends State<_ConcealableChunkText> {
 
   @override
   Widget build(BuildContext context) {
-    _disposeRecognizers();
     final scheme = Theme.of(context).colorScheme;
     final original = widget.normalized.original;
     final tokens = widget.normalized.tokens;
+    final activeIndices = <int>{};
     final spans = <InlineSpan>[];
     var cursor = 0;
 
@@ -2105,9 +2173,9 @@ class _ConcealableChunkTextState extends State<_ConcealableChunkText> {
       final hasHiddenLetters = masked != surface;
       final isPeeked = widget.peekedTokens.contains(i);
       if (hasHiddenLetters) {
-        final recognizer = TapGestureRecognizer()
+        activeIndices.add(i);
+        final recognizer = _recognizers.putIfAbsent(i, TapGestureRecognizer.new)
           ..onTap = () => widget.onTogglePeek(i);
-        _recognizers.add(recognizer);
         spans.add(
           TextSpan(
             text: isPeeked ? surface : masked,
@@ -2126,6 +2194,11 @@ class _ConcealableChunkTextState extends State<_ConcealableChunkText> {
       }
       cursor = token.end;
     }
+    _recognizers.removeWhere((index, recognizer) {
+      if (activeIndices.contains(index)) return false;
+      recognizer.dispose();
+      return true;
+    });
     if (cursor < original.length) {
       spans.add(TextSpan(text: original.substring(cursor)));
     }
