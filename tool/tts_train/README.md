@@ -161,7 +161,7 @@ MDC_API_KEY="mdc_..." \
 tool/tts_train/run_pipeline.sh prepare
 ```
 Для быстрого smoke-теста можно добавить `SKIP_RUACCENT=1`.
-Повторный запуск `prepare` проверяет `pipeline_v == 2`, `sources`, `dialogs_emotions`, `cv_source`, `cv_splits` и `max_cv_hours` в `manifest_summary.json`, использует локальные кэши (`dialogs`, `ruls`, `downloads/mdc_*.tar.gz`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Модель ударений по умолчанию — **RUAccent v2 `cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`, `RUACCENT_THREADS=4`, без зависимости от `transformers`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
+Повторный запуск `prepare` проверяет `pipeline_v == 2`, `sources`, `dialogs_emotions`, `cv_source`, `cv_splits` и `max_cv_hours` в `manifest_summary.json`, использует локальные кэши (`dialogs`, `ruls`, `downloads/mdc_*.tar.gz`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Предобработка аудио и **RUAccent v2 `cascade`** автоматически распараллелена на несколько `spawn`-процессов по числу ядер CPU и доступной RAM (`PREPARE_WORKERS=0` — авто, `PREPARE_WORKERS=1` — однопроцессный режим с `RUACCENT_THREADS=4`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
 
 ### 3. Gate 0 — аудит базовой модели и декодера (`audit`, ~10 мин)
 **Обязательно выполни до долгого обучения!**

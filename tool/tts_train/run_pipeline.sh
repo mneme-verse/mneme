@@ -51,8 +51,9 @@
 #   MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64
 #   PYTHON_TAG=cp312-cp312
 #   PREPARE_NO_CACHE=0                Set to 1 to bypass per-source cache in prepare
+#   PREPARE_WORKERS=0                 Parallel workers in prepare (0=auto by CPU/RAM, 1=single-process)
 #   RUACCENT_MODEL=cascade            RUAccent v2 tier: cascade | large | medium | small (or legacy 1.x name)
-#   RUACCENT_THREADS=4                ONNX Runtime threads for RUAccent v2
+#   RUACCENT_THREADS=4                ONNX Runtime threads for RUAccent v2 (used when PREPARE_WORKERS=1)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -108,6 +109,7 @@ RUNORM_MODEL="${RUNORM_MODEL:-base}"
 export RUNORM_MODEL
 RUACCENT_MODEL="${RUACCENT_MODEL:-cascade}"
 RUACCENT_THREADS="${RUACCENT_THREADS:-4}"
+PREPARE_WORKERS="${PREPARE_WORKERS:-0}"
 SKIP_RUACCENT="${SKIP_RUACCENT:-0}"
 SKIP_SYNTH="${SKIP_SYNTH:-1}"
 FORCE="${FORCE:-0}"
@@ -375,6 +377,7 @@ PY
     --runorm-model "${RUNORM_MODEL}"
     --ruaccent-model "${RUACCENT_MODEL}"
     --ruaccent-threads "${RUACCENT_THREADS}"
+    --workers "${PREPARE_WORKERS}"
   )
   if [ -n "${CV_DIR}" ]; then
     extra_args+=(--cv-dir "${CV_DIR}")

@@ -27,8 +27,10 @@ import collections
 import csv
 import datetime as dt
 import io
+import itertools
 import json
 import math
+import multiprocessing
 import os
 import random
 import re
@@ -187,19 +189,19 @@ def estimate_median_f0_hz(arr: np.ndarray, sr: int = TARGET_SR) -> float | None:
     if w16.size > 16000 * 6:
         w16 = w16[: 16000 * 6]
 
-    try:
-        import librosa
-    except ImportError:
-        librosa = None
-
-    if librosa is not None:
+    if not _PYIN_WARNED:
         try:
-            f0, voiced, _ = librosa.pyin(w16, fmin=60.0, fmax=400.0, sr=16000, frame_length=1024)
-            vals = f0[voiced & np.isfinite(f0)]
-            if vals.size >= 4:
-                return float(np.median(vals))
-        except Exception as exc:
-            if not _PYIN_WARNED:
+            import librosa
+        except ImportError:
+            librosa = None
+
+        if librosa is not None:
+            try:
+                f0, voiced, _ = librosa.pyin(w16, fmin=60.0, fmax=400.0, sr=16000, frame_length=1024)
+                vals = f0[voiced & np.isfinite(f0)]
+                if vals.size >= 4:
+                    return float(np.median(vals))
+            except Exception as exc:
                 print(
                     f"[f0] librosa.pyin failed ({exc}); falling back to autocorrelation F0 estimator",
                     flush=True,
@@ -392,6 +394,16 @@ class TextAccentizer:
         out = self._accentizer.process_all(out)
         return out
 
+    def to_worker_config(self, runorm_model: str | None = None, *, disable_pyin: bool = False) -> dict:
+        return {
+            "enabled": self.enabled,
+            "model_size": self.model_size,
+            "device": self.device,
+            "workdir": str(self.workdir) if self.workdir is not None else None,
+            "runorm_model": runorm_model if runorm_model is not None else os.environ.get("RUNORM_MODEL", "base"),
+            "disable_pyin": disable_pyin,
+        }
+
 
 def prepare_text(raw_text: str, accentizer: TextAccentizer, runorm=None) -> str:
     t = clean_ru_typography(raw_text, newline_pause=", ")
@@ -404,6 +416,170 @@ def prepare_text(raw_text: str, accentizer: TextAccentizer, runorm=None) -> str:
         t = accentizer.accentize(t)
         return normalize_ru_text(t, keep_stress=True, newline_pause=", ", use_runorm=False)
     return normalize_ru_text(t, keep_stress=True, newline_pause=", ", normalizer=rn, use_runorm=rn is not None)
+
+
+_WORKER_ACCENTIZER: TextAccentizer | None = None
+
+
+def resolve_num_workers(requested: int = 0) -> int:
+    """Resolve worker process count: explicit >0, or auto capped by CPU cores and available RAM."""
+    if requested > 0:
+        return int(requested)
+    cpus = os.cpu_count() or 1
+    cpu_cap = max(1, cpus - 2) if cpus >= 4 else max(1, cpus)
+    cpu_cap = min(cpu_cap, 12)
+    mem_cap = cpu_cap
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        try:
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("MemAvailable:"):
+                    avail_kb = int(line.split()[1])
+                    # ~1.5 GiB headroom per worker for RUAccent + optional RUNorm + audio buffers.
+                    mem_cap = max(1, int(avail_kb // (1536 * 1024)))
+                    break
+        except Exception:
+            pass
+    return max(1, min(cpu_cap, mem_cap))
+
+
+def _probe_pyin_disabled() -> bool:
+    """Probe librosa.pyin once in the parent so broken Numba/NumPy logs a single warning."""
+    global _PYIN_WARNED
+    if _PYIN_WARNED:
+        return True
+    try:
+        import librosa  # noqa: F401
+        probe = np.zeros(16000, dtype=np.float32)
+        estimate_median_f0_hz(probe, sr=16000)
+    except Exception:
+        pass
+    return _PYIN_WARNED
+
+
+def _init_prepare_worker(cfg: dict) -> None:
+    """Initializer for spawned worker processes (deadlock-free with ONNX Runtime)."""
+    global _WORKER_ACCENTIZER, _PYIN_WARNED
+    os.environ["OMP_NUM_THREADS"] = "1"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    os.environ["MKL_NUM_THREADS"] = "1"
+    runorm_model = str(cfg.get("runorm_model") or "base")
+    os.environ["RUNORM_MODEL"] = runorm_model
+    _PYIN_WARNED = bool(cfg.get("disable_pyin", False))
+    workdir = Path(cfg["workdir"]) if cfg.get("workdir") else None
+    _WORKER_ACCENTIZER = TextAccentizer(
+        enabled=bool(cfg.get("enabled", True)),
+        model_size=str(cfg.get("model_size") or "cascade"),
+        device=str(cfg.get("device") or "auto"),
+        threads=1,
+        workdir=workdir,
+    )
+    _WORKER_ACCENTIZER.ensure_loaded()
+    get_runorm(runorm_model)
+
+
+def _process_clip_task(task: dict, accentizer: TextAccentizer | None = None) -> dict:
+    """Decode, filter, F0-estimate, normalize/accentize, and save a single audio clip."""
+    acc = accentizer if accentizer is not None else _WORKER_ACCENTIZER
+    if acc is None:
+        raise RuntimeError("Worker accentizer is not initialized")
+
+    try:
+        if "src_path" in task:
+            src_path = Path(task["src_path"])
+            if task.get("read_via_sf"):
+                arr, sr = sf.read(str(src_path), dtype="float32")
+            else:
+                arr, sr = decode_audio_bytes(src_path.read_bytes(), filename=src_path.name)
+        elif "audio_bytes" in task:
+            arr, sr = decode_audio_bytes(task["audio_bytes"], filename=str(task.get("filename") or ""))
+        elif "audio_pair" in task:
+            arr, sr = task["audio_pair"]
+        else:
+            return {"status": "decode_error", "detail": "missing audio input"}
+    except Exception as exc:
+        return {"status": "decode_error", "detail": str(exc)}
+
+    w24 = resample_mono_24k(arr, sr)
+    dur = w24.size / TARGET_SR
+    if dur < float(task["min_dur"]) or dur > float(task["max_dur"]) or is_clipped(w24):
+        return {"status": "filtered"}
+    snr = compute_snr_proxy_db(w24)
+    if snr < float(task["min_snr_db"]):
+        return {"status": "filtered"}
+
+    f0 = estimate_median_f0_hz(w24) if task.get("need_f0") else None
+    norm_text = prepare_text(str(task["raw_text"]), acc)
+    if not norm_text:
+        return {"status": "filtered"}
+
+    out_path = Path(task["out_path"])
+    save_audio_if_missing(out_path, w24, str(task["audio_format"]))
+    rec = {
+        "id": str(task["utt_id"]),
+        "audio_path": str(out_path.resolve()),
+        "text": norm_text,
+        "speaker_id": str(task["speaker_id"]),
+        "gender": str(task["gender"]),
+        "source": str(task["source"]),
+        "snr_proxy_db": snr,
+        "duration_s": round(dur, 3),
+    }
+    extra_fields = task.get("extra_fields")
+    if extra_fields:
+        rec.update(extra_fields)
+    return {"status": "ok", "record": rec, "f0": f0}
+
+
+def _iter_processed_tasks(
+    task_iter: Iterable[dict],
+    *,
+    workers: int,
+    accentizer: TextAccentizer,
+    desc: str,
+    total: int | None = None,
+) -> Iterable[dict]:
+    """Process clip tasks sequentially (workers<=1) or via bounded-window spawn Pool."""
+    if workers <= 1:
+        for task in tqdm(task_iter, desc=desc, total=total):
+            yield _process_clip_task(task, accentizer=accentizer)
+        return
+
+    disable_pyin = _probe_pyin_disabled()
+    worker_cfg = accentizer.to_worker_config(disable_pyin=disable_pyin)
+    ctx = multiprocessing.get_context("spawn")
+    window_size = max(32, workers * 24)
+    chunksize = 4
+
+    pbar = None
+    try:
+        cand = tqdm(total=total, desc=f"{desc} (x{workers})")
+        if hasattr(cand, "update") and hasattr(cand, "close"):
+            pbar = cand
+    except Exception:
+        pbar = None
+
+    pool = ctx.Pool(processes=workers, initializer=_init_prepare_worker, initargs=(worker_cfg,))
+    completed_cleanly = False
+    try:
+        it = iter(task_iter)
+        while True:
+            batch = list(itertools.islice(it, window_size))
+            if not batch:
+                break
+            for res in pool.imap(_process_clip_task, batch, chunksize=chunksize):
+                if pbar is not None:
+                    pbar.update(1)
+                yield res
+        completed_cleanly = True
+    finally:
+        if pbar is not None:
+            pbar.close()
+        if completed_cleanly:
+            pool.close()
+        else:
+            pool.terminate()
+        pool.join()
 
 
 def write_text_atomic(path: Path, text: str) -> None:
@@ -572,6 +748,7 @@ def ingest_dialogs(
     hf_cache_dir: Path | None,
     no_cache: bool = False,
     allowed_emotions: set[str] | None = None,
+    workers: int = 1,
 ) -> tuple[list[dict], list[dict]]:
     """Download and process `langswap/dialogs-ru-emotional-conversations` (OpenRAIL)."""
     local_dir = download_hf_snapshot_cached(
@@ -593,6 +770,7 @@ def ingest_dialogs(
     emotion_counts: collections.Counter[str] = collections.Counter()
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+    (audio_dir / "dialogs").mkdir(parents=True, exist_ok=True)
 
     def _record_ref_candidate(rec: dict, dur: float, snr: float, emotion: str, norm_text: str) -> None:
         if 5.0 <= dur <= 8.0 and emotion in ("poem", "neutral"):
@@ -636,11 +814,42 @@ def ingest_dialogs(
             ).strip()
 
         # The HF repo genuinely contains 9,996 wavs (10k-file dir limit) while metadata.csv lists 11,796 rows.
-        missing_count = sum(
-            1
-            for row in raw_rows
-            if not (rel := _row_rel_wav(row)) or _resolve_dialog_wav(rel) is None
-        )
+        missing_count = 0
+        tasks: list[dict] = []
+        for idx, row in enumerate(raw_rows):
+            rel_wav = _row_rel_wav(row)
+            src_wav = _resolve_dialog_wav(rel_wav) if rel_wav else None
+            if src_wav is None or not src_wav.is_file():
+                missing_count += 1
+                continue
+            emotion = str(row.get("emotion") or row.get("style") or "neutral").strip().lower()
+            if allowed_emotions is not None and emotion not in allowed_emotions:
+                continue
+            raw_spk = str(row.get("speaker_id") or row.get("speaker") or "M").strip().upper()[:1]
+            gender = DIALS_GENDER_MAP_SAFE(raw_spk)
+            spk_name = DIALOGS_NAME_MAP.get(raw_spk, raw_spk.lower())
+            raw_text = str(row.get("text") or row.get("transcript") or "").strip()
+            if not raw_text:
+                continue
+            utt_id = f"dialogs_{spk_name}_{idx:06d}"
+            tasks.append(
+                {
+                    "src_path": str(src_wav),
+                    "read_via_sf": True,
+                    "raw_text": raw_text,
+                    "utt_id": utt_id,
+                    "out_path": str(audio_dir / "dialogs" / f"{utt_id}.{audio_format}"),
+                    "audio_format": audio_format,
+                    "speaker_id": f"dialogs_{spk_name}",
+                    "gender": gender,
+                    "source": "dialogs",
+                    "min_dur": min_dur,
+                    "max_dur": max_dur,
+                    "min_snr_db": min_snr_db,
+                    "need_f0": False,
+                    "extra_fields": {"emotion": emotion},
+                }
+            )
         if missing_count > 0:
             print(
                 f"[dialogs] {len(raw_rows) - missing_count}/{len(raw_rows)} metadata rows have wav files "
@@ -648,60 +857,25 @@ def ingest_dialogs(
                 flush=True,
             )
 
-        for idx, row in enumerate(tqdm(raw_rows, desc="dialogs")):
+        for res in _iter_processed_tasks(
+            tasks,
+            workers=workers,
+            accentizer=accentizer,
+            desc="dialogs",
+            total=len(tasks),
+        ):
             if total_s >= max_s:
                 break
-            emotion = str(row.get("emotion") or row.get("style") or "neutral").strip().lower()
-            if allowed_emotions is not None and emotion not in allowed_emotions:
+            if res["status"] != "ok":
                 continue
-            rel_wav = _row_rel_wav(row)
-            if not rel_wav:
-                continue
-            src_wav = _resolve_dialog_wav(rel_wav)
-            if src_wav is None or not src_wav.is_file():
-                continue
-
-            raw_spk = str(row.get("speaker_id") or row.get("speaker") or "M").strip().upper()[:1]
-            gender = DIALS_GENDER_MAP_SAFE(raw_spk)
-            spk_name = DIALOGS_NAME_MAP.get(raw_spk, raw_spk.lower())
-            raw_text = str(row.get("text") or row.get("transcript") or "").strip()
-            if not raw_text:
-                continue
-
-            try:
-                arr, sr = sf.read(str(src_wav), dtype="float32")
-            except Exception:
-                continue
-            w24 = resample_mono_24k(arr, sr)
-            dur = w24.size / TARGET_SR
-            if dur < min_dur or dur > max_dur or is_clipped(w24):
-                continue
-            snr = compute_snr_proxy_db(w24)
-            if snr < min_snr_db:
-                continue
-
-            norm_text = prepare_text(raw_text, accentizer)
-            if not norm_text:
-                continue
-
-            utt_id = f"dialogs_{spk_name}_{idx:06d}"
-            out_path = audio_dir / "dialogs" / f"{utt_id}.{audio_format}"
-            save_audio_if_missing(out_path, w24, audio_format)
-            rec = {
-                "id": utt_id,
-                "audio_path": str(out_path.resolve()),
-                "text": norm_text,
-                "speaker_id": f"dialogs_{spk_name}",
-                "gender": gender,
-                "source": "dialogs",
-                "snr_proxy_db": snr,
-                "emotion": emotion,
-                "duration_s": round(dur, 3),
-            }
+            rec = res["record"]
+            dur = float(rec["duration_s"])
+            snr = float(rec["snr_proxy_db"])
+            emotion = str(rec.get("emotion") or "neutral")
             records.append(rec)
             emotion_counts[emotion] += 1
             total_s += dur
-            _record_ref_candidate(rec, dur, snr, emotion, norm_text)
+            _record_ref_candidate(rec, dur, snr, emotion, rec["text"])
     else:
         # Fallback: stream preview/default parquet if wavs directory layout differs.
         from datasets import load_dataset
@@ -797,6 +971,7 @@ def ingest_ruls(
     max_hours: float,
     hf_cache_dir: Path | None = None,
     no_cache: bool = False,
+    workers: int = 1,
 ) -> list[dict]:
     """Download/cache and process `istupakov/russian_librispeech` (PD / CC-BY-4.0, ~98 h)."""
     from datasets import load_dataset
@@ -823,6 +998,8 @@ def ingest_ruls(
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
     spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
+    spk_f0_requested: collections.Counter[str] = collections.Counter()
+    (audio_dir / "ruls").mkdir(parents=True, exist_ok=True)
 
     for split_name in ("train", "validation", "test"):
         if total_s >= max_s:
@@ -847,65 +1024,85 @@ def ingest_ruls(
             print(f"[ruls] Skipping split {split_name}: {exc}", flush=True)
             continue
         decode_failures = 0
-        for idx, row in enumerate(tqdm(ds, desc=f"ruls:{split_name}")):
-            if total_s >= max_s:
-                break
-            raw_dur = row.get("duration")
-            if isinstance(raw_dur, (int, float)) and (raw_dur < min_dur or raw_dur > max_dur):
-                continue
-            audio_field = row.get("audio")
-            decoded = extract_hf_audio(audio_field)
-            if decoded is None:
-                if audio_field is not None:
-                    decode_failures += 1
-                    if decode_failures >= 5 and not records:
-                        raise RuntimeError(
-                            f"[ruls] Failed to decode audio field (type={type(audio_field).__name__})."
-                        )
-                continue
-            w24 = resample_mono_24k(decoded[0], decoded[1])
-            dur = w24.size / TARGET_SR
-            if dur < min_dur or dur > max_dur or is_clipped(w24):
-                continue
-            snr = compute_snr_proxy_db(w24)
-            if snr < min_snr_db:
-                continue
-            raw_text = str(
-                row.get("text_no_preprocessing")
-                or row.get("text")
-                or row.get("transcript")
-                or row.get("sentence")
-                or ""
-            ).strip()
-            if not raw_text:
-                continue
-            norm_text = prepare_text(raw_text, accentizer)
-            if not norm_text:
-                continue
 
-            speaker_id = parse_ruls_speaker_id(row)
+        def _ruls_task_iter():
+            nonlocal decode_failures
+            for idx, row in enumerate(ds):
+                if total_s >= max_s:
+                    break
+                raw_dur = row.get("duration")
+                if isinstance(raw_dur, (int, float)) and (raw_dur < min_dur or raw_dur > max_dur):
+                    continue
+                raw_text = str(
+                    row.get("text_no_preprocessing")
+                    or row.get("text")
+                    or row.get("transcript")
+                    or row.get("sentence")
+                    or ""
+                ).strip()
+                if not raw_text:
+                    continue
+                audio_field = row.get("audio")
+                task_audio: dict = {}
+                if isinstance(audio_field, dict) and audio_field.get("bytes"):
+                    task_audio["audio_bytes"] = audio_field["bytes"]
+                    task_audio["filename"] = str(audio_field.get("path") or f"ruls_{idx}")
+                elif isinstance(audio_field, dict) and audio_field.get("path") and Path(audio_field["path"]).is_file():
+                    task_audio["src_path"] = str(audio_field["path"])
+                    task_audio["read_via_sf"] = True
+                else:
+                    decoded = extract_hf_audio(audio_field)
+                    if decoded is None:
+                        if audio_field is not None:
+                            decode_failures += 1
+                            if decode_failures >= 5 and not records:
+                                raise RuntimeError(
+                                    f"[ruls] Failed to decode audio field (type={type(audio_field).__name__})."
+                                )
+                        continue
+                    task_audio["audio_pair"] = decoded
 
-            if len(spk_f0_samples[speaker_id]) < 12:
-                f0 = estimate_median_f0_hz(w24)
-                if f0 is not None:
-                    spk_f0_samples[speaker_id].append(f0)
-
-            utt_id = f"ruls_{split_name}_{idx:06d}"
-            out_path = audio_dir / "ruls" / f"{utt_id}.{audio_format}"
-            save_audio_if_missing(out_path, w24, audio_format)
-            records.append(
-                {
-                    "id": utt_id,
-                    "audio_path": str(out_path.resolve()),
-                    "text": norm_text,
+                speaker_id = parse_ruls_speaker_id(row)
+                need_f0 = len(spk_f0_samples[speaker_id]) < 12 and spk_f0_requested[speaker_id] < 24
+                if need_f0:
+                    spk_f0_requested[speaker_id] += 1
+                utt_id = f"ruls_{split_name}_{idx:06d}"
+                yield {
+                    **task_audio,
+                    "raw_text": raw_text,
+                    "utt_id": utt_id,
+                    "out_path": str(audio_dir / "ruls" / f"{utt_id}.{audio_format}"),
+                    "audio_format": audio_format,
                     "speaker_id": speaker_id,
                     "gender": "unknown",
                     "source": "ruls",
-                    "snr_proxy_db": snr,
-                    "duration_s": round(dur, 3),
+                    "min_dur": min_dur,
+                    "max_dur": max_dur,
+                    "min_snr_db": min_snr_db,
+                    "need_f0": need_f0,
                 }
-            )
-            total_s += dur
+
+        for res in _iter_processed_tasks(
+            _ruls_task_iter(),
+            workers=workers,
+            accentizer=accentizer,
+            desc=f"ruls:{split_name}",
+        ):
+            if total_s >= max_s:
+                break
+            if res["status"] == "decode_error":
+                decode_failures += 1
+                if decode_failures >= 5 and not records:
+                    raise RuntimeError(f"[ruls] Failed to decode audio ({res.get('detail')}).")
+                continue
+            if res["status"] != "ok":
+                continue
+            rec = res["record"]
+            f0 = res.get("f0")
+            if f0 is not None and len(spk_f0_samples[rec["speaker_id"]]) < 12:
+                spk_f0_samples[rec["speaker_id"]].append(float(f0))
+            records.append(rec)
+            total_s += float(rec["duration_s"])
 
     # Assign speaker-level gender from median F0 across up to 12 clips.
     spk_gender = {
@@ -936,6 +1133,7 @@ def ingest_mailabs(
     max_dur: float,
     min_snr_db: float,
     max_hours: float,
+    workers: int = 1,
 ) -> list[dict]:
     """Process a local M-AILABS Russian corpus tree (`ru_RU/by_book/<gender>/<speaker>/<book>/metadata.csv`)."""
     if not mailabs_dir.is_dir():
@@ -945,10 +1143,10 @@ def ingest_mailabs(
     records: list[dict] = []
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+    (audio_dir / "mailabs").mkdir(parents=True, exist_ok=True)
     meta_files = sorted(mailabs_dir.rglob("metadata.csv"))
+    tasks: list[dict] = []
     for meta in meta_files:
-        if total_s >= max_s:
-            break
         parts = [p.lower() for p in meta.parts]
         gender = "female" if "female" in parts else ("male" if "male" in parts else "unknown")
         speaker_name = meta.parent.parent.name
@@ -959,8 +1157,6 @@ def ingest_mailabs(
 
         with meta.open("r", encoding="utf-8") as fh:
             for line_idx, line in enumerate(fh):
-                if total_s >= max_s:
-                    break
                 cols = line.rstrip("\n").split("|")
                 if len(cols) < 2:
                     continue
@@ -969,36 +1165,39 @@ def ingest_mailabs(
                 wav_path = wav_dir / (stem if stem.endswith(".wav") else f"{stem}.wav")
                 if not wav_path.is_file() or not raw_text:
                     continue
-                try:
-                    arr, sr = sf.read(str(wav_path), dtype="float32")
-                except Exception:
-                    continue
-                w24 = resample_mono_24k(arr, sr)
-                dur = w24.size / TARGET_SR
-                if dur < min_dur or dur > max_dur or is_clipped(w24):
-                    continue
-                snr = compute_snr_proxy_db(w24)
-                if snr < min_snr_db:
-                    continue
-                norm_text = prepare_text(raw_text, accentizer)
-                if not norm_text:
-                    continue
                 utt_id = f"mailabs_{speaker_name}_{meta.parent.name}_{line_idx:05d}"
-                out_path = audio_dir / "mailabs" / f"{utt_id}.{audio_format}"
-                save_audio_if_missing(out_path, w24, audio_format)
-                records.append(
+                tasks.append(
                     {
-                        "id": utt_id,
-                        "audio_path": str(out_path.resolve()),
-                        "text": norm_text,
+                        "src_path": str(wav_path),
+                        "read_via_sf": True,
+                        "raw_text": raw_text,
+                        "utt_id": utt_id,
+                        "out_path": str(audio_dir / "mailabs" / f"{utt_id}.{audio_format}"),
+                        "audio_format": audio_format,
                         "speaker_id": speaker_id,
                         "gender": gender,
                         "source": "mailabs",
-                        "snr_proxy_db": snr,
-                        "duration_s": round(dur, 3),
+                        "min_dur": min_dur,
+                        "max_dur": max_dur,
+                        "min_snr_db": min_snr_db,
+                        "need_f0": False,
                     }
                 )
-                total_s += dur
+
+    for res in _iter_processed_tasks(
+        tasks,
+        workers=workers,
+        accentizer=accentizer,
+        desc="mailabs",
+        total=len(tasks),
+    ):
+        if total_s >= max_s:
+            break
+        if res["status"] != "ok":
+            continue
+        rec = res["record"]
+        records.append(rec)
+        total_s += float(rec["duration_s"])
 
     print(f"[mailabs] Kept {len(records)} clips ({total_s / 3600:.2f} h)", flush=True)
     return records
@@ -1325,16 +1524,19 @@ def ingest_common_voice(
     cv_mdc_id: str = "",
     downloads_dir: Path | None = None,
     seed: int = 42,
+    workers: int = 1,
 ) -> list[dict]:
     """Load Russian Common Voice (CC0-1.0) from local/MDC archive or HF mirror, F0-verifying speakers."""
     min_cv_snr = max(min_snr_db, 18.0)
 
     records: list[dict] = []
     spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
+    spk_f0_requested: collections.Counter[str] = collections.Counter()
     spk_declared: dict[str, str] = {}
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
     decode_failures = 0
+    (audio_dir / "common_voice").mkdir(parents=True, exist_ok=True)
 
     def _record_declared_gender(speaker_id: str, row: dict) -> None:
         declared = str(row.get("gender") or "").strip().lower()
@@ -1399,58 +1601,64 @@ def ingest_common_voice(
         rng = random.Random(seed)
         rng.shuffle(eligible_rows)
 
-        for sp, row in tqdm(eligible_rows, desc="cv:local"):
-            if total_s >= max_s:
-                break
-            rel_path = str(row["path"]).strip()
-            clip_path = clips_dir / rel_path
-            if not clip_path.is_file():
-                clip_path = clips_dir / Path(rel_path).name
-            if not clip_path.is_file():
-                continue
-            try:
-                arr, sr = decode_audio_bytes(clip_path.read_bytes(), filename=clip_path.name)
-            except Exception:
-                decode_failures += 1
-                if decode_failures >= 5 and not records:
-                    raise RuntimeError(f"[common_voice] Failed to decode local clip {clip_path}.")
-                continue
-            w24 = resample_mono_24k(arr, sr)
-            dur = w24.size / TARGET_SR
-            if dur < min_dur or dur > max_dur or is_clipped(w24):
-                continue
-            snr = compute_snr_proxy_db(w24)
-            if snr < min_cv_snr:
-                continue
-            raw_text = str(row.get("sentence") or "").strip()
-            client_id = str(row.get("client_id") or "").strip()
-            if not raw_text or not client_id:
-                continue
-            speaker_id = f"cv_{client_id[:12]}"
-            _record_declared_gender(speaker_id, row)
-            if len(spk_f0_samples[speaker_id]) < 8:
-                f0 = estimate_median_f0_hz(w24)
-                if f0 is not None:
-                    spk_f0_samples[speaker_id].append(f0)
-            norm_text = prepare_text(raw_text, accentizer)
-            if not norm_text:
-                continue
-            utt_id = f"cv_{sp}_{Path(rel_path).stem}"
-            out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
-            save_audio_if_missing(out_path, w24, audio_format)
-            records.append(
-                {
-                    "id": utt_id,
-                    "audio_path": str(out_path.resolve()),
-                    "text": norm_text,
+        def _local_cv_task_iter():
+            for sp, row in eligible_rows:
+                if total_s >= max_s:
+                    break
+                rel_path = str(row["path"]).strip()
+                clip_path = clips_dir / rel_path
+                if not clip_path.is_file():
+                    clip_path = clips_dir / Path(rel_path).name
+                if not clip_path.is_file():
+                    continue
+                raw_text = str(row.get("sentence") or "").strip()
+                client_id = str(row.get("client_id") or "").strip()
+                if not raw_text or not client_id:
+                    continue
+                speaker_id = f"cv_{client_id[:12]}"
+                _record_declared_gender(speaker_id, row)
+                need_f0 = len(spk_f0_samples[speaker_id]) < 8 and spk_f0_requested[speaker_id] < 16
+                if need_f0:
+                    spk_f0_requested[speaker_id] += 1
+                utt_id = f"cv_{sp}_{Path(rel_path).stem}"
+                yield {
+                    "src_path": str(clip_path),
+                    "read_via_sf": False,
+                    "raw_text": raw_text,
+                    "utt_id": utt_id,
+                    "out_path": str(audio_dir / "common_voice" / f"{utt_id}.{audio_format}"),
+                    "audio_format": audio_format,
                     "speaker_id": speaker_id,
                     "gender": "unknown",
                     "source": "common_voice",
-                    "snr_proxy_db": snr,
-                    "duration_s": round(dur, 3),
+                    "min_dur": min_dur,
+                    "max_dur": max_dur,
+                    "min_snr_db": min_cv_snr,
+                    "need_f0": need_f0,
                 }
-            )
-            total_s += dur
+
+        for res in _iter_processed_tasks(
+            _local_cv_task_iter(),
+            workers=workers,
+            accentizer=accentizer,
+            desc="cv:local",
+            total=len(eligible_rows),
+        ):
+            if total_s >= max_s:
+                break
+            if res["status"] == "decode_error":
+                decode_failures += 1
+                if decode_failures >= 5 and not records:
+                    raise RuntimeError(f"[common_voice] Failed to decode local clip ({res.get('detail')}).")
+                continue
+            if res["status"] != "ok":
+                continue
+            rec = res["record"]
+            f0 = res.get("f0")
+            if f0 is not None and len(spk_f0_samples[rec["speaker_id"]]) < 8:
+                spk_f0_samples[rec["speaker_id"]].append(float(f0))
+            records.append(rec)
+            total_s += float(rec["duration_s"])
     else:
         active_splits = tuple(s.strip().lower() for s in splits if s.strip()) or ("train", "dev")
         local_dir: Path | None = None
@@ -1515,64 +1723,69 @@ def ingest_common_voice(
                     if total_s >= max_s:
                         break
                     with tarfile.open(tar_path, mode="r:*") as tf:
-                        for member in tqdm(tf, desc=f"cv:{sp}:{tar_path.name}"):
-                            if total_s >= max_s:
-                                break
-                            if not member.isfile():
-                                continue
-                            base_name = Path(member.name).name
-                            row = meta_by_basename.get(base_name)
-                            if row is None:
-                                continue
-                            extracted = tf.extractfile(member)
-                            if extracted is None:
-                                continue
-                            raw_bytes = extracted.read()
-                            try:
-                                arr, sr = decode_audio_bytes(raw_bytes, filename=member.name)
-                            except Exception:
-                                decode_failures += 1
-                                if decode_failures >= 5 and not records:
-                                    raise RuntimeError(
-                                        f"[common_voice] Failed to decode audio member {member.name!r}."
-                                    )
-                                continue
-                            w24 = resample_mono_24k(arr, sr)
-                            dur = w24.size / TARGET_SR
-                            if dur < min_dur or dur > max_dur or is_clipped(w24):
-                                continue
-                            snr = compute_snr_proxy_db(w24)
-                            if snr < min_cv_snr:
-                                continue
-                            raw_text = str(row.get("sentence") or "").strip()
-                            client_id = str(row.get("client_id") or "").strip()
-                            if not raw_text or not client_id:
-                                continue
-                            speaker_id = f"cv_{client_id[:12]}"
-                            _record_declared_gender(speaker_id, row)
-                            if len(spk_f0_samples[speaker_id]) < 8:
-                                f0 = estimate_median_f0_hz(w24)
-                                if f0 is not None:
-                                    spk_f0_samples[speaker_id].append(f0)
-                            norm_text = prepare_text(raw_text, accentizer)
-                            if not norm_text:
-                                continue
-                            utt_id = f"cv_{sp}_{Path(str(row['path']).strip()).stem}"
-                            out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
-                            save_audio_if_missing(out_path, w24, audio_format)
-                            records.append(
-                                {
-                                    "id": utt_id,
-                                    "audio_path": str(out_path.resolve()),
-                                    "text": norm_text,
+                        def _tar_task_iter():
+                            for member in tf:
+                                if total_s >= max_s:
+                                    break
+                                if not member.isfile():
+                                    continue
+                                base_name = Path(member.name).name
+                                row = meta_by_basename.get(base_name)
+                                if row is None:
+                                    continue
+                                raw_text = str(row.get("sentence") or "").strip()
+                                client_id = str(row.get("client_id") or "").strip()
+                                if not raw_text or not client_id:
+                                    continue
+                                extracted = tf.extractfile(member)
+                                if extracted is None:
+                                    continue
+                                raw_bytes = extracted.read()
+                                speaker_id = f"cv_{client_id[:12]}"
+                                _record_declared_gender(speaker_id, row)
+                                need_f0 = len(spk_f0_samples[speaker_id]) < 8 and spk_f0_requested[speaker_id] < 16
+                                if need_f0:
+                                    spk_f0_requested[speaker_id] += 1
+                                utt_id = f"cv_{sp}_{Path(str(row['path']).strip()).stem}"
+                                yield {
+                                    "audio_bytes": raw_bytes,
+                                    "filename": member.name,
+                                    "raw_text": raw_text,
+                                    "utt_id": utt_id,
+                                    "out_path": str(audio_dir / "common_voice" / f"{utt_id}.{audio_format}"),
+                                    "audio_format": audio_format,
                                     "speaker_id": speaker_id,
                                     "gender": "unknown",
                                     "source": "common_voice",
-                                    "snr_proxy_db": snr,
-                                    "duration_s": round(dur, 3),
+                                    "min_dur": min_dur,
+                                    "max_dur": max_dur,
+                                    "min_snr_db": min_cv_snr,
+                                    "need_f0": need_f0,
                                 }
-                            )
-                            total_s += dur
+
+                        for res in _iter_processed_tasks(
+                            _tar_task_iter(),
+                            workers=workers,
+                            accentizer=accentizer,
+                            desc=f"cv:{sp}:{tar_path.name}",
+                        ):
+                            if total_s >= max_s:
+                                break
+                            if res["status"] == "decode_error":
+                                decode_failures += 1
+                                if decode_failures >= 5 and not records:
+                                    raise RuntimeError(
+                                        f"[common_voice] Failed to decode audio member ({res.get('detail')})."
+                                    )
+                                continue
+                            if res["status"] != "ok":
+                                continue
+                            rec = res["record"]
+                            f0 = res.get("f0")
+                            if f0 is not None and len(spk_f0_samples[rec["speaker_id"]]) < 8:
+                                spk_f0_samples[rec["speaker_id"]].append(float(f0))
+                            records.append(rec)
+                            total_s += float(rec["duration_s"])
         else:
             from datasets import load_dataset
 
@@ -1868,16 +2081,25 @@ def main() -> None:
     ap.add_argument("--max-cv-hours", type=float, default=60.0)
     ap.add_argument("--runorm-model", default="base", choices=["base", "lite", "rules", "none"], help="RUNorm contextual normalization model")
     ap.add_argument("--ruaccent-model", default="cascade", help="RUAccent model: v2 tiers (small|medium|cascade|large) or legacy 1.x name")
-    ap.add_argument("--ruaccent-threads", type=int, default=min(4, os.cpu_count() or 1), help="ONNX Runtime threads for RUAccent v2")
+    ap.add_argument("--ruaccent-threads", type=int, default=min(4, os.cpu_count() or 1), help="ONNX Runtime threads for RUAccent v2 (used when --workers=1)")
     ap.add_argument("--ruaccent-device", default="auto", choices=["auto", "cpu", "cuda"])
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="Parallel worker processes for audio/RUAccent preprocessing (0=auto, 1=single-process)",
+    )
     ap.add_argument("--skip-ruaccent", action="store_true", help="Skip stress/yo annotation (fast smoke test)")
     ap.add_argument("--no-cache", action="store_true", help="Ignore per-source cache under <out-dir>/cache and re-ingest")
     ap.add_argument("--hf-cache-dir", default=None)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
+    num_workers = resolve_num_workers(args.workers)
+    print(f"[prepare] Using {num_workers} worker process(es) (requested={args.workers})", flush=True)
+
     os.environ["RUNORM_MODEL"] = args.runorm_model
-    # Fail fast if the requested RUNorm backend is missing.
+    # Fail fast if the requested RUNorm backend is missing (and warm downloads before spawning workers).
     get_runorm(args.runorm_model)
 
     out_dir = Path(args.out_dir).resolve()
@@ -1922,7 +2144,7 @@ def main() -> None:
         threads=args.ruaccent_threads,
         workdir=ruaccent_workdir,
     )
-    # Fail fast before downloading large datasets if RUAccent is misconfigured.
+    # Fail fast before downloading large datasets if RUAccent is misconfigured (and warm cache before spawn).
     accentizer.ensure_loaded()
 
     all_records: list[dict] = []
@@ -1962,6 +2184,7 @@ def main() -> None:
                 hf_cache_dir=hf_cache,
                 no_cache=args.no_cache,
                 allowed_emotions=allowed_emotions,
+                workers=num_workers,
             )
             save_source_cache(cache_dir, "dialogs", dialogs_meta, recs, refs=refs)
         all_records.extend(recs)
@@ -1984,6 +2207,7 @@ def main() -> None:
                 max_hours=args.max_hours_per_source,
                 hf_cache_dir=hf_cache,
                 no_cache=args.no_cache,
+                workers=num_workers,
             )
             save_source_cache(cache_dir, "ruls", ruls_meta, recs)
         all_records.extend(recs)
@@ -2010,6 +2234,7 @@ def main() -> None:
                     max_dur=args.max_dur,
                     min_snr_db=args.min_snr_db,
                     max_hours=args.max_hours_per_source,
+                    workers=num_workers,
                 )
                 save_source_cache(cache_dir, "mailabs", mailabs_meta, recs)
             all_records.extend(recs)
@@ -2045,6 +2270,7 @@ def main() -> None:
                 cv_mdc_id=effective_cv_mdc_id,
                 downloads_dir=downloads_dir,
                 seed=args.seed,
+                workers=num_workers,
             )
             save_source_cache(cache_dir, "common_voice", cv_meta, recs)
         all_records.extend(recs)

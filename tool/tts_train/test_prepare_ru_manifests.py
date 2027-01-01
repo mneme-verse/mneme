@@ -720,6 +720,67 @@ class TestPrepareRuManifests(unittest.TestCase):
             self.assertEqual({r["id"] for r in recs}, {"cv_validated_c1", "cv_validated_c2", "cv_validated_c3"})
             self.assertTrue(all(r["gender"] == "male" for r in recs))
 
+    def test_resolve_num_workers(self) -> None:
+        self.assertEqual(pm.resolve_num_workers(6), 6)
+        self.assertEqual(pm.resolve_num_workers(1), 1)
+        with mock.patch.object(pm.os, "cpu_count", return_value=12):
+            w = pm.resolve_num_workers(0)
+            self.assertGreaterEqual(w, 1)
+            self.assertLessEqual(w, 10)
+
+    def test_iter_processed_tasks_parallel_pool_order_and_early_stop(self) -> None:
+        created_pools: list[object] = []
+
+        class _FakePool:
+            def __init__(self, processes, initializer, initargs) -> None:
+                self.processes = processes
+                self.initializer = initializer
+                self.initargs = initargs
+                self.closed = False
+                self.terminated = False
+                self.joined = False
+                created_pools.append(self)
+
+            def imap(self, func, batch, chunksize=1):
+                for item in batch:
+                    yield {"status": "ok", "id": item["utt_id"]}
+
+            def close(self) -> None:
+                self.closed = True
+
+            def terminate(self) -> None:
+                self.terminated = True
+
+            def join(self) -> None:
+                self.joined = True
+
+        class _FakeCtx:
+            def Pool(self, processes, initializer, initargs):
+                return _FakePool(processes, initializer, initargs)
+
+        acc = pm.TextAccentizer(enabled=False, model_size="cascade", threads=4)
+        tasks = [{"utt_id": f"clip_{i}"} for i in range(10)]
+        with (
+            mock.patch.object(pm.multiprocessing, "get_context", return_value=_FakeCtx()) as mock_ctx,
+            mock.patch.object(pm, "_probe_pyin_disabled", return_value=True),
+        ):
+            # Full consumption preserves order and closes pool cleanly.
+            out = list(pm._iter_processed_tasks(tasks, workers=2, accentizer=acc, desc="test", total=len(tasks)))
+            self.assertEqual([r["id"] for r in out], [f"clip_{i}" for i in range(10)])
+            mock_ctx.assert_called_with("spawn")
+            self.assertTrue(created_pools[-1].closed)
+            self.assertFalse(created_pools[-1].terminated)
+            self.assertTrue(created_pools[-1].joined)
+            self.assertTrue(created_pools[-1].initargs[0]["disable_pyin"])
+
+            # Early break terminates pool cleanly without hanging.
+            gen = pm._iter_processed_tasks(tasks, workers=2, accentizer=acc, desc="test", total=len(tasks))
+            first = next(gen)
+            self.assertEqual(first["id"], "clip_0")
+            gen.close()
+            self.assertTrue(created_pools[-1].terminated)
+            self.assertTrue(created_pools[-1].joined)
+
 
 if __name__ == "__main__":
     unittest.main()
