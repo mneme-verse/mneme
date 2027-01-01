@@ -53,10 +53,10 @@ jobs:
       - name: 📚 Git Checkout
         uses: actions/checkout@v7
 
-      - name: ⚡ Install lbzip2
+      - name: ⚡ Install lbzip2 and zstd
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lbzip2
+          sudo apt-get install -y -qq lbzip2 zstd
 
       - name: ✅ Validate inputs
         env:
