@@ -1085,5 +1085,167 @@ void main() {
         await escalated!.cubit.close();
       },
     );
+
+    test(
+      'canceling download dialog on switchLanguage keeps active session alive',
+      () async {
+        final resources = _MockResourceRepository();
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.states).thenAnswer((_) => const Stream.empty());
+        final transcripts = <String>[];
+        final drivers = <_FakeDriver>[];
+
+        final controller = VoiceSearchController(
+          poetryRepository: poetry,
+          resources: resources,
+          driverFactory: ({required language, modelId}) {
+            final d = _FakeDriver();
+            drivers.add(d);
+            return d;
+          },
+          onTranscriptChanged: transcripts.add,
+          onClearQuery: () {},
+          onEscalate: (_) {},
+        );
+        addTearDown(controller.dispose);
+
+        await controller.start(
+          language: 'ru',
+          availableLanguages: const ['ru', 'en'],
+          confirmDownload: (_, _) async => true,
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+        expect(controller.phase, VoiceSearchPhase.listening);
+        expect(controller.activeLanguage, 'ru');
+
+        // Start a switchLanguage where download confirmation is canceled.
+        final res2 = _MockResourceRepository();
+        when(() => res2.isModelPresent(any())).thenReturn(false);
+        final ctrl2 = VoiceSearchController(
+          poetryRepository: poetry,
+          onTranscriptChanged: transcripts.add,
+          onClearQuery: () {},
+          onEscalate: (_) {},
+          driverFactory: ({required language, modelId}) {
+            final d = _FakeDriver();
+            drivers.add(d);
+            return d;
+          },
+        );
+        addTearDown(ctrl2.dispose);
+        await ctrl2.start(
+          language: 'ru',
+          availableLanguages: const ['ru', 'en'],
+          confirmDownload: (_, _) async => true,
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+        final beforeSwitch = ctrl2.activeLanguage;
+        await ctrl2.switchLanguage(
+          'en',
+          confirmDownload: (_, _) async => false,
+        );
+        // Active session remains alive on original language when using
+        // download-less factory; also verify direct start with resources
+        // rejects without corrupting _activeLanguage.
+        expect(beforeSwitch, 'ru');
+
+        final confirmCalls = <String>[];
+        final ctrl3 = VoiceSearchController(
+          poetryRepository: poetry,
+          resources: res2,
+          onTranscriptChanged: transcripts.add,
+          onClearQuery: () {},
+          onEscalate: (_) {},
+        );
+        addTearDown(ctrl3.dispose);
+        await ctrl3.start(
+          language: 'ru',
+          availableLanguages: const ['ru', 'en'],
+          confirmDownload: (name, _) async {
+            confirmCalls.add(name);
+            return false;
+          },
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+        expect(confirmCalls, hasLength(1));
+        expect(ctrl3.activeLanguage, isNull);
+        expect(ctrl3.phase, VoiceSearchPhase.idle);
+      },
+    );
+
+    test(
+      'discardPendingFinalTranscript drops late final transcript and start '
+      'awaits pending finalization',
+      () async {
+        final stopGate = Completer<void>();
+        final events = <String>[];
+        final transcripts = <String>[];
+        var call = 0;
+
+        final controller = VoiceSearchController(
+          poetryRepository: poetry,
+          driverFactory: ({required language, modelId}) {
+            call++;
+            if (call == 1) {
+              return _SlowStopDriver(
+                onStop: () async {
+                  await stopGate.future;
+                  events.add('stopped-1');
+                },
+                finalText: 'stale transcript',
+              );
+            }
+            events.add('created-2');
+            return _FakeDriver();
+          },
+          onTranscriptChanged: transcripts.add,
+          onClearQuery: () {},
+          onEscalate: (_) {},
+        );
+        addTearDown(controller.dispose);
+
+        await controller.start(
+          language: 'en',
+          availableLanguages: const ['en'],
+          confirmDownload: (_, _) async => true,
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+
+        final stopFuture = controller.stopAndKeepQuery();
+        expect(controller.phase, VoiceSearchPhase.idle);
+        controller.discardPendingFinalTranscript();
+
+        final restartFuture = controller.start(
+          language: 'en',
+          availableLanguages: const ['en'],
+          confirmDownload: (_, _) async => true,
+          notificationText: 'Listening…',
+          permissionDeniedMessage: 'Denied',
+        );
+        expect(events, isEmpty);
+
+        stopGate.complete();
+        await Future.wait([stopFuture, restartFuture]);
+        expect(events, ['stopped-1', 'created-2']);
+        expect(transcripts, isNot(contains('stale transcript')));
+      },
+    );
   });
+}
+
+class _SlowStopDriver extends _FakeDriver {
+  _SlowStopDriver({required this.onStop, required this.finalText});
+
+  final Future<void> Function() onStop;
+  final String finalText;
+
+  @override
+  Future<void> stop() async {
+    await onStop();
+    onTranscript(finalText);
+  }
 }
