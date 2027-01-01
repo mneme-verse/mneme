@@ -31,10 +31,21 @@ abstract class AudioInput {
 // coverage:ignore-start
 class RecordAudioInput implements AudioInput {
   /// Creates a recorder-backed input.
-  RecordAudioInput({AudioRecorder? recorder})
-    : _recorder = recorder ?? AudioRecorder();
+  RecordAudioInput({
+    AudioRecorder? recorder,
+    this.onFormatTelemetry,
+  }) : _recorder = recorder ?? AudioRecorder();
 
   static const _targetSampleRate = 16000;
+
+  /// Optional observer invoked when platform audio format or detected sample
+  /// rate changes (used by local microphone diagnostics).
+  final void Function({
+    required int declaredSampleRate,
+    required double effectiveSampleRate,
+    required int numChannels,
+  })?
+  onFormatTelemetry;
 
   final AudioRecorder _recorder;
   StreamSubscription<RecordState>? _stateSubscription;
@@ -48,11 +59,17 @@ class RecordAudioInput implements AudioInput {
   Future<Stream<Uint8List>> startPcm16() async {
     await _stateSubscription?.cancel();
     _stateSubscription = null;
-    final normalizer = PcmStreamNormalizer(
+    late final PcmStreamNormalizer normalizer;
+    normalizer = PcmStreamNormalizer(
       onRateChanged: (rate) {
         debugPrint(
           'Microphone stream resampled: expected $_targetSampleRate Hz, '
           'detected ${rate.round()} Hz',
+        );
+        onFormatTelemetry?.call(
+          declaredSampleRate: normalizer.declaredSampleRate,
+          effectiveSampleRate: rate,
+          numChannels: normalizer.numChannels,
         );
       },
     );
@@ -62,6 +79,11 @@ class RecordAudioInput implements AudioInput {
       normalizer.updateDeclaredFormat(
         sampleRate: config.sampleRate,
         numChannels: config.numChannels,
+      );
+      onFormatTelemetry?.call(
+        declaredSampleRate: normalizer.declaredSampleRate,
+        effectiveSampleRate: normalizer.effectiveSampleRate,
+        numChannels: normalizer.numChannels,
       );
     });
     final Stream<Uint8List> stream;

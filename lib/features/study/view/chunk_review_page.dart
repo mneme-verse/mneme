@@ -15,6 +15,8 @@ import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
+import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
+import 'package:mneme/features/diagnostics/diagnostics_launcher.dart';
 import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
@@ -567,6 +569,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
             _autoStopTimer = null;
             _recitationCubit.stop();
             _audioLevel.value = 0;
+            maybeReadDiagnosticLogStore(context)?.record(
+              category: DiagnosticCategory.audio,
+              code: 'chunk_stream:${error.runtimeType}',
+              summary: '$error',
+            );
             if (mounted) {
               setState(() {
                 _voiceError = '$error';
@@ -816,6 +823,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     } on TranscribeEngineException catch (e) {
       _recitationCubit.stop();
       if (mounted && epoch == _voiceSessionEpoch) {
+        maybeReadDiagnosticLogStore(context)?.record(
+          category: DiagnosticCategory.speech,
+          code: 'chunk_engine:${e.runtimeType}',
+          summary: e.message,
+        );
         setState(() {
           _voiceError = e.message;
           _prepareProgress = null;
@@ -826,6 +838,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
     } on Object catch (e) {
       _recitationCubit.stop();
       if (mounted && epoch == _voiceSessionEpoch) {
+        maybeReadDiagnosticLogStore(context)?.record(
+          category: DiagnosticCategory.audio,
+          code: 'chunk_start:${e.runtimeType}',
+          summary: '$e',
+        );
         setState(() {
           _voiceError = '$e';
           _prepareProgress = null;
@@ -1974,6 +1991,18 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
               platform: widget.platform,
               onCancel: () => unawaited(_cancelVoiceCheck()),
               onRetry: () => unawaited(_startVoiceCheck()),
+              onOpenDiagnostics: () {
+                final item = _chunks[_index];
+                Navigator.of(context).push(
+                  buildDiagnosticsRoute(
+                    context,
+                    activeLanguages: <String>[item.language],
+                    activeLanguage: item.language,
+                    activeModelId: widget.speechModelId,
+                    platform: widget.platform,
+                  ),
+                );
+              },
             ),
             if (widget.embedded) gradeBar,
           ],

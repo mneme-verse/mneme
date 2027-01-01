@@ -1,35 +1,22 @@
 // coverage:ignore-file
 import 'dart:async';
 import 'dart:convert';
-import 'dart:developer';
 
-import 'package:bloc/bloc.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:mneme/app/view/app.dart';
 import 'package:mneme/db/connection/flutter_connection_web.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/diagnostics/diagnostic_error_hooks.dart';
+import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/shared_preferences_manifest_cache.dart';
 import 'package:mneme/resources/web_config.dart';
 
-class AppBlocObserver extends BlocObserver {
-  const AppBlocObserver();
-
-  @override
-  void onChange(BlocBase<dynamic> bloc, Change<dynamic> change) {
-    super.onChange(bloc, change);
-    log('onChange(${bloc.runtimeType}, $change)');
-  }
-
-  @override
-  void onError(BlocBase<dynamic> bloc, Object error, StackTrace stackTrace) {
-    super.onError(bloc, error, stackTrace);
-    log('onError(${bloc.runtimeType}, $error, $stackTrace)');
-  }
-}
+export 'package:mneme/features/diagnostics/diagnostic_error_hooks.dart'
+    show AppBlocObserver;
 
 /// Wires web runtime dependencies and boots the [App].
 ///
@@ -39,11 +26,10 @@ class AppBlocObserver extends BlocObserver {
 Future<void> bootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  FlutterError.onError = (details) {
-    log(details.exceptionAsString(), stackTrace: details.stack);
-  };
+  final logStore = DiagnosticLogStore();
+  await logStore.load();
 
-  Bloc.observer = const AppBlocObserver();
+  installDiagnosticErrorHandlers(logStore);
 
   final manifestUrl = resolveCorpusManifestUrl(isWeb: true);
   final demoMode = manifestUrl == null;
@@ -113,6 +99,7 @@ Future<void> bootstrap() async {
       resources: resources,
       manifestClient: manifestClient,
       speechModel: webSpeechModelResource,
+      diagnosticLogStore: logStore,
     ),
   );
 }

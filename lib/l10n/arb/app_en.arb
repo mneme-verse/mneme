@@ -2268,5 +2268,334 @@
     "preparingDatabase": "Preparing…",
     "@preparingDatabase": {
         "description": "Status label shown while finalizing an extracted database before use"
+    },
+    "studyRemindersTitle": "Study reminders",
+    "@studyRemindersTitle": {
+        "description": "Settings toggle title for local study reminders"
+    },
+    "studyRemindersSubtitle": "Gentle local notification only when stanzas are ready to revisit.",
+    "@studyRemindersSubtitle": {
+        "description": "Settings helper text describing calm local reminders"
+    },
+    "studyRemindersTimeLabel": "Reminder time",
+    "@studyRemindersTimeLabel": {
+        "description": "Settings label for chosen reminder time of day"
+    },
+    "studyRemindersDaysLabel": "Days",
+    "@studyRemindersDaysLabel": {
+        "description": "Settings label above weekday filter chips for reminders"
+    },
+    "studyRemindersAtLeastOneDay": "Choose at least one day to receive reminders.",
+    "@studyRemindersAtLeastOneDay": {
+        "description": "Hint shown when user tries to deselect the last weekday"
+    },
+    "studyRemindersPermissionDenied": "Notifications are disabled for Mneme. Enable them in Android settings to receive reminders.",
+    "@studyRemindersPermissionDenied": {
+        "description": "Calm warning shown when notification permission is denied"
+    },
+    "studyRemindersEnabledSnack": "Study reminders enabled",
+    "@studyRemindersEnabledSnack": {
+        "description": "Snackbar confirming reminders were turned on"
+    },
+    "studyRemindersChannelName": "Study reminders",
+    "@studyRemindersChannelName": {
+        "description": "Android notification channel name for local study reminders"
+    },
+    "studyRemindersChannelDesc": "Gentle reminders when poems or stanzas are ready to revisit.",
+    "@studyRemindersChannelDesc": {
+        "description": "Android notification channel description for study reminders"
+    },
+    "studyRemindersNotificationTitle": "Mneme",
+    "@studyRemindersNotificationTitle": {
+        "description": "Title of scheduled local reminder notifications"
+    },
+    "studyRemindersBodyWithPoem": "{count, plural, =1{1 stanza ready to revisit — «{title}»} other{{count} stanzas ready to revisit, including «{title}»}}",
+    "@studyRemindersBodyWithPoem": {
+        "description": "Calm reminder body including a built-in corpus poem title",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            },
+            "title": {
+                "type": "String"
+            }
+        }
+    },
+    "studyRemindersBodyNeutral": "{count, plural, =1{1 stanza is ready for a quiet review.} other{{count} stanzas are ready for a quiet review.}}",
+    "@studyRemindersBodyNeutral": {
+        "description": "Calm neutral reminder body without poem title (used for user-imported texts or fallback)",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "reminderOptInTitle": "Gentle reminders",
+    "@reminderOptInTitle": {
+        "description": "Heading of the one-time non-modal reminder opt-in card"
+    },
+    "reminderOptInBody": "Get a quiet evening reminder only when you have stanzas ready to revisit. Stored locally on this device.",
+    "@reminderOptInBody": {
+        "description": "Body copy of the one-time reminder opt-in card"
+    },
+    "reminderOptInEnable": "Enable",
+    "@reminderOptInEnable": {
+        "description": "Primary action on the reminder opt-in card"
+    },
+    "reminderOptInDismiss": "Not now",
+    "@reminderOptInDismiss": {
+        "description": "Dismiss action on the reminder opt-in card"
+    },
+    "weekdayShortMon": "Mon",
+    "@weekdayShortMon": {
+        "description": "Short Monday label"
+    },
+    "weekdayShortTue": "Tue",
+    "@weekdayShortTue": {
+        "description": "Short Tuesday label"
+    },
+    "weekdayShortWed": "Wed",
+    "@weekdayShortWed": {
+        "description": "Short Wednesday label"
+    },
+    "weekdayShortThu": "Thu",
+    "@weekdayShortThu": {
+        "description": "Short Thursday label"
+    },
+    "weekdayShortFri": "Fri",
+    "@weekdayShortFri": {
+        "description": "Short Friday label"
+    },
+    "weekdayShortSat": "Sat",
+    "@weekdayShortSat": {
+        "description": "Short Saturday label"
+    },
+    "weekdayShortSun": "Sun",
+    "@weekdayShortSun": {
+        "description": "Short Sunday label"
+    },
+    "diagnosticsSettingsSpeechTitle": "Microphone & speech diagnostics",
+    "@diagnosticsSettingsSpeechTitle": {
+        "description": "Settings row in Speech section opening diagnostics screen"
+    },
+    "diagnosticsSettingsSpeechSubtitle": "Check microphone signal, sample rate, and local speech model",
+    "@diagnosticsSettingsSpeechSubtitle": {
+        "description": "Subtitle for Speech diagnostics row in Settings"
+    },
+    "diagnosticsSettingsAboutTitle": "Report a problem & diagnostics",
+    "@diagnosticsSettingsAboutTitle": {
+        "description": "Settings row in About section opening diagnostics report composer"
+    },
+    "diagnosticsSettingsAboutSubtitle": "Review local technical log and share a report manually",
+    "@diagnosticsSettingsAboutSubtitle": {
+        "description": "Subtitle for Report a problem row in Settings"
+    },
+    "diagnosticsActionButton": "Diagnostics",
+    "@diagnosticsActionButton": {
+        "description": "Compact button label opening diagnostics from recitation error states"
+    },
+    "diagnosticsPageTitle": "Diagnostics & Feedback",
+    "@diagnosticsPageTitle": {
+        "description": "AppBar title of the diagnostics screen"
+    },
+    "diagnosticsPrivacyBanner": "Private and local only. Nothing is sent automatically — you preview every report before choosing to email, copy, or file an issue.",
+    "@diagnosticsPrivacyBanner": {
+        "description": "Top privacy notice on the diagnostics screen"
+    },
+    "diagnosticsStatusTitle": "System status",
+    "@diagnosticsStatusTitle": {
+        "description": "Status card heading on diagnostics screen"
+    },
+    "diagnosticsMicPermissionLabel": "Microphone permission",
+    "@diagnosticsMicPermissionLabel": {
+        "description": "Label for microphone permission status"
+    },
+    "diagnosticsPermissionNotChecked": "Not checked yet",
+    "@diagnosticsPermissionNotChecked": {
+        "description": "Permission state before test runs"
+    },
+    "diagnosticsPermissionGranted": "Granted",
+    "@diagnosticsPermissionGranted": {
+        "description": "Granted permission label"
+    },
+    "diagnosticsPermissionDenied": "Denied",
+    "@diagnosticsPermissionDenied": {
+        "description": "Denied permission label"
+    },
+    "diagnosticsSpeechModelLabel": "Speech model",
+    "@diagnosticsSpeechModelLabel": {
+        "description": "Label for speech model row"
+    },
+    "diagnosticsSpeechModelNone": "None installed",
+    "@diagnosticsSpeechModelNone": {
+        "description": "Value when no speech model is installed"
+    },
+    "diagnosticsActiveLanguagesLabel": "Active languages",
+    "@diagnosticsActiveLanguagesLabel": {
+        "description": "Label for active languages row"
+    },
+    "diagnosticsInstalledModulesLabel": "Offline modules",
+    "@diagnosticsInstalledModulesLabel": {
+        "description": "Label for offline modules row"
+    },
+    "diagnosticsDeviceLabel": "Device & OS",
+    "@diagnosticsDeviceLabel": {
+        "description": "Label for device and OS row"
+    },
+    "diagnosticsAbisLabel": "Supported ABIs",
+    "@diagnosticsAbisLabel": {
+        "description": "Label for CPU ABIs row"
+    },
+    "diagnosticsTimeZoneLabel": "Time zone",
+    "@diagnosticsTimeZoneLabel": {
+        "description": "Label for device timezone row"
+    },
+    "diagnosticsNoneValue": "none",
+    "@diagnosticsNoneValue": {
+        "description": "Fallback value for empty metadata lists"
+    },
+    "diagnosticsMicCheckTitle": "Microphone & speech check",
+    "@diagnosticsMicCheckTitle": {
+        "description": "Card title for the microphone test section"
+    },
+    "diagnosticsMicCheckDescription": "Runs a brief local capture to verify microphone signal, sample rate, and optional speech model startup.",
+    "@diagnosticsMicCheckDescription": {
+        "description": "Description of the microphone check"
+    },
+    "diagnosticsModelNotInstalledNote": "No speech model is installed for the active language. Running this check verifies your microphone signal only.",
+    "@diagnosticsModelNotInstalledNote": {
+        "description": "Note shown when running diagnostics without a speech model"
+    },
+    "diagnosticsStartCheckButton": "Start check",
+    "@diagnosticsStartCheckButton": {
+        "description": "Button starting the microphone test"
+    },
+    "diagnosticsStopCheckButton": "Stop check",
+    "@diagnosticsStopCheckButton": {
+        "description": "Button stopping the microphone test"
+    },
+    "diagnosticsAudioLevelLabel": "Live input level",
+    "@diagnosticsAudioLevelLabel": {
+        "description": "Label above the live microphone level meter"
+    },
+    "diagnosticsOpenSettingsFailed": "Could not open app settings on this device.",
+    "@diagnosticsOpenSettingsFailed": {
+        "description": "Snackbar when system app settings cannot be launched"
+    },
+    "diagnosticsCaptureDurationLabel": "Capture duration",
+    "@diagnosticsCaptureDurationLabel": {
+        "description": "Label for capture duration metric"
+    },
+    "diagnosticsPeakLevelLabel": "Peak signal",
+    "@diagnosticsPeakLevelLabel": {
+        "description": "Label for peak signal metric"
+    },
+    "diagnosticsSampleRateLabel": "Sample rate",
+    "@diagnosticsSampleRateLabel": {
+        "description": "Label for sample rate metric"
+    },
+    "diagnosticsResampledSuffix": "resampled",
+    "@diagnosticsResampledSuffix": {
+        "description": "Suffix indicating audio stream resampling occurred"
+    },
+    "diagnosticsModelLoadLabel": "Model load time",
+    "@diagnosticsModelLoadLabel": {
+        "description": "Label for model startup duration"
+    },
+    "diagnosticsTranscribeTimeLabel": "Transcribe time",
+    "@diagnosticsTranscribeTimeLabel": {
+        "description": "Label for transcription duration"
+    },
+    "diagnosticsSpeechDetectedLabel": "Signal detected",
+    "@diagnosticsSpeechDetectedLabel": {
+        "description": "Label for signal detection metric"
+    },
+    "diagnosticsYesValue": "Yes",
+    "@diagnosticsYesValue": {
+        "description": "Affirmative boolean value"
+    },
+    "diagnosticsNoValue": "No",
+    "@diagnosticsNoValue": {
+        "description": "Negative boolean value"
+    },
+    "diagnosticsNearSilentWarning": "Audio signal was near silent. Check microphone muting, input distance, or system permissions and try again.",
+    "@diagnosticsNearSilentWarning": {
+        "description": "Warning shown when mic capture was near silent"
+    },
+    "diagnosticsCheckErrorLabel": "Check error",
+    "@diagnosticsCheckErrorLabel": {
+        "description": "Label for microphone check error message"
+    },
+    "diagnosticsEphemeralPreviewTitle": "Preview transcript",
+    "@diagnosticsEphemeralPreviewTitle": {
+        "description": "Heading for on-screen-only test transcript box"
+    },
+    "diagnosticsEphemeralPreviewDisclaimer": "Shown on screen only — never included in logs or reports.",
+    "@diagnosticsEphemeralPreviewDisclaimer": {
+        "description": "Privacy disclaimer under ephemeral transcript preview"
+    },
+    "diagnosticsEphemeralPreviewEmpty": "No speech text recognized during this check.",
+    "@diagnosticsEphemeralPreviewEmpty": {
+        "description": "Fallback text when preview transcript is empty"
+    },
+    "diagnosticsLocalLogTitle": "Local technical log",
+    "@diagnosticsLocalLogTitle": {
+        "description": "Card heading for the local ring-buffer log"
+    },
+    "diagnosticsClearLogButton": "Clear log",
+    "@diagnosticsClearLogButton": {
+        "description": "Button clearing the local technical log"
+    },
+    "diagnosticsLogEmptyMessage": "No technical events recorded on this device.",
+    "@diagnosticsLogEmptyMessage": {
+        "description": "Empty state for local technical log"
+    },
+    "diagnosticsLogStackLabel": "Stack excerpt",
+    "@diagnosticsLogStackLabel": {
+        "description": "Label above truncated stack trace excerpt"
+    },
+    "diagnosticsLogClearedSnackbar": "Local technical log cleared.",
+    "@diagnosticsLogClearedSnackbar": {
+        "description": "Snackbar confirming log clearance"
+    },
+    "diagnosticsReportTitle": "Report a problem",
+    "@diagnosticsReportTitle": {
+        "description": "Card heading for report preview and share actions"
+    },
+    "diagnosticsReportPrivacyNote": "Review the technical summary below. No poem text, titles, audio, or spoken transcripts are ever added.",
+    "@diagnosticsReportPrivacyNote": {
+        "description": "Privacy note above report preview"
+    },
+    "diagnosticsEmailButton": "Email",
+    "@diagnosticsEmailButton": {
+        "description": "Action button opening mailto report draft"
+    },
+    "diagnosticsGithubButton": "GitHub Issue",
+    "@diagnosticsGithubButton": {
+        "description": "Action button opening GitHub Issue draft"
+    },
+    "diagnosticsCopyReportButton": "Copy report",
+    "@diagnosticsCopyReportButton": {
+        "description": "Action button copying diagnostic report text"
+    },
+    "diagnosticsCopiedSnackbar": "Diagnostic report copied to clipboard.",
+    "@diagnosticsCopiedSnackbar": {
+        "description": "Snackbar confirming report copy"
+    },
+    "diagnosticsEmailFallbackSnackbar": "Could not open an email app. Report copied to clipboard.",
+    "@diagnosticsEmailFallbackSnackbar": {
+        "description": "Snackbar when mail app launch fails and report is copied"
+    },
+    "diagnosticsGithubFallbackSnackbar": "Could not open GitHub in a browser. Report copied to clipboard.",
+    "@diagnosticsGithubFallbackSnackbar": {
+        "description": "Snackbar when browser launch fails and report is copied"
+    },
+    "diagnosticsReportEmailSubject": "Mneme issue report",
+    "@diagnosticsReportEmailSubject": {
+        "description": "Default subject line for diagnostic emails"
+    },
+    "diagnosticsReportGithubTitle": "Issue report",
+    "@diagnosticsReportGithubTitle": {
+        "description": "Default issue title for GitHub diagnostic reports"
     }
 }

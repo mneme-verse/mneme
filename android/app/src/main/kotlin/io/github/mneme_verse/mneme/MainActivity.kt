@@ -12,6 +12,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var audioPlayer: RecitationAudioPlayer? = null
@@ -156,19 +157,39 @@ class MainActivity : FlutterActivity() {
                     val rawUrl = call.argument<String>("url")
                     val uri = rawUrl?.let { Uri.parse(it) }
                     val scheme = uri?.scheme?.lowercase()
-                    if (uri == null || (scheme != "http" && scheme != "https")) {
+                    if (uri == null || (scheme != "http" && scheme != "https" && scheme != "mailto")) {
                         result.success(false)
                         return@setMethodCallHandler
                     }
                     try {
-                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addCategory(Intent.CATEGORY_BROWSABLE)
+                        val intent = if (scheme == "mailto") {
+                            Intent(Intent.ACTION_SENDTO, uri)
+                        } else {
+                            Intent(Intent.ACTION_VIEW, uri).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
                         }
                         startActivity(intent)
                         result.success(true)
                     } catch (_: Exception) {
                         result.success(false)
                     }
+                }
+                "getLocalTimeZone" -> {
+                    result.success(TimeZone.getDefault().id)
+                }
+                "getDeviceDiagnosticsInfo" -> {
+                    result.success(
+                        mapOf(
+                            "brand" to Build.BRAND,
+                            "manufacturer" to Build.MANUFACTURER,
+                            "model" to Build.MODEL,
+                            "androidVersion" to Build.VERSION.RELEASE,
+                            "sdkInt" to Build.VERSION.SDK_INT,
+                            "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+                            "timeZoneId" to TimeZone.getDefault().id,
+                        ),
+                    )
                 }
                 else -> result.notImplemented()
             }

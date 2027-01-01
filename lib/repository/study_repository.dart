@@ -1070,6 +1070,9 @@ class StudyRepository {
     return (await dueCount(asOf: asOf, activePoemKeys: activePoemKeys)) > 0;
   }
 
+  /// Returns all stored whole-poem FSRS cards.
+  Future<List<StudyCard>> allStudyCards() => _db.select(_db.studyCards).get();
+
   /// Returns all unique poem keys currently enrolled in study.
   Future<Set<String>> studiedPoemKeys() async {
     final cards = await _db.select(_db.studyCards).get();

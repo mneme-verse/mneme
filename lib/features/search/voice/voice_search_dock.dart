@@ -226,6 +226,8 @@ class VoiceDockPanel extends StatelessWidget {
     this.cancelKey = const ValueKey('voice-search-cancel'),
     this.openSettingsKey = const ValueKey('voice-search-open-settings'),
     this.retryKey = const ValueKey('voice-search-retry'),
+    this.diagnosticsKey = const ValueKey('voice-search-open-diagnostics'),
+    this.onOpenDiagnostics,
     this.footer,
     this.standaloneFooterBuilder,
     super.key,
@@ -254,12 +256,14 @@ class VoiceDockPanel extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onRetry;
   final ValueChanged<String>? onLanguageSelected;
+  final VoidCallback? onOpenDiagnostics;
 
   final Key dockKey;
   final Key prepareProgressKey;
   final Key cancelKey;
   final Key openSettingsKey;
   final Key retryKey;
+  final Key diagnosticsKey;
 
   Widget _buildShell(
     BuildContext context, {
@@ -356,6 +360,8 @@ class VoiceDockPanel extends StatelessWidget {
           cancelKey: cancelKey,
           openSettingsKey: openSettingsKey,
           retryKey: retryKey,
+          diagnosticsKey: diagnosticsKey,
+          onOpenDiagnostics: onOpenDiagnostics,
           footer: footer,
         ),
       );
@@ -416,6 +422,8 @@ class _VoiceDockStatusBody extends StatelessWidget {
     required this.cancelKey,
     required this.openSettingsKey,
     required this.retryKey,
+    required this.diagnosticsKey,
+    required this.onOpenDiagnostics,
     required this.footer,
   });
 
@@ -430,11 +438,13 @@ class _VoiceDockStatusBody extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onRetry;
   final ValueChanged<String>? onLanguageSelected;
+  final VoidCallback? onOpenDiagnostics;
 
   final Key prepareProgressKey;
   final Key cancelKey;
   final Key openSettingsKey;
   final Key retryKey;
+  final Key diagnosticsKey;
 
   @override
   Widget build(BuildContext context) {
@@ -503,6 +513,13 @@ class _VoiceDockStatusBody extends StatelessWidget {
                     },
                     icon: const Icon(Icons.settings_outlined, size: 18),
                     label: Text(l10n.openAppSettings),
+                  ),
+                if (onOpenDiagnostics != null)
+                  OutlinedButton.icon(
+                    key: diagnosticsKey,
+                    onPressed: onOpenDiagnostics,
+                    icon: const Icon(Icons.troubleshoot_outlined, size: 18),
+                    label: Text(l10n.diagnosticsActionButton),
                   ),
                 FilledButton.tonalIcon(
                   key: retryKey,

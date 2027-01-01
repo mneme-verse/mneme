@@ -13,11 +13,17 @@ import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/app/widgets/language_resource_tree.dart';
 import 'package:mneme/app/widgets/theme_style_picker.dart';
+import 'package:mneme/features/diagnostics/diagnostics_launcher.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
+import 'package:mneme/features/reminders/study_reminder_config.dart';
+import 'package:mneme/features/reminders/study_reminder_l10n.dart';
+import 'package:mneme/features/reminders/study_reminder_service.dart';
+import 'package:mneme/features/reminders/widgets/study_reminders_section.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
+import 'package:mneme/resources/app_settings_launcher.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/download_manager_cubit.dart';
@@ -199,12 +205,156 @@ class _SettingsViewState extends State<SettingsView> {
   String _searchQuery = '';
   WebSessionController? _webSession;
   Object? _routeToken;
+  bool _reminderPermissionDenied = false;
 
   @override
   void initState() {
     super.initState();
     _webSession = maybeReadWebSession(context);
     _routeToken = _webSession?.registerRoute(const SavedSettingsRoute());
+    unawaited(_refreshReminderPermission());
+  }
+
+  StudyReminderService? _maybeReadReminderService(BuildContext context) {
+    try {
+      return context.read<StudyReminderService>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  Future<void> _refreshReminderPermission() async {
+    if (!canUseStudyReminders(isWeb: widget.isWeb, platform: widget.platform)) {
+      return;
+    }
+    final service = _maybeReadReminderService(context);
+    if (service == null) return;
+    final prefs = _maybeReadPrefs(context);
+    final enabled = await service.areNotificationsEnabled();
+    final wantEnabled = prefs?.state.studyReminders.enabled ?? false;
+    if (!mounted) return;
+    setState(() => _reminderPermissionDenied = wantEnabled && !enabled);
+  }
+
+  Future<void> _toggleReminders(
+    BuildContext context,
+    AppPreferencesCubit prefsCubit,
+    bool enabled,
+  ) async {
+    final l10n = context.l10n;
+    final messenger = ScaffoldMessenger.of(context);
+    final service = _maybeReadReminderService(context);
+    final current = prefsCubit.state.studyReminders;
+    if (!enabled) {
+      setState(() => _reminderPermissionDenied = false);
+      await prefsCubit.setStudyReminders(current.copyWith(enabled: false));
+      return;
+    }
+    var granted = true;
+    if (service != null) {
+      granted = await service.requestPermission();
+    }
+    if (!mounted) return;
+    if (!granted) {
+      setState(() => _reminderPermissionDenied = true);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(l10n.studyRemindersPermissionDenied),
+          action:
+              canOpenAppSettings(
+                isWeb: widget.isWeb,
+                platform: widget.platform,
+              )
+              ? SnackBarAction(
+                  label: l10n.openAppSettings,
+                  onPressed: () => unawaited(
+                    openSystemAppSettings(
+                      isWeb: widget.isWeb,
+                      platform: widget.platform,
+                    ),
+                  ),
+                )
+              : null,
+        ),
+      );
+      return;
+    }
+    setState(() => _reminderPermissionDenied = false);
+    await prefsCubit.setStudyReminders(
+      current.copyWith(enabled: true, promptDismissed: true),
+    );
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(content: Text(l10n.studyRemindersEnabledSnack)),
+    );
+  }
+
+  Future<void> _pickReminderTime(
+    BuildContext context,
+    AppPreferencesCubit prefsCubit,
+  ) async {
+    final current = prefsCubit.state.studyReminders;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: current.hour, minute: current.minute),
+    );
+    if (picked == null || !mounted) return;
+    await prefsCubit.setStudyReminders(
+      current.copyWith(hour: picked.hour, minute: picked.minute),
+    );
+  }
+
+  Future<void> _toggleReminderWeekday(
+    AppPreferencesCubit prefsCubit,
+    int day,
+  ) async {
+    final current = prefsCubit.state.studyReminders;
+    final next = Set<int>.of(current.weekdays);
+    if (next.contains(day)) {
+      if (next.length <= 1) return;
+      next.remove(day);
+    } else {
+      next.add(day);
+    }
+    await prefsCubit.setStudyReminders(current.copyWith(weekdays: next));
+  }
+
+  void _openDiagnostics(
+    BuildContext context,
+    SettingsState state, {
+    required bool initialFocusReport,
+  }) {
+    final activeLangs = state.languages;
+    final modules = <String, List<String>>{};
+    for (final lang in activeLangs) {
+      final list = <String>[
+        if (state.installedLanguages[lang] ?? true) 'catalog',
+        if (state.ftsInstalledByLanguage[lang] ?? false) 'fts',
+        if (state.embeddingModelInstalled &&
+            (state.vectorsInstalledByLanguage[lang] ?? false))
+          'semantic',
+      ];
+      modules[lang] = list;
+    }
+    final installedModels = <String>[
+      for (final m in state.models)
+        if (m.isInstalled) m.resource.id,
+    ];
+    Navigator.of(context).push(
+      buildDiagnosticsRoute(
+        context,
+        initialFocusReport: initialFocusReport,
+        activeLanguages: activeLangs,
+        installedModulesByLanguage: modules,
+        selectedSpeechModelsByLanguage: state.selectedModelIdsByLanguage,
+        installedSpeechModels: installedModels,
+        activeLanguage: state.language,
+        activeModelId: state.selectedModelId,
+        onOpenExternalUrl: widget.onOpenExternalUrl,
+        isWeb: widget.isWeb,
+        platform: widget.platform,
+      ),
+    );
   }
 
   @override
@@ -508,67 +658,111 @@ class _SettingsViewState extends State<SettingsView> {
 
       // 2. Study
       final studyTitle = l10n.settingsSectionStudy;
+      final studyItems = <Widget>[];
       if (_matchesSearch([
         studyTitle,
         l10n.dailyNewChunksSetting,
         l10n.dailyNewChunksHint,
       ])) {
+        studyItems.add(
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        l10n.dailyNewChunksSetting,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${prefsState.dailyNewChunkLimit}',
+                      key: const ValueKey('settings-daily-new-limit-value'),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  l10n.dailyNewChunksHint,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                Slider(
+                  key: const ValueKey('settings-daily-new-limit-slider'),
+                  min: AppPreferencesCubit.minDailyNewChunkLimit.toDouble(),
+                  max: AppPreferencesCubit.maxDailyNewChunkLimit.toDouble(),
+                  divisions:
+                      AppPreferencesCubit.maxDailyNewChunkLimit -
+                      AppPreferencesCubit.minDailyNewChunkLimit,
+                  value: prefsState.dailyNewChunkLimit.toDouble(),
+                  label: '${prefsState.dailyNewChunkLimit}',
+                  onChanged: (value) => unawaited(
+                    prefsCubit.setDailyNewChunkLimit(value.round()),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      if (canUseStudyReminders(
+            isWeb: widget.isWeb,
+            platform: widget.platform,
+          ) &&
+          _matchesSearch([
+            studyTitle,
+            l10n.studyRemindersTitle,
+            l10n.studyRemindersSubtitle,
+            l10n.studyRemindersTimeLabel,
+            l10n.studyRemindersDaysLabel,
+            'reminders',
+            'notifications',
+            'напоминания',
+            'уведомления',
+          ])) {
+        studyItems.add(
+          StudyRemindersSection(
+            title: l10n.studyRemindersTitle,
+            subtitle: l10n.studyRemindersSubtitle,
+            timeLabel: l10n.studyRemindersTimeLabel,
+            daysLabel: l10n.studyRemindersDaysLabel,
+            weekdayLabels: reminderWeekdayLabelsFromL10n(l10n),
+            permissionDeniedText: l10n.studyRemindersPermissionDenied,
+            openSettingsLabel: l10n.openAppSettings,
+            atLeastOneDayHint: l10n.studyRemindersAtLeastOneDay,
+            config: prefsState.studyReminders,
+            permissionDenied: _reminderPermissionDenied,
+            onToggle: (enabled) =>
+                unawaited(_toggleReminders(context, prefsCubit, enabled)),
+            onPickTime: () => unawaited(_pickReminderTime(context, prefsCubit)),
+            onToggleWeekday: (day) =>
+                unawaited(_toggleReminderWeekday(prefsCubit, day)),
+            onOpenSystemSettings: () => unawaited(
+              openSystemAppSettings(
+                isWeb: widget.isWeb,
+                platform: widget.platform,
+              ),
+            ),
+          ),
+        );
+      }
+      if (studyItems.isNotEmpty) {
         sections.addAll([
           _SettingsSectionHeader(
             icon: Icons.school_outlined,
             title: studyTitle,
           ),
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          l10n.dailyNewChunksSetting,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${prefsState.dailyNewChunkLimit}',
-                        key: const ValueKey('settings-daily-new-limit-value'),
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    l10n.dailyNewChunksHint,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  Slider(
-                    key: const ValueKey('settings-daily-new-limit-slider'),
-                    min: AppPreferencesCubit.minDailyNewChunkLimit.toDouble(),
-                    max: AppPreferencesCubit.maxDailyNewChunkLimit.toDouble(),
-                    divisions:
-                        AppPreferencesCubit.maxDailyNewChunkLimit -
-                        AppPreferencesCubit.minDailyNewChunkLimit,
-                    value: prefsState.dailyNewChunkLimit.toDouble(),
-                    label: '${prefsState.dailyNewChunkLimit}',
-                    onChanged: (value) => unawaited(
-                      prefsCubit.setDailyNewChunkLimit(value.round()),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          _cardWithDividers(studyItems),
         ]);
       }
     }
@@ -973,6 +1167,32 @@ class _SettingsViewState extends State<SettingsView> {
       }
     }
 
+    if (_matchesSearch([
+      speechTitle,
+      l10n.speechModel,
+      l10n.diagnosticsSettingsSpeechTitle,
+      l10n.diagnosticsSettingsSpeechSubtitle,
+      'diagnostics',
+      'microphone',
+      'диагностика',
+      'микрофон',
+    ])) {
+      speechItems.add(
+        ListTile(
+          key: const ValueKey('settings-diagnostics-speech'),
+          leading: const Icon(Icons.troubleshoot_outlined),
+          title: Text(l10n.diagnosticsSettingsSpeechTitle),
+          subtitle: Text(l10n.diagnosticsSettingsSpeechSubtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _openDiagnostics(
+            context,
+            state,
+            initialFocusReport: false,
+          ),
+        ),
+      );
+    }
+
     final showSpeechNote = speechItems.isNotEmpty && state.isWeb;
     final showSpeechError =
         state.error != null && _matchesSearch([speechTitle, l10n.speechModel]);
@@ -1020,6 +1240,32 @@ class _SettingsViewState extends State<SettingsView> {
     // 5. About & attribution
     final aboutTitle = l10n.settingsSectionAbout;
     final aboutItems = <Widget>[];
+    if (_matchesSearch([
+      aboutTitle,
+      l10n.diagnosticsSettingsAboutTitle,
+      l10n.diagnosticsSettingsAboutSubtitle,
+      'report',
+      'feedback',
+      'diagnostics',
+      'проблема',
+      'отчёт',
+      'диагностика',
+    ])) {
+      aboutItems.add(
+        ListTile(
+          key: const ValueKey('settings-report-problem'),
+          leading: const Icon(Icons.bug_report_outlined),
+          title: Text(l10n.diagnosticsSettingsAboutTitle),
+          subtitle: Text(l10n.diagnosticsSettingsAboutSubtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _openDiagnostics(
+            context,
+            state,
+            initialFocusReport: true,
+          ),
+        ),
+      );
+    }
     if (_matchesSearch([
       aboutTitle,
       l10n.websiteTitle,

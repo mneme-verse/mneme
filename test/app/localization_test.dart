@@ -397,10 +397,21 @@ void main() {
         expect(find.text('Системный'), findsOneWidget);
         expect(find.text('Оформление'), findsOneWidget);
         expect(find.text('Размер шрифта'), findsOneWidget);
-        await tester.drag(find.byType(ListView), const Offset(0, -600));
-        await tester.pumpAndSettle();
+        final listScrollable = find.byType(Scrollable).first;
+        final scrollableState = tester.state<ScrollableState>(listScrollable);
+        for (
+          var offset = 0.0;
+          find.textContaining('МБ').evaluate().isEmpty &&
+              offset < scrollableState.position.maxScrollExtent;
+          offset += 250
+        ) {
+          scrollableState.position.jumpTo(
+            (offset + 250).clamp(0, scrollableState.position.maxScrollExtent),
+          );
+          await tester.pumpAndSettle();
+        }
         expect(find.textContaining('МБ'), findsWidgets);
-        await tester.drag(find.byType(ListView), const Offset(0, 600));
+        scrollableState.position.jumpTo(0);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
