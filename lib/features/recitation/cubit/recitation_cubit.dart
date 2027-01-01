@@ -319,6 +319,22 @@ class RecitationCubit extends Cubit<RecitationState> {
     emit(state.copyWith(phase: RecitationPhase.idle));
   }
 
+  /// Cancels the active take, clearing location, feedback, and hypothesis
+  /// while preserving any previously completed poems in the session.
+  void cancelCurrentAttempt() {
+    _attempt++;
+    _sessionId++;
+    _pendingText = null;
+    _undownloadedCandidateKeys = const <String>{};
+    _resetCursor();
+    emit(
+      RecitationState(
+        phase: RecitationPhase.idle,
+        completed: state.completed,
+      ),
+    );
+  }
+
   /// Commits the currently located poem and prepares for the next poem
   /// without stopping the recording.
   CompletedRecitation? nextPoem() {

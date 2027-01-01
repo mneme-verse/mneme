@@ -817,7 +817,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('author-back-button')));
     await tester.pumpAndSettle();
 
-    // Open desktop voice search dock and cancel.
+    // Open desktop voice search dock (error/preparing without fake driver)
+    // and cancel.
     await tester.tap(find.byKey(const ValueKey('home-voice-search-button')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

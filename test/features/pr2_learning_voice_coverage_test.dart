@@ -909,7 +909,6 @@ void main() {
               body: VoiceSearchDock(
                 controller: mockVoice,
                 platform: TargetPlatform.android,
-                onStop: () {},
                 onCancel: () {},
                 onRetry: () {},
                 onLanguageSelected: (_) {},

@@ -1411,7 +1411,9 @@ void main() {
           find.byKey(const ValueKey('chunk-voice-search-button')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('voice-search-stop')));
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
         await tester.pumpAndSettle();
 
         // Grade -> calls onCompleted in embedded mode.

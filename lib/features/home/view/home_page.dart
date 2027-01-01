@@ -1185,7 +1185,9 @@ class _HomeViewState extends State<HomeView> {
   Future<void> _toggleVoiceSearch() async {
     final voice = _voice;
     if (voice == null) return;
-    if (voice.isOpen) {
+    if (voice.phase == VoiceSearchPhase.listening ||
+        voice.phase == VoiceSearchPhase.preparing ||
+        voice.phase == VoiceSearchPhase.downloading) {
       await voice.stopAndKeepQuery();
       return;
     }
@@ -2265,7 +2267,6 @@ class _HomeViewState extends State<HomeView> {
           if (_voice case final voice?)
             VoiceSearchDock(
               controller: voice,
-              onStop: () => unawaited(voice.stopAndKeepQuery()),
               onCancel: () => unawaited(voice.cancel()),
               onRetry: () => unawaited(
                 voice.retry(confirmDownload: _confirmVoiceModelDownload),
@@ -2277,10 +2278,12 @@ class _HomeViewState extends State<HomeView> {
                   confirmDownload: _confirmVoiceModelDownload,
                 ),
               ),
-              footerBuilder: (context, lang) => VoiceFtsIndexHint(
+              modelIdResolver: _resolveSpeechModelId,
+              footerBuilder: (context, lang, shellBuilder) => VoiceFtsIndexHint(
                 key: ValueKey('voice-fts-index-$lang'),
                 language: lang,
                 onInstalled: _onVoiceFtsInstalled,
+                shellBuilder: shellBuilder,
               ),
             ),
         ],
@@ -2295,61 +2298,87 @@ class _HomeViewState extends State<HomeView> {
     shape: const CircleBorder(),
   );
 
+  VoiceButtonVisualState _voiceButtonState(VoiceSearchPhase phase) =>
+      switch (phase) {
+        VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
+        VoiceSearchPhase.preparing ||
+        VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
+        VoiceSearchPhase.idle ||
+        VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+      };
+
   Widget _buildSearchBar() {
     final l10n = context.l10n;
-    final scheme = Theme.of(context).colorScheme;
     final voice = _voice;
-    return SearchBar(
-      key: const ValueKey('home-search-input'),
-      controller: _searchController,
-      elevation: const WidgetStatePropertyAll<double>(0),
-      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-        EdgeInsetsDirectional.only(start: 12, end: 8),
-      ),
-      leading: const Icon(Icons.search),
-      trailing: [
-        if (_query.isNotEmpty)
-          IconButton(
-            key: const ValueKey('home-search-clear'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.clearSearch,
-            icon: const Icon(Icons.close),
-            onPressed: _clearQuery,
-          ),
-        if (voice != null)
-          ListenableBuilder(
-            listenable: voice,
-            builder: (context, _) {
-              final active = voice.isOpen;
-              return IconButton(
-                key: const ValueKey('home-voice-search-button'),
+
+    void onChanged(String value) {
+      _stopVoiceIfOpen();
+      _voice?.discardPendingFinalTranscript();
+      setState(() {
+        _query = value;
+        _authorsExpanded = false;
+        _passagesExpanded = false;
+        _selectedPoem = null;
+        _selectedChunks = null;
+        _pendingPoemKey = null;
+        _pendingChunkId = null;
+      });
+      if (value.trim().isNotEmpty) {
+        _maybeLoadIndexManifest();
+      }
+      _syncHomeSession();
+      _load();
+    }
+
+    if (voice == null) {
+      return VoiceSearchBar(
+        key: const ValueKey('home-search-input'),
+        controller: _searchController,
+        hintText: l10n.searchOrReciteHint,
+        showVoiceButton: false,
+        trailing: [
+          if (_query.isNotEmpty)
+            IconButton(
+              key: const ValueKey('home-search-clear'),
+              style: _searchBarActionStyle,
+              tooltip: l10n.clearSearch,
+              icon: const Icon(Icons.close, size: 20),
+              onPressed: _clearQuery,
+            ),
+        ],
+        onChanged: onChanged,
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: voice,
+      builder: (context, _) {
+        final voiceState = _voiceButtonState(voice.phase);
+        final isListening = voiceState == VoiceButtonVisualState.listening;
+        return VoiceSearchBar(
+          key: const ValueKey('home-search-input'),
+          controller: _searchController,
+          hintText: l10n.searchOrReciteHint,
+          voiceState: voiceState,
+          audioLevel: voice.audioLevel,
+          silenceProgress: voice.silenceProgress,
+          voiceButtonKey: const ValueKey('home-voice-search-button'),
+          onVoicePressed: () => unawaited(_toggleVoiceSearch()),
+          onVoiceCancel: isListening
+              ? () => unawaited(voice.cancel(clearTranscript: true))
+              : null,
+          trailing: [
+            if (_query.isNotEmpty && !isListening)
+              IconButton(
+                key: const ValueKey('home-search-clear'),
                 style: _searchBarActionStyle,
-                tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                color: active ? scheme.primary : null,
-                icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
-                onPressed: () => unawaited(_toggleVoiceSearch()),
-              );
-            },
-          ),
-      ],
-      hintText: l10n.searchOrReciteHint,
-      onChanged: (value) {
-        _stopVoiceIfOpen();
-        _voice?.discardPendingFinalTranscript();
-        setState(() {
-          _query = value;
-          _authorsExpanded = false;
-          _passagesExpanded = false;
-          _selectedPoem = null;
-          _selectedChunks = null;
-          _pendingPoemKey = null;
-          _pendingChunkId = null;
-        });
-        if (value.trim().isNotEmpty) {
-          _maybeLoadIndexManifest();
-        }
-        _syncHomeSession();
-        _load();
+                tooltip: l10n.clearSearch,
+                icon: const Icon(Icons.close, size: 20),
+                onPressed: _clearQuery,
+              ),
+          ],
+          onChanged: onChanged,
+        );
       },
     );
   }

@@ -18,6 +18,7 @@ import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
+import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
@@ -149,6 +150,7 @@ class _RecitationPageState extends State<RecitationPage> {
   String? _error;
   bool _permissionDenied = false;
   bool _finalizing = false;
+  bool _canceling = false;
   RecitationStudySummary? _studySummary;
   TranscribePrepareProgress? _prepareProgress;
   bool _starting = false;
@@ -822,6 +824,29 @@ class _RecitationPageState extends State<RecitationPage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _cancel() async {
+    if (_finalizing || _canceling || !_driver.isListening) return;
+    _startEpoch++;
+    _audioLevel.value = 0;
+    _cubit.cancelCurrentAttempt();
+    setState(() {
+      _canceling = true;
+      _error = null;
+      _permissionDenied = false;
+      _downloadFailed = false;
+      _peekedPoemId = null;
+      _peekedLines = const <int>{};
+    });
+    _syncSessionBusy();
+    try {
+      await _driver.stop();
+    } on Object catch (_) {}
+    if (mounted) {
+      setState(() => _canceling = false);
+      _syncSessionBusy();
+    }
+  }
+
   Future<void> _persistCompletedPoems() {
     final completed = _cubit.state.completed;
     if (_savedCompletedCount >= completed.length) return _saveChain;
@@ -942,13 +967,21 @@ class _RecitationPageState extends State<RecitationPage> {
   @override
   Widget build(BuildContext context) {
     final languages = widget.availableLanguages ?? const <String>[];
-    final showLangSwitcher = widget.target == null && languages.length > 1;
+    final showLangSwitcher =
+        widget.target == null &&
+        languagesRequireModelSwitcher(
+          languages,
+          resolveModelId: (lang) =>
+              _maybeReadSelectedModel(context, lang) ??
+              speechModelIdForLanguage(lang),
+        );
     final showBackToSearch = widget.escalatedFromSearch;
+    final isListening = !_canceling && _driver.isListening;
     return BlocProvider.value(
       value: _cubit,
       child: _RecitationView(
         error: _error,
-        isListening: _driver.isListening,
+        isListening: isListening,
         prepareProgress: _prepareProgress,
         audioLevel: _audioLevel,
         player: _player,
@@ -960,6 +993,7 @@ class _RecitationPageState extends State<RecitationPage> {
         onLanguageChanged: _switchLanguage,
         onStart: _start,
         onStop: _stop,
+        onCancel: _cancel,
         onNextPoem: _nextPoem,
         onAuthorTap: (author) => unawaited(_handleAuthorTap(author)),
         onBackToSearch: showBackToSearch
@@ -995,6 +1029,7 @@ class _RecitationView extends StatelessWidget {
     required this.onLanguageChanged,
     required this.onStart,
     required this.onStop,
+    required this.onCancel,
     required this.onNextPoem,
     required this.onAuthorTap,
     required this.peekedLines,
@@ -1023,6 +1058,7 @@ class _RecitationView extends StatelessWidget {
   final ValueChanged<String> onLanguageChanged;
   final Future<void> Function() onStart;
   final Future<void> Function() onStop;
+  final Future<void> Function() onCancel;
   final VoidCallback onNextPoem;
   final ValueChanged<String> onAuthorTap;
   final VoidCallback? onBackToSearch;
@@ -1266,6 +1302,7 @@ class _RecitationView extends StatelessWidget {
             canAdvancePoem: target == null && located != null,
             onStart: onStart,
             onStop: onStop,
+            onCancel: onCancel,
             onNextPoem: onNextPoem,
             onCancelDownload: onCancelDownload,
           );
@@ -1556,6 +1593,7 @@ class _RecitationControls extends StatelessWidget {
     required this.canAdvancePoem,
     required this.onStart,
     required this.onStop,
+    required this.onCancel,
     required this.onNextPoem,
     required this.onCancelDownload,
   });
@@ -1568,12 +1606,14 @@ class _RecitationControls extends StatelessWidget {
   final bool canAdvancePoem;
   final Future<void> Function() onStart;
   final Future<void> Function() onStop;
+  final Future<void> Function() onCancel;
   final VoidCallback onNextPoem;
   final VoidCallback onCancelDownload;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final l10n = context.l10n;
     final progress = prepareProgress;
     final isDownloading =
@@ -1584,9 +1624,9 @@ class _RecitationControls extends StatelessWidget {
         : formatPrepareLabel(l10n, progress);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
+        color: scheme.surfaceContainerLow,
         border: Border(
-          top: BorderSide(color: theme.colorScheme.outlineVariant),
+          top: BorderSide(color: scheme.outlineVariant),
         ),
       ),
       child: SafeArea(
@@ -1638,10 +1678,15 @@ class _RecitationControls extends StatelessWidget {
                       FloatingActionButton.large(
                         onPressed: null,
                         tooltip: prepareLabel,
-                        child: const SizedBox(
+                        backgroundColor: scheme.primaryContainer,
+                        foregroundColor: scheme.onPrimaryContainer,
+                        child: SizedBox(
                           width: 28,
                           height: 28,
-                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: scheme.onPrimaryContainer,
+                          ),
                         ),
                       )
                     else if (isFinalizing)
@@ -1649,24 +1694,49 @@ class _RecitationControls extends StatelessWidget {
                         key: const ValueKey('recitation-finalizing-fab'),
                         onPressed: null,
                         tooltip: l10n.transcribing,
-                        child: const SizedBox(
+                        backgroundColor: scheme.primaryContainer,
+                        foregroundColor: scheme.onPrimaryContainer,
+                        child: SizedBox(
                           width: 28,
                           height: 28,
-                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: scheme.onPrimaryContainer,
+                          ),
                         ),
                       )
                     else if (isListening)
-                      FloatingActionButton.large(
-                        onPressed: onStop,
-                        tooltip: l10n.stop,
-                        backgroundColor: theme.colorScheme.errorContainer,
-                        foregroundColor: theme.colorScheme.onErrorContainer,
-                        child: const Icon(Icons.stop),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const SizedBox(width: 64),
+                          FloatingActionButton.large(
+                            onPressed: onStop,
+                            tooltip: l10n.stop,
+                            backgroundColor: scheme.primary,
+                            foregroundColor: scheme.onPrimary,
+                            child: const Icon(Icons.stop),
+                          ),
+                          const SizedBox(width: 16),
+                          SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: IconButton.filledTonal(
+                              key: const ValueKey('recitation-cancel'),
+                              onPressed: onCancel,
+                              tooltip: l10n.voiceSearchCancel,
+                              icon: const Icon(Icons.close),
+                            ),
+                          ),
+                        ],
                       )
                     else
                       FloatingActionButton.large(
                         onPressed: onStart,
                         tooltip: l10n.recite,
+                        backgroundColor: scheme.primaryContainer,
+                        foregroundColor: scheme.onPrimaryContainer,
                         child: const Icon(Icons.mic),
                       ),
                     const SizedBox(height: 10),
@@ -1680,20 +1750,9 @@ class _RecitationControls extends StatelessWidget {
                     ),
                     if (isListening && !isFinalizing && progress == null) ...[
                       const SizedBox(height: 12),
-                      SizedBox(
-                        width: 180,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: ValueListenableBuilder<double>(
-                            valueListenable: audioLevel,
-                            builder: (context, level, _) =>
-                                LinearProgressIndicator(
-                                  key: const ValueKey('recitation-audio-level'),
-                                  value: level,
-                                  minHeight: 6,
-                                ),
-                          ),
-                        ),
+                      VoiceWaveform(
+                        key: const ValueKey('recitation-audio-level'),
+                        audioLevel: audioLevel,
                       ),
                       if (canAdvancePoem) ...[
                         const SizedBox(height: 12),

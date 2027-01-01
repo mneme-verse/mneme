@@ -846,6 +846,12 @@ void main() {
           providers: [
             RepositoryProvider<WebSessionController>.value(value: session),
             RepositoryProvider<PoetryRepository>.value(value: poetry),
+            RepositoryProvider<SelectedSpeechModel>.value(
+              value: SelectedSpeechModel(null, const {
+                'en': defaultSpeechModelId,
+                'ru': russianSpeechModelId,
+              }),
+            ),
           ],
           child: MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,

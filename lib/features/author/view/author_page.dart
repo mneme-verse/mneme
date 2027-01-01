@@ -378,7 +378,9 @@ class _AuthorViewState extends State<AuthorView> {
   }
 
   Future<void> _toggleVoiceSearch() async {
-    if (_voice.isOpen) {
+    if (_voice.phase == VoiceSearchPhase.listening ||
+        _voice.phase == VoiceSearchPhase.preparing ||
+        _voice.phase == VoiceSearchPhase.downloading) {
       await _voice.stopAndKeepQuery();
       return;
     }
@@ -918,51 +920,54 @@ class _AuthorViewState extends State<AuthorView> {
         ],
         Padding(
           padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 8),
-          child: SearchBar(
-            key: const ValueKey('author-search-input'),
-            controller: _searchController,
-            elevation: const WidgetStatePropertyAll<double>(0),
-            padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-              EdgeInsetsDirectional.only(start: 12, end: 8),
-            ),
-            leading: const Icon(Icons.search),
-            trailing: [
-              if (_query.isNotEmpty)
-                IconButton(
-                  key: const ValueKey('author-search-clear'),
-                  style: _searchBarActionStyle,
-                  tooltip: l10n.clearSearch,
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    if (_voice.isOpen) {
-                      unawaited(_voice.cancel(clearTranscript: true));
-                      return;
-                    }
-                    _clearQueryState();
-                  },
-                ),
-              ListenableBuilder(
-                listenable: _voice,
-                builder: (context, _) {
-                  final active = _voice.isOpen;
-                  return IconButton(
-                    key: const ValueKey('author-voice-search-button'),
-                    style: _searchBarActionStyle,
-                    tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                    color: active ? scheme.primary : null,
-                    icon: Icon(active ? Icons.stop_circle_outlined : Icons.mic),
-                    onPressed: () => unawaited(_toggleVoiceSearch()),
-                  );
+          child: ListenableBuilder(
+            listenable: _voice,
+            builder: (context, _) {
+              final voiceState = switch (_voice.phase) {
+                VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
+                VoiceSearchPhase.preparing ||
+                VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
+                VoiceSearchPhase.idle ||
+                VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+              };
+              final isListening =
+                  voiceState == VoiceButtonVisualState.listening;
+              return VoiceSearchBar(
+                key: const ValueKey('author-search-input'),
+                controller: _searchController,
+                hintText: l10n.searchOrReciteHint,
+                voiceState: voiceState,
+                audioLevel: _voice.audioLevel,
+                silenceProgress: _voice.silenceProgress,
+                voiceButtonKey: const ValueKey('author-voice-search-button'),
+                onVoicePressed: () => unawaited(_toggleVoiceSearch()),
+                onVoiceCancel: isListening
+                    ? () => unawaited(_voice.cancel(clearTranscript: true))
+                    : null,
+                trailing: [
+                  if (_query.isNotEmpty && !isListening)
+                    IconButton(
+                      key: const ValueKey('author-search-clear'),
+                      style: _searchBarActionStyle,
+                      tooltip: l10n.clearSearch,
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: () {
+                        if (_voice.isOpen) {
+                          unawaited(_voice.cancel(clearTranscript: true));
+                          return;
+                        }
+                        _clearQueryState();
+                      },
+                    ),
+                ],
+                onChanged: (value) {
+                  _stopVoiceIfOpen();
+                  _voice.discardPendingFinalTranscript();
+                  setState(() => _query = value);
+                  widget.onQueryChanged?.call(value);
+                  _load();
                 },
-              ),
-            ],
-            hintText: l10n.searchOrReciteHint,
-            onChanged: (value) {
-              _stopVoiceIfOpen();
-              _voice.discardPendingFinalTranscript();
-              setState(() => _query = value);
-              widget.onQueryChanged?.call(value);
-              _load();
+              );
             },
           ),
         ),
@@ -1172,11 +1177,11 @@ class _AuthorViewState extends State<AuthorView> {
         ),
         VoiceSearchDock(
           controller: _voice,
-          onStop: () => unawaited(_voice.stopAndKeepQuery()),
           onCancel: () => unawaited(_voice.cancel()),
           onRetry: () => unawaited(
             _voice.retry(confirmDownload: _confirmVoiceModelDownload),
           ),
+          modelIdResolver: _resolveSpeechModelId,
           onLanguageSelected: (lang) => unawaited(
             _voice.switchLanguage(
               lang,
@@ -1184,9 +1189,10 @@ class _AuthorViewState extends State<AuthorView> {
               confirmDownload: _confirmVoiceModelDownload,
             ),
           ),
-          footerBuilder: (context, lang) => VoiceFtsIndexHint(
+          footerBuilder: (context, lang, shellBuilder) => VoiceFtsIndexHint(
             key: ValueKey('voice-fts-index-$lang'),
             language: lang,
+            shellBuilder: shellBuilder,
           ),
         ),
       ],

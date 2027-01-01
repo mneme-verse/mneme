@@ -16,6 +16,7 @@ import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
+import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
@@ -569,7 +570,11 @@ void main() {
           find.byKey(const ValueKey('home-voice-search-button')),
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('voice-search-waveform')),
+          findsOneWidget,
+        );
         expect(driver, isNotNull);
         await driver!.onTranscript('Зимнее');
         await _waitForDebounce(tester);
@@ -655,10 +660,10 @@ void main() {
         Navigator.of(tester.element(find.byType(ReaderPage))).pop();
         await tester.pumpAndSettle();
 
-        final searchBar = tester.widget<SearchBar>(
+        final searchBar = tester.widget<VoiceSearchBar>(
           find.byKey(const ValueKey('home-search-input')),
         );
-        expect(searchBar.controller?.text, isEmpty);
+        expect(searchBar.controller.text, isEmpty);
         expect(find.text('Annabel Lee'), findsOneWidget);
       },
     );
@@ -833,10 +838,10 @@ void main() {
         Navigator.of(tester.element(find.byType(ReaderPage))).pop();
         await tester.pumpAndSettle();
 
-        final searchBar = tester.widget<SearchBar>(
+        final searchBar = tester.widget<VoiceSearchBar>(
           find.byKey(const ValueKey('author-search-input')),
         );
-        expect(searchBar.controller?.text, isEmpty);
+        expect(searchBar.controller.text, isEmpty);
         expect(find.text('Eldorado'), findsOneWidget);
       },
     );

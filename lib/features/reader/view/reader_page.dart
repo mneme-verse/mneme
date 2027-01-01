@@ -599,7 +599,9 @@ class _ReaderViewState extends State<ReaderView> {
   Future<void> _toggleVoiceSearch() async {
     final voice = _voice;
     if (voice == null) return;
-    if (voice.isOpen) {
+    if (voice.phase == VoiceSearchPhase.listening ||
+        voice.phase == VoiceSearchPhase.preparing ||
+        voice.phase == VoiceSearchPhase.downloading) {
       await voice.stopAndKeepQuery();
       return;
     }
@@ -809,51 +811,34 @@ class _ReaderViewState extends State<ReaderView> {
         ? '0/0'
         : '${_activeMatchIndex + 1}/${_matches.length}';
 
-    return SearchBar(
-      key: const ValueKey('reader-search-input'),
-      controller: _searchController,
-      focusNode: _searchFocusNode,
-      elevation: const WidgetStatePropertyAll<double>(0),
-      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-        EdgeInsetsDirectional.only(start: 12, end: 8),
-      ),
-      leading: const Icon(Icons.search),
-      hintText: l10n.searchOrReciteHint,
-      textInputAction: TextInputAction.search,
-      onChanged: _onSearchChanged,
-      onSubmitted: (_) {
-        _nextMatch();
-        _searchFocusNode.requestFocus();
-      },
-      trailing: [
-        if (hasQuery) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              countText,
-              key: const ValueKey('reader-search-count'),
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: _matches.isEmpty
-                    ? scheme.error
-                    : scheme.onSurfaceVariant,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+    List<Widget> queryControls({required bool showClear}) => [
+      if (hasQuery) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            countText,
+            key: const ValueKey('reader-search-count'),
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: _matches.isEmpty ? scheme.error : scheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-          IconButton(
-            key: const ValueKey('reader-search-prev'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.previousMatch,
-            icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-            onPressed: _matches.length > 1 ? _previousMatch : null,
-          ),
-          IconButton(
-            key: const ValueKey('reader-search-next'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.nextMatch,
-            icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-            onPressed: _matches.length > 1 ? _nextMatch : null,
-          ),
+        ),
+        IconButton(
+          key: const ValueKey('reader-search-prev'),
+          style: _searchBarActionStyle,
+          tooltip: l10n.previousMatch,
+          icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+          onPressed: _matches.length > 1 ? _previousMatch : null,
+        ),
+        IconButton(
+          key: const ValueKey('reader-search-next'),
+          style: _searchBarActionStyle,
+          tooltip: l10n.nextMatch,
+          icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+          onPressed: _matches.length > 1 ? _nextMatch : null,
+        ),
+        if (showClear)
           IconButton(
             key: const ValueKey('reader-search-clear'),
             style: _searchBarActionStyle,
@@ -867,26 +852,56 @@ class _ReaderViewState extends State<ReaderView> {
               _clearSearchQuery();
             },
           ),
-        ],
-        if (voice != null)
-          ListenableBuilder(
-            listenable: voice,
-            builder: (context, _) {
-              final active = voice.isOpen;
-              return IconButton(
-                key: const ValueKey('reader-voice-search-button'),
-                style: _searchBarActionStyle,
-                tooltip: active ? l10n.stop : l10n.voiceSearchTooltip,
-                color: active ? scheme.primary : null,
-                icon: Icon(
-                  active ? Icons.stop_circle_outlined : Icons.mic,
-                  size: 20,
-                ),
-                onPressed: () => unawaited(_toggleVoiceSearch()),
-              );
-            },
-          ),
       ],
+    ];
+
+    void onSubmitted(String _) {
+      _nextMatch();
+      _searchFocusNode.requestFocus();
+    }
+
+    if (voice == null) {
+      return VoiceSearchBar(
+        key: const ValueKey('reader-search-input'),
+        controller: _searchController,
+        focusNode: _searchFocusNode,
+        hintText: l10n.searchOrReciteHint,
+        showVoiceButton: false,
+        onChanged: _onSearchChanged,
+        onSubmitted: onSubmitted,
+        trailing: queryControls(showClear: true),
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: voice,
+      builder: (context, _) {
+        final voiceState = switch (voice.phase) {
+          VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
+          VoiceSearchPhase.preparing ||
+          VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
+          VoiceSearchPhase.idle ||
+          VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+        };
+        final isListening = voiceState == VoiceButtonVisualState.listening;
+        return VoiceSearchBar(
+          key: const ValueKey('reader-search-input'),
+          controller: _searchController,
+          focusNode: _searchFocusNode,
+          hintText: l10n.searchOrReciteHint,
+          voiceState: voiceState,
+          audioLevel: voice.audioLevel,
+          silenceProgress: voice.silenceProgress,
+          voiceButtonKey: const ValueKey('reader-voice-search-button'),
+          onVoicePressed: () => unawaited(_toggleVoiceSearch()),
+          onVoiceCancel: isListening
+              ? () => unawaited(voice.cancel(clearTranscript: true))
+              : null,
+          onChanged: _onSearchChanged,
+          onSubmitted: onSubmitted,
+          trailing: queryControls(showClear: !isListening),
+        );
+      },
     );
   }
 
@@ -895,21 +910,22 @@ class _ReaderViewState extends State<ReaderView> {
     if (voice == null || reviewMode) return null;
     final lang =
         _activePoemLanguage ?? _prefsCubit?.state.lastVoiceLanguage ?? 'en';
+    String? resolveModel(String selectedLang) => resolveSpeechModelForVoice(
+      context,
+      language: selectedLang,
+      overrideModelId: selectedLang == lang ? widget.speechModelId : null,
+    );
     return VoiceSearchDock(
       controller: voice,
-      onStop: () => unawaited(voice.stopAndKeepQuery()),
       onCancel: () => unawaited(voice.cancel()),
       onRetry: () => unawaited(
         voice.retry(confirmDownload: _confirmVoiceModelDownload),
       ),
+      modelIdResolver: resolveModel,
       onLanguageSelected: (selectedLang) => unawaited(
         voice.switchLanguage(
           selectedLang,
-          modelId: resolveSpeechModelForVoice(
-            context,
-            language: selectedLang,
-            overrideModelId: selectedLang == lang ? widget.speechModelId : null,
-          ),
+          modelId: resolveModel(selectedLang),
           confirmDownload: _confirmVoiceModelDownload,
         ),
       ),

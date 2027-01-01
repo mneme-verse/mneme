@@ -20,6 +20,7 @@ import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
+import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/features/search/widgets/filter_preset_bar.dart';
 import 'package:mneme/features/search/widgets/filter_preset_dialogs.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
@@ -830,9 +831,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<SearchBar>(find.byKey(const ValueKey('home-search-input')))
+            .widget<VoiceSearchBar>(
+              find.byKey(const ValueKey('home-search-input')),
+            )
             .controller
-            ?.text,
+            .text,
         'Raven',
       );
 
@@ -864,9 +867,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<SearchBar>(find.byKey(const ValueKey('home-search-input')))
+            .widget<VoiceSearchBar>(
+              find.byKey(const ValueKey('home-search-input')),
+            )
             .controller
-            ?.text,
+            .text,
         'Winter',
       );
 
@@ -943,11 +948,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<SearchBar>(
+            .widget<VoiceSearchBar>(
               find.byKey(const ValueKey('author-search-input')),
             )
             .controller
-            ?.text,
+            .text,
         'Prophet',
       );
       expect(notifiedQuery, 'Prophet');
