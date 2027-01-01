@@ -669,6 +669,73 @@ void main() {
         },
       );
 
+      test(
+        'rescores disputed span after poem transition with segStart > 0',
+        () async {
+          when(
+            () => poetryRepository.findCandidatePassages(any()),
+          ).thenAnswer(
+            (inv) async =>
+                stubSearch(inv.positionalArguments[0] as List<String>),
+          );
+          var rescoreCalls = 0;
+          final cubit = RecitationCubit(
+            poetryRepository: poetryRepository,
+            rescoreSpan:
+                ({
+                  required t0Ms,
+                  required t1Ms,
+                  required leftContext,
+                  required expectedSpan,
+                  required rightContext,
+                  heardSpan,
+                  ilmWeight = 0.2,
+                }) async {
+                  rescoreCalls++;
+                  return const AcousticRescoreResult(
+                    expectedScore: -1,
+                    heardScore: -2.5,
+                    deltaScore: 1.5,
+                    expectedMinTokenLogp: -0.5,
+                    heardMinTokenLogp: -1.8,
+                    expectedTokenCount: 1,
+                    heardTokenCount: 1,
+                    frameCount: 12,
+                  );
+                },
+          );
+          addTearDown(cubit.close);
+          cubit.start();
+
+          List<TimedToken> makeTokens(String text) {
+            final words = text.split(' ');
+            return [
+              for (var i = 0; i < words.length; i++)
+                TimedToken(
+                  text: i == 0 ? words[i] : ' ${words[i]}',
+                  t0Ms: i * 200,
+                  t1Ms: (i + 1) * 200,
+                ),
+            ];
+          }
+
+          await cubit.onTranscript(poem1Body, tokens: makeTokens(poem1Body));
+          const hypOk = '$poem1Body one two three four five six seven eight';
+          await cubit.onTranscript(hypOk, tokens: makeTokens(hypOk));
+          const hypErr = '$poem1Body one two wrong four five six seven eight';
+          await cubit.onTranscript(hypErr, tokens: makeTokens(hypErr));
+          expect(cubit.state.located?.poemId, 20);
+          expect(rescoreCalls, greaterThan(0));
+          // Short token list (length < segStart) hits empty activeTimings
+          // slice.
+          const hypErr2 = '$poem1Body one two other four five six seven eight';
+          await cubit.onTranscript(
+            hypErr2,
+            tokens: const [TimedToken(text: 'a', t0Ms: 0, t1Ms: 40)],
+          );
+        },
+      );
+
       test('keeps 1-2 mispronounced trailing words on poem 1', () async {
         when(
           () => poetryRepository.findCandidatePassages(any()),
@@ -1643,6 +1710,202 @@ void main() {
       langCubit.setLanguageFilter('');
       await langCubit.onTranscript('hello world test');
       expect(seen, ['ru', 'en', null]);
+    });
+  });
+
+  group('acoustic span rescoring verification', () {
+    const poem = 'мороз и солнце день чудесный';
+
+    RecitationTarget makeTarget() => const RecitationTarget(
+      poemId: 42,
+      poemKey: 'p42',
+      poemTitle: 'Зимнее утро',
+      poemAuthorNames: 'Пушкин',
+      language: 'ru',
+      poemBody: poem,
+    );
+
+    List<TimedToken> tokensFor(String text) {
+      final words = text.split(' ');
+      return [
+        for (var i = 0; i < words.length; i++)
+          TimedToken(
+            text: i == 0 ? words[i] : ' ${words[i]}',
+            t0Ms: i * 200,
+            t1Ms: i * 200 + 160,
+          ),
+      ];
+    }
+
+    test('promotes false ASR substitution and caches verdict', () async {
+      var calls = 0;
+      final cubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: makeTarget(),
+        rescoreSpan:
+            ({
+              required t0Ms,
+              required t1Ms,
+              required leftContext,
+              required expectedSpan,
+              required rightContext,
+              heardSpan,
+              ilmWeight = 0.2,
+            }) async {
+              calls++;
+              expect(leftContext, 'мороз');
+              expect(expectedSpan, 'и');
+              expect(heardSpan, 'а');
+              expect(rightContext, 'солнце');
+              return const AcousticRescoreResult(
+                expectedScore: -1,
+                heardScore: -2.5,
+                deltaScore: 1.5,
+                expectedMinTokenLogp: -0.6,
+                heardMinTokenLogp: -1.8,
+                expectedTokenCount: 1,
+                heardTokenCount: 1,
+                frameCount: 15,
+              );
+            },
+      )..start();
+      addTearDown(cubit.close);
+
+      const hyp = 'мороз а солнце день чудесный';
+      await cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
+      expect(cubit.state.score, 1.0);
+      expect(calls, 1);
+
+      // Identical span uses cache instead of calling rescoreSpan again.
+      await cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      expect(calls, 1);
+      expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
+    });
+
+    test('keeps real error wrong when delta or min_token_logp fails', () async {
+      final cubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: makeTarget(),
+        rescoreSpan:
+            ({
+              required t0Ms,
+              required t1Ms,
+              required leftContext,
+              required expectedSpan,
+              required rightContext,
+              heardSpan,
+              ilmWeight = 0.2,
+            }) async => const AcousticRescoreResult(
+              expectedScore: -3,
+              heardScore: -2,
+              deltaScore: -1,
+              expectedMinTokenLogp: -3.2,
+              heardMinTokenLogp: -0.9,
+              expectedTokenCount: 1,
+              heardTokenCount: 1,
+              frameCount: 12,
+            ),
+      )..start();
+      addTearDown(cubit.close);
+
+      const hyp = 'мороз а солнце день чудесный';
+      await cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      expect(cubit.state.feedback[1].verdict, WordVerdict.wrong);
+      expect(cubit.state.feedback[1].heard, 'а');
+    });
+
+    test(
+      'defers unanchored error until isFinal and rescues deletion',
+      () async {
+        var calls = 0;
+        final cubit = RecitationCubit(
+          poetryRepository: MockPoetryRepository(),
+          target: makeTarget(),
+          rescoreSpan:
+              ({
+                required t0Ms,
+                required t1Ms,
+                required leftContext,
+                required expectedSpan,
+                required rightContext,
+                heardSpan,
+                ilmWeight = 0.2,
+              }) async {
+                calls++;
+                return const AcousticRescoreResult(
+                  expectedScore: -1.2,
+                  heardScore: -2.4,
+                  deltaScore: 1.2,
+                  expectedMinTokenLogp: -0.8,
+                  heardMinTokenLogp: -1.9,
+                  expectedTokenCount: 1,
+                  heardTokenCount: 0,
+                  frameCount: 14,
+                );
+              },
+        )..start();
+        addTearDown(cubit.close);
+
+        const hypTrailing = 'мороз и солнце день чудесной';
+        await cubit.onTranscript(hypTrailing, tokens: tokensFor(hypTrailing));
+        expect(calls, 0);
+        expect(cubit.state.feedback[4].verdict, WordVerdict.wrong);
+
+        await cubit.onTranscript(
+          hypTrailing,
+          tokens: tokensFor(hypTrailing),
+          isFinal: true,
+        );
+        expect(calls, 1);
+        expect(cubit.state.feedback[4].verdict, WordVerdict.correct);
+
+        // Pure deletion rescue.
+        const hypDel = 'мороз солнце день чудесный';
+        await cubit.onTranscript(
+          hypDel,
+          tokens: tokensFor(hypDel),
+          isFinal: true,
+        );
+        expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
+      },
+    );
+
+    test('discards stale async rescore result after newer attempt', () async {
+      final gate = Completer<AcousticRescoreResult?>();
+      final cubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: makeTarget(),
+        rescoreSpan: ({
+          required t0Ms,
+          required t1Ms,
+          required leftContext,
+          required expectedSpan,
+          required rightContext,
+          heardSpan,
+          ilmWeight = 0.2,
+        }) => gate.future,
+      )..start();
+      addTearDown(cubit.close);
+
+      const hyp = 'мороз а солнце день чудесный';
+      final pending = cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      cubit.stop();
+      gate.complete(
+        const AcousticRescoreResult(
+          expectedScore: -1,
+          heardScore: -2,
+          deltaScore: 1,
+          expectedMinTokenLogp: -0.5,
+          heardMinTokenLogp: -1,
+          expectedTokenCount: 1,
+          heardTokenCount: 1,
+          frameCount: 10,
+        ),
+      );
+      await pending;
+      expect(cubit.state.phase, RecitationPhase.idle);
+      expect(cubit.state.feedback[1].verdict, WordVerdict.wrong);
     });
   });
 }

@@ -55,6 +55,9 @@ var loadedVadKey = '';
 var vadAttemptedUrl = null;
 var stream = null;
 var vadSegmentsText = [];
+var vadSegmentsTokens = [];
+var lastTokens = [];
+var offlineOffsetMs = 0;
 var unboostedSegments = [];
 var unboostedSamples = 0;
 var activeSessionId = null;
@@ -752,6 +755,9 @@ function clearActiveStream() {
     stream = null;
   }
   vadSegmentsText = [];
+  vadSegmentsTokens = [];
+  lastTokens = [];
+  offlineOffsetMs = 0;
   unboostedSegments = [];
   unboostedSamples = 0;
   if (vad) {
@@ -820,16 +826,58 @@ function createOnlineStreamWithHotwords(hotwords) {
   return recognizer.createStream();
 }
 
-function decodeOfflineSamples(samples) {
-  if (!samples || samples.length === 0) return '';
+function extractResultTokens(result, offsetMs) {
+  if (!result || !Array.isArray(result.tokens) || !Array.isArray(result.timestamps)) {
+    return [];
+  }
+  var count = Math.min(result.tokens.length, result.timestamps.length);
+  if (count <= 0) return [];
+  var base = offsetMs || 0;
+  var out = [];
+  for (var i = 0; i < count; i++) {
+    var tok = String(result.tokens[i] || '');
+    var rawT0 = Number(result.timestamps[i]);
+    if (!isFinite(rawT0)) continue;
+    var t0 = Math.max(0, Math.round(rawT0 * 1000) + base);
+    var nextT0 = i + 1 < count ? Number(result.timestamps[i + 1]) : NaN;
+    var t1 = isFinite(nextT0)
+      ? Math.max(t0 + 40, Math.min(t0 + 400, Math.round(nextT0 * 1000) + base))
+      : t0 + 80;
+    out.push({ t: tok, t0: t0, t1: t1 });
+  }
+  return out;
+}
+
+function joinSegmentTokens(tokenSegments) {
+  var out = [];
+  var hasPrev = false;
+  for (var i = 0; i < tokenSegments.length; i++) {
+    var seg = tokenSegments[i];
+    if (!seg || seg.length === 0) continue;
+    if (hasPrev) {
+      var prevEnd = out[out.length - 1].t1;
+      out.push({ t: ' ', t0: prevEnd, t1: prevEnd });
+    }
+    for (var j = 0; j < seg.length; j++) {
+      out.push(seg[j]);
+    }
+    hasPrev = true;
+  }
+  return out;
+}
+
+function decodeOfflineSamples(samples, offsetMs) {
+  if (!samples || samples.length === 0) return { text: '', tokens: [] };
   var offlineStream = createOfflineStreamWithHotwords(encodedHotwords);
   try {
     offlineStream.acceptWaveform(activeVadConfig.sampleRate, samples);
     recognizer.decode(offlineStream);
     var offlineResult = recognizer.getResult(offlineStream);
-    return (
+    var text = (
       offlineResult && offlineResult.text ? String(offlineResult.text) : ''
     ).trim();
+    var tokens = extractResultTokens(offlineResult, offsetMs || 0);
+    return { text: text, tokens: tokens };
   } finally {
     offlineStream.free();
   }
@@ -848,23 +896,33 @@ function joinSegments(segments) {
 
 function emitJoinedTranscript(emitLive) {
   var joined = joinSegments(vadSegmentsText);
+  var joinedTokens = joinSegmentTokens(vadSegmentsTokens);
   if (joined !== lastText) {
     lastText = joined;
+    lastTokens = joinedTokens;
     if (emitLive) {
       self.postMessage({
         type: 'transcript',
         sessionId: activeSessionId,
         text: joined,
+        tokens: joinedTokens,
       });
     }
   }
   return joined;
 }
 
-function processOfflineSegment(samples, isFinal) {
+function processOfflineSegment(samples, isFinal, startSample) {
   if (!samples || samples.length === 0) return false;
   var slotIndex = vadSegmentsText.length;
+  var segOffsetMs =
+    typeof startSample === 'number' && isFinite(startSample) && startSample >= 0
+      ? Math.round((startSample * 1000) / activeVadConfig.sampleRate)
+      : offlineOffsetMs;
+  offlineOffsetMs =
+    segOffsetMs + Math.round((samples.length * 1000) / activeVadConfig.sampleRate);
   vadSegmentsText.push('');
+  vadSegmentsTokens.push([]);
   if (
     activeVocabulary.length === 0 &&
     !isFinal &&
@@ -872,12 +930,17 @@ function processOfflineSegment(samples, isFinal) {
     unboostedSamples + samples.length <= activeOfflineConfig.maxUnboostedSamples
   ) {
     var copy = new Float32Array(samples);
-    unboostedSegments.push({ slotIndex: slotIndex, samples: copy });
+    unboostedSegments.push({
+      slotIndex: slotIndex,
+      samples: copy,
+      offsetMs: segOffsetMs,
+    });
     unboostedSamples += copy.length;
   }
-  var segText = decodeOfflineSamples(samples);
-  vadSegmentsText[slotIndex] = segText;
-  return Boolean(segText);
+  var decoded = decodeOfflineSamples(samples, segOffsetMs);
+  vadSegmentsText[slotIndex] = decoded.text;
+  vadSegmentsTokens[slotIndex] = decoded.tokens;
+  return Boolean(decoded.text);
 }
 
 function drainVadSegments(emitLive, isFinal) {
@@ -888,7 +951,7 @@ function drainVadSegments(emitLive, isFinal) {
     if (!segment || !segment.samples || segment.samples.length === 0) {
       continue;
     }
-    if (processOfflineSegment(segment.samples, Boolean(isFinal))) {
+    if (processOfflineSegment(segment.samples, Boolean(isFinal), segment.start)) {
       changed = true;
     }
   }
@@ -1156,6 +1219,7 @@ function beginStream(sessionId) {
   }
   activeSessionId = sessionId || null;
   lastText = '';
+  lastTokens = [];
 }
 
 function setVocabulary(sessionId, vocabulary) {
@@ -1186,7 +1250,9 @@ function setVocabulary(sessionId, vocabulary) {
     for (var i = 0; i < toRedecode.length; i++) {
       var entry = toRedecode[i];
       if (entry.slotIndex < vadSegmentsText.length) {
-        vadSegmentsText[entry.slotIndex] = decodeOfflineSamples(entry.samples);
+        var redecoded = decodeOfflineSamples(entry.samples, entry.offsetMs || 0);
+        vadSegmentsText[entry.slotIndex] = redecoded.text;
+        vadSegmentsTokens[entry.slotIndex] = redecoded.tokens;
       }
     }
     emitJoinedTranscript(true);
@@ -1233,25 +1299,28 @@ function feedSamples(sessionId, samples) {
   var text = (result && result.text ? String(result.text) : '').trim();
   if (text !== lastText) {
     lastText = text;
+    lastTokens = extractResultTokens(result, 0);
     self.postMessage({
       type: 'transcript',
       sessionId: activeSessionId,
       text: text,
+      tokens: lastTokens,
     });
   }
 }
 
 function finalizeStream(sessionId) {
-  if (!recognizer) return lastText;
+  if (!recognizer) return { text: lastText, tokens: lastTokens };
   if (sessionId && activeSessionId && sessionId !== activeSessionId) {
-    return '';
+    return { text: '', tokens: [] };
   }
 
   if (loadedMode === 'offline') {
     if (!activeSessionId) {
       clearActiveStream();
       lastText = '';
-      return '';
+      lastTokens = [];
+      return { text: '', tokens: [] };
     }
     unboostedSegments = [];
     unboostedSamples = 0;
@@ -1266,8 +1335,10 @@ function finalizeStream(sessionId) {
         vad.flush();
         drainVadSegments(false, true);
         var vadFinalText = joinSegments(vadSegmentsText).trim();
+        var vadFinalTokens = joinSegmentTokens(vadSegmentsTokens);
         lastText = vadFinalText;
-        return vadFinalText;
+        lastTokens = vadFinalTokens;
+        return { text: vadFinalText, tokens: vadFinalTokens };
       } finally {
         clearActiveStream();
       }
@@ -1280,14 +1351,16 @@ function finalizeStream(sessionId) {
         }
       }
       var offlineText = joinSegments(vadSegmentsText).trim();
+      var offlineTokens = joinSegmentTokens(vadSegmentsTokens);
       lastText = offlineText;
-      return offlineText;
+      lastTokens = offlineTokens;
+      return { text: offlineText, tokens: offlineTokens };
     } finally {
       clearActiveStream();
     }
   }
 
-  if (!stream) return lastText;
+  if (!stream) return { text: lastText, tokens: lastTokens };
   // Append 0.6s of trailing silence so the streaming Zipformer flushes the
   // final words cleanly.
   stream.acceptWaveform(
@@ -1300,9 +1373,11 @@ function finalizeStream(sessionId) {
   }
   var result = recognizer.getResult(stream);
   var text = (result && result.text ? String(result.text) : '').trim();
+  var tokens = extractResultTokens(result, 0);
   clearActiveStream();
   lastText = text;
-  return text;
+  lastTokens = tokens;
+  return { text: text, tokens: tokens };
 }
 
 function disposeStream(sessionId) {
@@ -1315,6 +1390,7 @@ function disposeStream(sessionId) {
   }
   clearActiveStream();
   lastText = '';
+  lastTokens = [];
 }
 
 async function handleMessage(msg) {
@@ -1337,8 +1413,13 @@ async function handleMessage(msg) {
         feedSamples(msg.sessionId, msg.samples);
         break;
       case 'finalize':
-        var finalText = finalizeStream(msg.sessionId);
-        self.postMessage({ id: id, ok: true, text: finalText });
+        var finalResult = finalizeStream(msg.sessionId);
+        self.postMessage({
+          id: id,
+          ok: true,
+          text: finalResult.text,
+          tokens: finalResult.tokens,
+        });
         break;
       case 'dispose':
         disposeStream(msg.sessionId);

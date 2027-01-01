@@ -11,9 +11,10 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:mneme/recitation/cross_script_phonetics.dart';
 import 'package:mneme/recitation/normalized_text.dart';
+import 'package:mneme/recitation/rbnf_asset_loader_stub.dart'
+    if (dart.library.ui) 'package:mneme/recitation/rbnf_asset_loader_flutter.dart';
 import 'package:mneme/recitation/rbnf_engine.dart';
 
 /// Maximum token span length allowed for a single numeric match in the DP.
@@ -91,7 +92,7 @@ class CldrNumberNormalizer implements NumberNormalizer {
     RbnfAssetLoader? loadAsset,
     Map<String, RbnfRuleSetGroup>? initialRuleSets,
     Map<String, String>? aliases,
-  }) : _loadAsset = loadAsset ?? rootBundle.loadString {
+  }) : _loadAsset = loadAsset ?? defaultRbnfAssetLoader {
     if (aliases != null) {
       for (final entry in aliases.entries) {
         _aliases[_normalizeTag(entry.key)] = _normalizeTag(entry.value);

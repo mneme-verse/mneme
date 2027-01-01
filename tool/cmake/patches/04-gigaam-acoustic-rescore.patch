@@ -1,0 +1,696 @@
+diff --git a/include/transcribe.h b/include/transcribe.h
+--- a/include/transcribe.h
++++ b/include/transcribe.h
+@@ -2458,6 +2458,45 @@
+                                                                   const struct transcribe_run_params * run_params);
+ 
+ /*
++ * Result of contrastive RNN-T acoustic span rescoring on cached GigaAM
++ * encoder frames.
++ */
++struct transcribe_gigaam_rescore_result {
++    uint64_t struct_size;
++    float    expected_score;
++    float    heard_score;
++    float    delta_score;
++    float    expected_min_token_logp;
++    float    heard_min_token_logp;
++    int32_t  n_expected_tokens;
++    int32_t  n_heard_tokens;
++    int32_t  n_frames;
++};
++
++TRANSCRIBE_API void transcribe_gigaam_rescore_result_init(struct transcribe_gigaam_rescore_result * out);
++
++/*
++ * Scores `(left_context + expected_span + right_context)` vs
++ * `(left_context + heard_span + right_context)` over cached encoder frames in
++ * `[t0_ms, t1_ms]` using exact RNN-T forward log-likelihood with optional
++ * zero-encoder ILM subtraction. `heard_span` may be NULL or empty to evaluate
++ * an omission/deletion against the expected span.
++ *
++ * Returns TRANSCRIBE_ERR_NOT_IMPLEMENTED when the loaded model family does not
++ * support acoustic span rescoring.
++ */
++TRANSCRIBE_API transcribe_status transcribe_gigaam_rescore_span(
++    struct transcribe_session *               session,
++    int64_t                                   t0_ms,
++    int64_t                                   t1_ms,
++    const char *                              left_context,
++    const char *                              expected_span,
++    const char *                              heard_span,
++    const char *                              right_context,
++    float                                     ilm_weight,
++    struct transcribe_gigaam_rescore_result * out);
++
++/*
+  * Current stream lifecycle state. Returns TRANSCRIBE_STREAM_IDLE if
+  * session is NULL.
+  */
+diff --git a/src/transcribe-arch.h b/src/transcribe-arch.h
+--- a/src/transcribe-arch.h
++++ b/src/transcribe-arch.h
+@@ -151,6 +151,18 @@
+     // Trailing position keeps other families' positional initializers unchanged.
+     transcribe_status (*stream_set_vocabulary)(struct transcribe_session *      ctx,
+                                                const transcribe_run_params *    run_params);
++
++    // Optional contrastive RNN-T acoustic span rescoring hook over cached
++    // encoder frames. Trailing position keeps other families unchanged.
++    transcribe_status (*rescore_span)(struct transcribe_session *               ctx,
++                                      int64_t                                   t0_ms,
++                                      int64_t                                   t1_ms,
++                                      const char *                              left_context,
++                                      const char *                              expected_span,
++                                      const char *                              heard_span,
++                                      const char *                              right_context,
++                                      float                                     ilm_weight,
++                                      struct transcribe_gigaam_rescore_result * out);
+ };
+ 
+ // Look up an architecture by name. Returns nullptr if no registered
+diff --git a/src/transcribe-asr.cpp b/src/transcribe-asr.cpp
+--- a/src/transcribe-asr.cpp
++++ b/src/transcribe-asr.cpp
+@@ -2446,6 +2446,56 @@
+                             [&] { return transcribe_stream_set_vocabulary_impl(session, run_params); });
+ }
+ 
++extern "C" void transcribe_gigaam_rescore_result_init(struct transcribe_gigaam_rescore_result * out) {
++    api_guard_void("transcribe_gigaam_rescore_result_init", [&] {
++        if (out == nullptr) {
++            return;
++        }
++        std::memset(out, 0, sizeof(*out));
++        out->struct_size = sizeof(*out);
++    });
++}
++
++static transcribe_status transcribe_gigaam_rescore_span_impl(
++    struct transcribe_session *               session,
++    int64_t                                   t0_ms,
++    int64_t                                   t1_ms,
++    const char *                              left_context,
++    const char *                              expected_span,
++    const char *                              heard_span,
++    const char *                              right_context,
++    float                                     ilm_weight,
++    struct transcribe_gigaam_rescore_result * out) {
++    if (session == nullptr || out == nullptr) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    if (out->struct_size < sizeof(struct transcribe_gigaam_rescore_result)) {
++        return TRANSCRIBE_ERR_BAD_STRUCT_SIZE;
++    }
++    if (session->model == nullptr || session->model->arch == nullptr ||
++        session->model->arch->rescore_span == nullptr) {
++        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
++    }
++    return session->model->arch->rescore_span(session, t0_ms, t1_ms, left_context, expected_span, heard_span,
++                                              right_context, ilm_weight, out);
++}
++
++extern "C" transcribe_status transcribe_gigaam_rescore_span(
++    struct transcribe_session *               session,
++    int64_t                                   t0_ms,
++    int64_t                                   t1_ms,
++    const char *                              left_context,
++    const char *                              expected_span,
++    const char *                              heard_span,
++    const char *                              right_context,
++    float                                     ilm_weight,
++    struct transcribe_gigaam_rescore_result * out) {
++    return api_guard_status("transcribe_gigaam_rescore_span", [&] {
++        return transcribe_gigaam_rescore_span_impl(session, t0_ms, t1_ms, left_context, expected_span, heard_span,
++                                                   right_context, ilm_weight, out);
++    });
++}
++
+ extern "C" int transcribe_tokenize(const struct transcribe_model * model,
+                                    const char *                    text,
+                                    int32_t *                       tokens,
+diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
+--- a/src/arch/gigaam/decoder.h
++++ b/src/arch/gigaam/decoder.h
+@@ -5,6 +5,7 @@
+ #include "transcribe.h"
+ 
+ #include <cstdint>
++#include <limits>
+ #include <utility>
+ #include <vector>
+ 
+@@ -244,6 +245,29 @@
+                                      std::vector<int> &         out_frames,
+                                      const ContextGraph *       context = nullptr);
+ 
++// Result of exact RNN-T sequence scoring over encoder frames.
++struct RnntSequenceScore {
++    float forward_score   = -std::numeric_limits<float>::infinity();
++    float viterbi_score   = -std::numeric_limits<float>::infinity();
++    float min_token_logp  = 0.0f;
++    float mean_token_logp = 0.0f;
++};
++
++// Scores an exact token sequence against `encoded` ([T_enc * d_model], T-major)
++// using RNN-T Forward and Viterbi dynamic programming with optional
++// zero-encoder ILM subtraction. Backtracks the Viterbi path to report raw
++// acoustic token log-probabilities (without ILM adjustment) for emitted tokens
++// with index in [mid_start, mid_end).
++transcribe_status score_rnnt_sequence(const HostDecoderWeights &   host,
++                                      const GigaamHParams &        hp,
++                                      const float *                encoded,
++                                      int                          T_enc,
++                                      const std::vector<int32_t> & tokens,
++                                      int                          mid_start,
++                                      int                          mid_end,
++                                      float                        ilm_weight,
++                                      RnntSequenceScore &          out);
++
+ // CTC greedy decode. `encoded` matches the RNN-T layout
+ // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
+ // per-frame linear projection (logits = W @ frame + b), followed by
+diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
+--- a/src/arch/gigaam/decoder.cpp
++++ b/src/arch/gigaam/decoder.cpp
+@@ -1637,4 +1637,211 @@
+     return TRANSCRIBE_OK;
+ }
+ 
++transcribe_status score_rnnt_sequence(const HostDecoderWeights &   host,
++                                      const GigaamHParams &        hp,
++                                      const float *                encoded,
++                                      int                          T_enc,
++                                      const std::vector<int32_t> & tokens,
++                                      int                          mid_start,
++                                      int                          mid_end,
++                                      float                        ilm_weight,
++                                      RnntSequenceScore &          out) {
++    out = RnntSequenceScore{};
++    if (encoded == nullptr || T_enc <= 0 || hp.pred_hidden <= 0 || hp.joint_hidden <= 0 ||
++        hp.joint_n_classes <= 1 || hp.enc_d_model <= 0) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    constexpr float kIlmCap = 12.0f;
++    const int       H       = hp.pred_hidden;
++    const int       enc_d   = hp.enc_d_model;
++    const int       joint_h = hp.joint_hidden;
++    const int       n_class = hp.joint_n_classes;
++    const int       blank   = n_class - 1;
++    const int       U       = static_cast<int>(tokens.size());
++
++    for (int32_t tok : tokens) {
++        if (tok < 0 || tok >= hp.pred_vocab || tok >= blank) {
++            return TRANSCRIBE_ERR_INVALID_ARG;
++        }
++    }
++
++    // 1. Run LSTM predictor once along tokens to compute pred_proj[0..U].
++    std::vector<float> pred_proj_all(static_cast<size_t>(U + 1) * static_cast<size_t>(joint_h), 0.0f);
++    std::vector<float> h(static_cast<size_t>(H), 0.0f);
++    std::vector<float> c(static_cast<size_t>(H), 0.0f);
++    std::vector<float> h_next(static_cast<size_t>(H), 0.0f);
++    std::vector<float> c_next(static_cast<size_t>(H), 0.0f);
++    std::vector<float> pred_in(static_cast<size_t>(H), 0.0f);
++    std::vector<float> gates(static_cast<size_t>(4 * H), 0.0f);
++
++    for (int u = 0; u <= U; ++u) {
++        if (u == 0) {
++            std::fill(pred_in.begin(), pred_in.end(), 0.0f);
++        } else {
++            std::memcpy(pred_in.data(), host.pred_embed.data() + static_cast<size_t>(tokens[static_cast<size_t>(u - 1)]) * H,
++                        static_cast<size_t>(H) * sizeof(float));
++        }
++        lstm_step(pred_in.data(), h.data(), c.data(), host.lstm_Wx[0].data(), host.lstm_Wh[0].data(),
++                  host.lstm_b[0].data(), H, h_next.data(), c_next.data(), gates.data());
++        h.swap(h_next);
++        c.swap(c_next);
++        matvec_add(host.joint_pred_w.data(), host.joint_pred_b.data(), h.data(), joint_h, H,
++                   pred_proj_all.data() + static_cast<size_t>(u) * joint_h);
++    }
++
++    // 2. Optional zero-encoder ILM log-probs for each target token u in [0, U).
++    std::vector<float> ilm_tok_logp(static_cast<size_t>(U), 0.0f);
++    if (ilm_weight > 0.0f && U > 0) {
++        std::vector<float> ilm_join(static_cast<size_t>(U) * static_cast<size_t>(joint_h), 0.0f);
++        for (int u = 0; u < U; ++u) {
++            const float * pp       = pred_proj_all.data() + static_cast<size_t>(u) * joint_h;
++            float *       join_row = ilm_join.data() + static_cast<size_t>(u) * joint_h;
++            for (int j = 0; j < joint_h; ++j) {
++                const float v = host.joint_enc_b[j] + pp[j];
++                join_row[j]   = v > 0.0f ? v : 0.0f;
++            }
++        }
++        std::vector<float> ilm_logits;
++        joint_logits_batch(host, ilm_join.data(), U, joint_h, n_class, ilm_logits);
++        for (int u = 0; u < U; ++u) {
++            float * row   = ilm_logits.data() + static_cast<size_t>(u) * n_class;
++            float   max_v = -std::numeric_limits<float>::infinity();
++            for (int i = 0; i < n_class; ++i) {
++                if (i != blank && row[i] > max_v) {
++                    max_v = row[i];
++                }
++            }
++            float sum_exp = 0.0f;
++            for (int i = 0; i < n_class; ++i) {
++                if (i != blank) {
++                    sum_exp += std::exp(row[i] - max_v);
++                }
++            }
++            const float log_z = max_v + std::log(sum_exp);
++            const float lp    = row[tokens[static_cast<size_t>(u)]] - log_z;
++            ilm_tok_logp[static_cast<size_t>(u)] = std::max(-kIlmCap, std::min(0.0f, lp));
++        }
++    }
++
++    // 3. Precompute encoder projections and joint log-probs over T_enc x (U + 1).
++    std::vector<float> enc_proj_all;
++    precompute_enc_proj(host, encoded, T_enc, enc_d, joint_h, enc_proj_all);
++
++    const int          S = U + 1;
++    std::vector<float> join_batch(static_cast<size_t>(T_enc) * static_cast<size_t>(S) * static_cast<size_t>(joint_h),
++                                  0.0f);
++    for (int t = 0; t < T_enc; ++t) {
++        const float * ep = enc_proj_all.data() + static_cast<size_t>(t) * joint_h;
++        for (int u = 0; u <= U; ++u) {
++            const float * pp  = pred_proj_all.data() + static_cast<size_t>(u) * joint_h;
++            float *       dst = join_batch.data() + (static_cast<size_t>(t) * S + u) * joint_h;
++            for (int j = 0; j < joint_h; ++j) {
++                const float v = ep[j] + pp[j];
++                dst[j]        = v > 0.0f ? v : 0.0f;
++            }
++        }
++    }
++
++    std::vector<float> logits_batch;
++    joint_logits_batch(host, join_batch.data(), T_enc * S, joint_h, n_class, logits_batch);
++
++    std::vector<float> logp_blank(static_cast<size_t>(T_enc) * static_cast<size_t>(S), 0.0f);
++    std::vector<float> logp_tok(static_cast<size_t>(T_enc) * static_cast<size_t>(S), 0.0f);
++    for (int t = 0; t < T_enc; ++t) {
++        for (int u = 0; u <= U; ++u) {
++            const size_t idx = static_cast<size_t>(t) * S + u;
++            float *      row = logits_batch.data() + idx * n_class;
++            log_softmax_inplace(row, n_class);
++            logp_blank[idx] = row[blank];
++            if (u < U) {
++                logp_tok[idx] = row[tokens[static_cast<size_t>(u)]];
++            }
++        }
++    }
++
++    // 4. Exact RNN-T Forward and Viterbi dynamic programming.
++    const float          neg_inf = -std::numeric_limits<float>::infinity();
++    std::vector<float>   alpha(static_cast<size_t>(T_enc) * static_cast<size_t>(S), neg_inf);
++    std::vector<float>   viterbi(static_cast<size_t>(T_enc) * static_cast<size_t>(S), neg_inf);
++    std::vector<uint8_t> back(static_cast<size_t>(T_enc) * static_cast<size_t>(S), 0);  // 0 = from t-1, 1 = from u-1
++
++    alpha[0]   = 0.0f;
++    viterbi[0] = 0.0f;
++    for (int t = 0; t < T_enc; ++t) {
++        for (int u = 0; u <= U; ++u) {
++            if (t == 0 && u == 0) {
++                continue;
++            }
++            const size_t idx = static_cast<size_t>(t) * S + u;
++            float        a   = neg_inf;
++            float        v   = neg_inf;
++            uint8_t      bp  = 0;
++            if (t > 0) {
++                const size_t prev_t = static_cast<size_t>(t - 1) * S + u;
++                const float  step_b = logp_blank[prev_t];
++                a                   = log_add_exp(a, alpha[prev_t] + step_b);
++                const float vt      = viterbi[prev_t] + step_b;
++                if (vt > v) {
++                    v  = vt;
++                    bp = 0;
++                }
++            }
++            if (u > 0) {
++                const size_t prev_u   = static_cast<size_t>(t) * S + (u - 1);
++                const float  ilm_corr = ilm_weight > 0.0f ? ilm_weight * ilm_tok_logp[static_cast<size_t>(u - 1)] : 0.0f;
++                const float  step_y   = logp_tok[prev_u] - ilm_corr;
++                a                     = log_add_exp(a, alpha[prev_u] + step_y);
++                const float vu        = viterbi[prev_u] + step_y;
++                if (vu > v) {
++                    v  = vu;
++                    bp = 1;
++                }
++            }
++            alpha[idx]   = a;
++            viterbi[idx] = v;
++            back[idx]    = bp;
++        }
++    }
++
++    const size_t last = static_cast<size_t>(T_enc - 1) * S + U;
++    out.forward_score = alpha[last] + logp_blank[last];
++    out.viterbi_score = viterbi[last] + logp_blank[last];
++
++    // 5. Backtrack Viterbi path to extract raw acoustic token log-probs in [mid_start, mid_end).
++    const int clamped_start = std::max(0, std::min(mid_start, U));
++    const int clamped_end   = std::max(clamped_start, std::min(mid_end, U));
++    if (clamped_end > clamped_start) {
++        float min_lp = std::numeric_limits<float>::infinity();
++        float sum_lp = 0.0f;
++        int   count  = 0;
++        int   t      = T_enc - 1;
++        int   u      = U;
++        while (t > 0 || u > 0) {
++            const size_t idx = static_cast<size_t>(t) * S + u;
++            if (back[idx] == 1 && u > 0) {
++                const int emitted_u = u - 1;
++                if (emitted_u >= clamped_start && emitted_u < clamped_end) {
++                    const float lp = logp_tok[static_cast<size_t>(t) * S + emitted_u];
++                    if (lp < min_lp) {
++                        min_lp = lp;
++                    }
++                    sum_lp += lp;
++                    ++count;
++                }
++                --u;
++            } else if (t > 0) {
++                --t;
++            } else {
++                break;
++            }
++        }
++        if (count > 0) {
++            out.min_token_logp  = min_lp;
++            out.mean_token_logp = sum_lp / static_cast<float>(count);
++        }
++    }
++    return TRANSCRIBE_OK;
++}
++
+ }  // namespace transcribe::gigaam
+diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
+--- a/src/arch/gigaam/gigaam.h
++++ b/src/arch/gigaam/gigaam.h
+@@ -120,6 +120,14 @@
+     std::vector<float> mel_win;  // windowed encode: one window's mel slice
+     std::vector<float> enc_host;
+ 
++    // Bounded fp16 encoder-frame history (up to 1,500 frames = 60 s at 40 ms)
++    // for zero-re-encode contrastive acoustic span rescoring.
++    static constexpr int  kMaxEncHistoryFrames = 1500;
++    std::vector<uint16_t> enc_history_f16;
++    int                   enc_history_base_frame = 0;
++    int                   enc_history_frames     = 0;
++    int                   enc_history_d_model    = 0;
++
+     GigaamStreamState stream;
+ 
+     // Cached weighted ContextGraph for the last non-empty vocabulary list.
+diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -59,6 +59,51 @@
+     }
+ }
+ 
++void clear_enc_history(GigaamSession * gc) noexcept {
++    gc->enc_history_f16.clear();
++    gc->enc_history_base_frame = 0;
++    gc->enc_history_frames     = 0;
++    gc->enc_history_d_model    = 0;
++}
++
++void append_enc_history(GigaamSession * gc, const float * encoded, int T_new, int D) {
++    if (encoded == nullptr || T_new <= 0 || D <= 0) {
++        return;
++    }
++    if (gc->enc_history_d_model != D) {
++        clear_enc_history(gc);
++        gc->enc_history_d_model = D;
++    }
++    const size_t max_frames = static_cast<size_t>(GigaamSession::kMaxEncHistoryFrames);
++    if (static_cast<size_t>(T_new) >= max_frames) {
++        const int skip = T_new - GigaamSession::kMaxEncHistoryFrames;
++        gc->enc_history_f16.resize(max_frames * static_cast<size_t>(D));
++        ggml_fp32_to_fp16_row(encoded + static_cast<size_t>(skip) * D, gc->enc_history_f16.data(),
++                              static_cast<int64_t>(max_frames * static_cast<size_t>(D)));
++        gc->enc_history_base_frame += gc->enc_history_frames + skip;
++        gc->enc_history_frames = GigaamSession::kMaxEncHistoryFrames;
++        return;
++    }
++    const size_t old_floats = static_cast<size_t>(gc->enc_history_frames) * static_cast<size_t>(D);
++    const size_t add_floats = static_cast<size_t>(T_new) * static_cast<size_t>(D);
++    gc->enc_history_f16.resize(old_floats + add_floats);
++    ggml_fp32_to_fp16_row(encoded, gc->enc_history_f16.data() + old_floats, static_cast<int64_t>(add_floats));
++    gc->enc_history_frames += T_new;
++    if (gc->enc_history_frames > GigaamSession::kMaxEncHistoryFrames) {
++        const int    drop        = gc->enc_history_frames - GigaamSession::kMaxEncHistoryFrames;
++        const size_t drop_floats = static_cast<size_t>(drop) * static_cast<size_t>(D);
++        gc->enc_history_f16.erase(gc->enc_history_f16.begin(),
++                                  gc->enc_history_f16.begin() + static_cast<ptrdiff_t>(drop_floats));
++        gc->enc_history_base_frame += drop;
++        gc->enc_history_frames -= drop;
++    }
++}
++
++void replace_enc_history(GigaamSession * gc, const float * encoded, int T_total, int D) {
++    clear_enc_history(gc);
++    append_enc_history(gc, encoded, T_total, D);
++}
++
+ }  // namespace
+ 
+ // Base release_scratch has freed sched/compute_ctx; drop what pointed into
+@@ -861,6 +906,9 @@
+                                              static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
+                                              "decoder.rnnt.encoded");
+         }
++        if (gm->hparams.head_kind == HeadKind::RNNT) {
++            replace_enc_history(gc, gc->enc_host.data(), T_enc, D);
++        }
+         const ContextGraph * context = vocabulary_context(gc, gm, params);
+         return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1, context);
+     }
+@@ -914,6 +962,9 @@
+     gc->t_encode_us = ggml_time_us() - t_enc_start;
+     gc->enc_host    = std::move(stitched);
+ 
++    if (gm->hparams.head_kind == HeadKind::RNNT) {
++        replace_enc_history(gc, gc->enc_host.data(), T_total, D);
++    }
+     const ContextGraph * context = vocabulary_context(gc, gm, params);
+     return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1, context);
+ }
+@@ -1428,6 +1479,9 @@
+     // rows so token frames match the audio (the reference truncates to
+     // encoded_len before decoding).
+     const int decode_frames = std::max(1, std::min(chunk, valid_frames));
++    if (gm->hparams.head_kind == HeadKind::RNNT && !st.skip_decode) {
++        append_enc_history(gc, encoded.data(), decode_frames, gm->hparams.enc_d_model);
++    }
+     if (st.record_enc) {
+         st.recorded_chunk_frames.push_back(decode_frames);
+         const size_t n_floats = static_cast<size_t>(decode_frames) * static_cast<size_t>(gm->hparams.enc_d_model);
+@@ -1532,6 +1586,7 @@
+     if (auto status = stream_context(gm->hparams, geom); status != TRANSCRIBE_OK) {
+         return status;
+     }
++    clear_enc_history(gc);
+     gc->stream = GigaamStreamState{};
+     gc->stream.mel.reset(gm->hparams.fe_num_mels);
+     gc->stream.geom               = geom;
+@@ -1658,6 +1713,7 @@
+     st.beam_state.reset();
+     st.tokens.clear();
+     st.frames.clear();
++    clear_enc_history(gc);
+ }
+ 
+ transcribe_status stream_set_vocabulary(transcribe_session *          session,
+@@ -1708,6 +1764,130 @@
+     return TRANSCRIBE_OK;
+ }
+ 
++bool encode_span_with_context(const GigaamModel *    gm,
++                              const char *           left_ctx,
++                              const char *           mid_span,
++                              const char *           right_ctx,
++                              std::vector<int32_t> & out_tokens,
++                              int &                  out_mid_start,
++                              int &                  out_mid_end) {
++    out_tokens.clear();
++    out_mid_start = 0;
++    out_mid_end   = 0;
++
++    auto append_part = [&](const char * raw) -> bool {
++        if (raw == nullptr || raw[0] == '\0') {
++            return true;
++        }
++        std::vector<int32_t> ids;
++        if (gm->tok.encode_sentencepiece_bpe(std::string(raw), ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
++            TRANSCRIBE_OK) {
++            return false;
++        }
++        if (has_unknown_token(gm, ids)) {
++            return false;
++        }
++        out_tokens.insert(out_tokens.end(), ids.begin(), ids.end());
++        return true;
++    };
++
++    if (!append_part(left_ctx)) {
++        return false;
++    }
++    out_mid_start = static_cast<int>(out_tokens.size());
++    if (!append_part(mid_span)) {
++        return false;
++    }
++    out_mid_end = static_cast<int>(out_tokens.size());
++    if (!append_part(right_ctx)) {
++        return false;
++    }
++    return true;
++}
++
++transcribe_status rescore_span(struct transcribe_session *               session,
++                               int64_t                                   t0_ms,
++                               int64_t                                   t1_ms,
++                               const char *                              left_context,
++                               const char *                              expected_span,
++                               const char *                              heard_span,
++                               const char *                              right_context,
++                               float                                     ilm_weight,
++                               struct transcribe_gigaam_rescore_result * out) {
++    auto * gc = static_cast<GigaamSession *>(session);
++    auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
++    if (gm == nullptr || out == nullptr || expected_span == nullptr || expected_span[0] == '\0') {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    if (gm->hparams.head_kind != HeadKind::RNNT) {
++        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
++    }
++    if (gc->enc_history_frames <= 0 || gc->enc_history_d_model != gm->hparams.enc_d_model) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    const int64_t frame_ms  = std::max<int64_t>(1, gm->hparams.stream_frame_ms);
++    const int     hist_lo   = gc->enc_history_base_frame;
++    const int     hist_hi   = hist_lo + gc->enc_history_frames;
++    const int     raw_f0    = static_cast<int>(std::max<int64_t>(0, t0_ms) / frame_ms);
++    const int     raw_f1    = static_cast<int>((std::max<int64_t>(t0_ms, t1_ms) + frame_ms - 1) / frame_ms);
++    const int     f0        = std::max(hist_lo, std::min(raw_f0, hist_hi));
++    int           f1        = std::max(hist_lo, std::min(raw_f1, hist_hi));
++    constexpr int kMaxSpanF = 150;
++    if (f1 - f0 > kMaxSpanF) {
++        f1 = f0 + kMaxSpanF;
++    }
++    const int n_frames = f1 - f0;
++    if (n_frames <= 0) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    std::vector<int32_t> exp_tokens;
++    int                  exp_mid_s = 0;
++    int                  exp_mid_e = 0;
++    if (!encode_span_with_context(gm, left_context, expected_span, right_context, exp_tokens, exp_mid_s, exp_mid_e)) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    std::vector<int32_t> hyp_tokens;
++    int                  hyp_mid_s = 0;
++    int                  hyp_mid_e = 0;
++    if (!encode_span_with_context(gm, left_context, heard_span, right_context, hyp_tokens, hyp_mid_s, hyp_mid_e)) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    const int          D      = gc->enc_history_d_model;
++    const size_t       off_el = static_cast<size_t>(f0 - hist_lo) * static_cast<size_t>(D);
++    const size_t       n_el   = static_cast<size_t>(n_frames) * static_cast<size_t>(D);
++    std::vector<float> slice(n_el, 0.0f);
++    ggml_fp16_to_fp32_row(gc->enc_history_f16.data() + off_el, slice.data(), static_cast<int64_t>(n_el));
++
++    const float       clamped_ilm = std::max(0.0f, std::min(2.0f, ilm_weight));
++    RnntSequenceScore exp_score{};
++    RnntSequenceScore hyp_score{};
++    if (auto st = score_rnnt_sequence(gm->host_decoder, gm->hparams, slice.data(), n_frames, exp_tokens, exp_mid_s,
++                                      exp_mid_e, clamped_ilm, exp_score);
++        st != TRANSCRIBE_OK) {
++        return st;
++    }
++    if (auto st = score_rnnt_sequence(gm->host_decoder, gm->hparams, slice.data(), n_frames, hyp_tokens, hyp_mid_s,
++                                      hyp_mid_e, clamped_ilm, hyp_score);
++        st != TRANSCRIBE_OK) {
++        return st;
++    }
++
++    out->struct_size             = sizeof(*out);
++    out->expected_score          = exp_score.forward_score;
++    out->heard_score             = hyp_score.forward_score;
++    out->delta_score             = exp_score.forward_score - hyp_score.forward_score;
++    out->expected_min_token_logp = exp_score.min_token_logp;
++    out->heard_min_token_logp    = hyp_score.min_token_logp;
++    out->n_expected_tokens       = static_cast<int32_t>(exp_mid_e - exp_mid_s);
++    out->n_heard_tokens          = static_cast<int32_t>(hyp_mid_e - hyp_mid_s);
++    out->n_frames                = n_frames;
++    return TRANSCRIBE_OK;
++}
++
+ }  // namespace
+ 
+ const Arch arch = {
+@@ -1729,6 +1909,7 @@
+     /*.vad                   =*/nullptr,
+     /*.turn                  =*/nullptr,
+     /*.stream_set_vocabulary =*/stream_set_vocabulary,
++    /*.rescore_span          =*/rescore_span,
+ };
+ 
+ }  // namespace transcribe::gigaam
+diff --git a/tests/gigaam_rnnt_stream_unit.cpp b/tests/gigaam_rnnt_stream_unit.cpp
+--- a/tests/gigaam_rnnt_stream_unit.cpp
++++ b/tests/gigaam_rnnt_stream_unit.cpp
+@@ -366,6 +366,47 @@
+         }
+     }
+ 
++    // Test 6: score_rnnt_sequence (Forward >= Viterbi, favored > mismatch,
++    // ILM adjustment, mid-span min_token_logp isolation, and empty middle).
++    {
++        using transcribe::gigaam::RnntSequenceScore;
++        using transcribe::gigaam::score_rnnt_sequence;
++
++        auto ws = make_weights(hp);
++        // Make class 0 strongly favored, class 1 moderate, class 3 disfavored,
++        // and blank (5) mildly likely so Forward strictly sums over alignments.
++        ws.joint_out_b = { 2.0f, 0.5f, -1.0f, -2.5f, -1.0f, -0.2f };
++
++        const std::vector<int32_t> good_tokens = { 0, 0, 0 };
++        const std::vector<int32_t> bad_tokens  = { 0, 3, 0 };
++
++        RnntSequenceScore s_good{};
++        RnntSequenceScore s_bad{};
++        CHECK(score_rnnt_sequence(ws, hp, encoded.data(), 6, good_tokens, 1, 2, 0.0f, s_good) == TRANSCRIBE_OK);
++        CHECK(score_rnnt_sequence(ws, hp, encoded.data(), 6, bad_tokens, 1, 2, 0.0f, s_bad) == TRANSCRIBE_OK);
++        CHECK(std::isfinite(s_good.forward_score));
++        CHECK(std::isfinite(s_good.viterbi_score));
++        CHECK(s_good.forward_score > s_good.viterbi_score);
++        CHECK(s_good.forward_score > s_bad.forward_score + 1.0f);
++        CHECK(s_good.min_token_logp > s_bad.min_token_logp + 1.0f);
++        CHECK(s_good.min_token_logp <= 0.0f);
++        CHECK(std::fabs(s_good.min_token_logp - s_good.mean_token_logp) < 1e-5f);
++
++        // ILM subtraction shifts scores deterministically when ilm_weight > 0.
++        RnntSequenceScore s_ilm{};
++        CHECK(score_rnnt_sequence(ws, hp, encoded.data(), 6, good_tokens, 1, 2, 0.3f, s_ilm) == TRANSCRIBE_OK);
++        CHECK(std::isfinite(s_ilm.forward_score));
++        CHECK(s_ilm.forward_score > s_good.forward_score);
++
++        // Empty middle span (deletion case) reports 0.0 for mid token stats.
++        RnntSequenceScore s_empty{};
++        CHECK(score_rnnt_sequence(ws, hp, encoded.data(), 6, std::vector<int32_t>{}, 0, 0, 0.2f, s_empty) ==
++              TRANSCRIBE_OK);
++        CHECK(std::isfinite(s_empty.forward_score));
++        CHECK(s_empty.min_token_logp == 0.0f);
++        CHECK(s_empty.mean_token_logp == 0.0f);
++    }
++
+     if (g_failures != 0) {
+         std::fprintf(stderr, "gigaam_rnnt_stream_unit: %d failures\n", g_failures);
+         return 1;

@@ -38,6 +38,7 @@
         if (targetId && sessions.has(targetId)) {
           var session = sessions.get(targetId);
           session.text = msg.text || '';
+          session.tokens = Array.isArray(msg.tokens) ? msg.tokens : [];
           if (typeof session.onTranscript === 'function') {
             try {
               session.onTranscript(session.text);
@@ -129,6 +130,7 @@
     var sessionId = 'sherpa-' + nextSessionId++;
     sessions.set(sessionId, {
       text: '',
+      tokens: [],
       error: null,
       onTranscript: null,
       onError: null,
@@ -148,6 +150,7 @@
     var session = sessions.get(sessionId);
     if (!session) return;
     session.text = '';
+    session.tokens = [];
     session.error = null;
     activeSessionId = sessionId;
     request({ type: 'begin', sessionId: sessionId }).catch(function (err) {
@@ -190,11 +193,17 @@
     return session ? session.text : '';
   }
 
+  function getTokensJson(sessionId) {
+    var session = sessions.get(sessionId);
+    return JSON.stringify(session && Array.isArray(session.tokens) ? session.tokens : []);
+  }
+
   async function finalize(sessionId) {
     var session = sessions.get(sessionId);
     if (!session) return '';
     var result = await request({ type: 'finalize', sessionId: sessionId });
     session.text = result.text || '';
+    session.tokens = Array.isArray(result.tokens) ? result.tokens : [];
     return session.text;
   }
 
@@ -216,6 +225,7 @@
     begin: begin,
     feed: feed,
     getText: getText,
+    getTokensJson: getTokensJson,
     finalize: finalize,
     dispose: dispose,
   };

@@ -20,6 +20,8 @@ endif()
 #       once handy-computer republishes GGUFs with stt.gigaam.streaming.* keys.
 #   03-gigaam-phrase-boost.patch
 #       Rebased ContextGraph phrase boosting (+ beam search & streaming wiring).
+#   04-gigaam-acoustic-rescore.patch
+#       Bounded fp16 encoder history + RNN-T contrastive acoustic span rescoring.
 file(GLOB _mneme_patches "${CMAKE_CURRENT_LIST_DIR}/patches/*.patch")
 list(SORT _mneme_patches)
 set(_mneme_patched_src "${CMAKE_BINARY_DIR}/transcribe-src")

@@ -1105,6 +1105,133 @@ void main() {
       },
     );
   });
+
+  group('DisputedSpan and acoustic confirmations', () {
+    test(
+      'extracts substitution span with anchors and computes padded window',
+      () {
+        final alignment = alignRecitation(
+          expectedKeys: ['мороз', 'и', 'солнце', 'день'],
+          hypothesisKeys: ['мороз', 'а', 'солнце', 'день'],
+        );
+        expect(alignment.disputedSpans, hasLength(1));
+        final span = alignment.disputedSpans.single;
+        expect(span.expStart, 1);
+        expect(span.expEnd, 2);
+        expect(span.hypStart, 1);
+        expect(span.hypEnd, 2);
+        expect(span.isDeletion, isFalse);
+        expect(span.leftAnchorExpIndex, 0);
+        expect(span.rightAnchorExpIndex, 2);
+        expect(span.leftAnchorHypIndex, 0);
+        expect(span.rightAnchorHypIndex, 2);
+
+        final window = span.computeAudioWindow(
+          const [
+            WordTiming(t0Ms: 200, t1Ms: 400),
+            WordTiming(t0Ms: 420, t1Ms: 500),
+            WordTiming(t0Ms: 520, t1Ms: 800),
+            WordTiming(t0Ms: 820, t1Ms: 1000),
+          ],
+        );
+        expect(window, isNotNull);
+        expect(window!.t0Ms, 40);
+        expect(window.t1Ms, 960);
+
+        final confirmed = applyAcousticConfirmations(
+          alignment: alignment,
+          confirmedExpectedIndices: const {1},
+        );
+        expect(confirmed.words[1].verdict, WordVerdict.correct);
+        expect(confirmed.words[1].heard, isNull);
+        expect(confirmed.matchedWords, 4);
+        expect(
+          identical(
+            applyAcousticConfirmations(
+              alignment: alignment,
+              confirmedExpectedIndices: const {},
+            ),
+            alignment,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test('extracts deletion span and handles edge/null timing fallbacks', () {
+      final alignment = alignRecitation(
+        expectedKeys: ['один', 'два', 'три', 'четыре'],
+        hypothesisKeys: ['один', 'три', 'четыре'],
+      );
+      expect(alignment.disputedSpans, hasLength(1));
+      final span = alignment.disputedSpans.single;
+      expect(span.isDeletion, isTrue);
+      expect(span.expStart, 1);
+      expect(span.expEnd, 2);
+      expect(span.hypStart, 1);
+      expect(span.hypEnd, 1);
+
+      expect(
+        span.computeAudioWindow(const [null, null, null]),
+        isNull,
+      );
+      final leftOnly = span.computeAudioWindow(
+        const [WordTiming(t0Ms: 100, t1Ms: 250), null, null],
+      );
+      expect(leftOnly!.t0Ms, 0);
+      expect(leftOnly.t1Ms, 710);
+
+      final rightOnly = span.computeAudioWindow(
+        const [null, WordTiming(t0Ms: 600, t1Ms: 900), null],
+      );
+      expect(rightOnly!.t0Ms, 290);
+      expect(rightOnly.t1Ms, 1060);
+
+      const midOnlySpan = DisputedSpan(
+        expStart: 0,
+        expEnd: 1,
+        hypStart: 0,
+        hypEnd: 1,
+        isDeletion: false,
+      );
+      final midWindow = midOnlySpan.computeAudioWindow(
+        const [WordTiming(t0Ms: 300, t1Ms: 500)],
+        padMs: 100,
+      );
+      expect(midWindow!.t0Ms, 200);
+      expect(midWindow.t1Ms, 600);
+    });
+
+    test('populates anchor indices across split, merge, resegment, and '
+        'cross-script ops', () {
+      final splitAlign = alignRecitation(
+        expectedKeys: ['незаметно', 'ошибка', 'дом'],
+        hypothesisKeys: ['не', 'заметно', 'другое', 'дом'],
+      );
+      expect(splitAlign.disputedSpans.single.leftAnchorHypIndex, 1);
+      expect(splitAlign.disputedSpans.single.rightAnchorHypIndex, 3);
+
+      final mergeAlign = alignRecitation(
+        expectedKeys: ['в', 'лесу', 'ошибка', 'дом'],
+        hypothesisKeys: ['влесу', 'другое', 'дом'],
+      );
+      expect(mergeAlign.disputedSpans.single.leftAnchorHypIndex, 0);
+      expect(mergeAlign.disputedSpans.single.rightAnchorHypIndex, 2);
+
+      final resegAlign = alignRecitation(
+        expectedKeys: ['передо', 'мной', 'ошибка', 'дом'],
+        hypothesisKeys: ['перед', 'омной', 'другое', 'дом'],
+      );
+      expect(resegAlign.disputedSpans.single.leftAnchorHypIndex, 1);
+      expect(resegAlign.disputedSpans.single.rightAnchorHypIndex, 3);
+
+      final crossAlign = alignRecitation(
+        expectedKeys: ['hello', 'wrong', 'world'],
+        hypothesisKeys: ['хелло', 'other', 'ворлд'],
+      );
+      expect(crossAlign.disputedSpans, hasLength(1));
+    });
+  });
 }
 
 class _FakePhonemizer implements Phonemizer {

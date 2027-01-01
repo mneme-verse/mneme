@@ -10,6 +10,7 @@ import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/recitation/engine/voice_activity_detector.dart';
 
+export 'package:mneme/recitation/engine/timed_transcript.dart';
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 export 'package:mneme/recitation/engine/transcribe_progress.dart';
 
@@ -62,10 +63,10 @@ class OfflineTranscribeWorker {
       final pending = _pending;
       if (pending == null) return;
       _pending = null;
-      if (message is String) {
+      if (message case ('error', final String error)) {
+        pending.completeError(TranscribeEngineException(error));
+      } else {
         pending.complete(message);
-      } else if (message is (String, String)) {
-        pending.completeError(TranscribeEngineException(message.$2));
       }
     });
   }
@@ -74,7 +75,7 @@ class OfflineTranscribeWorker {
   final SendPort _requests;
   final ReceivePort _responses;
   late final StreamSubscription<Object?> _responseSub;
-  Completer<String>? _pending;
+  Completer<Object?>? _pending;
   var _closed = false;
 
   /// Spawns a worker isolate bound to [libraryPath] (or the bundled
@@ -92,17 +93,40 @@ class OfflineTranscribeWorker {
     return OfflineTranscribeWorker._(isolate, requestPort, responsePort);
   }
 
-  Future<String> _send(Object request) {
+  Future<Object?> _sendRaw(Object request) {
     if (_closed) {
-      return Future<String>.error(
+      return Future<Object?>.error(
         const TranscribeEngineException('offline worker is closed'),
       );
     }
-    final completer = Completer<String>();
+    final completer = Completer<Object?>();
     _pending = completer;
     _requests.send(request);
     return completer.future;
   }
+
+  Future<String> _send(Object request) async =>
+      (await _sendRaw(request))! as String;
+
+  static TimedTranscript _decodeTimed(Object? message) {
+    if (message case (final String text, final List<Object?> rawTokens)) {
+      return TimedTranscript(
+        text: text,
+        tokens: [
+          for (final item in rawTokens)
+            if (item case (final String t, final int t0, final int t1))
+              TimedToken(text: t, t0Ms: t0, t1Ms: t1),
+        ],
+      );
+    }
+    // coverage:ignore-start
+    return TimedTranscript(text: (message ?? '') as String);
+    // coverage:ignore-end
+  }
+
+  static List<Object> _encodeTokens(List<TimedToken> tokens) => [
+    for (final tok in tokens) (tok.text, tok.t0Ms, tok.t1Ms),
+  ];
 
   /// Runs one serialized offline transcription request on the worker isolate.
   Future<String> run(
@@ -118,6 +142,23 @@ class OfflineTranscribeWorker {
     language,
   ));
 
+  /// Runs one serialized offline transcription request and returns token
+  /// timestamps alongside text.
+  Future<TimedTranscript> runTimed(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm, {
+    List<String> vocabulary = const [],
+    String? language,
+  }) async => _decodeTimed(
+    await _sendRaw((
+      'run_timed',
+      session.address,
+      TransferableTypedData.fromList([pcm]),
+      List<String>.unmodifiable(vocabulary),
+      language,
+    )),
+  );
+
   /// Feeds one PCM16-converted float32 chunk to an active native stream and
   /// returns the latest transcript snapshot.
   Future<String> streamFeed(
@@ -128,6 +169,19 @@ class OfflineTranscribeWorker {
     session.address,
     TransferableTypedData.fromList([pcm]),
   ));
+
+  /// Feeds one PCM16-converted float32 chunk to an active native stream and
+  /// returns the latest transcript snapshot with token timestamps.
+  Future<TimedTranscript> streamFeedTimed(
+    ffi.Pointer<ffi.Void> session,
+    Float32List pcm,
+  ) async => _decodeTimed(
+    await _sendRaw((
+      'stream_feed_timed',
+      session.address,
+      TransferableTypedData.fromList([pcm]),
+    )),
+  );
 
   /// Replaces the active native stream's vocabulary terms on the worker
   /// isolate.
@@ -148,6 +202,60 @@ class OfflineTranscribeWorker {
   /// final transcript snapshot.
   Future<String> streamFinalize(ffi.Pointer<ffi.Void> session) =>
       _send(('stream_finalize', session.address));
+
+  /// Finalizes an active native stream on the worker isolate and returns the
+  /// final transcript snapshot with token timestamps.
+  Future<TimedTranscript> streamFinalizeTimed(
+    ffi.Pointer<ffi.Void> session,
+  ) async => _decodeTimed(
+    await _sendRaw(('stream_finalize_timed', session.address)),
+  );
+
+  /// Runs contrastive GigaAM acoustic span rescoring on the worker isolate.
+  Future<AcousticRescoreResult?> rescoreSpan(
+    ffi.Pointer<ffi.Void> session, {
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    String? heardSpan,
+    double ilmWeight = 0.2,
+  }) async {
+    final res = await _sendRaw((
+      'rescore_span',
+      session.address,
+      t0Ms,
+      t1Ms,
+      leftContext,
+      expectedSpan,
+      heardSpan,
+      rightContext,
+      ilmWeight,
+    ));
+    if (res case (
+      final double expectedScore,
+      final double heardScore,
+      final double deltaScore,
+      final double expectedMinTokenLogp,
+      final double heardMinTokenLogp,
+      final int expectedTokenCount,
+      final int heardTokenCount,
+      final int frameCount,
+    )) {
+      return AcousticRescoreResult(
+        expectedScore: expectedScore,
+        heardScore: heardScore,
+        deltaScore: deltaScore,
+        expectedMinTokenLogp: expectedMinTokenLogp,
+        heardMinTokenLogp: heardMinTokenLogp,
+        expectedTokenCount: expectedTokenCount,
+        heardTokenCount: heardTokenCount,
+        frameCount: frameCount,
+      );
+    }
+    return null;
+  }
 
   /// Stops the worker isolate and releases its receive port. Idempotent.
   void close() {
@@ -217,6 +325,30 @@ class OfflineTranscribeWorker {
             }
             out.send(lib.fullText(ptr));
           case (
+            'run_timed',
+            final int address,
+            final TransferableTypedData transferred,
+            final List<String> terms,
+            final String? language,
+          ):
+            final lib = resolveBindings();
+            final samples = transferred.materialize().asFloat32List();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final status = lib.run(
+              ptr,
+              samples,
+              vocabulary: terms,
+              language: language,
+            );
+            if (status != TranscribeBindings.statusOk) {
+              out.send((
+                'error',
+                'cannot transcribe audio: ${lib.statusString(status)}',
+              ));
+              return;
+            }
+            out.send((lib.fullText(ptr), _encodeTokens(lib.tokens(ptr))));
+          case (
             'stream_feed',
             final int address,
             final TransferableTypedData transferred,
@@ -233,6 +365,23 @@ class OfflineTranscribeWorker {
               return;
             }
             out.send(lib.streamText(ptr));
+          case (
+            'stream_feed_timed',
+            final int address,
+            final TransferableTypedData transferred,
+          ):
+            final lib = resolveBindings();
+            final samples = transferred.materialize().asFloat32List();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final status = lib.streamFeed(ptr, samples);
+            if (status != TranscribeBindings.statusOk) {
+              out.send((
+                'error',
+                'cannot feed stream: ${lib.statusString(status)}',
+              ));
+              return;
+            }
+            out.send((lib.streamText(ptr), _encodeTokens(lib.tokens(ptr))));
           case (
             'stream_set_vocab',
             final int address,
@@ -259,6 +408,55 @@ class OfflineTranscribeWorker {
               return;
             }
             out.send(lib.streamText(ptr));
+          case ('stream_finalize_timed', final int address):
+            final lib = resolveBindings();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final status = lib.streamFinalize(ptr);
+            if (status != TranscribeBindings.statusOk) {
+              out.send((
+                'error',
+                'cannot finalize stream: ${lib.statusString(status)}',
+              ));
+              return;
+            }
+            out.send((lib.streamText(ptr), _encodeTokens(lib.tokens(ptr))));
+          case (
+            'rescore_span',
+            final int address,
+            final int t0Ms,
+            final int t1Ms,
+            final String leftContext,
+            final String expectedSpan,
+            final String? heardSpan,
+            final String rightContext,
+            final double ilmWeight,
+          ):
+            final lib = resolveBindings();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            final r = lib.gigaamRescoreSpan(
+              ptr,
+              t0Ms: t0Ms,
+              t1Ms: t1Ms,
+              leftContext: leftContext,
+              expectedSpan: expectedSpan,
+              heardSpan: heardSpan,
+              rightContext: rightContext,
+              ilmWeight: ilmWeight,
+            );
+            out.send(
+              r == null
+                  ? null
+                  : (
+                      r.expectedScore,
+                      r.heardScore,
+                      r.deltaScore,
+                      r.expectedMinTokenLogp,
+                      r.heardMinTokenLogp,
+                      r.expectedTokenCount,
+                      r.heardTokenCount,
+                      r.frameCount,
+                    ),
+            );
         }
       } on Object catch (error) {
         out.send(('error', '$error'));
@@ -385,11 +583,15 @@ class TranscribeEngine {
   var _inFlightJobs = 0;
   (Object, StackTrace)? _offlineError;
   var _streamText = '';
+  List<TimedToken> _lastTokens = const [];
   var _streamFeedQueued = false;
   var _active = false;
   var _buffered = false;
   var _disposePending = false;
   var _disposed = false;
+
+  /// Token-level timestamps corresponding to the most recent transcript.
+  List<TimedToken> get lastTokens => _lastTokens;
 
   VoiceActivityDetector _initVad(String? vadModelPath) {
     if (vadModelPath == null || vadModelPath.isEmpty) {
@@ -455,6 +657,7 @@ class TranscribeEngine {
     _pendingStreamChunks.clear();
     _streamFeedQueued = false;
     _streamText = '';
+    _lastTokens = const [];
     _offlineError = null;
     _active = true;
   }
@@ -486,10 +689,11 @@ class TranscribeEngine {
           final merged = _takePendingStreamPcm();
           if (_disposed || epoch != _takeEpoch || merged.isEmpty) return;
           final worker = await _ensureOfflineWorker();
-          final text = await worker.streamFeed(_session, merged);
+          final timed = await worker.streamFeedTimed(_session, merged);
           if (_disposed || epoch != _takeEpoch) return;
-          if (text != _streamText) {
-            _streamText = text;
+          _lastTokens = timed.tokens;
+          if (timed.text != _streamText) {
+            _streamText = timed.text;
             if (_active && !_disposed) onText?.call(_streamText);
           }
         });
@@ -502,6 +706,7 @@ class TranscribeEngine {
         'cannot feed stream: ${_describe(status)}',
       );
     }
+    _lastTokens = _bindings.tokens(_session);
   }
 
   Float32List _takePendingStreamPcm() {
@@ -566,7 +771,9 @@ class TranscribeEngine {
       _enqueueJob(() async {
         if (epoch != _takeEpoch || _offlineError != null) return;
         final worker = await _ensureOfflineWorker();
-        finalText = await worker.streamFinalize(_session);
+        final timed = await worker.streamFinalizeTimed(_session);
+        finalText = timed.text;
+        _lastTokens = timed.tokens;
       });
       await _offlineQueue;
       final error = _offlineError;
@@ -583,6 +790,7 @@ class TranscribeEngine {
         'cannot finalize stream: ${_describe(status)}',
       );
     }
+    _lastTokens = _bindings.tokens(_session);
     return _bindings.streamText(_session);
   }
 
@@ -723,12 +931,14 @@ class TranscribeEngine {
 
   Future<String> _runInOfflineWorker(Float32List segment) async {
     final worker = await _ensureOfflineWorker();
-    return worker.run(
+    final timed = await worker.runTimed(
       _session,
       segment,
       vocabulary: _vocabulary,
       language: _language,
     );
+    _lastTokens = timed.tokens;
+    return timed.text;
   }
 
   Future<String> _transcribeOfflineSegment(Float32List segment) async {
@@ -750,7 +960,60 @@ class TranscribeEngine {
         'cannot transcribe audio: ${_describe(status)}',
       );
     }
+    _lastTokens = _bindings.tokens(_session);
     return _bindings.fullText(_session);
+  }
+
+  /// Runs contrastive GigaAM acoustic span rescoring over cached encoder
+  /// frames in `[t0Ms, t1Ms]`. Returns `null` when disposed, invalid, or
+  /// unsupported by the loaded model/library.
+  Future<AcousticRescoreResult?> rescoreSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    String? heardSpan,
+    double ilmWeight = 0.2,
+  }) async {
+    if (_disposed || expectedSpan.trim().isEmpty || t1Ms <= t0Ms) return null;
+    if (_useIsolateStreaming || _useIsolateOffline) {
+      final completer = Completer<AcousticRescoreResult?>();
+      _enqueueJob(() async {
+        if (_disposed) {
+          completer.complete(null);
+          return;
+        }
+        try {
+          final worker = await _ensureOfflineWorker();
+          final result = await worker.rescoreSpan(
+            _session,
+            t0Ms: t0Ms,
+            t1Ms: t1Ms,
+            leftContext: leftContext,
+            expectedSpan: expectedSpan,
+            heardSpan: heardSpan,
+            rightContext: rightContext,
+            ilmWeight: ilmWeight,
+          );
+          completer.complete(result);
+        } on Object catch (_) {
+          completer.complete(null);
+        }
+      });
+      return completer.future;
+    }
+    if (!_bindings.supportsRescore) return null;
+    return _bindings.gigaamRescoreSpan(
+      _session,
+      t0Ms: t0Ms,
+      t1Ms: t1Ms,
+      leftContext: leftContext,
+      expectedSpan: expectedSpan,
+      heardSpan: heardSpan,
+      rightContext: rightContext,
+      ilmWeight: ilmWeight,
+    );
   }
 
   /// Frees the session and its owned model. Idempotent.
@@ -769,6 +1032,7 @@ class TranscribeEngine {
     _pendingStreamChunks.clear();
     _streamFeedQueued = false;
     _streamText = '';
+    _lastTokens = const [];
     if (_inFlightJobs > 0) {
       _disposePending = true;
       return;

@@ -54,6 +54,23 @@ class _MockStudyRepository extends Mock implements StudyRepository {}
 
 class _FakeRecitationDriver implements RecitationDriver {
   @override
+  List<TimedToken> get lastTokens => const [];
+
+  @override
+  bool get isFinalTranscript => false;
+
+  @override
+  Future<AcousticRescoreResult?> rescoreSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    String? heardSpan,
+    double ilmWeight = 0.2,
+  }) async => null;
+
+  @override
   FutureOr<void> Function(String text) onTranscript = (_) {};
 
   @override

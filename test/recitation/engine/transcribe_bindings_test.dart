@@ -477,8 +477,16 @@ void main() {
             'вихри',
             'снежные',
           ]); // supersedes stale queued
-        // Wait for worker responses while active so onText and text() update.
-        for (var i = 0; i < 50 && pushed.isEmpty; i++) {
+        // Wait for queued feed and superseded vocabulary jobs while active so
+        // finalize() does not mark _active=false before streamSetVocabulary.
+        for (
+          var i = 0;
+          i < 50 &&
+              (pushed.isEmpty ||
+                  lastStreamSummary().toDartString() !=
+                      'lang:ru:vocab:2:вихри');
+          i++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
         expect(pushed, ['stub transcript']);
@@ -562,6 +570,202 @@ void main() {
           lateWorker.streamFinalize(ffi.nullptr),
           throwsA(isA<TranscribeEngineException>()),
         );
+      },
+    );
+
+    test(
+      'reads token timestamps and rescores spans directly and on worker',
+      () async {
+        final (status, session) = bindings.openSession('model.gguf');
+        expect(status, TranscribeBindings.statusOk);
+        addTearDown(() => bindings.freeSession(session));
+
+        expect(bindings.tokens(ffi.nullptr), isEmpty);
+        final toks = bindings.tokens(session);
+        expect(toks, hasLength(2));
+        expect(toks[0].text, 'stub ');
+        expect(toks[0].t0Ms, 0);
+        expect(toks[0].t1Ms, 80);
+        expect(toks[1].text, 'transcript');
+        expect(toks[1].t0Ms, 80);
+        expect(toks[1].t1Ms, 240);
+
+        expect(bindings.supportsRescore, isTrue);
+        final pos = bindings.gigaamRescoreSpan(
+          session,
+          t0Ms: 80,
+          t1Ms: 320,
+          leftContext: 'left',
+          expectedSpan: 'ok:word',
+          heardSpan: 'other',
+          rightContext: 'right',
+        );
+        expect(pos, isNotNull);
+        expect(pos!.deltaScore, greaterThan(0));
+        expect(pos.expectedMinTokenLogp, greaterThan(-1));
+        expect(pos.frameCount, 6);
+
+        final del = bindings.gigaamRescoreSpan(
+          session,
+          t0Ms: 80,
+          t1Ms: 320,
+          leftContext: 'left',
+          expectedSpan: 'ok:word',
+          rightContext: 'right',
+        );
+        expect(del, isNotNull);
+        expect(del!.heardTokenCount, 0);
+
+        final neg = bindings.gigaamRescoreSpan(
+          session,
+          t0Ms: 80,
+          t1Ms: 320,
+          leftContext: 'left',
+          expectedSpan: 'bad:word',
+          heardSpan: 'other',
+          rightContext: 'right',
+        );
+        expect(neg!.deltaScore, lessThan(0));
+
+        expect(
+          bindings.gigaamRescoreSpan(
+            session,
+            t0Ms: 320,
+            t1Ms: 80,
+            leftContext: '',
+            expectedSpan: 'ok:word',
+            rightContext: '',
+          ),
+          isNull,
+        );
+        expect(
+          bindings.gigaamRescoreSpan(
+            session,
+            t0Ms: 0,
+            t1Ms: 80,
+            leftContext: '',
+            expectedSpan: '',
+            rightContext: '',
+          ),
+          isNull,
+        );
+
+        final worker = await OfflineTranscribeWorker.spawn(
+          libraryPath: stubPath,
+        );
+        addTearDown(worker.close);
+        final runRes = await worker.runTimed(session, Float32List(160));
+        expect(runRes.text, 'stub offline transcript');
+        expect(runRes.tokens, hasLength(2));
+        await expectLater(
+          worker.runTimed(ffi.nullptr, Float32List(160)),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+
+        final feedRes = await worker.streamFeedTimed(session, Float32List(160));
+        expect(feedRes.text, 'stub transcript');
+        expect(feedRes.tokens, hasLength(2));
+        await expectLater(
+          worker.streamFeedTimed(ffi.nullptr, Float32List(160)),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+
+        final finRes = await worker.streamFinalizeTimed(session);
+        expect(finRes.text, 'stub transcript');
+        expect(finRes.tokens, hasLength(2));
+        await expectLater(
+          worker.streamFinalizeTimed(ffi.nullptr),
+          throwsA(isA<TranscribeEngineException>()),
+        );
+
+        final workerRescore = await worker.rescoreSpan(
+          session,
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          heardSpan: 'c',
+          rightContext: 'd',
+        );
+        expect(workerRescore, isNotNull);
+        expect(workerRescore!.deltaScore, greaterThan(0));
+        final workerRescoreNull = await worker.rescoreSpan(
+          ffi.nullptr,
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          rightContext: 'd',
+        );
+        expect(workerRescoreNull, isNull);
+
+        // Compile stub without rescore symbols to cover optional lookup
+        // fallback.
+        final noRescorePath = '${workDir.path}/libstub_no_rescore.so';
+        final noRescoreCompile = await Process.run('cc', [
+          '-shared',
+          '-fPIC',
+          '-O1',
+          '-DSTUB_NO_RESCORE',
+          '-o',
+          noRescorePath,
+          'test/recitation/engine/stub_transcribe.c',
+        ]);
+        expect(noRescoreCompile.exitCode, 0);
+        final noRescore = TranscribeBindings.fromLibrary(
+          ffi.DynamicLibrary.open(noRescorePath),
+        );
+        expect(noRescore.supportsRescore, isFalse);
+
+        // Worker-backed TranscribeEngine.rescoreSpan happy path.
+        final engine = TranscribeEngine(
+          'model.gguf',
+          open: () => bindings,
+          spawnWorker: () =>
+              OfflineTranscribeWorker.spawn(libraryPath: stubPath),
+        );
+        await engine.prepare();
+        engine.begin();
+        final engRescore = await engine.rescoreSpan(
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          heardSpan: 'c',
+          rightContext: 'd',
+        );
+        expect(engRescore, isNotNull);
+        expect(engRescore!.deltaScore, greaterThan(0));
+
+        // Disposing while a rescore job is queued resolves to null cleanly.
+        engine.feed(Float32List(80));
+        final queuedPending = engine.rescoreSpan(
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          rightContext: 'd',
+        );
+        engine.dispose();
+        expect(await queuedPending, isNull);
+
+        // Worker spawn error inside rescoreSpan resolves to null cleanly.
+        final brokenEngine = TranscribeEngine(
+          'model.gguf',
+          open: () => bindings,
+          spawnWorker: () => Future.error(StateError('spawn boom')),
+        )..begin();
+        expect(
+          await brokenEngine.rescoreSpan(
+            t0Ms: 0,
+            t1Ms: 240,
+            leftContext: 'a',
+            expectedSpan: 'ok:b',
+            rightContext: 'd',
+          ),
+          isNull,
+        );
+        brokenEngine.dispose();
       },
     );
   });

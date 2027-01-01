@@ -368,6 +368,24 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       target: _targetFor(_chunks[_index]),
       phonemizer: maybeReadPhonemizer(context),
       numberNormalizer: maybeReadNumberNormalizer(context),
+      rescoreSpan:
+          ({
+            required t0Ms,
+            required t1Ms,
+            required leftContext,
+            required expectedSpan,
+            required rightContext,
+            heardSpan,
+            ilmWeight = 0.2,
+          }) async => _driver?.rescoreSpan(
+            t0Ms: t0Ms,
+            t1Ms: t1Ms,
+            leftContext: leftContext,
+            expectedSpan: expectedSpan,
+            heardSpan: heardSpan,
+            rightContext: rightContext,
+            ilmWeight: ilmWeight,
+          ),
     );
     _player = widget.recordingPlayer ?? createRecordingPlayer();
     _webSession = maybeReadWebSession(context);
@@ -511,7 +529,11 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
                 language: item.language,
               ))
           ..onTranscript = (text) async {
-            await _recitationCubit.onTranscript(text);
+            await _recitationCubit.onTranscript(
+              text,
+              tokens: _driver?.lastTokens,
+              isFinal: _driver?.isFinalTranscript ?? false,
+            );
             if (!mounted ||
                 _finalizingVoice ||
                 !(_driver?.isListening ?? false)) {

@@ -333,6 +333,24 @@ class _RecitationPageState extends State<RecitationPage> {
               onAllowAlways: onAllowAlways,
             );
           },
+          rescoreSpan:
+              ({
+                required t0Ms,
+                required t1Ms,
+                required leftContext,
+                required expectedSpan,
+                required rightContext,
+                heardSpan,
+                ilmWeight = 0.2,
+              }) => _driver.rescoreSpan(
+                t0Ms: t0Ms,
+                t1Ms: t1Ms,
+                leftContext: leftContext,
+                expectedSpan: expectedSpan,
+                heardSpan: heardSpan,
+                rightContext: rightContext,
+                ilmWeight: ilmWeight,
+              ),
         );
     _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);
@@ -431,7 +449,11 @@ class _RecitationPageState extends State<RecitationPage> {
     _boostedFrontier = target?.startToken ?? 0;
     driver
       ..onTranscript = (text) async {
-        await _cubit.onTranscript(text);
+        await _cubit.onTranscript(
+          text,
+          tokens: driver.lastTokens,
+          isFinal: driver.isFinalTranscript,
+        );
         if (!_returningToSearch &&
             _cubit.state.completed.length > _savedCompletedCount) {
           _lastScrolledPoemId = null;

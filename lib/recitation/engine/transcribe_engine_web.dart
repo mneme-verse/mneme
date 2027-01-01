@@ -4,10 +4,12 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:mneme/recitation/engine/recitation_engine_config.dart';
+import 'package:mneme/recitation/engine/timed_transcript.dart';
 import 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
 import 'package:mneme/resources/web_config.dart';
 
+export 'package:mneme/recitation/engine/timed_transcript.dart';
 export 'package:mneme/recitation/engine/transcribe_exceptions.dart';
 export 'package:mneme/recitation/engine/transcribe_progress.dart';
 
@@ -38,6 +40,9 @@ external void _jsFeed(JSString sessionId, JSFloat32Array pcm);
 
 @JS('MnemeSherpaAsr.getText')
 external JSString _jsGetText(JSString sessionId);
+
+@JS('MnemeSherpaAsr.getTokensJson')
+external JSString _jsGetTokensJson(JSString sessionId);
 
 @JS('MnemeSherpaAsr.finalize')
 external JSPromise<JSString> _jsFinalize(JSString sessionId);
@@ -75,6 +80,41 @@ class TranscribeEngine {
   void Function(Object error)? onError;
 
   String get version => 'sherpa-onnx-wasm';
+
+  /// Token-level timestamps corresponding to the most recent transcript.
+  List<TimedToken> get lastTokens {
+    final id = _sessionId;
+    if (id == null || _disposed) return const [];
+    try {
+      final raw = jsonDecode(_jsGetTokensJson(id.toJS).toDart);
+      if (raw is! List) return const [];
+      return [
+        for (final item in raw)
+          if (item is Map<String, Object?> &&
+              item['t'] is String &&
+              item['t0'] is num &&
+              item['t1'] is num)
+            TimedToken(
+              text: item['t']! as String,
+              t0Ms: (item['t0']! as num).toInt(),
+              t1Ms: (item['t1']! as num).toInt(),
+            ),
+      ];
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// Acoustic span rescoring is currently only implemented on native GigaAM-v4.
+  Future<AcousticRescoreResult?> rescoreSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    String? heardSpan,
+    double ilmWeight = 0.2,
+  }) async => null;
 
   /// Updates boosted vocabulary phrases for `sherpa-onnx` sessions.
   void setVocabulary(List<String> vocabulary) {
