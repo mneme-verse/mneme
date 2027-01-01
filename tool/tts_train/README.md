@@ -22,7 +22,7 @@
 | `eval_ru_poetry.py` | Автооценка: WER/CER (`faster-whisper`), тишина/обрывы, F0 gender-flips, speaker cosine similarity, CPU RTF и вердикт Go/No-Go. |
 | `Containerfile` | Образ `docker.io/nvidia/cuda:12.6.3-devel-ubuntu24.04` с преднастроенными системными утилитами для запуска обучения в **Podman** с RTX 4090. |
 | `run_pipeline.sh` | Пошаговый оркестратор всех этапов (`RUNORM_MODEL=base`, `uroman` для `MMS_FA`, автоопределение `podman`/`native` для сборки wheel). |
-| `requirements-ru.txt` | Python-зависимости (`runorm[ml,download]`, `ruaccent`, `uroman` и др.). |
+| `requirements-ru.txt` | Python-зависимости (`torchcodec`, `runorm[ml,download]`, `ruaccent`, `uroman` и др.). |
 | `test_ru_text.py` | Юнит-тесты для `ru_text.py`, JSONL-бенчмарка и целостности C++-патча. |
 
 ---

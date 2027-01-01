@@ -6,6 +6,8 @@
 #   pip install -r tool/tts_train/requirements-ru.txt
 
 datasets>=2.19.0
+# BSD-3-Clause: audio decoding backend required by datasets>=4.x Audio and torchaudio>=2.9.
+torchcodec
 # MIT (code, data, and weights): contextual Russian TTS text normalization (numbers, dates,
 # cases, money, abbreviations, Latin). `[ml,download]` enables max-accuracy `base` mode
 # (~323 MB ONNX, no torch/transformers); `lite` (~15 MB NumPy INT8) also works.
