@@ -97,9 +97,9 @@ class AcousticRescoreResult {
 /// Maps subword [tokens] with millisecond bounds onto each normalized word in
 /// [normalized] using character-offset overlap.
 ///
-/// Handles the single leading space that SentencePiece decoders sometimes emit
-/// before trimming `full_text` (e.g. `" stub "` when `normalized.original`
-/// starts with `"stub"`).
+/// Handles the single leading space or SentencePiece word-boundary marker
+/// (`▁`, U+2581) that decoders sometimes emit before trimming `full_text`
+/// (e.g. `"▁stub"` when `normalized.original` starts with `"stub"`).
 List<WordTiming?> alignTokenTimingsToWords({
   required NormalizedText normalized,
   required List<TimedToken> tokens,
@@ -115,7 +115,7 @@ List<WordTiming?> alignTokenTimingsToWords({
   final tokenEnds = List<int>.filled(tokens.length, 0);
   for (var i = 0; i < tokens.length; i++) {
     final start = rawBuffer.length;
-    rawBuffer.write(tokens[i].text);
+    rawBuffer.write(tokens[i].text.replaceAll('\u2581', ' '));
     tokenStarts[i] = start;
     tokenEnds[i] = rawBuffer.length;
   }
