@@ -731,21 +731,37 @@ def type_in_search(page: Page, text: str) -> None:
     """Focuses the fixed inline SearchBar and replaces its text."""
     hit = page.evaluate(
         """() => {
-            const el = document.querySelector(
-                'input, textarea, flt-semantics[role="textbox"]'
-            );
-            if (!el) return null;
-            const r = el.getBoundingClientRect();
-            if (r.width === 0 || r.height === 0) return null;
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            const candidates = Array.from(document.querySelectorAll(
+                'flt-semantics[role="textbox"], input, textarea'
+            ));
+            for (const el of candidates) {
+                const r = el.getBoundingClientRect();
+                if (r.width >= 20 && r.height >= 20 && r.left >= 0 && r.left < 396) {
+                    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                }
+            }
+            return null;
         }"""
     )
     if hit:
         page.mouse.click(hit["x"], hit["y"])
     else:
         # 1280x800 desktop left column SearchBar below header.
-        page.mouse.click(198, 86)
-    page.wait_for_timeout(150)
+        page.mouse.click(198, 92)
+    page.wait_for_timeout(200)
+    is_text_focused = page.evaluate(
+        """() => {
+            const a = document.activeElement;
+            return !!a && (
+                a.tagName === 'INPUT' ||
+                a.tagName === 'TEXTAREA' ||
+                a.getAttribute('role') === 'textbox'
+            );
+        }"""
+    )
+    if not is_text_focused:
+        page.mouse.click(198, 92)
+        page.wait_for_timeout(200)
     page.keyboard.press("Control+a")
     page.keyboard.press("Backspace")
     page.keyboard.type(text)
