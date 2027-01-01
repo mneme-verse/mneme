@@ -153,7 +153,7 @@ void main() {
       );
     });
 
-    test('matches hybrid FTS #1 == Vector #1 agreement >= 0.72', () {
+    test('matches hybrid FTS #1 == Vector #1 agreement >= 0.50', () {
       final p1 = _poem(id: 1, key: 'ru:1', title: 'Alpha');
       final p2 = _poem(id: 2, key: 'ru:2', title: 'Beta');
       expect(
@@ -165,14 +165,14 @@ void main() {
               LexicalSearchHit(poem: p2, bm25: -3.8),
             ],
             semanticHits: const [
-              VectorSearchHit(poemKey: 'ru:1', score: 0.75),
-              VectorSearchHit(poemKey: 'ru:2', score: 0.71),
+              VectorSearchHit(poemKey: 'ru:1', score: 0.52),
+              VectorSearchHit(poemKey: 'ru:2', score: 0.49),
             ],
           ),
         )?.poemKey,
         'ru:1',
       );
-      // Below threshold 0.72 -> null.
+      // Below threshold 0.50 -> null.
       expect(
         selectHighConfidencePoem(
           SearchConfidenceSignal(
@@ -182,15 +182,48 @@ void main() {
               LexicalSearchHit(poem: p2, bm25: -3.8),
             ],
             semanticHits: const [
-              VectorSearchHit(poemKey: 'ru:1', score: 0.68),
+              VectorSearchHit(poemKey: 'ru:1', score: 0.48),
             ],
+          ),
+        ),
+        isNull,
+      );
+      // Only relaxed lexical hits -> skips 1c, still allows Criterion 2.
+      expect(
+        selectHighConfidencePoem(
+          SearchConfidenceSignal(
+            query: 'зимний лес',
+            lexicalHits: [
+              LexicalSearchHit(poem: p1, bm25: -4, isRelaxed: true),
+            ],
+            semanticHits: const [
+              VectorSearchHit(poemKey: 'ru:1', score: 0.52),
+            ],
+          ),
+        )?.poemKey,
+        'ru:1',
+      );
+    });
+
+    test('blocks unique strict 1c when semantic top hit disagrees', () {
+      final p1 = _poem(id: 1, key: 'ru:1', title: 'Alpha');
+      final p2 = _poem(id: 2, key: 'ru:2', title: 'Beta');
+      expect(
+        selectHighConfidencePoem(
+          SearchConfidenceSignal(
+            query: 'очень редкая фраза',
+            lexicalHits: [LexicalSearchHit(poem: p1, bm25: -4)],
+            semanticHits: const [
+              VectorSearchHit(poemKey: 'ru:2', score: 0.45),
+            ],
+            poemsByKey: {'ru:1': p1, 'ru:2': p2},
           ),
         ),
         isNull,
       );
     });
 
-    test('matches vector-only with >= 3 words, score >= 0.82, gap >= 0.06', () {
+    test('matches vector-only with >= 3 words, score >= 0.56, gap >= 0.06', () {
       final p1 = _poem(id: 1, key: 'ru:1', title: 'Alpha');
       final p2 = _poem(id: 2, key: 'ru:2', title: 'Beta');
       expect(
@@ -198,13 +231,27 @@ void main() {
           SearchConfidenceSignal(
             query: 'стихи про грустную осень',
             semanticHits: const [
-              VectorSearchHit(poemKey: 'ru:1', score: 0.86),
-              VectorSearchHit(poemKey: 'ru:2', score: 0.78),
+              VectorSearchHit(poemKey: 'ru:1', score: 0.60),
+              VectorSearchHit(poemKey: 'ru:2', score: 0.52),
             ],
             poemsByKey: {'ru:1': p1, 'ru:2': p2},
           ),
         )?.poemKey,
         'ru:1',
+      );
+      // Below threshold 0.56 -> null.
+      expect(
+        selectHighConfidencePoem(
+          SearchConfidenceSignal(
+            query: 'стихи про грустную осень',
+            semanticHits: const [
+              VectorSearchHit(poemKey: 'ru:1', score: 0.54),
+              VectorSearchHit(poemKey: 'ru:2', score: 0.40),
+            ],
+            poemsByKey: {'ru:1': p1, 'ru:2': p2},
+          ),
+        ),
+        isNull,
       );
       // Only 2 words -> null.
       expect(
@@ -226,14 +273,36 @@ void main() {
           SearchConfidenceSignal(
             query: 'стихи про грустную осень',
             semanticHits: const [
-              VectorSearchHit(poemKey: 'ru:1', score: 0.85),
-              VectorSearchHit(poemKey: 'ru:2', score: 0.82),
+              VectorSearchHit(poemKey: 'ru:1', score: 0.65),
+              VectorSearchHit(poemKey: 'ru:2', score: 0.62),
             ],
             poemsByKey: {'ru:1': p1, 'ru:2': p2},
           ),
         ),
         isNull,
       );
+    });
+  });
+
+  group('foldSearchText and matchesAuthorToken', () {
+    test('folds Latin diacritics while preserving Cyrillic й', () {
+      // Pure ASCII/Cyrillic fast path.
+      expect(foldSearchText('Ёжик и Йод'), 'ежик и йод');
+      // Latin diacritics stripped; Cyrillic combining breve preserved.
+      expect(foldSearchText('Brontë café'), 'bronte cafe');
+      expect(foldSearchText('Brontë и йод'), 'bronte и йод');
+      expect(foldSearchText(''), '');
+    });
+
+    test('matches exact, possessive, and inflected author surnames', () {
+      expect(matchesAuthorToken('poe', 'poe'), isTrue);
+      expect(matchesAuthorToken("poe's", 'poe'), isTrue);
+      expect(matchesAuthorToken('пушкина', 'пушкин'), isTrue);
+      expect(matchesAuthorToken('ахматовой', 'ахматова'), isTrue);
+      expect(matchesAuthorToken('маяковского', 'маяковский'), isTrue);
+      expect(matchesAuthorToken('бо', 'бо'), isTrue);
+      expect(matchesAuthorToken('бой', 'бо'), isFalse);
+      expect(matchesAuthorToken('другой', 'пушкин'), isFalse);
     });
   });
 }

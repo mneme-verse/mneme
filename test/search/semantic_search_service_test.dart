@@ -213,9 +213,15 @@ void main() {
         );
         expect(hits.map((h) => h.poemKey).toList(), ['en-backend']);
         expect(backend.searches.single.languages, const ['en']);
-        expect(backend.searches.single.oversample, 200);
+        expect(backend.searches.single.oversample, 500);
         expect(backend.searches.single.allowed, const {'en-1', 'en-2'});
         expect(reads, 0);
+
+        await service.search('THE RAVEN', const ['en'], limit: 5);
+        expect(backend.searches.last.query, 'the raven');
+
+        await service.search('THE', const ['en'], limit: 5);
+        expect(backend.searches.last.query, 'THE');
 
         service.invalidate(language: 'en');
         expect(backend.invalidations, ['en']);

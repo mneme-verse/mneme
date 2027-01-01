@@ -389,6 +389,7 @@ class PoetryRepository {
         LexicalSearchHit(
           poem: poemsByKey[hit.poem.poemKey] ?? hit.poem,
           bm25: hit.bm25,
+          isRelaxed: hit.isRelaxed,
         ),
     ];
 
@@ -571,33 +572,76 @@ class PoetryRepository {
     final langPlaceholders = hasLangFilter
         ? List.filled(activeLanguages.length, '?').join(', ')
         : '';
-    final sql =
-        'SELECT user_poems.*, '
-        'bm25(user_poems_fts, 10.0, 5.0, 1.0) AS bm25_score '
-        'FROM user_poems '
-        'JOIN user_poems_fts ON user_poems.id = user_poems_fts.rowid '
-        'WHERE user_poems_fts MATCH ? '
-        '${hasLangFilter ? 'AND user_poems.language IN '
-                  '($langPlaceholders) ' : ''}'
-        'ORDER BY bm25(user_poems_fts, 10.0, 5.0, 1.0), user_poems.id '
-        'LIMIT ? OFFSET ?';
-    final variables = <Variable<Object>>[
-      Variable.withString(searchTerm),
-      if (hasLangFilter)
-        for (final lang in activeLanguages) Variable.withString(lang),
-      Variable.withInt(limit),
-      Variable.withInt(offset),
-    ];
-    final rows = await db
-        .customSelect(sql, variables: variables, readsFrom: {db.userPoems})
-        .get();
-    return [
-      for (final row in rows)
-        LexicalSearchHit(
-          poem: userPoemToPoem(db.userPoems.map(row.data)),
-          bm25: (row.data['bm25_score'] as num?)?.toDouble(),
-        ),
-    ];
+
+    Future<List<LexicalSearchHit>> queryUserFts(
+      String matchExpr, {
+      required int queryLimit,
+      required int queryOffset,
+      bool isRelaxed = false,
+    }) async {
+      final sql =
+          'SELECT user_poems.*, '
+          'bm25(user_poems_fts, 10.0, 5.0, 1.0) AS bm25_score '
+          'FROM user_poems '
+          'JOIN user_poems_fts ON user_poems.id = user_poems_fts.rowid '
+          'WHERE user_poems_fts MATCH ? '
+          '${hasLangFilter ? 'AND user_poems.language IN '
+                    '($langPlaceholders) ' : ''}'
+          'ORDER BY bm25(user_poems_fts, 10.0, 5.0, 1.0), user_poems.id '
+          'LIMIT ? OFFSET ?';
+      final variables = <Variable<Object>>[
+        Variable.withString(matchExpr),
+        if (hasLangFilter)
+          for (final lang in activeLanguages) Variable.withString(lang),
+        Variable.withInt(queryLimit),
+        Variable.withInt(queryOffset),
+      ];
+      final rows = await db
+          .customSelect(sql, variables: variables, readsFrom: {db.userPoems})
+          .get();
+      return [
+        for (final row in rows)
+          LexicalSearchHit(
+            poem: userPoemToPoem(db.userPoems.map(row.data)),
+            bm25: (row.data['bm25_score'] as num?)?.toDouble(),
+            isRelaxed: isRelaxed,
+          ),
+      ];
+    }
+
+    final strictHits = await queryUserFts(
+      searchTerm,
+      queryLimit: limit,
+      queryOffset: offset,
+    );
+    if (offset != 0 ||
+        strictHits.length >= 3 ||
+        _hasStrongExactHit(trimmedQuery, strictHits)) {
+      return strictHits;
+    }
+
+    final relaxedExprs = _buildRelaxedFtsExprs(trimmedQuery);
+    if (relaxedExprs.isEmpty) return strictHits;
+
+    final seen = {for (final h in strictHits) h.poem.poemKey};
+    final combined = List<LexicalSearchHit>.of(strictHits);
+    for (final expr in relaxedExprs) {
+      final relaxedHits = await queryUserFts(
+        expr,
+        queryLimit: limit,
+        queryOffset: 0,
+        isRelaxed: true,
+      );
+      if (relaxedHits.isEmpty) continue;
+      for (final hit in relaxedHits) {
+        if (combined.length >= limit) break;
+        if (seen.add(hit.poem.poemKey)) {
+          combined.add(hit);
+        }
+      }
+      break;
+    }
+    return combined;
   }
 
   Future<Set<String>> _findBodyPhraseMatchKeys(
@@ -607,9 +651,17 @@ class PoetryRepository {
   ) async {
     if (entries.isEmpty || candidateKeys.isEmpty) return const <String>{};
     final words = normalizedSearchWords(query);
-    if (words.isEmpty) return const <String>{};
+    if (words.length < 2) return const <String>{};
 
-    final phraseExpr = 'body : "${words.join(' ')}"';
+    final foldedPhrase = words.join(' ');
+    final origWords = [
+      for (final m in _ftsTokenPattern.allMatches(query.toLowerCase()))
+        m.group(0)!,
+    ];
+    final origPhrase = origWords.join(' ');
+    final phraseExpr = origPhrase != foldedPhrase && origPhrase.isNotEmpty
+        ? 'body : ("$foldedPhrase" OR "$origPhrase")'
+        : 'body : "$foldedPhrase"';
     final candidates = candidateKeys.toList();
     final matched = <String>{};
     const chunkSize = 200;
@@ -710,24 +762,80 @@ class PoetryRepository {
     return hasFirstLine;
   }
 
-  Future<List<LexicalSearchHit>> _searchInDbWithScores(
+  bool _hasStrongExactHit(String query, List<LexicalSearchHit> hits) {
+    for (final hit in hits) {
+      final tier = classifyExactMatch(query, hit.poem);
+      if (tier == ExactMatchTier.exactTitle ||
+          tier == ExactMatchTier.titlePrefix ||
+          tier == ExactMatchTier.firstLine ||
+          tier == ExactMatchTier.authorAndTitle) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<List<LexicalSearchHit>> _searchMetadataInDb(
+    AppDatabase db,
+    String searchTerm, {
+    required int limit,
+  }) async {
+    const sql = '''
+      SELECT poems.*, bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0) AS bm25_score
+      FROM poems
+      JOIN poems_fts ON poems.id = poems_fts.rowid
+      WHERE poems_fts MATCH ?
+      ORDER BY COALESCE(poems.popularity, 0) DESC,
+        bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0), poems.id
+      LIMIT ?
+    ''';
+    final titleRows = await db
+        .customSelect(
+          sql,
+          variables: [
+            Variable.withString('{title alt_titles} : ($searchTerm)'),
+            Variable.withInt(limit),
+          ],
+          readsFrom: {db.poems},
+        )
+        .get();
+    final metaRows = await db
+        .customSelect(
+          sql,
+          variables: [
+            Variable.withString(
+              '{title author_names alt_titles first_line} : ($searchTerm)',
+            ),
+            Variable.withInt(limit),
+          ],
+          readsFrom: {db.poems},
+        )
+        .get();
+
+    final seen = <String>{};
+    final hits = <LexicalSearchHit>[];
+    for (final row in [...titleRows, ...metaRows]) {
+      final poem = _applyPendingBody(db.poems.map(row.data));
+      if (seen.add(poem.poemKey)) {
+        hits.add(
+          LexicalSearchHit(
+            poem: poem,
+            bm25: (row.data['bm25_score'] as num?)?.toDouble(),
+          ),
+        );
+      }
+    }
+    return hits;
+  }
+
+  Future<List<LexicalSearchHit>> _runFtsQueryInDb(
     String language,
     AppDatabase db,
-    String trimmedQuery, {
+    String searchExpr, {
     required int limit,
     required int offset,
+    bool isRelaxed = false,
   }) async {
-    if (trimmedQuery.isEmpty) {
-      final rows = await (db.select(
-        db.poems,
-      )..limit(limit, offset: offset)).get();
-      return [
-        for (final row in rows) LexicalSearchHit(poem: _applyPendingBody(row)),
-      ];
-    }
-    final searchTerm = _prefixTerm(trimmedQuery);
-    if (searchTerm.isEmpty) return const <LexicalSearchHit>[];
-
     final ftsDb = _ftsDatabases[language];
     if (ftsDb != null) {
       final hasFirstLine = await _ftsHasFirstLine(ftsDb);
@@ -740,7 +848,7 @@ class PoetryRepository {
         'WHERE poems_fts MATCH ? '
         'ORDER BY $bm25Expr, pi.poem_id '
         'LIMIT ? OFFSET ?',
-        [searchTerm, limit, offset],
+        [searchExpr, limit, offset],
       );
       if (ftsRows.isEmpty) return const <LexicalSearchHit>[];
       final orderedKeys = [
@@ -756,7 +864,11 @@ class PoetryRepository {
       return [
         for (final key in orderedKeys)
           if (byKey[key] != null)
-            LexicalSearchHit(poem: byKey[key]!, bm25: scoresByKey[key]),
+            LexicalSearchHit(
+              poem: byKey[key]!,
+              bm25: scoresByKey[key],
+              isRelaxed: isRelaxed,
+            ),
       ];
     }
 
@@ -770,7 +882,7 @@ class PoetryRepository {
     ''';
 
     final variables = [
-      Variable.withString(searchTerm),
+      Variable.withString(searchExpr),
       Variable.withInt(limit),
       Variable.withInt(offset),
     ];
@@ -784,8 +896,209 @@ class PoetryRepository {
         LexicalSearchHit(
           poem: _applyPendingBody(db.poems.map(row.data)),
           bm25: (row.data['bm25_score'] as num?)?.toDouble(),
+          isRelaxed: isRelaxed,
         ),
     ];
+  }
+
+  Future<List<LexicalSearchHit>> _searchInDbWithinKeysWithScores(
+    String language,
+    AppDatabase db,
+    String trimmedQuery,
+    Map<String, Poem> candidateByKey, {
+    required int limit,
+  }) async {
+    final searchTerm = _prefixTerm(trimmedQuery);
+    if (searchTerm.isEmpty || candidateByKey.isEmpty) {
+      return const <LexicalSearchHit>[];
+    }
+    final keys = candidateByKey.keys.toList();
+    const chunkSize = 200;
+    final ftsDb = _ftsDatabases[language];
+
+    Future<List<LexicalSearchHit>> runScoped(
+      String matchExpr, {
+      bool isRelaxed = false,
+    }) async {
+      final scored = <({String key, double? bm25})>[];
+      if (ftsDb != null) {
+        final hasFirstLine = await _ftsHasFirstLine(ftsDb);
+        final bm25Expr = hasFirstLine
+            ? 'bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0)'
+            : 'bm25(poems_fts, 10.0, 5.0, 1.0, 5.0)';
+        for (var i = 0; i < keys.length; i += chunkSize) {
+          final end = math.min(i + chunkSize, keys.length);
+          final chunk = keys.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(', ');
+          final rows = await ftsDb.select(
+            'SELECT pi.poem_key, $bm25Expr AS bm25_score FROM poems_fts '
+            'JOIN poems_index pi ON pi.poem_id = poems_fts.rowid '
+            'WHERE poems_fts MATCH ? AND pi.poem_key IN ($placeholders) '
+            'ORDER BY $bm25Expr, pi.poem_id',
+            [matchExpr, ...chunk],
+          );
+          for (final row in rows) {
+            final key = row['poem_key']! as String;
+            if (candidateByKey.containsKey(key)) {
+              scored.add((
+                key: key,
+                bm25: (row['bm25_score'] as num?)?.toDouble(),
+              ));
+            }
+          }
+        }
+      } else {
+        for (var i = 0; i < keys.length; i += chunkSize) {
+          final end = math.min(i + chunkSize, keys.length);
+          final chunk = keys.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(', ');
+          final rows = await db
+              .customSelect(
+                'SELECT poems.poem_key, '
+                'bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0) AS bm25_score '
+                'FROM poems '
+                'JOIN poems_fts ON poems.id = poems_fts.rowid '
+                'WHERE poems_fts MATCH ? AND poems.poem_key IN ($placeholders) '
+                'ORDER BY bm25(poems_fts, 10.0, 5.0, 1.0, 5.0, 8.0), poems.id',
+                variables: [
+                  Variable.withString(matchExpr),
+                  for (final k in chunk) Variable.withString(k),
+                ],
+                readsFrom: {db.poems},
+              )
+              .get();
+          for (final row in rows) {
+            final key = row.read<String>('poem_key');
+            if (candidateByKey.containsKey(key)) {
+              scored.add((
+                key: key,
+                bm25: (row.data['bm25_score'] as num?)?.toDouble(),
+              ));
+            }
+          }
+        }
+      }
+      scored.sort((a, b) {
+        final aScore = a.bm25 ?? 0.0;
+        final bScore = b.bm25 ?? 0.0;
+        return aScore.compareTo(bScore);
+      });
+      final top = scored.length > limit ? scored.sublist(0, limit) : scored;
+      return [
+        for (final entry in top)
+          LexicalSearchHit(
+            poem: candidateByKey[entry.key]!,
+            bm25: entry.bm25,
+            isRelaxed: isRelaxed,
+          ),
+      ];
+    }
+
+    final strictHits = await runScoped(searchTerm);
+    if (strictHits.length >= 3 ||
+        _hasStrongExactHit(trimmedQuery, strictHits)) {
+      return strictHits;
+    }
+
+    final relaxedExprs = _buildRelaxedFtsExprs(trimmedQuery);
+    if (relaxedExprs.isEmpty) return strictHits;
+
+    final seen = {for (final h in strictHits) h.poem.poemKey};
+    final combined = List<LexicalSearchHit>.of(strictHits);
+    for (final expr in relaxedExprs) {
+      final relaxedHits = await runScoped(expr, isRelaxed: true);
+      if (relaxedHits.isEmpty) continue;
+      for (final hit in relaxedHits) {
+        if (combined.length >= limit) break;
+        if (seen.add(hit.poem.poemKey)) {
+          combined.add(hit);
+        }
+      }
+      break;
+    }
+    return combined;
+  }
+
+  Future<List<LexicalSearchHit>> _searchInDbWithScores(
+    String language,
+    AppDatabase db,
+    String trimmedQuery, {
+    required int limit,
+    required int offset,
+  }) async {
+    if (trimmedQuery.isEmpty) {
+      final rows = await (db.select(
+        db.poems,
+      )..limit(limit, offset: offset)).get();
+      return [
+        for (final row in rows) LexicalSearchHit(poem: _applyPendingBody(row)),
+      ];
+    }
+    final rawTokens = [
+      for (final m in _ftsTokenPattern.allMatches(trimmedQuery)) m.group(0)!,
+    ];
+    final searchTerm = _prefixTerm(trimmedQuery);
+    if (rawTokens.isEmpty || searchTerm.isEmpty) {
+      return const <LexicalSearchHit>[];
+    }
+
+    final ftsDb = _ftsDatabases[language];
+    final isSingleChar = rawTokens.length == 1 && rawTokens.first.length == 1;
+    if (ftsDb != null && isSingleChar) {
+      return _searchMetadataInDb(db, searchTerm, limit: limit);
+    }
+
+    final primaryHits = await _runFtsQueryInDb(
+      language,
+      db,
+      searchTerm,
+      limit: limit,
+      offset: offset,
+    );
+
+    List<LexicalSearchHit> strictHits;
+    if (offset == 0) {
+      final metaHits = await _searchMetadataInDb(db, searchTerm, limit: limit);
+      final seen = <String>{for (final h in primaryHits) h.poem.poemKey};
+      strictHits = [
+        ...primaryHits,
+        for (final hit in metaHits)
+          if (seen.add(hit.poem.poemKey)) hit,
+      ];
+    } else {
+      strictHits = primaryHits;
+    }
+
+    if (offset != 0 ||
+        strictHits.length >= 3 ||
+        _hasStrongExactHit(trimmedQuery, strictHits)) {
+      return strictHits;
+    }
+
+    final relaxedExprs = _buildRelaxedFtsExprs(trimmedQuery);
+    if (relaxedExprs.isEmpty) return strictHits;
+
+    final seen = {for (final h in strictHits) h.poem.poemKey};
+    final combined = List<LexicalSearchHit>.of(strictHits);
+    for (final expr in relaxedExprs) {
+      final relaxedHits = await _runFtsQueryInDb(
+        language,
+        db,
+        expr,
+        limit: limit,
+        offset: 0,
+        isRelaxed: true,
+      );
+      if (relaxedHits.isEmpty) continue;
+      for (final hit in relaxedHits) {
+        if (combined.length >= limit) break;
+        if (seen.add(hit.poem.poemKey)) {
+          combined.add(hit);
+        }
+      }
+      break;
+    }
+    return combined;
   }
 
   /// Get a random poem from the active languages.
@@ -933,10 +1246,7 @@ class PoetryRepository {
     for (final item in merged) {
       if (!seen.add(item.author.name)) continue;
       final normalized = normalizeForSearch(item.author.name);
-      final nameParts = [
-        for (final part in normalized.split(_whitespacePattern))
-          if (part.isNotEmpty) part,
-      ];
+      final nameParts = normalizedSearchWords(item.author.name);
       indexed.add(
         _IndexedAuthor(
           item: item,
@@ -987,8 +1297,9 @@ class PoetryRepository {
     return items;
   }
 
-  /// Searches authors across [activeLanguages] using `е`/`ё`-normalized
-  /// substring matching, sorted by poem count descending and deduplicated by
+  /// Searches authors across [activeLanguages] using `е`/`ё`- and
+  /// diacritic-normalized substring and order-independent token-prefix
+  /// matching, sorted by popularity/poem count descending and deduplicated by
   /// name.
   Future<List<AuthorListItem>> searchAuthors(
     String query,
@@ -997,6 +1308,7 @@ class PoetryRepository {
   }) async {
     final normalized = normalizeForSearch(query.trim());
     if (normalized.isEmpty) return const <AuthorListItem>[];
+    final queryWords = normalizedSearchWords(normalized);
 
     final corpusAuthors = await _indexedAuthorsSorted(activeLanguages);
     final userAuthors = await _userPoemAuthors(activeLanguages);
@@ -1004,14 +1316,21 @@ class PoetryRepository {
     final result = <AuthorListItem>[];
 
     for (final item in userAuthors) {
-      if (normalizeForSearch(item.author.name).contains(normalized) &&
+      final normName = normalizeForSearch(item.author.name);
+      final nameParts = normalizedSearchWords(normName);
+      if (_matchesAuthorName(normName, nameParts, normalized, queryWords) &&
           seen.add(item.author.name)) {
         result.add(item);
         if (result.length >= limit) return result;
       }
     }
     for (final entry in corpusAuthors) {
-      if (entry.normalizedName.contains(normalized) &&
+      if (_matchesAuthorName(
+            entry.normalizedName,
+            entry.nameParts,
+            normalized,
+            queryWords,
+          ) &&
           seen.add(entry.item.author.name)) {
         result.add(entry.item);
         if (result.length >= limit) break;
@@ -1021,26 +1340,34 @@ class PoetryRepository {
   }
 
   /// Counts all authors matching [query] across [activeLanguages] using
-  /// `е`/`ё`-normalized substring matching, deduplicated by name without
-  /// applying a result cap.
+  /// `е`/`ё`- and diacritic-normalized substring and order-independent
+  /// token-prefix matching, deduplicated by name without applying a result cap.
   Future<int> countSearchAuthors(
     String query,
     List<String> activeLanguages,
   ) async {
     final normalized = normalizeForSearch(query.trim());
     if (normalized.isEmpty) return 0;
+    final queryWords = normalizedSearchWords(normalized);
 
     final corpusAuthors = await _indexedAuthorsSorted(activeLanguages);
     final userAuthors = await _userPoemAuthors(activeLanguages);
     final seen = <String>{};
 
     for (final item in userAuthors) {
-      if (normalizeForSearch(item.author.name).contains(normalized)) {
+      final normName = normalizeForSearch(item.author.name);
+      final nameParts = normalizedSearchWords(normName);
+      if (_matchesAuthorName(normName, nameParts, normalized, queryWords)) {
         seen.add(item.author.name);
       }
     }
     for (final entry in corpusAuthors) {
-      if (entry.normalizedName.contains(normalized)) {
+      if (_matchesAuthorName(
+        entry.normalizedName,
+        entry.nameParts,
+        normalized,
+        queryWords,
+      )) {
         seen.add(entry.item.author.name);
       }
     }
@@ -1103,13 +1430,14 @@ class PoetryRepository {
     var bestMatchCount = 0;
 
     for (final entry in authors) {
+      if (_nonPersonAuthorNames.contains(entry.normalizedName)) continue;
       final nameParts = entry.nameParts;
       if (nameParts.isEmpty || nameParts.last.length < 3) continue;
 
       final surname = nameParts.last;
       final matchedIndices = <int>{};
       for (var i = 0; i < normalizedTokens.length; i++) {
-        if (_matchesSurname(normalizedTokens[i], surname)) {
+        if (matchesAuthorToken(normalizedTokens[i], surname)) {
           matchedIndices.add(i);
         }
       }
@@ -1120,7 +1448,7 @@ class PoetryRepository {
         final token = normalizedTokens[i];
         if (token.length < 3) continue;
         for (var p = 0; p < nameParts.length - 1; p++) {
-          if (_matchesSurname(token, nameParts[p])) {
+          if (matchesAuthorToken(token, nameParts[p])) {
             matchedIndices.add(i);
             break;
           }
@@ -1131,6 +1459,15 @@ class PoetryRepository {
       if (matchedIndices.length == 1 &&
           _ambiguousSurnameWords.contains(surname)) {
         continue;
+      }
+      if (matchedIndices.length == 1 && rawTokens.length >= 5) {
+        final idx = matchedIndices.first;
+        final isEdge = idx == 0 || idx == rawTokens.length - 1;
+        final hasAdjacentCue =
+            (idx > 0 && _poetryCueWords.contains(normalizedTokens[idx - 1])) ||
+            (idx + 1 < normalizedTokens.length &&
+                _poetryCueWords.contains(normalizedTokens[idx + 1]));
+        if (!isEdge && !hasAdjacentCue) continue;
       }
 
       if (matchedIndices.length > bestMatchCount) {
@@ -1238,12 +1575,12 @@ class PoetryRepository {
         ? Future.value(const <List<LexicalSearchHit>>[])
         : Future.wait([
             for (final entry in entries)
-              _searchInDbWithScores(
+              _searchInDbWithinKeysWithScores(
                 entry.key,
                 entry.value,
                 trimmed,
+                candidateByKey,
                 limit: candidateDepth,
-                offset: 0,
               ),
           ]);
     final userHitsFuture = _searchUserPoemsWithScores(
@@ -1275,6 +1612,7 @@ class PoetryRepository {
           LexicalSearchHit(
             poem: candidateByKey[key] ?? hit.poem,
             bm25: hit.bm25,
+            isRelaxed: hit.isRelaxed,
           ),
         );
       }
@@ -2649,14 +2987,73 @@ typedef PoemSortEntry = ({
   int? lineCount,
 });
 
-/// Lowercases [value] and folds Russian `ё` to `е` for case- and
-/// diaresis-insensitive matching.
-String normalizeForSearch(String value) =>
-    value.toLowerCase().replaceAll('ё', 'е');
+/// Lowercases [value], folds Russian `ё` to `е`, and strips non-Cyrillic
+/// combining diacritics for case- and diacritic-insensitive matching.
+String normalizeForSearch(String value) => foldSearchText(value);
+
+bool _matchesAuthorName(
+  String normalizedName,
+  List<String> nameParts,
+  String normalizedQuery,
+  List<String> queryWords,
+) =>
+    normalizedName.contains(normalizedQuery) ||
+    (queryWords.isNotEmpty &&
+        queryWords.every((qt) => nameParts.any((p) => p.startsWith(qt))));
+
+const Set<String> _nonPersonAuthorNames = <String>{
+  'unknown author',
+  'anonymous',
+  'русская народная песня',
+  'русские народные песни',
+};
+
+const Set<String> _poetryCueWords = <String>{
+  'стихи',
+  'стих',
+  'стихотворение',
+  'поэма',
+  'poem',
+  'poems',
+  'by',
+};
 
 const Set<String> _ambiguousSurnameWords = <String>{
+  // Russian common words appearing as author surnames.
+  'песня',
+  'песни',
+  'бедный',
+  'великий',
+  'кони',
   'белый',
   'черный',
+  'северный',
+  'светлый',
+  'красный',
+  'новый',
+  'старый',
+  'добрый',
+  'вольный',
+  'милый',
+  'нежный',
+  'тихий',
+  'даль',
+  'май',
+  'сон',
+  'мир',
+  'день',
+  'ночь',
+  'море',
+  'снег',
+  'лес',
+  'сад',
+  'дом',
+  'ветер',
+  'зима',
+  'осень',
+  'весна',
+  'лето',
+  // English common words appearing as author surnames.
   'white',
   'black',
   'green',
@@ -2675,63 +3072,132 @@ const Set<String> _ambiguousSurnameWords = <String>{
   'rose',
   'snow',
   'wild',
+  'author',
+  'anonymous',
+  'how',
+  'little',
+  'child',
+  'cloud',
+  'woods',
+  'hope',
+  'lord',
+  'tree',
+  'story',
+  'more',
+  'lover',
+  'forest',
+  'call',
+  'blind',
+  'bell',
+  'crow',
+  'field',
+  'fields',
+  'glass',
+  'hall',
+  'hills',
+  'hood',
+  'law',
+  'pain',
+  'read',
+  'street',
+  'temple',
+  'truth',
+  'very',
+  'work',
+  'may',
+  'english',
+  'french',
+  'farmer',
+  'hunter',
+  'merry',
+  'victor',
+  'abbey',
+  'chant',
+  'valentine',
+  'david',
+  'george',
+  'henry',
+  'charles',
+  'thomas',
+  'william',
+  'joseph',
+  'ireland',
+  'strong',
+  'swift',
+  'smart',
+  'sharp',
+  'rich',
+  'price',
+  'prior',
+  'rice',
+  'savage',
+  'reed',
+  'burns',
+  'frost',
+  'gay',
+  'grave',
+  'graves',
+  'hale',
+  'hand',
+  'hardy',
+  'house',
+  'joy',
+  'key',
+  'knight',
+  'lake',
+  'land',
+  'lane',
+  'leaf',
+  'light',
+  'low',
+  'mark',
+  'marsh',
+  'moon',
+  'moss',
+  'new',
+  'noble',
+  'north',
+  'park',
+  'pearl',
+  'pike',
+  'power',
+  'prince',
+  'ray',
+  'ring',
+  'rock',
+  'rush',
+  'sage',
+  'sand',
+  'sands',
+  'short',
+  'silver',
+  'small',
+  'south',
+  'spark',
+  'spring',
+  'star',
+  'stark',
+  'stern',
+  'summer',
+  'sun',
+  'swan',
+  'sweet',
+  'thorn',
+  'town',
+  'true',
+  'wall',
+  'war',
+  'water',
+  'waters',
+  'way',
+  'wells',
+  'wind',
+  'winter',
+  'wise',
+  'wolf',
+  'word',
+  'wren',
 };
-
-const Set<String> _vowelSurnameEndings = <String>{
-  'а',
-  'у',
-  'е',
-  'ы',
-  'и',
-  'я',
-  'ю',
-  'ой',
-  'ей',
-  'ою',
-  'ею',
-};
-
-const Set<String> _adjSurnameEndings = <String>{
-  'ого',
-  'его',
-  'ому',
-  'ему',
-  'им',
-  'ым',
-  'ом',
-  'ем',
-};
-
-const Set<String> _consonantSurnameEndings = <String>{
-  'а',
-  'у',
-  'е',
-  'ом',
-  'ем',
-  'ым',
-  'им',
-};
-
-bool _matchesSurname(String token, String surname) {
-  if (token == surname) return true;
-  if (token.replaceAll('’', "'") == "$surname's") return true;
-  if (surname.length < 4) return false;
-
-  if (surname.endsWith('а') || surname.endsWith('я')) {
-    final stem = surname.substring(0, surname.length - 1);
-    if (!token.startsWith(stem)) return false;
-    return _vowelSurnameEndings.contains(token.substring(stem.length));
-  }
-  if (surname.endsWith('ий') ||
-      surname.endsWith('ый') ||
-      surname.endsWith('ой')) {
-    final stem = surname.substring(0, surname.length - 2);
-    if (!token.startsWith(stem)) return false;
-    return _adjSurnameEndings.contains(token.substring(stem.length));
-  }
-  if (!token.startsWith(surname)) return false;
-  return _consonantSurnameEndings.contains(token.substring(surname.length));
-}
 
 bool _matchesPoemText(Poem poem, String normalizedQuery) {
   if (normalizeForSearch(poem.title).contains(normalizedQuery)) return true;
@@ -2762,8 +3228,34 @@ bool _matchesPoemText(Poem poem, String normalizedQuery) {
   return queryTokens.every(haystack.contains);
 }
 
+/// Quotes a single FTS5 token and expands Russian `е`/`ё` variants (at most
+/// the last 4 `е` positions) because SQLite FTS5 does not fold `ё` to `е`.
+String _ftsTokenExpr(String token, {bool prefix = false}) {
+  final suffix = prefix ? '*' : '';
+  final folded = token.toLowerCase().replaceAll('ё', 'е');
+  if (folded.length < 2) return '"$token"$suffix';
+  final ePositions = <int>[];
+  for (var i = 0; i < folded.length; i++) {
+    if (folded.codeUnitAt(i) == 0x0435) {
+      ePositions.add(i);
+    }
+  }
+  if (ePositions.isEmpty) return '"$token"$suffix';
+  final targetPositions = ePositions.length > 4
+      ? ePositions.sublist(ePositions.length - 4)
+      : ePositions;
+  final lower = token.toLowerCase();
+  final variants = <String>{
+    '"$lower"$suffix',
+    '"$folded"$suffix',
+    for (final pos in targetPositions)
+      '"${folded.substring(0, pos)}ё${folded.substring(pos + 1)}"$suffix',
+  };
+  return '(${variants.join(' OR ')})';
+}
+
 /// Sanitizes a raw user query into a safe FTS5 MATCH expression with prefix
-/// matching on the last term (`Pus` matches `Pushkin`).
+/// matching on the last term (`Pus` matches `Pushkin`) and `е`/`ё` expansion.
 String _prefixTerm(String query) {
   final trimmed = query.trim();
   if (trimmed.isEmpty) return '';
@@ -2785,11 +3277,84 @@ String _prefixTerm(String query) {
     final norm = normalizeForSearch(token);
     if (norm == lastNorm) continue;
     if (seen.add(norm)) {
-      parts.add('"$token"');
+      parts.add(_ftsTokenExpr(token));
     }
   }
-  parts.add('"$lastToken"*');
-  return parts.join(' ');
+  parts.add(_ftsTokenExpr(lastToken, prefix: true));
+  return parts.join(' AND ');
+}
+
+/// Builds staged relaxed FTS5 expressions (triples first, then pairs) for
+/// queries with at least 3 unique tokens so a single typo or inflection still
+/// surfaces relevant poems.
+List<String> _buildRelaxedFtsExprs(String query) {
+  final seen = <String>{};
+  final unique = <({int index, String token, String norm})>[];
+  var idx = 0;
+  for (final m in PoetryRepository._ftsTokenPattern.allMatches(query)) {
+    final token = m.group(0)!;
+    final norm = normalizeForSearch(token);
+    if (seen.add(norm)) {
+      unique.add((index: idx++, token: token, norm: norm));
+    }
+  }
+  if (unique.length < 3) return const <String>[];
+
+  final meaningful = [
+    for (final item in unique)
+      if (item.norm.length >= 3) item,
+  ];
+  final pool = (meaningful.length >= 3 ? meaningful : unique)
+    ..sort((a, b) {
+      final lenCmp = b.norm.length.compareTo(a.norm.length);
+      if (lenCmp != 0) return lenCmp;
+      return a.index.compareTo(b.index);
+    });
+  final top = pool.length > 6 ? pool.sublist(0, 6) : pool;
+
+  List<String> buildCombos(
+    int k,
+    List<({int index, String token, String norm})> items,
+  ) {
+    final combos = <String>[];
+    if (k == 3) {
+      for (var i = 0; i < items.length; i++) {
+        for (var j = i + 1; j < items.length; j++) {
+          for (var m = j + 1; m < items.length; m++) {
+            combos.add(
+              '(${_ftsTokenExpr(items[i].token)} AND '
+              '${_ftsTokenExpr(items[j].token)} AND '
+              '${_ftsTokenExpr(items[m].token)})',
+            );
+          }
+        }
+      }
+    } else {
+      for (var i = 0; i < items.length; i++) {
+        for (var j = i + 1; j < items.length; j++) {
+          combos.add(
+            '(${_ftsTokenExpr(items[i].token)} AND '
+            '${_ftsTokenExpr(items[j].token)})',
+          );
+        }
+      }
+    }
+    return combos;
+  }
+
+  if (top.length == 3) {
+    return [buildCombos(2, top).join(' OR ')];
+  }
+  if (top.length == 4) {
+    return [
+      buildCombos(3, top).join(' OR '),
+      buildCombos(2, top).join(' OR '),
+    ];
+  }
+  return [
+    buildCombos(3, top.sublist(0, 5)).join(' OR '),
+    buildCombos(2, top.sublist(0, 4)).join(' OR '),
+  ];
 }
 
 class _IndexedAuthor {
