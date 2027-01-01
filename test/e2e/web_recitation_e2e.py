@@ -1013,8 +1013,6 @@ def run_e2e(
             page.wait_for_timeout(300)
             print("  PASS: Stopped free recitation take, saved to study, and verified playback")
 
-            click_semantic(page, "Search results", role="button")
-            page.wait_for_timeout(200)
             click_semantic(page, "Clear search", role="button", max_x=396)
             wait_for_text(page, "Due", timeout_s=10)
 

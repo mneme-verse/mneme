@@ -1210,6 +1210,9 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _stopVoiceIfOpen() {
+    if (_activeRecitation != null) {
+      setState(_closeInlineRecitation);
+    }
     final voice = _voice;
     if (voice != null && voice.isOpen) {
       unawaited(voice.stopAndKeepQuery());
@@ -1978,6 +1981,7 @@ class _HomeViewState extends State<HomeView> {
                                   : null,
                               onSelectPoem: (poem) {
                                 setState(() {
+                                  _closeInlineRecitation();
                                   _selectedPoem = poem;
                                   _selectedPoemReviewMode = false;
                                   _selectedChunks = null;
@@ -1986,6 +1990,7 @@ class _HomeViewState extends State<HomeView> {
                               },
                               onSelectChunks: (chunks, idx) {
                                 setState(() {
+                                  _closeInlineRecitation();
                                   _selectedChunks = chunks;
                                   _selectedChunkIndex = idx;
                                   _selectedPoem = null;
@@ -2318,15 +2323,17 @@ class _HomeViewState extends State<HomeView> {
       language: _recitationLanguage,
       availableLanguages: _activeLanguages,
       modelId: _recitationModelId,
-      escalatedFromSearch: true,
+      escalatedFromSearch: !isDesktop,
       onStudyChanged: () {
         if (mounted) _refreshAfterChange();
       },
-      onBackToSearch: (query) {
-        if (!mounted) return;
-        setState(_closeInlineRecitation);
-        _applyReturnedSearchQuery(query);
-      },
+      onBackToSearch: isDesktop
+          ? null
+          : (query) {
+              if (!mounted) return;
+              setState(_closeInlineRecitation);
+              _applyReturnedSearchQuery(query);
+            },
       onAuthorTap: isDesktop
           ? (author) {
               setState(_closeInlineRecitation);
@@ -2370,7 +2377,6 @@ class _HomeViewState extends State<HomeView> {
       _stopVoiceIfOpen();
       _voice?.discardPendingFinalTranscript();
       setState(() {
-        _closeInlineRecitation();
         _query = value;
         _authorsExpanded = false;
         _passagesExpanded = false;
