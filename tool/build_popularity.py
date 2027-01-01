@@ -188,6 +188,41 @@ def _has_literary_marker(qual: str, lang: str) -> bool:
             return True
     return False
 
+AUTHOR_POEM_COUNT_HALF_SATURATION = 60
+
+_POET_DISAMBIGUATORS_BY_LANG: dict[str, tuple[str, ...]] = {
+    "ru": ("поэт", "поэтесса"),
+    "en": ("poet",),
+    "de": ("dichter", "dichterin", "lyriker", "lyrikerin"),
+    "cs": ("básník", "básnířka"),
+    "hu": ("költő",),
+    "no": ("dikter", "lyriker"),
+    "pt": ("poeta", "poetisa"),
+    "sl": ("pesnik", "pesnica"),
+}
+
+_ROMAN_NUMERAL_TOKENS = frozenset(
+    {"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"}
+)
+_QUAL_TOKEN_SPLIT_RE = re.compile(r"[\s,;:/-]+", re.UNICODE)
+
+
+def _has_poet_marker(qual: str, lang: str) -> bool:
+    markers = _POET_DISAMBIGUATORS_BY_LANG.get(lang, ())
+    if not markers:
+        return False
+    tokens = {tok for tok in _QUAL_TOKEN_SPLIT_RE.split(qual) if tok}
+    return any(marker in tokens for marker in markers)
+
+
+def _damp_author_bio_views(raw_views: int, poem_count: int) -> int:
+    if raw_views <= 0 or poem_count <= 0:
+        return 0
+    n2 = poem_count * poem_count
+    k2 = AUTHOR_POEM_COUNT_HALF_SATURATION * AUTHOR_POEM_COUNT_HALF_SATURATION
+    return max(1, round(raw_views * (n2 / (n2 + k2))))
+
+
 _EDGE_PUNCT_RE = re.compile(r"^[\s\W_]+|[\s\W_]+$", re.UNICODE)
 _WHITESPACE_RE = re.compile(r"\s+", re.UNICODE)
 
@@ -1034,19 +1069,35 @@ def _author_name_variants(name: str) -> set[str]:
         last = tokens[-1]
         first_rest = " ".join(tokens[:-1])
         variants.add(normalize_title(f"{last}, {first_rest}"))
-        variants.add(normalize_title(f"{last}, {tokens[0]}"))
-        variants.add(normalize_title(f"{tokens[0]} {last}"))
     return {v for v in variants if v}
+
+
+def _author_surname_hint(raw_author: str) -> str | None:
+    cleaned = _WHITESPACE_RE.sub(" ", raw_author).strip()
+    if not cleaned:
+        return None
+    tokens = cleaned.split(" ")
+    surname = normalize_title(tokens[-1])
+    if not surname or len(surname) < 2 or surname in _ROMAN_NUMERAL_TOKENS:
+        return None
+    return surname
+
+
+def _author_match_hints(raw_author: str) -> list[str]:
+    hints: list[str] = []
+    surname = _author_surname_hint(raw_author)
+    if surname:
+        hints.append(surname)
+    full_norm = normalize_title(raw_author)
+    if full_norm and full_norm not in hints:
+        hints.append(full_norm)
+    return hints
 
 
 def _author_surnames(author_names: str) -> list[str]:
     surnames: list[str] = []
     for raw_author in author_names.split(","):
-        cleaned = _WHITESPACE_RE.sub(" ", raw_author).strip()
-        if not cleaned:
-            continue
-        tokens = cleaned.split(" ")
-        surname = normalize_title(tokens[-1])
+        surname = _author_surname_hint(raw_author)
         if surname and surname not in surnames:
             surnames.append(surname)
     return surnames
@@ -1067,6 +1118,7 @@ def _poem_candidates(
     title: str,
     alt_titles: str | None,
     body: str,
+    first_line: str | None = None,
 ) -> list[str]:
     candidates: list[str] = []
     seen: set[str] = set()
@@ -1092,13 +1144,15 @@ def _poem_candidates(
     if alt_titles:
         for alt in re.split(r"[|;\n]+", alt_titles):
             add(alt)
+    extracted_first = _extract_first_line(body) or (
+        _extract_first_line(first_line) if first_line else None
+    )
     if len(normalize_title(title)) < 4:
-        add(_extract_first_line(body))
+        add(extracted_first)
     else:
         # Also allow matching untitled-style or subtitle variants via first line.
-        first_line = _extract_first_line(body)
-        if first_line and len(normalize_title(first_line)) >= 8:
-            add(first_line)
+        if extracted_first and len(normalize_title(extracted_first)) >= 8:
+            add(extracted_first)
     return candidates
 
 
@@ -1112,10 +1166,22 @@ def collect_allowed_norm_bases(db_paths: Iterable[Path]) -> set[str]:
         try:
             for (name,) in conn.execute("SELECT name FROM authors"):
                 allowed.update(_author_name_variants(name))
-            for title, alt_titles, body in conn.execute(
-                "SELECT title, alt_titles, body FROM poems"
-            ):
-                allowed.update(_poem_candidates(title, alt_titles, body))
+            poem_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(poems)").fetchall()
+            }
+            if "first_line" in poem_cols:
+                rows = conn.execute(
+                    "SELECT title, alt_titles, body, first_line FROM poems"
+                )
+            else:
+                rows = (
+                    (title, alt_titles, body, None)
+                    for title, alt_titles, body in conn.execute(
+                        "SELECT title, alt_titles, body FROM poems"
+                    )
+                )
+            for title, alt_titles, body, first_line in rows:
+                allowed.update(_poem_candidates(title, alt_titles, body, first_line))
         finally:
             conn.close()
     return allowed
@@ -1183,6 +1249,7 @@ def match_corpus_popularity(
     ws_wikis = wikis["wikisource"]
 
     wp_exact = _build_norm_index(views_by_wiki, wp_wikis)
+    wp_disambig = _build_disambiguated_index(views_by_wiki, wp_wikis)
     ws_exact = _build_norm_index(views_by_wiki, ws_wikis)
     ws_authors = _build_norm_index(
         views_by_wiki,
@@ -1193,48 +1260,96 @@ def match_corpus_popularity(
 
     conn = sqlite3.connect(str(db_path))
     try:
-        authors_rows = conn.execute("SELECT name FROM authors").fetchall()
-        poems_rows = conn.execute(
-            "SELECT poem_key, title, alt_titles, author_names, body FROM poems"
-        ).fetchall()
+        author_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(authors)").fetchall()
+        }
+        if "poem_count" in author_cols:
+            authors_rows = conn.execute(
+                "SELECT name, poem_count FROM authors"
+            ).fetchall()
+        else:
+            authors_rows = [
+                (name, 0) for (name,) in conn.execute("SELECT name FROM authors").fetchall()
+            ]
+        poem_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(poems)").fetchall()
+        }
+        if "first_line" in poem_cols:
+            poems_rows = conn.execute(
+                "SELECT poem_key, title, alt_titles, author_names, body, first_line FROM poems"
+            ).fetchall()
+        else:
+            poems_rows = [
+                (poem_key, title, alt_titles, author_names, body, None)
+                for poem_key, title, alt_titles, author_names, body in conn.execute(
+                    "SELECT poem_key, title, alt_titles, author_names, body FROM poems"
+                ).fetchall()
+            ]
     finally:
         conn.close()
 
-    author_scores: dict[str, int] = {}
+    counted_poems_by_author: dict[str, int] = {}
+    for _poem_key, _title, _alt_titles, author_names, _body, _first_line in poems_rows:
+        for raw_author in author_names.split(","):
+            author_name = raw_author.strip()
+            if author_name:
+                counted_poems_by_author[author_name] = (
+                    counted_poems_by_author.get(author_name, 0) + 1
+                )
+
+    # Pass 1: damped Wikipedia + Wikisource biography views.
+    author_bio_scores: dict[str, int] = {}
     author_name_norms: set[str] = set()
-    for (name,) in authors_rows:
+    for name, poem_count in authors_rows:
         variants = _author_name_variants(name)
         author_name_norms.update(variants)
-        score = 0
+        wp_views = 0
+        ws_views = 0
         for variant in variants:
-            score += wp_exact.get(variant, 0)
-            score += ws_authors.get(variant, 0)
-        if score > 0:
-            author_scores[name] = score
+            exact_v = wp_exact.get(variant, 0)
+            poet_v = sum(
+                views
+                for qual, views in wp_disambig.get(variant, ())
+                if _has_poet_marker(qual, lang)
+            )
+            wp_views += max(exact_v, poet_v)
+            ws_views += ws_authors.get(variant, 0)
+        effective_poem_count = (
+            poem_count
+            if (poem_count is not None and poem_count > 0)
+            else counted_poems_by_author.get(name, 0)
+        )
+        bio_score = _damp_author_bio_views(wp_views + ws_views, effective_poem_count)
+        if bio_score > 0:
+            author_bio_scores[name] = bio_score
 
     def best_author_score(author_names: str) -> int:
         scores = [
-            author_scores.get(a.strip(), 0)
+            author_bio_scores.get(a.strip(), 0)
             for a in author_names.split(",")
             if a.strip()
         ]
         return max(scores) if scores else 0
 
     # Precompute normalized candidate titles to detect collisions across poems.
-    poem_records: list[tuple[str, str, list[str], list[str], int]] = []
+    poem_records: list[tuple[str, list[str], list[tuple[str, list[str]]], list[str]]] = []
     exact_owners: dict[str, list[tuple[str, int]]] = {}
-    for poem_key, title, alt_titles, author_names, body in poems_rows:
-        cands = _poem_candidates(title, alt_titles, body)
-        surnames = _author_surnames(author_names)
-        full_authors = [
-            normalize_title(a)
+    for poem_key, title, alt_titles, author_names, body, first_line in poems_rows:
+        cands = _poem_candidates(title, alt_titles, body, first_line)
+        per_author_hints = [
+            (a.strip(), _author_match_hints(a))
             for a in author_names.split(",")
-            if normalize_title(a)
+            if a.strip()
         ]
+        author_hints: list[str] = []
+        seen_hints: set[str] = set()
+        for _a_name, hints in per_author_hints:
+            for hint in hints:
+                if hint not in seen_hints:
+                    seen_hints.add(hint)
+                    author_hints.append(hint)
         a_score = best_author_score(author_names)
-        poem_records.append(
-            (poem_key, author_names, cands, surnames + full_authors, a_score)
-        )
+        poem_records.append((poem_key, cands, per_author_hints, author_hints))
         for cand in cands:
             if len(cand) >= 4:
                 exact_owners.setdefault(cand, []).append((poem_key, a_score))
@@ -1247,9 +1362,14 @@ def match_corpus_popularity(
             owners_sorted = sorted(owners, key=lambda item: (-item[1], item[0]))
             winning_exact_owner[cand] = owners_sorted[0][0]
 
+    # Pass 2: poem scores + deduplicated author-attributed P1 views.
     poem_scores: dict[str, int] = {}
-    for poem_key, _author_names, cands, author_hints, _a_score in poem_records:
+    author_p1_by_cand: dict[str, dict[str, int]] = {}
+    for poem_key, cands, per_author_hints, author_hints in poem_records:
         total = 0
+        best_p1 = 0
+        best_p1_cand: str | None = None
+        best_p1_per_author: dict[str, int] = {}
         for cand in cands:
             if len(cand) < 4:
                 continue
@@ -1260,6 +1380,25 @@ def match_corpus_popularity(
                 for qual, views in disambig_hits
                 if any(hint == qual or hint in qual.split(" ") for hint in author_hints)
             )
+            if p1 > best_p1:
+                best_p1 = p1
+                best_p1_cand = cand
+                if len(per_author_hints) == 1:
+                    best_p1_per_author = {per_author_hints[0][0]: p1}
+                else:
+                    per_author_scores: dict[str, int] = {}
+                    for a_name, hints in per_author_hints:
+                        a_p1 = sum(
+                            views
+                            for qual, views in disambig_hits
+                            if any(
+                                hint == qual or hint in qual.split(" ")
+                                for hint in hints
+                            )
+                        )
+                        if a_p1 > 0:
+                            per_author_scores[a_name] = a_p1
+                    best_p1_per_author = per_author_scores
             # Priority 2 & 3 only awarded to the winning exact owner to avoid
             # duplicate attribution across poems sharing a title.
             p2 = 0
@@ -1280,8 +1419,23 @@ def match_corpus_popularity(
             cand_total = p1 + p2 + p3
             if cand_total > 0:
                 total = max(total, cand_total)
+        if best_p1_cand is not None:
+            for a_name, a_p1 in best_p1_per_author.items():
+                bucket = author_p1_by_cand.setdefault(a_name, {})
+                prev = bucket.get(best_p1_cand, 0)
+                if a_p1 > prev:
+                    bucket[best_p1_cand] = a_p1
         if total > 0:
             poem_scores[poem_key] = total
+
+    # Pass 3: final author scores = damped bio views + deduplicated P1 poem views.
+    author_scores: dict[str, int] = {}
+    for name, _poem_count in authors_rows:
+        score = author_bio_scores.get(name, 0) + sum(
+            author_p1_by_cand.get(name, {}).values()
+        )
+        if score > 0:
+            author_scores[name] = score
 
     return {
         "authors": dict(sorted(author_scores.items())),
@@ -1410,24 +1564,30 @@ def _collect_manifest_files(
     manifest: dict[str, object],
 ) -> list[tuple[str, str, int]]:
     items: list[tuple[str, str, int]] = []
-    emb = manifest.get("embedding_model")
-    if isinstance(emb, dict):
-        items.append((emb["file"], emb["sha256"], emb["size"]))
+    seen: set[str] = set()
+
+    def add(entry: object) -> None:
+        if not isinstance(entry, dict):
+            return
+        fname = entry["file"]
+        if fname in seen:
+            return
+        seen.add(fname)
+        items.append((fname, entry["sha256"], entry["size"]))
+
+    add(manifest.get("embedding_model"))
     for key, entry in manifest.items():
         if key in ("license", "embedding_model") or not isinstance(entry, dict):
             continue
-        items.append((entry["file"], entry["sha256"], entry["size"]))
+        add(entry)
         modules = entry.get("modules")
         if isinstance(modules, dict):
             for mod_key in ("catalog", "fts", "vectors"):
-                mod = modules.get(mod_key)
-                if isinstance(mod, dict):
-                    items.append((mod["file"], mod["sha256"], mod["size"]))
+                add(modules.get(mod_key))
             shards = modules.get("shards")
             if isinstance(shards, dict):
                 for shard in shards.values():
-                    if isinstance(shard, dict):
-                        items.append((shard["file"], shard["sha256"], shard["size"]))
+                    add(shard)
     return items
 
 
@@ -1463,7 +1623,7 @@ def _build_markdown_summary(
         f"- Matched authors: **{len(result['authors'])} / {total_authors}** ({author_pct:.1f}%)",
         f"- Matched poems: **{len(result['poems'])} / {total_poems}** ({poem_pct:.1f}%)",
         "",
-        "| # | Author | Poems | Views |",
+        "| # | Author | Poems | Score |",
         "|---:|---|---:|---:|",
     ]
     for idx, (name, cnt, pop) in enumerate(top_authors, 1):

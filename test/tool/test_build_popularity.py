@@ -345,7 +345,8 @@ class BuildPopularityTest(unittest.TestCase):
             }
 
             ru_res = bp.match_corpus_popularity(db_path, views, "ru")
-            self.assertEqual(ru_res["authors"]["Александр Сергеевич Пушкин"], 6000)
+            # bio: round(6000 * 10^2 / (10^2 + 60^2)) = 162; dedup P1: 3500 + 1200 + 400 = 5100
+            self.assertEqual(ru_res["authors"]["Александр Сергеевич Пушкин"], 5262)
             # P1 (WS author-disambig 3500) + P2 (WP multi-word literary 900) + P3 (WS exact 120);
             # undisambiguated ru.wikipedia "Евгений Онегин" (2000) is NOT counted.
             self.assertEqual(ru_res["poems"]["ru:onegin"], 4520)
@@ -362,7 +363,8 @@ class BuildPopularityTest(unittest.TestCase):
             self.assertNotIn("ru:k-stars", ru_res["poems"])
 
             en_res = bp.match_corpus_popularity(db_path, views, "en")
-            self.assertEqual(en_res["authors"]["Edgar Allan Poe"], 8500)
+            # bio: round(8500 * 5^2 / (5^2 + 60^2)) = 59; dedup P1: 1500
+            self.assertEqual(en_res["authors"]["Edgar Allan Poe"], 1559)
             # P1 (WS author-disambig 1500) + P3 (WS exact 300); undisambiguated WP exact ignored.
             self.assertEqual(en_res["poems"]["en:raven"], 1800)
             self.assertNotIn("en:may", en_res["poems"])
@@ -910,6 +912,288 @@ class BuildPopularityTest(unittest.TestCase):
             self.assertEqual(code, 0)
             data = json.loads((out_dir / "ru.json").read_text(encoding="utf-8"))
             self.assertEqual(data["poems"], {"ru:onegin": 777})
+
+    def test_author_ranking_damps_low_poem_celebrities_and_adds_dedup_p1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ru_rank.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "CREATE TABLE poems (id INTEGER PRIMARY KEY, title TEXT, author_names TEXT, "
+                    "body TEXT, year TEXT, alt_titles TEXT, poem_key TEXT UNIQUE, language TEXT, content_hash TEXT)"
+                )
+                conn.execute(
+                    "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, poem_count INTEGER)"
+                )
+                conn.executemany(
+                    "INSERT INTO authors (id, name, poem_count) VALUES (?, ?, ?)",
+                    [
+                        (1, "Екатерина II", 2),
+                        (2, "Александр Сергеевич Пушкин", 959),
+                        (3, "Владимир Владимирович Маяковский", 687),
+                    ],
+                )
+                conn.executemany(
+                    "INSERT INTO poems (title, author_names, body, year, alt_titles, poem_key, language, content_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        ("Стихотворение", "Екатерина II", "Текст один", "1780", None, "ru:cath1", "ru", "1" * 64),
+                        ("Стихотворение", "Александр Сергеевич Пушкин", "Текст два", "1820", None, "ru:push1", "ru", "2" * 64),
+                        ("Евгений Онегин / Глава первая", "Александр Сергеевич Пушкин", "Мой дядя", "1825", None, "ru:eo1", "ru", "3" * 64),
+                        ("Евгений Онегин / Глава вторая", "Александр Сергеевич Пушкин", "Деревня", "1826", None, "ru:eo2", "ru", "4" * 64),
+                        ("Послушайте!", "Владимир Владимирович Маяковский", "Послушайте!", "1914", None, "ru:may1", "ru", "5" * 64),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            views = {
+                "ru.wikipedia": {
+                    "Екатерина II": 128120,
+                    "Пушкин, Александр Сергеевич": 107565,
+                    "Маяковский, Владимир Владимирович": 118295,
+                },
+                "ru.wikisource": {
+                    "Автор:Александр Сергеевич Пушкин": 2904,
+                    "Автор:Владимир Владимирович Маяковский": 1461,
+                    "Стихотворение": 500,  # winning exact owner should be Pushkin, not Catherine II
+                    "Евгений Онегин (Пушкин)": 16000,
+                    "Послушайте! (Маяковский)": 2000,
+                    "Стихотворение (Екатерина II)": 28,
+                },
+            }
+            res = bp.match_corpus_popularity(db_path, views, "ru")
+            pushkin = res["authors"]["Александр Сергеевич Пушкин"]
+            mayakovsky = res["authors"]["Владимир Владимирович Маяковский"]
+            catherine = res["authors"]["Екатерина II"]
+            self.assertGreater(pushkin, mayakovsky)
+            self.assertGreater(mayakovsky, catherine)
+            self.assertLess(catherine, 300)
+            # Deduplicated P1: both Eugene Onegin chapters share "евгений онегин" (16,000 once, not 32,000).
+            expected_pushkin_bio = bp._damp_author_bio_views(107565 + 2904, 959)
+            self.assertEqual(pushkin, expected_pushkin_bio + 16000)
+            # Winning exact owner for ambiguous "Стихотворение" is Pushkin, not Catherine II.
+            self.assertEqual(res["poems"]["ru:push1"], 500)
+            self.assertEqual(res["poems"]["ru:cath1"], 28)
+
+    def test_author_name_variants_avoid_middle_name_collisions_and_support_poet_disambig(self) -> None:
+        self.assertEqual(
+            bp._author_name_variants("William Ross Wallace"),
+            {"william ross wallace", "wallace, william ross"},
+        )
+        self.assertTrue(bp._has_poet_marker("poet, born 1700", "en"))
+        self.assertFalse(bp._has_poet_marker("poetic license", "en"))
+        self.assertFalse(bp._has_poet_marker("writer", "en"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "en_variants.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "CREATE TABLE poems (id INTEGER PRIMARY KEY, title TEXT, author_names TEXT, "
+                    "body TEXT, year TEXT, alt_titles TEXT, poem_key TEXT UNIQUE, language TEXT, content_hash TEXT)"
+                )
+                conn.execute(
+                    "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, poem_count INTEGER)"
+                )
+                conn.executemany(
+                    "INSERT INTO authors (id, name, poem_count) VALUES (?, ?, ?)",
+                    [
+                        (1, "William Ross Wallace", 1),
+                        (2, "Robert Herrick", 520),
+                        (3, "William Shakespeare", 184),
+                        (4, "Joe Hill", 3),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            views = {
+                "en.wikipedia": {
+                    "William Wallace": 71325,
+                    "William Ross Wallace": 295,
+                    "Robert Herrick": 30,
+                    "Robert Herrick (poet)": 1902,
+                    "William Shakespeare": 222111,
+                    "William Shakespeare (playwright)": 2,
+                    "Joe Hill": 837,
+                    "Joe Hill (writer)": 34645,
+                }
+            }
+            res = bp.match_corpus_popularity(db_path, views, "en")
+            self.assertEqual(
+                res["authors"]["William Ross Wallace"],
+                bp._damp_author_bio_views(295, 1),
+            )
+            self.assertEqual(
+                res["authors"]["Robert Herrick"],
+                bp._damp_author_bio_views(1902, 520),
+            )
+            self.assertEqual(
+                res["authors"]["William Shakespeare"],
+                bp._damp_author_bio_views(222111, 184),
+            )
+            self.assertEqual(
+                res["authors"]["Joe Hill"],
+                bp._damp_author_bio_views(837, 3),
+            )
+
+    def test_unattributed_p2_poems_do_not_inflate_author_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "en_p2.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "CREATE TABLE poems (id INTEGER PRIMARY KEY, title TEXT, author_names TEXT, "
+                    "body TEXT, year TEXT, alt_titles TEXT, poem_key TEXT UNIQUE, language TEXT, content_hash TEXT)"
+                )
+                conn.execute(
+                    "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, poem_count INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO authors (id, name, poem_count) VALUES (1, 'Banjo Paterson', 56)"
+                )
+                conn.execute(
+                    "INSERT INTO poems (title, author_names, body, year, alt_titles, poem_key, language, content_hash) "
+                    "VALUES ('Boots', 'Banjo Paterson', 'We are marching', '1900', NULL, 'en:boots', 'en', ?)",
+                    ("a" * 64,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            views = {
+                "en.wikipedia": {
+                    "Banjo Paterson": 6031,
+                    "Boots (poem)": 64775,
+                }
+            }
+            res = bp.match_corpus_popularity(db_path, views, "en")
+            self.assertEqual(res["poems"]["en:boots"], 64775)
+            self.assertEqual(
+                res["authors"]["Banjo Paterson"],
+                bp._damp_author_bio_views(6031, 56),
+            )
+
+    def test_roman_numeral_suffix_not_used_as_surname_hint(self) -> None:
+        self.assertIsNone(bp._author_surname_hint("Екатерина II"))
+        self.assertEqual(bp._author_match_hints("Екатерина II"), ["екатерина ii"])
+        self.assertEqual(bp._author_surnames("Elizabeth I, Edgar Allan Poe"), ["poe"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ru_roman.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "CREATE TABLE poems (id INTEGER PRIMARY KEY, title TEXT, author_names TEXT, "
+                    "body TEXT, year TEXT, alt_titles TEXT, poem_key TEXT UNIQUE, language TEXT, content_hash TEXT)"
+                )
+                conn.execute(
+                    "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, poem_count INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO authors (id, name, poem_count) VALUES (1, 'Екатерина II', 2)"
+                )
+                conn.executemany(
+                    "INSERT INTO poems (title, author_names, body, year, alt_titles, poem_key, language, content_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        ("Песня", "Екатерина II", "Текст", "1780", None, "ru:p1", "ru", "1" * 64),
+                        ("Баллада", "Екатерина II", "Текст", "1781", None, "ru:p2", "ru", "2" * 64),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            views = {
+                "ru.wikisource": {
+                    "Песня (Часть II)": 9999,
+                    "Баллада (Екатерина II)": 28,
+                }
+            }
+            res = bp.match_corpus_popularity(db_path, views, "ru")
+            self.assertNotIn("ru:p1", res["poems"])
+            self.assertEqual(res["poems"]["ru:p2"], 28)
+            self.assertEqual(res["authors"]["Екатерина II"], 28)
+
+    def test_catalog_db_first_line_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ru_catalog.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "CREATE TABLE poems (id INTEGER PRIMARY KEY, title TEXT, author_names TEXT, "
+                    "body TEXT, first_line TEXT, year TEXT, alt_titles TEXT, poem_key TEXT UNIQUE, "
+                    "language TEXT, content_hash TEXT)"
+                )
+                conn.execute(
+                    "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, poem_count INTEGER)"
+                )
+                conn.execute(
+                    "INSERT INTO authors (id, name, poem_count) VALUES (1, 'Александр Сергеевич Пушкин', 100)"
+                )
+                conn.execute(
+                    "INSERT INTO poems (title, author_names, body, first_line, year, alt_titles, poem_key, language, content_hash) "
+                    "VALUES ('* * *', 'Александр Сергеевич Пушкин', '', 'Я помню чудное мгновенье', '1825', NULL, 'ru:kern', 'ru', ?)",
+                    ("a" * 64,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            allowed = bp.collect_allowed_norm_bases([db_path])
+            self.assertIn("я помню чудное мгновенье", allowed)
+
+            views = {
+                "ru.wikisource": {
+                    "Я помню чудное мгновенье (Пушкин)": 1234,
+                }
+            }
+            res = bp.match_corpus_popularity(db_path, views, "ru")
+            self.assertEqual(res["poems"]["ru:kern"], 1234)
+            self.assertEqual(res["authors"]["Александр Сергеевич Пушкин"], 1234)
+
+    def test_collect_manifest_files_deduplicates_catalog_primary(self) -> None:
+        manifest: dict[str, object] = {
+            "embedding_model": {
+                "file": "emb.bin.gz",
+                "sha256": "e" * 64,
+                "size": 100,
+            },
+            "ru": {
+                "file": "ru.catalog.db.zst",
+                "sha256": "a" * 64,
+                "size": 200,
+                "modules": {
+                    "catalog": {
+                        "file": "ru.catalog.db.zst",
+                        "sha256": "a" * 64,
+                        "size": 200,
+                    },
+                    "fts": {
+                        "file": "ru.fts.db.zst",
+                        "sha256": "b" * 64,
+                        "size": 300,
+                    },
+                    "shards": {
+                        "s0": {
+                            "file": "ru.shard.s0.db.zst",
+                            "sha256": "c" * 64,
+                            "size": 400,
+                        }
+                    },
+                },
+            },
+        }
+        items = bp._collect_manifest_files(manifest)
+        files = [item[0] for item in items]
+        self.assertEqual(
+            files,
+            ["emb.bin.gz", "ru.catalog.db.zst", "ru.fts.db.zst", "ru.shard.s0.db.zst"],
+        )
 
 
 if __name__ == "__main__":
