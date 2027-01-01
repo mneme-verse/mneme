@@ -35,6 +35,8 @@
 #   LIBRIVOX_IDENTIFIERS=""           Optional comma-separated Archive.org identifiers override
 #   LIBRIVOX_DISCOVER=1               1 = 1 cached Archive.org catalog query + curated list; 0 = curated list only
 #   LIBRIVOX_DELAY=3.0                Polite delay (seconds) between Archive.org HTTP requests
+#   LIBRIVOX_STREAMS=4                Parallel HTTP Range streams per archive (1..4, default 4)
+#   IA_ACCESS_KEY="" IA_SECRET_KEY="" Optional Archive.org S3 keys (Authorization: LOW) for higher rate limits
 #   LIBRIVOX_MAX_BOOKS=0              Optional cap on number of LibriVox poetry books (0 = unlimited)
 #   LIBRIVOX_MAX_HOURS=0              Cap on total LibriVox poetry hours (0 = unlimited; ~43 h raw -> ~25 h clean)
 #   LIBRIVOX_MAX_SPEAKER_HOURS=8      Cap hours per LibriVox reader to prevent speaker skew (0 = unlimited)
@@ -97,6 +99,7 @@ LIBRIVOX_POETRY_DIR="${LIBRIVOX_POETRY_DIR:-${WORK_DIR}/downloads/librivox_poetr
 LIBRIVOX_IDENTIFIERS="${LIBRIVOX_IDENTIFIERS:-}"
 LIBRIVOX_DISCOVER="${LIBRIVOX_DISCOVER:-1}"
 LIBRIVOX_DELAY="${LIBRIVOX_DELAY:-3.0}"
+LIBRIVOX_STREAMS="${LIBRIVOX_STREAMS:-4}"
 LIBRIVOX_MAX_BOOKS="${LIBRIVOX_MAX_BOOKS:-0}"
 LIBRIVOX_MAX_HOURS="${LIBRIVOX_MAX_HOURS:-0}"
 LIBRIVOX_MAX_SPEAKER_HOURS="${LIBRIVOX_MAX_SPEAKER_HOURS:-8}"
@@ -359,6 +362,7 @@ stage_fetch_poetry() {
   local extra_args=(
     --cache-dir "${LIBRIVOX_POETRY_DIR}"
     --delay "${LIBRIVOX_DELAY}"
+    --streams "${LIBRIVOX_STREAMS}"
     --max-books "${LIBRIVOX_MAX_BOOKS}"
     --max-hours "${LIBRIVOX_MAX_HOURS}"
     --whisper-model "${LIBRIVOX_WHISPER_MODEL}"
@@ -470,6 +474,7 @@ PY
     --max-cv-hours "${MAX_CV_HOURS}"
     --librivox-poetry-dir "${LIBRIVOX_POETRY_DIR}"
     --librivox-delay "${LIBRIVOX_DELAY}"
+    --librivox-streams "${LIBRIVOX_STREAMS}"
     --librivox-max-hours "${LIBRIVOX_MAX_HOURS}"
     --librivox-max-speaker-hours "${LIBRIVOX_MAX_SPEAKER_HOURS}"
     --librivox-whisper-model "${LIBRIVOX_WHISPER_MODEL}"

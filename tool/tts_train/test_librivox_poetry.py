@@ -301,6 +301,204 @@ class LibriVoxPoetryTests(unittest.TestCase):
         self.assertEqual(chunks[0]["text"], "Мороз и солнце, день чудесный!\nЕщё ты дремлешь, друг прелестный —")
         self.assertEqual(chunks[1]["text"], "Пора, красавица, проснись:\nОткрой сомкнуты негой взоры.")
 
+    def test_multi_stream_download_and_legacy_part_upgrade_resume(self) -> None:
+        payload = bytes((i * 37) % 251 for i in range(4096))
+        requested_ranges: list[str] = []
+
+        def range_opener(req, timeout=60.0):
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            rng = hdrs.get("range", "")
+            requested_ranges.append(rng)
+            assert rng.startswith("bytes="), f"expected Range header, got {rng!r}"
+            start_s, end_s = rng[6:].split("-", 1)
+            start = int(start_s)
+            end = int(end_s) if end_s else (len(payload) - 1)
+            chunk = payload[start : end + 1]
+            return _FakeResponse(
+                chunk,
+                status=206,
+                headers={"Content-Length": str(len(chunk))},
+            )
+
+        client = lp.PoliteArchiveClient(
+            delay_s=0.0,
+            jitter_s=0.0,
+            streams=4,
+            min_multi_stream_bytes=64,
+            min_speed_bps=0.0,
+            show_progress=False,
+            opener=range_opener,
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: 0.0,
+        )
+
+        # 1) Fresh 4-stream download assembles exact payload.
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "book_128kb_mp3.zip"
+            out = client.download_file("https://archive.org/download/id/book_128kb_mp3.zip", dest, expected_size=len(payload))
+            self.assertEqual(out.read_bytes(), payload)
+            self.assertEqual(len(requested_ranges), 4)
+            self.assertFalse(dest.with_name(f"{dest.name}.part").exists())
+            self.assertFalse(dest.with_name(f"{dest.name}.part.json").exists())
+
+        # 2) Pre-existing single-stream `.part` (no `.part.json`) resumes ONLY the tail across 4 streams!
+        requested_ranges.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "resume_tail.zip"
+            prefix_len = 1500
+            dest.with_name(f"{dest.name}.part").write_bytes(payload[:prefix_len])
+            out = client.download_file("https://archive.org/download/id/resume_tail.zip", dest, expected_size=len(payload))
+            self.assertEqual(out.read_bytes(), payload)
+            self.assertEqual(len(requested_ranges), 4)
+            # Every range must start at or after `prefix_len` — zero re-download of already-fetched prefix!
+            for rng in requested_ranges:
+                s = int(rng[6:].split("-", 1)[0])
+                self.assertGreaterEqual(s, prefix_len)
+
+        # 3) Interrupted multi-stream `.part` + `.part.json` resumes only unfinished chunks.
+        requested_ranges.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "interrupted.zip"
+            part = dest.with_name(f"{dest.name}.part")
+            state = dest.with_name(f"{dest.name}.part.json")
+            buf = bytearray(len(payload))
+            buf[0:2048] = payload[0:2048]
+            buf[2048:2500] = payload[2048:2500]
+            part.write_bytes(bytes(buf))
+            state.write_text(
+                json.dumps(
+                    {
+                        "total_size": len(payload),
+                        "chunks": [
+                            {"start": 0, "end": 1023, "done": 1024},
+                            {"start": 1024, "end": 2047, "done": 2048},
+                            {"start": 2048, "end": 3071, "done": 2500},
+                            {"start": 3072, "end": 4095, "done": 3072},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = client.download_file("https://archive.org/download/id/interrupted.zip", dest, expected_size=len(payload))
+            self.assertEqual(out.read_bytes(), payload)
+            self.assertEqual(sorted(requested_ranges), ["bytes=2500-3071", "bytes=3072-4095"])
+
+    def test_multi_stream_fallback_on_http_200_and_stall_reconnect(self) -> None:
+        payload = b"A" * 1024 + b"B" * 1024
+
+        # Server ignores Range and replies 200 -> client must cleanly fall back to single-stream.
+        def no_range_opener(req, timeout=60.0):
+            return _FakeResponse(payload, status=200, headers={"Content-Length": str(len(payload))})
+
+        client = lp.PoliteArchiveClient(
+            delay_s=0.0,
+            jitter_s=0.0,
+            streams=4,
+            min_multi_stream_bytes=64,
+            min_speed_bps=0.0,
+            show_progress=False,
+            opener=no_range_opener,
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: 0.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "no_range.zip"
+            out = client.download_file("https://archive.org/download/id/no_range.zip", dest, expected_size=len(payload))
+            self.assertEqual(out.read_bytes(), payload)
+            self.assertFalse(dest.with_name(f"{dest.name}.part.json").exists())
+
+        # Slow stream triggers stall reconnect and resumes from exact offset.
+        clock = [0.0]
+        opens = [0]
+
+        class _SlowThenFastResp:
+            def __init__(self, data: bytes, slow: bool):
+                self._data = data
+                self._pos = 0
+                self._slow = slow
+                self.status = 206
+                self.headers = {"Content-Length": str(len(data))}
+
+            def read(self, n: int = -1) -> bytes:
+                if self._pos >= len(self._data):
+                    return b""
+                step = 256 if self._slow else len(self._data)
+                chunk = self._data[self._pos : self._pos + min(step, n if n > 0 else step)]
+                self._pos += len(chunk)
+                if self._slow:
+                    clock[0] += 25.0  # 256 B / 25 s = ~10 B/s << 64 KB/s threshold
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def stall_opener(req, timeout=60.0):
+            opens[0] += 1
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            rng = hdrs.get("range", "")
+            start = int(rng[6:].split("-", 1)[0]) if rng.startswith("bytes=") else 0
+            return _SlowThenFastResp(payload[start:], slow=(opens[0] == 1))
+
+        stall_client = lp.PoliteArchiveClient(
+            delay_s=0.0,
+            jitter_s=0.0,
+            streams=1,
+            min_speed_bps=64 * 1024,
+            stall_window_s=20.0,
+            max_stall_reconnects=2,
+            show_progress=False,
+            opener=stall_opener,
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: clock[0],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "stalled.zip"
+            out = stall_client.download_file("https://archive.org/download/id/stalled.zip", dest, expected_size=len(payload))
+            self.assertEqual(out.read_bytes(), payload)
+            self.assertEqual(opens[0], 2)
+
+    def test_s3_auth_header_strictly_scoped_to_archive_org(self) -> None:
+        seen: list[tuple[str, dict[str, str]]] = []
+
+        def capture_opener(req, timeout=60.0):
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            seen.append((req.full_url, hdrs))
+            return _FakeResponse(b'{"ok": true}')
+
+        client = lp.PoliteArchiveClient(
+            delay_s=0.0,
+            jitter_s=0.0,
+            access_key="my_ak",
+            secret_key="my_sk",
+            opener=capture_opener,
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: 0.0,
+        )
+        self.assertTrue(client.has_auth)
+        client.fetch_json("https://archive.org/metadata/test")
+        client.fetch_json("https://ia801503.us.archive.org/metadata/test")
+        client.fetch_json("https://evil-archive.org/metadata/test")
+
+        self.assertEqual(seen[0][1].get("authorization"), "LOW my_ak:my_sk")
+        self.assertEqual(seen[1][1].get("authorization"), "LOW my_ak:my_sk")
+        self.assertNotIn("authorization", seen[2][1])
+
+        # Verify redirect handler keeps Authorization on *.archive.org and strips on foreign hosts.
+        import urllib.request
+
+        handler = lp._ArchiveRedirectHandler()
+        orig = urllib.request.Request(
+            "https://archive.org/download/id/a.zip",
+            headers={"Authorization": "LOW my_ak:my_sk"},
+        )
+        redir_ia = handler.redirect_request(orig, None, 302, "Found", {}, "https://dn720001.ca.archive.org/a.zip")
+        self.assertEqual(redir_ia.get_header("Authorization"), "LOW my_ak:my_sk")
+        redir_ext = handler.redirect_request(orig, None, 302, "Found", {}, "https://example.com/a.zip")
+        self.assertIsNone(redir_ext.get_header("Authorization"))
+
 
 if __name__ == "__main__":
     unittest.main()

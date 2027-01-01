@@ -1888,6 +1888,7 @@ def ingest_librivox_poetry(
     discover: bool = True,
     explicit_identifiers: list[str] | None = None,
     delay_s: float = 3.0,
+    streams: int = 4,
     whisper_model: str = "large-v3-turbo",
     whisper_device: str = "auto",
     workers: int = 1,
@@ -1900,6 +1901,7 @@ def ingest_librivox_poetry(
         discover=discover,
         explicit_identifiers=explicit_identifiers,
         delay_s=delay_s,
+        streams=streams,
         max_hours=max_hours,
         whisper_model=whisper_model,
         whisper_device=whisper_device,
@@ -2226,6 +2228,12 @@ def main() -> None:
         default=3.0,
         help="Polite delay in seconds between Archive.org HTTP requests (default: 3.0)",
     )
+    ap.add_argument(
+        "--librivox-streams",
+        type=int,
+        default=4,
+        help="Parallel HTTP Range streams per LibriVox archive (1..4, default: 4)",
+    )
     ap.add_argument("--librivox-max-hours", type=float, default=0.0, help="Cap total LibriVox poetry hours (0 = unlimited)")
     ap.add_argument(
         "--librivox-max-speaker-hours",
@@ -2496,6 +2504,7 @@ def main() -> None:
                 discover=not args.librivox_no_discover,
                 explicit_identifiers=librivox_explicit,
                 delay_s=args.librivox_delay,
+                streams=args.librivox_streams,
                 whisper_model=args.librivox_whisper_model,
                 whisper_device=args.librivox_whisper_device,
                 workers=num_workers,

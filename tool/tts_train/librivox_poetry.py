@@ -6,23 +6,29 @@ All LibriVox recordings are released into the Public Domain / CC0-1.0 (verified 
 Apache-2.0 / App Store / Google Play license policy.
 
 Anti-ban & politeness guarantees:
-  - Strictly sequential HTTP requests (concurrency = 1, never parallel downloads).
+  - Downloads ONE audiobook / file at a time (never parallelizing across multiple books).
+  - Supports bounded per-file HTTP Range streams (`--streams`, default 4, hard-capped at 4)
+    with staggered start and automatic reconnect if a storage node stalls.
   - Identifying User-Agent with repository URL (as requested by Archive.org).
-  - Mandatory configurable delay (`--delay`, default 3.0 s) + small jitter before every request.
+  - Optional Archive.org S3 auth (`IA_ACCESS_KEY` + `IA_SECRET_KEY` -> `Authorization: LOW ...`)
+    scoped strictly to `archive.org` / `*.archive.org` hosts to raise API rate-limit ceilings.
+  - Mandatory configurable delay (`--delay`, default 3.0 s) + small jitter between requests.
   - Discovery uses ONE cached Archive.org JSON search call (never crawls HTML pages or
     spams librivox.org).
   - Downloads ONE pre-packed `.zip` per audiobook (`*_128kb_mp3.zip` -> `*_64kb_mp3.zip` ->
     `*_ogg.zip`) whenever available (~2 HTTP requests per book instead of dozens of tracks).
-  - Local disk caching + HTTP Range `.part` resume so reruns make 0 network requests for
-    cached metadata, archives, or already-segmented books.
-  - Honors HTTP `Retry-After` on 429/503 with exponential backoff and a circuit breaker that
-    stops cleanly (preserving all progress) instead of hammering Archive.org.
+  - Local disk caching + HTTP Range `.part` / `.part.json` resume (including seamless resume of
+    pre-existing single-stream `.part` files) so reruns make 0 network requests for cached data.
+  - Honors HTTP `Retry-After` on 429/503 with shared exponential backoff and a circuit breaker
+    that stops cleanly (preserving all progress) instead of hammering Archive.org.
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import dataclasses
+import http.client
 import json
 import os
 import random
@@ -30,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -51,6 +58,13 @@ ARCHIVE_DOWNLOAD_URL = "https://archive.org/download/{identifier}/{filename}"
 
 DEFAULT_DELAY_S = 3.0
 DEFAULT_JITTER_S = 0.5
+DEFAULT_STREAMS = 4
+MAX_STREAMS = 4
+MIN_MULTI_STREAM_BYTES = 4 * 1024 * 1024
+READ_CHUNK_BYTES = 64 * 1024
+DEFAULT_MIN_SPEED_BPS = 64 * 1024
+DEFAULT_STALL_WINDOW_S = 20.0
+DEFAULT_MAX_STALL_RECONNECTS = 3
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_CONSECUTIVE_RATE_LIMITS = 2
 DEFAULT_WHISPER_MODEL = "large-v3-turbo"
@@ -441,42 +455,193 @@ def safe_extract_zip(zip_path: Path, extract_dir: Path) -> list[Path]:
     return sorted(extracted)
 
 
+class _RangeNotSupportedError(RuntimeError):
+    """Raised when a server replies with HTTP 200 instead of 206 Partial Content."""
+
+
+class _StallReconnectError(RuntimeError):
+    """Internal signal to drop a stalled CDN connection and reconnect via HTTP Range."""
+
+
+def _is_archive_org_host(url: str) -> bool:
+    """Return True only for archive.org and its subdomains (e.g. ia*.us.archive.org)."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host == "archive.org" or host.endswith(".archive.org")
+
+
+class _ArchiveRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Preserve Archive.org LOW auth header across *.archive.org redirects, strip elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        auth = req.get_header("Authorization")
+        if auth and _is_archive_org_host(newurl):
+            new_req.add_header("Authorization", auth)
+        else:
+            new_req.remove_header("Authorization")
+        return new_req
+
+
+def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    """Write all bytes in `data` to `fd` starting at `offset` (POSIX thread-safe)."""
+    view = memoryview(data)
+    written = 0
+    total = len(view)
+    while written < total:
+        n = os.pwrite(fd, view[written:], offset + written)
+        if n <= 0:
+            raise OSError(f"os.pwrite returned {n} at offset {offset + written}")
+        written += n
+
+
+class _ProgressBar:
+    """Thread-safe tqdm progress bar wrapper with clean fallback when tqdm is unavailable."""
+
+    def __init__(self, *, total: int | None, initial: int, desc: str, enabled: bool) -> None:
+        self._lock = threading.Lock()
+        self._bar = None
+        self._enabled = enabled
+        self._total = total
+        self._done = initial
+        self._desc = desc
+        self._last_log_ts = time.monotonic()
+        if enabled:
+            try:
+                from tqdm import tqdm
+
+                self._bar = tqdm(
+                    total=total,
+                    initial=initial,
+                    unit="B",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                    desc=desc,
+                    dynamic_ncols=True,
+                    mininterval=0.5,
+                    leave=True,
+                )
+            except Exception:
+                self._bar = None
+
+    def update(self, n: int) -> None:
+        if n <= 0 or not self._enabled:
+            return
+        with self._lock:
+            self._done += n
+            if self._bar is not None:
+                self._bar.update(n)
+            else:
+                now = time.monotonic()
+                if now - self._last_log_ts >= 10.0:
+                    self._last_log_ts = now
+                    mb = self._done / (1024 * 1024)
+                    if self._total and self._total > 0:
+                        tot_mb = self._total / (1024 * 1024)
+                        pct = min(100.0, 100.0 * self._done / self._total)
+                        print(
+                            f"[librivox_poetry] {self._desc}: {mb:.1f}/{tot_mb:.1f} MB ({pct:.1f}%)",
+                            flush=True,
+                        )
+                    else:
+                        print(f"[librivox_poetry] {self._desc}: {mb:.1f} MB", flush=True)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._bar is not None:
+                self._bar.close()
+                self._bar = None
+
+    def __enter__(self) -> "_ProgressBar":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self.close()
+        return False
+
+
 class PoliteArchiveClient:
-    """Sequential, rate-limited HTTP client for Archive.org public-domain APIs and files."""
+    """Polite, rate-limited HTTP client for Archive.org public-domain APIs and files."""
 
     def __init__(
         self,
         *,
         delay_s: float = DEFAULT_DELAY_S,
         jitter_s: float = DEFAULT_JITTER_S,
+        streams: int = DEFAULT_STREAMS,
         user_agent: str = DEFAULT_USER_AGENT,
+        access_key: str | None = None,
+        secret_key: str | None = None,
         timeout_s: float = 60.0,
         max_retries: int = DEFAULT_MAX_RETRIES,
         max_consecutive_rate_limits: int = DEFAULT_MAX_CONSECUTIVE_RATE_LIMITS,
+        min_multi_stream_bytes: int = MIN_MULTI_STREAM_BYTES,
+        min_speed_bps: float = DEFAULT_MIN_SPEED_BPS,
+        stall_window_s: float = DEFAULT_STALL_WINDOW_S,
+        max_stall_reconnects: int = DEFAULT_MAX_STALL_RECONNECTS,
+        show_progress: bool = True,
         opener=None,
         sleep_fn=time.sleep,
         monotonic_fn=time.monotonic,
     ) -> None:
         self.delay_s = max(0.0, float(delay_s))
         self.jitter_s = max(0.0, float(jitter_s))
+        self.streams = max(1, min(MAX_STREAMS, int(streams)))
         self.user_agent = user_agent
         self.timeout_s = float(timeout_s)
         self.max_retries = max(1, int(max_retries))
         self.max_consecutive_rate_limits = max(1, int(max_consecutive_rate_limits))
-        self._opener = opener or urllib.request.urlopen
+        self.min_multi_stream_bytes = max(1, int(min_multi_stream_bytes))
+        self.min_speed_bps = max(0.0, float(min_speed_bps))
+        self.stall_window_s = max(1.0, float(stall_window_s))
+        self.max_stall_reconnects = max(0, int(max_stall_reconnects))
+        self.show_progress = bool(show_progress)
+
+        if access_key is None:
+            access_key = (os.environ.get("IA_ACCESS_KEY") or os.environ.get("IAS3_ACCESS_KEY") or "").strip()
+        else:
+            access_key = access_key.strip()
+        if secret_key is None:
+            secret_key = (os.environ.get("IA_SECRET_KEY") or os.environ.get("IAS3_SECRET_KEY") or "").strip()
+        else:
+            secret_key = secret_key.strip()
+        self._auth_header = f"LOW {access_key}:{secret_key}" if (access_key and secret_key) else None
+
+        if opener is not None:
+            self._opener = opener
+        else:
+            url_opener = urllib.request.build_opener(_ArchiveRedirectHandler())
+            self._opener = url_opener.open
         self._sleep = sleep_fn
         self._monotonic = monotonic_fn
+        self._lock = threading.Lock()
         self._last_request_ts: float | None = None
+        self._backoff_until = 0.0
         self._consecutive_rate_limits = 0
         self.requests_made = 0
 
-    def _pace(self) -> None:
-        if self._last_request_ts is not None and self.delay_s > 0:
-            elapsed = self._monotonic() - self._last_request_ts
-            wait = self.delay_s + (random.uniform(0.0, self.jitter_s) if self.jitter_s > 0 else 0.0) - elapsed
-            if wait > 0:
-                self._sleep(wait)
-        self._last_request_ts = self._monotonic()
+    @property
+    def has_auth(self) -> bool:
+        return self._auth_header is not None
+
+    def _pace(self, *, enforce_delay: bool = True) -> None:
+        wait = 0.0
+        with self._lock:
+            now = self._monotonic()
+            if self._backoff_until > now:
+                wait = max(wait, self._backoff_until - now)
+            if enforce_delay and self._last_request_ts is not None and self.delay_s > 0:
+                elapsed = now - self._last_request_ts
+                jitter = random.uniform(0.0, self.jitter_s) if self.jitter_s > 0 else 0.0
+                wait = max(wait, self.delay_s + jitter - elapsed)
+            if wait <= 0 and enforce_delay:
+                self._last_request_ts = now
+        if wait > 0:
+            self._sleep(wait)
+            if enforce_delay:
+                with self._lock:
+                    self._last_request_ts = self._monotonic()
 
     def _backoff_seconds(self, attempt: int, headers: Any) -> float:
         retry_after = None
@@ -491,19 +656,29 @@ class PoliteArchiveClient:
             return max(5.0, min(300.0, retry_after))
         return min(180.0, 10.0 * (3 ** attempt))
 
-    def _open_with_retry(self, url: str, extra_headers: dict[str, str] | None = None):
+    def _open_with_retry(
+        self,
+        url: str,
+        extra_headers: dict[str, str] | None = None,
+        *,
+        enforce_delay: bool = True,
+    ):
         headers = {"User-Agent": self.user_agent, "Accept": "application/json,*/*"}
+        if self._auth_header and _is_archive_org_host(url):
+            headers["Authorization"] = self._auth_header
         if extra_headers:
             headers.update(extra_headers)
 
         last_err: Exception | None = None
         for attempt in range(self.max_retries):
-            self._pace()
+            self._pace(enforce_delay=enforce_delay)
             req = urllib.request.Request(url, headers=headers, method="GET")
-            self.requests_made += 1
+            with self._lock:
+                self.requests_made += 1
             try:
                 resp = self._opener(req, timeout=self.timeout_s)
-                self._consecutive_rate_limits = 0
+                with self._lock:
+                    self._consecutive_rate_limits = 0
                 return resp
             except urllib.error.HTTPError as e:
                 last_err = e
@@ -511,22 +686,30 @@ class PoliteArchiveClient:
                 if code in (429, 502, 503, 504):
                     if attempt + 1 < self.max_retries:
                         wait = self._backoff_seconds(attempt, getattr(e, "headers", None))
+                        deadline = self._monotonic() + wait
+                        with self._lock:
+                            self._backoff_until = max(self._backoff_until, deadline)
                         print(
                             f"[librivox_poetry] HTTP {code} on {url}; backing off {wait:.1f}s "
                             f"(attempt {attempt + 1}/{self.max_retries}) ...",
                             flush=True,
                         )
                         self._sleep(wait)
+                        with self._lock:
+                            if self._backoff_until <= deadline:
+                                self._backoff_until = 0.0
                         continue
-                    self._consecutive_rate_limits += 1
-                    if self._consecutive_rate_limits >= self.max_consecutive_rate_limits:
+                    with self._lock:
+                        self._consecutive_rate_limits += 1
+                        consec = self._consecutive_rate_limits
+                    if consec >= self.max_consecutive_rate_limits:
                         raise RateLimitAbortError(
-                            f"Archive.org returned HTTP {code} repeatedly ({self._consecutive_rate_limits} items). "
+                            f"Archive.org returned HTTP {code} repeatedly ({consec} items). "
                             "Stopping politely to avoid rate-limit bans; all completed files are cached for resume."
                         ) from e
                     raise
                 raise
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
                 last_err = e
                 if attempt + 1 < self.max_retries:
                     wait = min(60.0, 5.0 * (2 ** attempt))
@@ -548,47 +731,397 @@ class PoliteArchiveClient:
             raise RuntimeError(f"Expected JSON object from {url}, got {type(data).__name__}")
         return data
 
-    def download_file(
+    def _split_range(self, start: int, end: int, n_streams: int) -> list[dict[str, int]]:
+        """Split inclusive byte range [start, end] into up to `n_streams` balanced chunks."""
+        length = end - start + 1
+        if length <= 0:
+            return []
+        min_chunk = max(1, min(256 * 1024, self.min_multi_stream_bytes // max(1, n_streams)))
+        k = max(1, min(n_streams, length // min_chunk if length >= min_chunk else 1))
+        base = length // k
+        rem = length % k
+        chunks: list[dict[str, int]] = []
+        cur = start
+        for idx in range(k):
+            sz = base + (1 if idx < rem else 0)
+            c_end = cur + sz - 1
+            chunks.append({"start": cur, "end": c_end, "done": cur})
+            cur = c_end + 1
+        return chunks
+
+    @staticmethod
+    def _validate_chunk_state(state: Any, expected_size: int) -> list[dict[str, int]] | None:
+        if not isinstance(state, dict) or state.get("total_size") != expected_size:
+            return None
+        raw_chunks = state.get("chunks")
+        if not isinstance(raw_chunks, list) or not raw_chunks:
+            return None
+        validated: list[dict[str, int]] = []
+        cursor = 0
+        for item in raw_chunks:
+            if not isinstance(item, dict):
+                return None
+            try:
+                s = int(item["start"])
+                e = int(item["end"])
+                d = int(item["done"])
+            except (KeyError, TypeError, ValueError):
+                return None
+            if s != cursor or e < s or not (s <= d <= e + 1):
+                return None
+            validated.append({"start": s, "end": e, "done": d})
+            cursor = e + 1
+        if cursor != expected_size:
+            return None
+        return validated
+
+    def _prepare_chunk_state(
+        self,
+        part_path: Path,
+        state_path: Path,
+        expected_size: int,
+    ) -> tuple[list[dict[str, int]], int]:
+        """Load or initialize chunk state, seamlessly preserving any pre-existing single-stream `.part`."""
+        if state_path.is_file() and part_path.is_file():
+            try:
+                stored = json.loads(state_path.read_text(encoding="utf-8"))
+                chunks = self._validate_chunk_state(stored, expected_size)
+                if chunks is not None:
+                    if part_path.stat().st_size != expected_size:
+                        with part_path.open("r+b") as fh:
+                            fh.truncate(expected_size)
+                    return chunks, 0
+            except Exception:
+                pass
+            # Corrupt state file alongside partial file -> start clean.
+            state_path.unlink(missing_ok=True)
+            part_path.unlink(missing_ok=True)
+
+        prefix_done = 0
+        if part_path.is_file():
+            existing_bytes = part_path.stat().st_size
+            if 0 < existing_bytes < expected_size:
+                # Preserve existing single-stream prefix [0, existing_bytes) and split the tail!
+                prefix_done = existing_bytes
+                chunks = [{"start": 0, "end": existing_bytes - 1, "done": existing_bytes}]
+                chunks.extend(self._split_range(existing_bytes, expected_size - 1, self.streams))
+                with part_path.open("r+b") as fh:
+                    fh.truncate(expected_size)
+                _write_json_atomic(state_path, {"total_size": expected_size, "chunks": chunks})
+                return chunks, prefix_done
+            part_path.unlink(missing_ok=True)
+
+        chunks = self._split_range(0, expected_size - 1, self.streams)
+        with part_path.open("wb") as fh:
+            fh.truncate(expected_size)
+        _write_json_atomic(state_path, {"total_size": expected_size, "chunks": chunks})
+        return chunks, 0
+
+    def _download_chunked(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        expected_size: int,
+    ) -> Path:
+        part_path = dest.with_name(f"{dest.name}.part")
+        state_path = dest.with_name(f"{dest.name}.part.json")
+        chunks, prefix_done = self._prepare_chunk_state(part_path, state_path, expected_size)
+
+        initial_done = sum(c["done"] - c["start"] for c in chunks)
+        pending_indices = [idx for idx, c in enumerate(chunks) if c["done"] <= c["end"]]
+        if not pending_indices:
+            os.replace(part_path, dest)
+            state_path.unlink(missing_ok=True)
+            return dest
+
+        self._pace(enforce_delay=True)
+
+        state_lock = threading.Lock()
+        stop_event = threading.Event()
+        last_flush_ts = [self._monotonic()]
+
+        def _flush_state(force: bool = False) -> None:
+            now = self._monotonic()
+            if not force and (now - last_flush_ts[0]) < 2.0:
+                return
+            snapshot = {
+                "total_size": expected_size,
+                "chunks": [{"start": c["start"], "end": c["end"], "done": c["done"]} for c in chunks],
+            }
+            _write_json_atomic(state_path, snapshot)
+            last_flush_ts[0] = now
+
+        fd = os.open(str(part_path), os.O_RDWR)
+        completed_ok = False
+        try:
+            with _ProgressBar(
+                total=expected_size,
+                initial=initial_done,
+                desc=dest.name,
+                enabled=self.show_progress,
+            ) as pbar:
+                def _worker(worker_rank: int, chunk_idx: int) -> None:
+                    if worker_rank > 0 and self.delay_s > 0:
+                        self._sleep(0.25 * worker_rank)
+                    chunk = chunks[chunk_idx]
+                    end = chunk["end"]
+                    transient_errors = 0
+                    stall_reconnects = 0
+                    total_reconnects = 0
+                    max_total_reconnects = 25
+
+                    while not stop_event.is_set():
+                        pos = chunk["done"]
+                        if pos > end:
+                            return
+                        bytes_this_conn = 0
+                        try:
+                            with self._open_with_retry(
+                                url,
+                                extra_headers={"Range": f"bytes={pos}-{end}"},
+                                enforce_delay=False,
+                            ) as resp:
+                                status = int(getattr(resp, "status", 200) or 200)
+                                if status != 206:
+                                    stop_event.set()
+                                    raise _RangeNotSupportedError(
+                                        f"Server returned HTTP {status} instead of 206 Partial Content for {url}"
+                                    )
+                                win_start = self._monotonic()
+                                win_bytes = 0
+                                while pos <= end and not stop_event.is_set():
+                                    need = min(READ_CHUNK_BYTES, end - pos + 1)
+                                    data = resp.read(need)
+                                    if not data:
+                                        break
+                                    if len(data) > (end - pos + 1):
+                                        data = data[: end - pos + 1]
+                                    _pwrite_all(fd, data, pos)
+                                    n = len(data)
+                                    pos += n
+                                    bytes_this_conn += n
+                                    win_bytes += n
+                                    with state_lock:
+                                        chunk["done"] = pos
+                                        _flush_state(force=False)
+                                    pbar.update(n)
+
+                                    if self.min_speed_bps > 0 and stall_reconnects < self.max_stall_reconnects:
+                                        now = self._monotonic()
+                                        elapsed = now - win_start
+                                        if elapsed >= self.stall_window_s:
+                                            speed = win_bytes / elapsed
+                                            if speed < self.min_speed_bps and pos <= end:
+                                                stall_reconnects += 1
+                                                print(
+                                                    f"[librivox_poetry] Slow stream on {dest.name} "
+                                                    f"({speed / 1024:.0f} KB/s < {self.min_speed_bps / 1024:.0f} KB/s); "
+                                                    f"reconnecting ({stall_reconnects}/{self.max_stall_reconnects}) ...",
+                                                    flush=True,
+                                                )
+                                                raise _StallReconnectError("stream stalled")
+                                            win_start = now
+                                            win_bytes = 0
+
+                            if stop_event.is_set():
+                                return
+                            if pos <= end:
+                                raise http.client.IncompleteRead(b"", expected=(end - pos + 1))
+                            return
+                        except _StallReconnectError:
+                            total_reconnects += 1
+                            if total_reconnects > max_total_reconnects:
+                                stall_reconnects = self.max_stall_reconnects
+                            continue
+                        except (_RangeNotSupportedError, RateLimitAbortError):
+                            stop_event.set()
+                            raise
+                        except (
+                            urllib.error.URLError,
+                            TimeoutError,
+                            OSError,
+                            http.client.HTTPException,
+                        ) as e:
+                            if stop_event.is_set():
+                                return
+                            if bytes_this_conn >= 1024 * 1024:
+                                transient_errors = 0
+                            transient_errors += 1
+                            total_reconnects += 1
+                            if transient_errors >= self.max_retries or total_reconnects > max_total_reconnects:
+                                stop_event.set()
+                                raise
+                            wait = min(30.0, 2.0 * (2 ** (transient_errors - 1)))
+                            print(
+                                f"[librivox_poetry] Stream error on {dest.name} at byte {chunk['done']}: {e}; "
+                                f"reconnecting in {wait:.1f}s ...",
+                                flush=True,
+                            )
+                            self._sleep(wait)
+
+                active_workers = max(1, min(self.streams, len(pending_indices)))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=active_workers) as pool:
+                    futures = [
+                        pool.submit(_worker, rank, c_idx)
+                        for rank, c_idx in enumerate(pending_indices)
+                    ]
+                    first_err: Exception | None = None
+                    for fut in concurrent.futures.as_completed(futures):
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            stop_event.set()
+                            if first_err is None:
+                                first_err = exc
+                    if first_err is not None:
+                        raise first_err
+
+            os.fsync(fd)
+            completed_ok = True
+        except _RangeNotSupportedError:
+            # Server does not support 206 Range -> clean up chunk state and restore any single-stream prefix.
+            try:
+                os.ftruncate(fd, prefix_done)
+            except OSError:
+                pass
+            state_path.unlink(missing_ok=True)
+            if prefix_done == 0:
+                part_path.unlink(missing_ok=True)
+            raise
+        finally:
+            try:
+                if not completed_ok and state_path.exists():
+                    with state_lock:
+                        _flush_state(force=True)
+            finally:
+                os.close(fd)
+
+        final_done = sum(c["done"] - c["start"] for c in chunks)
+        if final_done != expected_size or part_path.stat().st_size != expected_size:
+            raise RuntimeError(
+                f"Incomplete chunked download for {dest.name}: got {final_done} bytes, expected {expected_size} "
+                "(partial file kept for resume)"
+            )
+        os.replace(part_path, dest)
+        state_path.unlink(missing_ok=True)
+        return dest
+
+    def _download_single_stream(
         self,
         url: str,
         dest: Path,
         *,
         expected_size: int | None = None,
     ) -> Path:
-        """Download a file with `.part` HTTP Range resume and atomic rename."""
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.is_file() and dest.stat().st_size > 0:
-            if expected_size is None or dest.stat().st_size == expected_size:
-                return dest
-
         part_path = dest.with_name(f"{dest.name}.part")
         existing_bytes = part_path.stat().st_size if part_path.is_file() else 0
         if expected_size is not None and existing_bytes > expected_size:
             part_path.unlink(missing_ok=True)
             existing_bytes = 0
 
-        extra_headers: dict[str, str] = {}
-        if existing_bytes > 0:
-            extra_headers["Range"] = f"bytes={existing_bytes}-"
+        downloaded = existing_bytes
+        transient_errors = 0
+        stall_reconnects = 0
+        total_reconnects = 0
+        max_total_reconnects = 25
+        first_request = True
 
-        with self._open_with_retry(url, extra_headers=extra_headers) as resp:
-            status = getattr(resp, "status", 200)
-            if status == 206 and existing_bytes > 0:
-                mode = "ab"
-            else:
-                mode = "wb"
-                existing_bytes = 0
-            total_hdr = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
-            total_bytes = int(total_hdr) + existing_bytes if (total_hdr and str(total_hdr).isdigit()) else expected_size
+        with _ProgressBar(
+            total=expected_size,
+            initial=existing_bytes,
+            desc=dest.name,
+            enabled=self.show_progress,
+        ) as pbar:
+            while True:
+                extra_headers: dict[str, str] = {}
+                if downloaded > 0:
+                    extra_headers["Range"] = f"bytes={downloaded}-"
 
-            downloaded = existing_bytes
-            with part_path.open(mode) as out_fh:
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    out_fh.write(chunk)
-                    downloaded += len(chunk)
+                bytes_this_conn = 0
+                try:
+                    with self._open_with_retry(
+                        url,
+                        extra_headers=extra_headers,
+                        enforce_delay=first_request,
+                    ) as resp:
+                        first_request = False
+                        status = int(getattr(resp, "status", 200) or 200)
+                        if status == 206 and downloaded > 0:
+                            mode = "ab"
+                        else:
+                            mode = "wb"
+                            downloaded = 0
+
+                        win_start = self._monotonic()
+                        win_bytes = 0
+                        with part_path.open(mode) as out_fh:
+                            while True:
+                                chunk = resp.read(READ_CHUNK_BYTES)
+                                if not chunk:
+                                    break
+                                out_fh.write(chunk)
+                                n = len(chunk)
+                                downloaded += n
+                                bytes_this_conn += n
+                                win_bytes += n
+                                pbar.update(n)
+
+                                if (
+                                    self.min_speed_bps > 0
+                                    and stall_reconnects < self.max_stall_reconnects
+                                    and (expected_size is None or downloaded < expected_size)
+                                ):
+                                    now = self._monotonic()
+                                    elapsed = now - win_start
+                                    if elapsed >= self.stall_window_s:
+                                        speed = win_bytes / elapsed
+                                        if speed < self.min_speed_bps:
+                                            stall_reconnects += 1
+                                            print(
+                                                f"[librivox_poetry] Slow download on {dest.name} "
+                                                f"({speed / 1024:.0f} KB/s < {self.min_speed_bps / 1024:.0f} KB/s); "
+                                                f"reconnecting ({stall_reconnects}/{self.max_stall_reconnects}) ...",
+                                                flush=True,
+                                            )
+                                            raise _StallReconnectError("single stream stalled")
+                                        win_start = now
+                                        win_bytes = 0
+
+                    if expected_size is not None and downloaded < expected_size:
+                        raise http.client.IncompleteRead(b"", expected=(expected_size - downloaded))
+                    break
+                except _StallReconnectError:
+                    total_reconnects += 1
+                    if total_reconnects > max_total_reconnects:
+                        stall_reconnects = self.max_stall_reconnects
+                    continue
+                except RateLimitAbortError:
+                    raise
+                except (
+                    urllib.error.URLError,
+                    TimeoutError,
+                    OSError,
+                    http.client.HTTPException,
+                ) as e:
+                    if bytes_this_conn >= 1024 * 1024:
+                        transient_errors = 0
+                    transient_errors += 1
+                    total_reconnects += 1
+                    if transient_errors >= self.max_retries or total_reconnects > max_total_reconnects:
+                        if expected_size is not None and downloaded < expected_size:
+                            raise RuntimeError(
+                                f"Incomplete download for {dest.name}: got {downloaded} bytes, expected {expected_size} "
+                                "(partial file kept for resume)"
+                            ) from e
+                        raise
+                    wait = min(30.0, 2.0 * (2 ** (transient_errors - 1)))
+                    print(
+                        f"[librivox_poetry] Download interrupted on {dest.name} at {downloaded} bytes: {e}; "
+                        f"resuming in {wait:.1f}s ...",
+                        flush=True,
+                    )
+                    self._sleep(wait)
 
         if downloaded <= 0:
             raise RuntimeError(f"Downloaded 0 bytes from {url}")
@@ -599,6 +1132,49 @@ class PoliteArchiveClient:
             )
         os.replace(part_path, dest)
         return dest
+
+    def download_file(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        expected_size: int | None = None,
+    ) -> Path:
+        """Download a file with bounded multi-stream HTTP Range resume, stall reconnect, and atomic rename."""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_file() and dest.stat().st_size > 0:
+            if expected_size is None or dest.stat().st_size == expected_size:
+                return dest
+
+        part_path = dest.with_name(f"{dest.name}.part")
+        state_path = dest.with_name(f"{dest.name}.part.json")
+
+        # If a previous single-stream run already wrote all bytes into `.part` before dying right before rename:
+        if (
+            expected_size is not None
+            and expected_size > 0
+            and part_path.is_file()
+            and not state_path.is_file()
+            and part_path.stat().st_size == expected_size
+        ):
+            os.replace(part_path, dest)
+            return dest
+
+        use_chunked = (
+            expected_size is not None
+            and expected_size > 0
+            and (
+                state_path.is_file()
+                or (self.streams > 1 and expected_size >= self.min_multi_stream_bytes)
+            )
+        )
+        if use_chunked:
+            try:
+                return self._download_chunked(url, dest, expected_size=expected_size)
+            except _RangeNotSupportedError:
+                pass
+
+        return self._download_single_stream(url, dest, expected_size=expected_size)
 
 
 def discover_russian_poetry_catalog(
@@ -719,7 +1295,12 @@ def fetch_book_audio_files(
                 filename=urllib.parse.quote(zip_name, safe="/"),
             )
             mb = f" ({expected_size / (1024 * 1024):.1f} MB)" if expected_size else ""
-            print(f"[librivox_poetry] Downloading single archive {identifier}/{zip_name}{mb} ...", flush=True)
+            auth_tag = "s3" if client.has_auth else "anon"
+            print(
+                f"[librivox_poetry] Downloading single archive {identifier}/{zip_name}{mb} "
+                f"(streams={client.streams}, auth={auth_tag}) ...",
+                flush=True,
+            )
             client.download_file(dl_url, zip_path, expected_size=expected_size)
         extracted = safe_extract_zip(zip_path, tracks_dir)
         return metadata, extracted
@@ -1045,6 +1626,7 @@ def prepare_librivox_poetry(
     refresh_catalog: bool = False,
     explicit_identifiers: list[str] | None = None,
     delay_s: float = DEFAULT_DELAY_S,
+    streams: int = DEFAULT_STREAMS,
     max_books: int = 0,
     max_hours: float = 0.0,
     whisper_model: str = DEFAULT_WHISPER_MODEL,
@@ -1059,7 +1641,7 @@ def prepare_librivox_poetry(
     """Discover, politely download, and Whisper-segment Public Domain Russian LibriVox poetry."""
     cache_dir = cache_dir.resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    client = PoliteArchiveClient(delay_s=delay_s)
+    client = PoliteArchiveClient(delay_s=delay_s, streams=streams)
 
     catalog = discover_russian_poetry_catalog(
         cache_dir,
@@ -1190,6 +1772,12 @@ def main() -> None:
     ap.add_argument("--no-discover", action="store_true", help="Only use curated verified books (skip catalog query)")
     ap.add_argument("--refresh-catalog", action="store_true", help="Force refresh of cached Archive.org catalog JSON")
     ap.add_argument("--delay", type=float, default=DEFAULT_DELAY_S, help="Seconds to wait between Archive.org requests")
+    ap.add_argument(
+        "--streams",
+        type=int,
+        default=DEFAULT_STREAMS,
+        help=f"Parallel HTTP Range streams per archive (1..{MAX_STREAMS}, default: {DEFAULT_STREAMS})",
+    )
     ap.add_argument("--max-books", type=int, default=0, help="Cap number of books (0 = unlimited)")
     ap.add_argument("--max-hours", type=float, default=0.0, help="Cap total segmented hours (0 = unlimited)")
     ap.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL, help="faster-whisper model for alignment/slicing")
@@ -1209,6 +1797,7 @@ def main() -> None:
         refresh_catalog=args.refresh_catalog,
         explicit_identifiers=explicit,
         delay_s=args.delay,
+        streams=args.streams,
         max_books=args.max_books,
         max_hours=args.max_hours,
         whisper_model=args.whisper_model,
