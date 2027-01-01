@@ -31,7 +31,7 @@ on:
 jobs:
   calibrate:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -166,7 +166,7 @@ jobs:
           "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage baselines
           "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage ablate \
             --n-trials "${{ inputs.n_trials }}" \
-            --arms arm_a_static,arm_b_floor,arm_f_cont_floor,arm_g_intra_floor,arm_h_cont_floor_margin
+            --arms arm_a_static,arm_b_floor,arm_f_cont_floor,arm_g_intra_floor
           "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage val
           "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage test
           if [ "${{ inputs.run_web_sherpa }}" = "true" ]; then
