@@ -650,7 +650,7 @@ diff --git a/tests/gigaam_rnnt_stream_unit.cpp b/tests/gigaam_rnnt_stream_unit.c
          }
      }
  
-+    // Test 6: score_rnnt_sequence (Forward >= Viterbi, favored > mismatch,
++    // Test 7: score_rnnt_sequence (Forward >= Viterbi, favored > mismatch,
 +    // ILM adjustment, mid-span min_token_logp isolation, and empty middle).
 +    {
 +        using transcribe::gigaam::RnntSequenceScore;
