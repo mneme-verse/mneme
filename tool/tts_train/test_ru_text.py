@@ -127,6 +127,37 @@ class TestRuText(unittest.TestCase):
         self.assertEqual(chunks[1]["word_map"][0], {"line": 5, "word": 0, "orig": "Навстречу"})
         self.assertNotIn("\n", chunks[0]["text_tts"])
 
+    def test_get_runorm_disables_global_ort_pool(self) -> None:
+        import types
+        from unittest import mock
+
+        import ru_text
+
+        calls: list[dict] = []
+
+        class _StubRUNorm:
+            def __init__(self, **kwargs):
+                calls.append(kwargs)
+
+            def norm(self, text: str) -> str:
+                return text
+
+        fake_mod = types.ModuleType("runorm")
+        fake_mod.RUNorm = _StubRUNorm
+
+        old_cache = dict(ru_text._RUNORM_CACHE)
+        try:
+            ru_text._RUNORM_CACHE.clear()
+            with mock.patch.dict(sys.modules, {"runorm": fake_mod}):
+                inst = ru_text.get_runorm("base")
+                self.assertIsNotNone(inst)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["model"], "base")
+                self.assertIs(calls[0]["ort_pool"], False)
+        finally:
+            ru_text._RUNORM_CACHE.clear()
+            ru_text._RUNORM_CACHE.update(old_cache)
+
 
 class TestArtifactsAndPatch(unittest.TestCase):
     def test_benchmark_jsonl_schema(self) -> None:

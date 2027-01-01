@@ -69,12 +69,15 @@ def get_runorm(model: str | None = None) -> TextNormalizer | None:
         "decimal_style": "full",
         "acronyms": "keep",
     }
+    # Keep RUNorm off the process-global ONNX Runtime thread pool so other ORT
+    # sessions in the same process (e.g. RUAccent v2) don't fail with
+    # "use_per_session_threads must be false when using a global thread pool".
     if mode == "rules":
-        instance: TextNormalizer = RUNorm(ml=False, policy=policy)
+        instance: TextNormalizer = RUNorm(ml=False, policy=policy, ort_pool=False)
     elif mode in ("lite", "small"):
-        instance = RUNorm(model="lite", policy=policy)
+        instance = RUNorm(model="lite", policy=policy, ort_pool=False)
     elif mode in ("base", "big"):
-        instance = RUNorm(model="base", policy=policy)
+        instance = RUNorm(model="base", policy=policy, ort_pool=False)
     else:
         raise ValueError(f"Unknown RUNorm model {mode!r}; expected 'base', 'lite', 'rules', or 'none'")
 
