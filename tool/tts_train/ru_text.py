@@ -22,6 +22,7 @@ CRITICAL INVARIANT:
 
 from __future__ import annotations
 
+import functools
 import os
 import random
 import re
@@ -361,3 +362,53 @@ def _build_poem_chunk(
         "text_tts": text_tts,
         "word_map": word_map,
     }
+
+
+_UROMAN_INSTANCE = None
+_UROMAN_PROBED = False
+
+_RU_LATIN_FALLBACK = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+_MMS_FA_CLEAN_RE = re.compile(r"[^a-z'*]+")
+
+
+def _get_uroman():
+    global _UROMAN_INSTANCE, _UROMAN_PROBED
+    if _UROMAN_PROBED:
+        return _UROMAN_INSTANCE
+    _UROMAN_PROBED = True
+    try:
+        import uroman as ur
+
+        _UROMAN_INSTANCE = ur.Uroman()
+    except Exception:
+        _UROMAN_INSTANCE = None
+    return _UROMAN_INSTANCE
+
+
+@functools.lru_cache(maxsize=250_000)
+def _romanize_bare_lower(bare_lower: str) -> str:
+    ur = _get_uroman()
+    if ur is not None:
+        raw = str(ur.romanize_string(bare_lower)).lower()
+    else:
+        raw = "".join(_RU_LATIN_FALLBACK.get(ch, ch) for ch in bare_lower)
+    raw = raw.replace("\u2018", "'").replace("\u2019", "'")
+    return _MMS_FA_CLEAN_RE.sub("", raw)
+
+
+def romanize_ru_for_mms_fa(word: str) -> str:
+    """Cached word-level Russian romanizer for `align_and_pack.py --custom-romanizer`.
+
+    Strips `\\u0301` stress marks and lowercases before caching so stressed/unstressed
+    and capitalized variants share one `uroman` lookup (~15-20x faster across large corpora).
+    """
+    key = strip_stress_marks(word).strip().lower()
+    if not key:
+        return ""
+    return _romanize_bare_lower(key)

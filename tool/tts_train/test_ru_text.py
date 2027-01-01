@@ -237,6 +237,33 @@ class TestRuText(unittest.TestCase):
             ru_text._RUNORM_CACHE.clear()
             ru_text._RUNORM_CACHE.update(old_cache)
 
+    def test_romanize_ru_for_mms_fa_caches_across_stress_and_case(self) -> None:
+        from unittest import mock
+
+        import ru_text
+
+        seen: list[str] = []
+
+        class _StubUroman:
+            def romanize_string(self, s: str) -> str:
+                seen.append(s)
+                return "zamok" if s == "замок" else "yolka"
+
+        ru_text._romanize_bare_lower.cache_clear()
+        with mock.patch.object(ru_text, "_get_uroman", return_value=_StubUroman()):
+            self.assertEqual(ru_text.romanize_ru_for_mms_fa("За́мок"), "zamok")
+            self.assertEqual(ru_text.romanize_ru_for_mms_fa("замо́к"), "zamok")
+            self.assertEqual(ru_text.romanize_ru_for_mms_fa("ЗАМОК"), "zamok")
+            self.assertEqual(seen, ["замок"])
+
+        # Fallback Cyrillic table when uroman is unavailable.
+        ru_text._romanize_bare_lower.cache_clear()
+        with mock.patch.object(ru_text, "_get_uroman", return_value=None):
+            self.assertEqual(ru_text.romanize_ru_for_mms_fa("Щу́ка!"), "shchuka")
+            self.assertEqual(ru_text.romanize_ru_for_mms_fa("Ёлка"), "yolka")
+            self.assertEqual(ru_text.romanize_ru_for_mms_fa("..."), "")
+        ru_text._romanize_bare_lower.cache_clear()
+
 
 class TestArtifactsAndPatch(unittest.TestCase):
     def test_benchmark_jsonl_schema(self) -> None:

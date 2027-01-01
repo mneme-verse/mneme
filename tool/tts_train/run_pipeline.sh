@@ -52,6 +52,7 @@
 #   PYTHON_TAG=cp312-cp312
 #   PREPARE_NO_CACHE=0                Set to 1 to bypass per-source cache in prepare
 #   PREPARE_WORKERS=0                 Parallel workers in prepare (0=auto by CPU/RAM, 1=single-process)
+#   PACK_WORKERS=4                    Parallel GPU workers in pack (~1.5 GB VRAM each; 4-6 fits 24 GB 4090)
 #   RUACCENT_MODEL=cascade            RUAccent v2 tier: cascade | large | medium | small (or legacy 1.x name)
 #   RUACCENT_THREADS=4                ONNX Runtime threads for RUAccent v2 (used when PREPARE_WORKERS=1)
 set -euo pipefail
@@ -110,6 +111,7 @@ export RUNORM_MODEL
 RUACCENT_MODEL="${RUACCENT_MODEL:-cascade}"
 RUACCENT_THREADS="${RUACCENT_THREADS:-4}"
 PREPARE_WORKERS="${PREPARE_WORKERS:-0}"
+PACK_WORKERS="${PACK_WORKERS:-4}"
 SKIP_RUACCENT="${SKIP_RUACCENT:-0}"
 SKIP_SYNTH="${SKIP_SYNTH:-1}"
 FORCE="${FORCE:-0}"
@@ -467,9 +469,12 @@ stage_synth() {
 stage_pack() {
   activate_venv
   local pack_args=(
+    --align-script "${FINETUNE_DIR}/scripts/align_and_pack.py"
     --base-dir "${BASE_MODEL_DIR}"
     --lang ru
     --romanizer uroman
+    --custom-romanizer "ru_text:romanize_ru_for_mms_fa"
+    --workers "${PACK_WORKERS}"
   )
   (
     cd "${FINETUNE_DIR}"
@@ -477,7 +482,7 @@ stage_pack() {
       echo "[pack] Train shards up-to-date in ${SHARDS_DIR}/train; skipping (set FORCE=1 to repack)."
     else
       rm -f "${SHARDS_DIR}/train"/shard_*.pt
-      python3 scripts/align_and_pack.py \
+      python3 "${SCRIPT_DIR}/pack_parallel.py" \
         --manifest "${DATA_DIR}/train.jsonl" \
         --out-dir "${SHARDS_DIR}/train" \
         "${pack_args[@]}"
@@ -486,7 +491,7 @@ stage_pack() {
       echo "[pack] Val shards up-to-date in ${SHARDS_DIR}/val; skipping (set FORCE=1 to repack)."
     else
       rm -f "${SHARDS_DIR}/val"/shard_*.pt
-      python3 scripts/align_and_pack.py \
+      python3 "${SCRIPT_DIR}/pack_parallel.py" \
         --manifest "${DATA_DIR}/val.jsonl" \
         --out-dir "${SHARDS_DIR}/val" \
         "${pack_args[@]}"
@@ -496,7 +501,7 @@ stage_pack() {
         echo "[pack] Synth shards up-to-date in ${SHARDS_DIR}/synth; skipping (set FORCE=1 to repack)."
       else
         rm -f "${SHARDS_DIR}/synth"/shard_*.pt
-        python3 scripts/align_and_pack.py \
+        python3 "${SCRIPT_DIR}/pack_parallel.py" \
           --manifest "${SYNTH_DIR}/synth_poetry.jsonl" \
           --out-dir "${SHARDS_DIR}/synth" \
           "${pack_args[@]}"
