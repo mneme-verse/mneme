@@ -219,8 +219,8 @@ class RecitationCubit extends Cubit<RecitationState> {
   static const _passagePrefetchRankRatio = 1.4;
   static const _passagePrefetchMinScore = 2.0;
   static const _rescoreIlmWeight = 0.2;
-  static const _rescoreDeltaThreshold = 0.0;
-  static const _rescoreMinTokenLogpThreshold = -2.5;
+  static const _rescoreDeltaThreshold = -2.0;
+  static const _rescoreMinTokenLogpThreshold = -4.0;
 
   final PoetryRepository _poetryRepository;
   RecitationTarget? _target;

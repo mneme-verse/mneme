@@ -831,7 +831,21 @@ void _cmdScoreRescore(ArgResults opts) {
     return b == null ? 0.0 : b['rate']! as double;
   }
 
-  final deltaGrid = [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0];
+  final deltaGrid = [
+    -4.0,
+    -3.0,
+    -2.5,
+    -2.0,
+    -1.5,
+    -1.0,
+    -0.5,
+    0.0,
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+  ];
   final logpGrid = [-10.0, -4.0, -3.0, -2.5, -2.0, -1.5, -1.0];
 
   final report = <String, Object>{};
@@ -856,7 +870,7 @@ void _cmdScoreRescore(ArgResults opts) {
         }
       }
     }
-    final winner = best ?? evalPoint(valEntries, 0, -2.5);
+    final winner = best ?? evalPoint(valEntries, -2, -4);
     final testEval = evalPoint(
       testEntries,
       winner['delta_threshold']! as double,

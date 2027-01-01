@@ -1783,7 +1783,7 @@ void main() {
       expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
     });
 
-    test('keeps real error wrong when delta or min_token_logp fails', () async {
+    test('promotes span within calibrated (-2.0, -4.0) thresholds', () async {
       final cubit = RecitationCubit(
         poetryRepository: MockPoetryRepository(),
         target: makeTarget(),
@@ -1811,8 +1811,54 @@ void main() {
 
       const hyp = 'мороз а солнце день чудесный';
       await cubit.onTranscript(hyp, tokens: tokensFor(hyp));
+      expect(cubit.state.feedback[1].verdict, WordVerdict.correct);
+    });
+
+    test('keeps real error wrong when delta or min_token_logp fails', () async {
+      var rescoreResult = const AcousticRescoreResult(
+        expectedScore: -4.5,
+        heardScore: -2,
+        deltaScore: -2.5,
+        expectedMinTokenLogp: -3,
+        heardMinTokenLogp: -0.9,
+        expectedTokenCount: 1,
+        heardTokenCount: 1,
+        frameCount: 12,
+      );
+      final cubit = RecitationCubit(
+        poetryRepository: MockPoetryRepository(),
+        target: makeTarget(),
+        rescoreSpan: ({
+          required t0Ms,
+          required t1Ms,
+          required leftContext,
+          required expectedSpan,
+          required rightContext,
+          heardSpan,
+          ilmWeight = 0.2,
+        }) async => rescoreResult,
+      )..start();
+      addTearDown(cubit.close);
+
+      const hypDeltaFail = 'мороз а солнце день чудесный';
+      await cubit.onTranscript(hypDeltaFail, tokens: tokensFor(hypDeltaFail));
       expect(cubit.state.feedback[1].verdict, WordVerdict.wrong);
       expect(cubit.state.feedback[1].heard, 'а');
+
+      rescoreResult = const AcousticRescoreResult(
+        expectedScore: -2.5,
+        heardScore: -2,
+        deltaScore: -0.5,
+        expectedMinTokenLogp: -4.5,
+        heardMinTokenLogp: -0.9,
+        expectedTokenCount: 1,
+        heardTokenCount: 1,
+        frameCount: 12,
+      );
+      const hypLogpFail = 'мороз у солнце день чудесный';
+      await cubit.onTranscript(hypLogpFail, tokens: tokensFor(hypLogpFail));
+      expect(cubit.state.feedback[1].verdict, WordVerdict.wrong);
+      expect(cubit.state.feedback[1].heard, 'у');
     });
 
     test(

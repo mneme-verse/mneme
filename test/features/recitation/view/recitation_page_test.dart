@@ -270,10 +270,10 @@ void main() {
         ),
       ).thenReturn(
         const AcousticRescoreResult(
-          expectedScore: -3,
+          expectedScore: -4,
           heardScore: -1,
-          deltaScore: -2,
-          expectedMinTokenLogp: -3,
+          deltaScore: -3,
+          expectedMinTokenLogp: -4.5,
           heardMinTokenLogp: -0.5,
           expectedTokenCount: 1,
           heardTokenCount: 1,
