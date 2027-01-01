@@ -1539,5 +1539,198 @@ void main() {
         expect(find.byType(VoiceWaveform), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'VoiceSearchDock defers brief preparing flash, preserves footer state '
+      'across preparing->listening, and handles controller swaps',
+      (tester) async {
+        final listenersA = <VoidCallback>[];
+        var phaseA = VoiceSearchPhase.idle;
+        final mockA = _MockVoiceSearchController();
+        when(() => mockA.phase).thenAnswer((_) => phaseA);
+        when(() => mockA.isOpen)
+            .thenAnswer((_) => phaseA != VoiceSearchPhase.idle);
+        when(() => mockA.prepareProgress).thenReturn(null);
+        when(() => mockA.availableLanguages).thenReturn(const <String>['en']);
+        when(() => mockA.activeLanguage).thenReturn('en');
+        when(() => mockA.errorMessage).thenReturn(null);
+        when(() => mockA.downloadError).thenReturn(null);
+        when(() => mockA.isPermissionDenied).thenReturn(false);
+        when(() => mockA.addListener(any())).thenAnswer((inv) {
+          listenersA.add(inv.positionalArguments.first as VoidCallback);
+        });
+        when(() => mockA.removeListener(any())).thenAnswer((inv) {
+          listenersA.remove(inv.positionalArguments.first as VoidCallback);
+        });
+
+        void setPhaseA(VoiceSearchPhase next) {
+          phaseA = next;
+          for (final l in List<VoidCallback>.of(listenersA)) {
+            l();
+          }
+        }
+
+        var footerInitCount = 0;
+        Widget buildFooter(
+          BuildContext context,
+          String lang,
+          VoiceDockShellBuilder? shellBuilder,
+        ) {
+          return _InitCounterProbe(
+            onInit: () => footerInitCount++,
+            label: 'footer-$lang',
+            shellBuilder: shellBuilder,
+          );
+        }
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchDock(
+                controller: mockA,
+                onCancel: () {},
+                onRetry: () {},
+                onLanguageSelected: (_) {},
+                footerBuilder: buildFooter,
+              ),
+            ),
+          ),
+        );
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+
+        // Fast idle -> preparing -> listening never flashes the dock.
+        setPhaseA(VoiceSearchPhase.preparing);
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        setPhaseA(VoiceSearchPhase.listening);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('footer-en'), findsOneWidget);
+        expect(footerInitCount, 1);
+
+        // Slow idle -> preparing reveals dock after the grace delay.
+        setPhaseA(VoiceSearchPhase.idle);
+        await tester.pumpAndSettle();
+        footerInitCount = 0;
+        setPhaseA(VoiceSearchPhase.preparing);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsNothing);
+        await tester.pump(VoiceSearchDock.preparingShowDelay);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
+        expect(find.text('footer-en'), findsOneWidget);
+        expect(footerInitCount, 1);
+
+        // Reparenting footer from preparing dock -> listening preserves State.
+        setPhaseA(VoiceSearchPhase.listening);
+        await tester.pumpAndSettle();
+        expect(find.text('footer-en'), findsOneWidget);
+        expect(footerInitCount, 1);
+
+        // Controller swap rebinds listeners cleanly.
+        final mockB = _MockVoiceSearchController();
+        when(() => mockB.phase).thenReturn(VoiceSearchPhase.downloading);
+        when(() => mockB.isOpen).thenReturn(true);
+        when(() => mockB.prepareProgress).thenReturn(null);
+        when(() => mockB.availableLanguages).thenReturn(const <String>['ru']);
+        when(() => mockB.activeLanguage).thenReturn('ru');
+        when(() => mockB.errorMessage).thenReturn(null);
+        when(() => mockB.downloadError).thenReturn(null);
+        when(() => mockB.isPermissionDenied).thenReturn(false);
+        when(() => mockB.addListener(any())).thenReturn(null);
+        when(() => mockB.removeListener(any())).thenReturn(null);
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: VoiceSearchDock(
+                controller: mockB,
+                onCancel: () {},
+                onRetry: () {},
+                onLanguageSelected: (_) {},
+                footerBuilder: buildFooter,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('footer-ru'), findsOneWidget);
+        expect(listenersA, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'HomePage keeps loaded list visible without spinner when voice search '
+      'clears query on start',
+      (tester) async {
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            HomePage(
+              language: 'en',
+              languages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('filter-chip-status')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('picker-option-status-all')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Morning Song'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pump();
+
+        expect(find.text('Morning Song'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AnimatedSwitcher),
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsNothing,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Morning Song'), findsOneWidget);
+        expect(driver!.isListening, isTrue);
+      },
+    );
   });
+}
+
+class _InitCounterProbe extends StatefulWidget {
+  const _InitCounterProbe({
+    required this.onInit,
+    required this.label,
+    this.shellBuilder,
+  });
+
+  final VoidCallback onInit;
+  final String label;
+  final VoiceDockShellBuilder? shellBuilder;
+
+  @override
+  State<_InitCounterProbe> createState() => _InitCounterProbeState();
+}
+
+class _InitCounterProbeState extends State<_InitCounterProbe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final child = Text(widget.label);
+    final shell = widget.shellBuilder;
+    return shell != null ? shell(context, child) : child;
+  }
 }

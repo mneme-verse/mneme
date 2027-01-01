@@ -444,7 +444,7 @@ class _AuthorViewState extends State<AuthorView> {
     _searchController.clear();
     setState(() => _query = '');
     widget.onQueryChanged?.call('');
-    _load(immediate: true);
+    _load(immediate: true, preserveState: true);
   }
 
   void _setQueryFromVoice(String value) {
@@ -455,7 +455,7 @@ class _AuthorViewState extends State<AuthorView> {
     );
     setState(() => _query = value);
     widget.onQueryChanged?.call(value);
-    _load();
+    _load(preserveState: true);
   }
 
   void _closeInlineRecitation() {
@@ -567,12 +567,13 @@ class _AuthorViewState extends State<AuthorView> {
     super.dispose();
   }
 
-  void _load({bool immediate = false}) {
+  void _load({bool immediate = false, bool preserveState = false}) {
     _cubit.load(
       query: _query,
       activeLanguages: widget.activeLanguages,
       filters: _filters.copyWith(author: widget.authorName),
       immediate: immediate,
+      preserveState: preserveState,
     );
   }
 

@@ -1271,7 +1271,7 @@ class _HomeViewState extends State<HomeView> {
       _maybeLoadIndexManifest();
     }
     _syncHomeSession();
-    _load();
+    _load(preserveState: true);
   }
 
   @override
@@ -1455,12 +1455,13 @@ class _HomeViewState extends State<HomeView> {
     super.dispose();
   }
 
-  void _load({bool immediate = false}) {
+  void _load({bool immediate = false, bool preserveState = false}) {
     context.read<SearchCubit>().load(
       query: _query,
       activeLanguages: _activeLanguages,
       filters: _filters,
       immediate: immediate,
+      preserveState: preserveState,
     );
   }
 
@@ -1482,7 +1483,7 @@ class _HomeViewState extends State<HomeView> {
       _pendingChunkId = null;
     });
     _syncHomeSession();
-    _load(immediate: true);
+    _load(immediate: true, preserveState: true);
   }
 
   void _clearQuery() {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
@@ -25,7 +27,7 @@ typedef VoiceDockShellBuilder = Widget Function(
 /// During ordinary listening on a single multilingual model with an installed
 /// FTS index, this dock renders nothing because recording controls and the
 /// live multi-line transcript live inside [VoiceSearchBar].
-class VoiceSearchDock extends StatelessWidget {
+class VoiceSearchDock extends StatefulWidget {
   const VoiceSearchDock({
     required this.controller,
     required this.onCancel,
@@ -36,6 +38,10 @@ class VoiceSearchDock extends StatelessWidget {
     this.footerBuilder,
     super.key,
   });
+
+  /// Grace period before expanding the bottom dock for `idle -> preparing`,
+  /// preventing a quick pop-up/collapse flash when the engine starts fast.
+  static const Duration preparingShowDelay = Duration(milliseconds: 350);
 
   final VoiceSearchController controller;
   final VoidCallback onCancel;
@@ -60,62 +66,143 @@ class VoiceSearchDock extends StatelessWidget {
   footerBuilder;
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final l10n = context.l10n;
-        final phase = controller.phase;
-        final progress = controller.prepareProgress;
-        final statusLabel = switch (phase) {
-          VoiceSearchPhase.error =>
-            controller.downloadError != null
-                ? formatDownloadError(l10n, controller.downloadError)
-                : (controller.errorMessage ?? ''),
-          VoiceSearchPhase.downloading || VoiceSearchPhase.preparing =>
-            progress != null
-                ? formatPrepareLabel(l10n, progress)
-                : l10n.preparingSpeechModel,
-          _ => '',
-        };
-        final showLanguageSwitcher = languagesRequireModelSwitcher(
-          controller.availableLanguages,
-          resolveModelId: (lang) =>
-              modelIdResolver?.call(lang) ?? speechModelIdForLanguage(lang),
-        );
-        final languages = showLanguageSwitcher
-            ? controller.availableLanguages
-            : const <String>[];
-        final activeLanguage = controller.activeLanguage;
-        final isListening = phase == VoiceSearchPhase.listening;
-        final isStandaloneFooter =
-            isListening && languages.length <= 1 && footerBuilder != null;
+  State<VoiceSearchDock> createState() => _VoiceSearchDockState();
+}
 
-        return VoiceDockPanel(
-          isOpen: controller.isOpen,
-          phase: phase,
-          statusLabel: statusLabel,
-          prepareProgress: progress,
-          languages: languages,
-          activeLanguage: activeLanguage,
-          isPermissionDenied: controller.isPermissionDenied,
-          platform: platform,
-          onCancel: onCancel,
-          onRetry: onRetry,
-          onLanguageSelected: onLanguageSelected,
-          footer:
-              (!isStandaloneFooter &&
-                  controller.isOpen &&
-                  activeLanguage != null)
-              ? footerBuilder?.call(context, activeLanguage, null)
-              : null,
-          standaloneFooterBuilder:
-              (isStandaloneFooter && activeLanguage != null)
-              ? (context, shellBuilder) =>
-                    footerBuilder!(context, activeLanguage, shellBuilder)
-              : null,
-        );
-      },
+class _VoiceSearchDockState extends State<VoiceSearchDock> {
+  Timer? _preparingTimer;
+  VoiceSearchPhase? _lastPhase;
+  bool _deferPreparing = false;
+  String? _footerLanguage;
+  GlobalKey? _footerKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPhase = widget.controller.phase;
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant VoiceSearchDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _cancelPreparingTimer();
+      _deferPreparing = false;
+      _lastPhase = widget.controller.phase;
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelPreparingTimer();
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _cancelPreparingTimer() {
+    _preparingTimer?.cancel();
+    _preparingTimer = null;
+  }
+
+  void _onControllerChanged() {
+    final next = widget.controller.phase;
+    final prev = _lastPhase;
+    _lastPhase = next;
+    if (next == VoiceSearchPhase.preparing) {
+      if (prev == VoiceSearchPhase.idle) {
+        _cancelPreparingTimer();
+        _deferPreparing = true;
+        _preparingTimer = Timer(VoiceSearchDock.preparingShowDelay, () {
+          _preparingTimer = null;
+          if (!mounted ||
+              widget.controller.phase != VoiceSearchPhase.preparing) {
+            return;
+          }
+          setState(() => _deferPreparing = false);
+        });
+      }
+    } else {
+      _cancelPreparingTimer();
+      _deferPreparing = false;
+    }
+    if (mounted) setState(() {});
+  }
+
+  GlobalKey _keyForFooter(String language) {
+    if (_footerLanguage != language || _footerKey == null) {
+      _footerLanguage = language;
+      _footerKey = GlobalKey();
+    }
+    return _footerKey!;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final l10n = context.l10n;
+    final rawPhase = controller.phase;
+    final phase = _deferPreparing ? VoiceSearchPhase.idle : rawPhase;
+    final isOpen = !_deferPreparing && controller.isOpen;
+    final progress = controller.prepareProgress;
+    final statusLabel = switch (phase) {
+      VoiceSearchPhase.error =>
+        controller.downloadError != null
+            ? formatDownloadError(l10n, controller.downloadError)
+            : (controller.errorMessage ?? ''),
+      VoiceSearchPhase.downloading || VoiceSearchPhase.preparing =>
+        progress != null
+            ? formatPrepareLabel(l10n, progress)
+            : l10n.preparingSpeechModel,
+      _ => '',
+    };
+    final showLanguageSwitcher = languagesRequireModelSwitcher(
+      controller.availableLanguages,
+      resolveModelId: (lang) =>
+          widget.modelIdResolver?.call(lang) ?? speechModelIdForLanguage(lang),
+    );
+    final languages = showLanguageSwitcher
+        ? controller.availableLanguages
+        : const <String>[];
+    final activeLanguage = controller.activeLanguage;
+    final footerBuilder = widget.footerBuilder;
+    final isListening = phase == VoiceSearchPhase.listening;
+    final isStandaloneFooter =
+        isListening && languages.length <= 1 && footerBuilder != null;
+    final footerKey = (activeLanguage != null && footerBuilder != null)
+        ? _keyForFooter(activeLanguage)
+        : null;
+
+    return VoiceDockPanel(
+      isOpen: isOpen,
+      phase: phase,
+      statusLabel: statusLabel,
+      prepareProgress: progress,
+      languages: languages,
+      activeLanguage: activeLanguage,
+      isPermissionDenied: controller.isPermissionDenied,
+      platform: widget.platform,
+      onCancel: widget.onCancel,
+      onRetry: widget.onRetry,
+      onLanguageSelected: widget.onLanguageSelected,
+      footer:
+          (!isStandaloneFooter &&
+              isOpen &&
+              activeLanguage != null &&
+              footerBuilder != null)
+          ? KeyedSubtree(
+              key: footerKey,
+              child: footerBuilder(context, activeLanguage, null),
+            )
+          : null,
+      standaloneFooterBuilder: (isStandaloneFooter && activeLanguage != null)
+          ? (context, shellBuilder) => KeyedSubtree(
+              key: footerKey,
+              child: footerBuilder(context, activeLanguage, shellBuilder),
+            )
+          : null,
     );
   }
 }
