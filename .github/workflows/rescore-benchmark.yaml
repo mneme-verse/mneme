@@ -107,14 +107,12 @@ jobs:
         id: enc_cache
         uses: actions/cache/restore@v4
         with:
-          path: tool/boosting/work/enc_cache
-          key: mneme-gigaam-enc-${{ inputs.languages }}-${{ inputs.clips_per_lang }}-v1
-          restore-keys: |
-            mneme-gigaam-enc-${{ inputs.languages }}-
+          path: tool/boosting/work/results/enc_cache
+          key: gigaam-enc-v1-debd6179b994-${{ hashFiles('tool/boosting/manifest_summary.json') }}
 
       - name: Encode val and test clips
         run: |
-          mkdir -p tool/boosting/work/results tool/boosting/work/enc_cache
+          mkdir -p tool/boosting/work/results tool/boosting/work/results/enc_cache
           python3 - << 'EOF'
           import json
           from pathlib import Path
@@ -130,20 +128,20 @@ jobs:
           /tmp/mneme-rescore-eval/mneme_gigaam_eval encode \
             --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
             --manifest tool/boosting/work/results/manifest_val_test.jsonl \
-            --cache-dir tool/boosting/work/enc_cache \
+            --cache-dir tool/boosting/work/results/enc_cache \
             --threads 4
 
       - name: Save encoder cache
-        if: always()
+        if: always() && steps.enc_cache.outputs.cache-hit != 'true' && hashFiles('tool/boosting/work/results/enc_cache/**') != ''
         uses: actions/cache/save@v4
         with:
-          path: tool/boosting/work/enc_cache
-          key: mneme-gigaam-enc-${{ inputs.languages }}-${{ inputs.clips_per_lang }}-v1
+          path: tool/boosting/work/results/enc_cache
+          key: ${{ steps.enc_cache.outputs.cache-primary-key }}
 
       - name: Evaluate with token timestamps and rescore disputed spans
         run: |
           RES=tool/boosting/work/results
-          ENC=tool/boosting/work/enc_cache
+          ENC=tool/boosting/work/results/enc_cache
           MODEL=tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf
           EVAL=/tmp/mneme-rescore-eval/mneme_gigaam_eval
 
