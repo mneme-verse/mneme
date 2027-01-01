@@ -190,17 +190,17 @@ tool/tts_train/run_pipeline.sh pack
 После успешного `pack` (если `minidec` прошёл Gate 0) сырые FLAC/WAV из `.tts_train_work/data/audio` при нехватке места можно архивировать или удалить.
 
 ### 6. Обучение Stage 1 (`train-r1`, ~1–2 ч на 4090)
-Полный BF16 + EMA файнтьюн `37M minitts` с `--balanced-sampling --require-multi-clip --male-share 0.50`, `--ev-label-smoothing 0.0`, авто-весами источников (`dialogs=0.15,ruls=0.45,common_voice=0.40` для базового набора; переопределяется через `R1_SOURCE_WEIGHTS`) и stress-dropout `40/20/40` (`MNEME_STRESS_KEEP_PROB=0.40`, `MNEME_STRESS_PARTIAL_PROB=0.20`):
+Полный BF16 + EMA файнтьюн `37M minitts` с `--balanced-sampling --require-multi-clip --male-share 0.50`, `--ev-label-smoothing 0.0`, авто-весами источников (с `librivox_poetry`: `dialogs=0.15,librivox_poetry=0.25,ruls=0.35,common_voice=0.25`; переопределяется через `R1_SOURCE_WEIGHTS`) и режимом строгого соблюдения ударений `90/5/5` (`MNEME_STRESS_KEEP_PROB=0.90`, `MNEME_STRESS_PARTIAL_PROB=0.05`):
 ```bash
 tool/tts_train/run_pipeline.sh train-r1
 ```
 Полезные переопределения:
 - `R1_STEPS=12000 R1_SAVE_EVERY=1000 R1_LR=2e-4 BATCH_SIZE=8 GRAD_ACCUM=4` (эффективный batch = 32; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` включён по умолчанию, чтобы избежать OOM на длинных клипах).
 - `HF_REPO=<you>/<private-ckpt-repo>` — автозагрузка чекпоинтов в приватный HF-репозиторий.
-- Можно также запускать `tool/tts_train/run_pipeline.sh all`: готовые этапы (`setup`, `prepare`, `audit`, `pack`, `soup`, `patch-runtime`, `voices`, `eval`) пропускаются автоматически, а `train-r1`/`train-r2` продолжают с последнего сохранённого чекпоинта (`FORCE=1` принудительно перезапускает этапы).
+- Можно также запускать `tool/tts_train/run_pipeline.sh all`: готовые этапы (`setup`, `prepare`, `audit`, `pack`, `soup`, `patch-runtime`, `select-refs`, `voices`, `eval`) пропускаются автоматически, а `train-r1`/`train-r2` продолжают с последнего сохранённого чекпоинта (`FORCE=1` принудительно перезапускает этапы).
 
 ### 7. Доводка Stage 2 (`train-r2`, ~20–35 мин на 4090)
-Warm-start с **EMA-весами** (`backbone_fp32.safetensors`, fallback на `ema_state.pt` / `trainer.pt`) лучшего/последнего чекпоинта Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`), `R2_STEPS=1500`, `R2_LR=3e-5` и смещает веса в пользу `Dialogs` (`dialogs=0.35,ruls=0.40,common_voice=0.25` для базового набора; переопределяется через `R2_SOURCE_WEIGHTS`):
+Warm-start с **EMA-весами** (`backbone_fp32.safetensors`, fallback на `ema_state.pt` / `trainer.pt`) лучшего/последнего чекпоинта Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`), `R2_STEPS=1500`, `R2_LR=3e-5` и смещает веса в пользу `Dialogs` + `LibriVox Poetry` (`dialogs=0.35,librivox_poetry=0.35,ruls=0.20,common_voice=0.10`; переопределяется через `R2_SOURCE_WEIGHTS`):
 ```bash
 tool/tts_train/run_pipeline.sh train-r2
 ```
@@ -227,19 +227,21 @@ tool/tts_train/run_pipeline.sh patch-runtime
 ```
 Внутри Podman-контейнера wheel собирается нативно автоматически; на хосте по умолчанию используется `podman` (переопределяется через `WHEEL_BUILD_MODE=auto|native|podman|docker`).
 
-### 10. Запекание встроенных голосов (`voices`)
-Создаёт постоянные `.mtv` файлы (~150 KB каждый) для Masha / Dima / Sveta:
+### 10. Подбор поэтических референсов и запекание голосов (`select-refs`, `voices`)
+`select-refs` отбирает из `train.jsonl` ровные утвердительные/поэтические референсы (без `?` в конце) для Masha / Dima / Sveta + топ чтецов `librivox_poetry` в `data/refs_poetry.jsonl`, а `voices` запекает постоянные `.mtv` файлы (~150 KB каждый):
 ```bash
+tool/tts_train/run_pipeline.sh select-refs
 tool/tts_train/run_pipeline.sh voices
 ```
 После этого voice encoder (49 MB) клиенту Mneme **не нужен**.
 
 ### 11. Оценка Go/No-Go (`eval`)
+По умолчанию многострочные строфы синтезируются двустишиями (`EVAL_CHUNK_LINES=2`, пауза `260 ms`) для ровной энергии и отсутствия затухания на 3–4 строке (отключается через `EVAL_CHUNK_LINES=0`):
 ```bash
 tool/tts_train/run_pipeline.sh eval
 ```
 Ожидаемые пороги:
-- **Overall WER < 4.0%** (`faster-whisper large-v3-turbo`, с учётом удаления `\u0301` перед подсчётом WER);
+- **Overall WER < 4.0%** (`GigaAM-v4 v4_rnnt` по умолчанию, с учётом удаления `\u0301` перед подсчётом WER);
 - **0** тихих или обрывочных генераций;
 - **0** скачков пола по F0 (`male_flips + female_flips == 0`);
 - **Median CPU RTF < 0.15**;

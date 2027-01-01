@@ -250,9 +250,9 @@ def _apply_partial_stress_dropout(text: str) -> str:
 def normalize_ru_train_stress_dropout(text: str) -> str:
     """Pluggable `--custom-normalizer` for `ekremcet/neutts-mini-1-finetune/src/train_minitts.py`.
 
-    Uses a 3-mode schedule (default 40% full / 20% partial / 40% plain):
-      - `MNEME_STRESS_KEEP_PROB` (default `0.40`): probability of keeping all `\\u0301` marks.
-      - `MNEME_STRESS_PARTIAL_PROB` (default `min(0.20, 1 - keep_prob)`, or `0.0` when
+    Uses a 3-mode schedule (default 90% full / 5% partial / 5% plain):
+      - `MNEME_STRESS_KEEP_PROB` (default `0.90`): probability of keeping all `\\u0301` marks.
+      - `MNEME_STRESS_PARTIAL_PROB` (default `min(0.05, 1 - keep_prob)`, or `0.0` when
         `keep_prob <= 0.0` or `keep_prob >= 1.0` and unset): probability of keeping `\\u0301`
         on a random 25%–55% subset of stressed words.
       - Remaining probability: strips all `\\u0301` marks.
@@ -260,13 +260,13 @@ def normalize_ru_train_stress_dropout(text: str) -> str:
     ALWAYS preserves `ё`/`Ё` and exact whitespace-delimited word count (required by
     `spans` alignment).
     """
-    keep_prob = float(os.environ.get("MNEME_STRESS_KEEP_PROB", "0.40"))
+    keep_prob = float(os.environ.get("MNEME_STRESS_KEEP_PROB", "0.90"))
     partial_env = os.environ.get("MNEME_STRESS_PARTIAL_PROB")
     if partial_env is None or partial_env.strip() == "":
         if keep_prob <= 0.0 or keep_prob >= 1.0:
             partial_prob = 0.0
         else:
-            partial_prob = min(0.20, max(0.0, 1.0 - keep_prob))
+            partial_prob = min(0.05, max(0.0, 1.0 - keep_prob))
     else:
         partial_prob = float(partial_env)
         partial_prob = max(0.0, min(partial_prob, max(0.0, 1.0 - max(0.0, keep_prob))))

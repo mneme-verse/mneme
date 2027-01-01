@@ -150,7 +150,7 @@ class TestRuText(unittest.TestCase):
             else:
                 os.environ["MNEME_STRESS_PARTIAL_PROB"] = old_partial
 
-    def test_stress_dropout_default_40_20_40_distribution(self) -> None:
+    def test_stress_dropout_default_90_5_5_distribution(self) -> None:
         import random
 
         sample = (
@@ -166,7 +166,7 @@ class TestRuText(unittest.TestCase):
             os.environ.pop("MNEME_STRESS_KEEP_PROB", None)
             os.environ.pop("MNEME_STRESS_PARTIAL_PROB", None)
             counts = {"full": 0, "partial": 0, "plain": 0}
-            for _ in range(300):
+            for _ in range(400):
                 out = normalize_ru_train_stress_dropout(sample)
                 self.assertIn("ёлка", out)
                 self.assertEqual(len(out.split()), len(sample.split()))
@@ -176,9 +176,9 @@ class TestRuText(unittest.TestCase):
                     counts["plain"] += 1
                 else:
                     counts["partial"] += 1
-            self.assertGreaterEqual(counts["full"], 80)
-            self.assertGreaterEqual(counts["partial"], 30)
-            self.assertGreaterEqual(counts["plain"], 80)
+            self.assertGreaterEqual(counts["full"], 320)
+            self.assertGreaterEqual(counts["partial"], 5)
+            self.assertGreaterEqual(counts["plain"], 5)
         finally:
             random.setstate(rng_state)
             if old_keep is None:
@@ -330,6 +330,89 @@ class TestArtifactsAndPatch(unittest.TestCase):
             else:
                 i += 1
         self.assertGreaterEqual(hunks, 7)
+
+
+class TestSelectPoetryRefs(unittest.TestCase):
+    def test_select_refs_prefers_declarative_poem_and_ranks_librivox(self) -> None:
+        import select_poetry_refs as spr
+
+        rows = [
+            # Dialogs speaker dima: question vs declarative neutral vs declarative poem
+            {
+                "id": "d1",
+                "source": "dialogs",
+                "speaker_id": "dialogs_dima",
+                "gender": "male",
+                "emotion": "neutral",
+                "audio_path": "/fake/d1.flac",
+                "text": f"А каки{COMBINING_ACUTE}е зи{COMBINING_ACUTE}мние ви{COMBINING_ACUTE}ды спо{COMBINING_ACUTE}рта тебе{COMBINING_ACUTE} нра{COMBINING_ACUTE}вятся?",
+                "duration_s": 6.2,
+                "snr_proxy_db": 40.0,
+            },
+            {
+                "id": "d2",
+                "source": "dialogs",
+                "speaker_id": "dialogs_dima",
+                "gender": "male",
+                "emotion": "poem",
+                "audio_path": "/fake/d2.flac",
+                "text": f"Ти{COMBINING_ACUTE}хо све{COMBINING_ACUTE}тит луна{COMBINING_ACUTE} над спя{COMBINING_ACUTE}щим ле{COMBINING_ACUTE}сом в ночи{COMBINING_ACUTE}.",
+                "duration_s": 6.0,
+                "snr_proxy_db": 32.0,
+            },
+            {
+                "id": "d3",
+                "source": "dialogs",
+                "speaker_id": "dialogs_dima",
+                "gender": "male",
+                "emotion": "neutral",
+                "audio_path": "/fake/d3.flac",
+                "text": f"Сего{COMBINING_ACUTE}дня о{COMBINING_ACUTE}чень споко{COMBINING_ACUTE}йный ве{COMBINING_ACUTE}чер в го{COMBINING_ACUTE}роде.",
+                "duration_s": 6.1,
+                "snr_proxy_db": 35.0,
+            },
+        ]
+        # Add two LibriVox poetry readers (male high SNR with 25 clips, female with 25 clips)
+        for i in range(25):
+            rows.append(
+                {
+                    "id": f"lm_{i}",
+                    "source": "librivox_poetry",
+                    "speaker_id": "lvp_male_top",
+                    "gender": "male",
+                    "audio_path": f"/fake/lm_{i}.flac",
+                    "text": f"Беле{COMBINING_ACUTE}ет па{COMBINING_ACUTE}рус одино{COMBINING_ACUTE}кой в тума{COMBINING_ACUTE}не мо{COMBINING_ACUTE}ря голубо{COMBINING_ACUTE}м.",
+                    "duration_s": 6.3,
+                    "snr_proxy_db": 34.0,
+                }
+            )
+            rows.append(
+                {
+                    "id": f"lf_{i}",
+                    "source": "librivox_poetry",
+                    "speaker_id": "lvp_female_top",
+                    "gender": "female",
+                    "audio_path": f"/fake/lf_{i}.flac",
+                    "text": f"Сквозь волни{COMBINING_ACUTE}стые тума{COMBINING_ACUTE}ны пробира{COMBINING_ACUTE}ется луна{COMBINING_ACUTE} над по{COMBINING_ACUTE}лем.",
+                    "duration_s": 5.9,
+                    "snr_proxy_db": 33.0,
+                }
+            )
+
+        selected = spr.select_refs_from_rows(
+            rows,
+            min_lvp_clips=20,
+            lvp_male=1,
+            lvp_female=1,
+            check_files=False,
+        )
+        by_id = {r["ref_id"]: r for r in selected}
+        self.assertEqual(by_id["dialogs_dima_ref"]["audio_path"], "/fake/d2.flac")
+        self.assertEqual(by_id["dialogs_dima_ref"]["emotion"], "poem")
+        self.assertIn("poetry_male_1_ref", by_id)
+        self.assertEqual(by_id["poetry_male_1_ref"]["orig_speaker_id"], "lvp_male_top")
+        self.assertIn("poetry_female_1_ref", by_id)
+        self.assertEqual(by_id["poetry_female_1_ref"]["orig_speaker_id"], "lvp_female_top")
 
 
 if __name__ == "__main__":

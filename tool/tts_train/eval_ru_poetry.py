@@ -33,7 +33,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from ru_text import normalize_ru_eval, strip_stress_marks
+from ru_text import chunk_poem_for_tts, normalize_ru_eval, strip_stress_marks
 
 
 def fold_for_wer(text: str) -> str:
@@ -157,6 +157,56 @@ def embed_wav(venc_pack, wav_24k: np.ndarray) -> np.ndarray | None:
     return v / max(norm, 1e-8)
 
 
+def _fade_edges(wav: np.ndarray, fade_samples: int = 240) -> np.ndarray:
+    if wav.size == 0 or fade_samples <= 0:
+        return wav
+    n = min(fade_samples, wav.size // 4)
+    if n <= 1:
+        return wav
+    out = wav.copy()
+    ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+    out[:n] *= ramp
+    out[-n:] *= ramp[::-1]
+    return out
+
+
+def synthesize_prompt(
+    tts,
+    raw_text: str,
+    *,
+    speaker: str,
+    chunk_lines: int = 0,
+    chunk_pause_ms: int = 260,
+    sample_rate: int = 24000,
+) -> tuple[np.ndarray, float]:
+    """Synthesize `raw_text`, optionally chunking multi-line stanzas into `chunk_lines` couplets."""
+    non_empty_lines = [ln for ln in raw_text.splitlines() if ln.strip()]
+    if chunk_lines > 0 and len(non_empty_lines) > chunk_lines:
+        chunks = chunk_poem_for_tts(raw_text, max_lines=chunk_lines, max_words=32, use_runorm=True)
+        texts = [c["text_tts"] for c in chunks if c.get("text_tts")]
+    else:
+        texts = [normalize_ru_eval(raw_text)]
+
+    if not texts:
+        return np.zeros(0, dtype=np.float32), 0.0
+
+    parts: list[np.ndarray] = []
+    pause = np.zeros(int(sample_rate * max(0, chunk_pause_ms) / 1000.0), dtype=np.float32)
+    t0 = time.perf_counter()
+    for idx, txt in enumerate(texts):
+        audio = tts.infer(txt, speaker=speaker)
+        wav = np.asarray(audio, dtype=np.float32)
+        if wav.ndim > 1:
+            wav = wav.mean(axis=1)
+        if len(texts) > 1:
+            wav = _fade_edges(wav)
+            if idx > 0 and pause.size > 0:
+                parts.append(pause)
+        parts.append(wav)
+    elapsed = time.perf_counter() - t0
+    return (np.concatenate(parts) if len(parts) > 1 else parts[0]), elapsed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Evaluate Russian NeuTTS Mini 1 poetry/hint/homograph benchmarks.")
     ap.add_argument("--model-dir", required=True, help="Dir containing neutts-backbone-q8_0.gguf & neutts-decoder-q8_0.gguf")
@@ -174,6 +224,8 @@ def main() -> None:
     ap.add_argument("--asr-device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--whisper-device", default=None, choices=["auto", "cuda", "cpu"], help="Deprecated alias for --asr-device")
     ap.add_argument("--n-threads", type=int, default=4)
+    ap.add_argument("--chunk-lines", type=int, default=2, help="Synthesize multi-line stanzas in chunks of N lines (0 = disable, default: 2)")
+    ap.add_argument("--chunk-pause-ms", type=int, default=260, help="Silence pause (ms) between synthesized stanza chunks")
     ap.add_argument("--male-flip-hz", type=float, default=165.0)
     ap.add_argument("--female-flip-hz", type=float, default=155.0)
     ap.add_argument("--wer-gate", type=float, default=0.04, help="Go/No-Go WER threshold (default 4.0%)")
@@ -256,12 +308,13 @@ def main() -> None:
         for pr in prompts:
             cat = pr.get("category", "general")
             norm_text = normalize_ru_eval(pr["text"])
-            t0 = time.perf_counter()
-            audio = tts.infer(norm_text, speaker=ref["ref_id"])
-            elapsed = time.perf_counter() - t0
-            wav = np.asarray(audio, dtype=np.float32)
-            if wav.ndim > 1:
-                wav = wav.mean(axis=1)
+            wav, elapsed = synthesize_prompt(
+                tts,
+                pr["text"],
+                speaker=ref["ref_id"],
+                chunk_lines=args.chunk_lines,
+                chunk_pause_ms=args.chunk_pause_ms,
+            )
             dur = wav.size / 24000.0
             rtf = elapsed / max(dur, 1e-4)
             all_rtfs.append(rtf)
@@ -377,6 +430,8 @@ def main() -> None:
     }
     report = {
         "model_dir": str(model_dir),
+        "refs_file": str(Path(args.refs).resolve()),
+        "chunk_lines": args.chunk_lines,
         "asr_backend": args.asr_backend,
         "asr_model": asr_model_name,
         "n_refs": len(refs),

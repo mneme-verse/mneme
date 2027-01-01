@@ -15,7 +15,8 @@
 #   train-r2       Stage 2: warm-start polish with MiniDec STFT+Mel loss & poetry/Dialogs boost
 #   soup           FP32 weight soup of best checkpoints -> Q8_0 GGUF export
 #   patch-runtime  Clone neuphonic/neutts, apply russian_normaliser.patch, build & install wheel
-#   voices         Bake permanent .mtv voice files for Masha / Dima / Sveta (from Dialogs refs)
+#   voices         Bake permanent .mtv voice files (from REFS_FILE / refs_poetry.jsonl / refs_dialogs.jsonl)
+#   select-refs    Pick clean declarative/poem Dialogs refs + top LibriVox poetry readers -> refs_poetry.jsonl
 #   preview        Synthesize CPU-only preview WAVs from the latest (or CKPT) GGUF while training runs
 #   eval           Run Go/No-Go evaluation (stanzas, short hints, stressed/unstressed homographs)
 #   all            Run setup -> prepare -> audit -> synth -> pack -> train-r1 -> train-r2 -> soup -> patch-runtime -> voices -> eval
@@ -49,10 +50,13 @@
 #   LIBRIVOX_DOWNLOAD_ONLY=0          Set 1 with 'fetch-poetry' to download archives without ASR slicing
 #   EVAL_ASR_BACKEND=gigaam           ASR backend for eval WER: gigaam (default, v4) | whisper
 #   EVAL_GIGAAM_MODEL=v4_rnnt         GigaAM model for eval WER
+#   EVAL_CHUNK_LINES=2                Chunk multi-line stanzas into N-line couplets in eval/preview (0 = single-pass)
+#   EVAL_CHUNK_PAUSE_MS=260           Silence pause (ms) between synthesized couplets
+#   REFS_FILE=""                      Override voice references JSONL (auto: refs_poetry.jsonl if present, else refs_dialogs.jsonl)
 #   MAILABS_DIR=""                    Optional local path to extracted M-AILABS ru_RU
 #   POEMS_SOURCE=""                   Optional path to .poetree/ru, Mneme .db, or .txt/.jsonl
-#   MNEME_STRESS_KEEP_PROB=0.40       Full-stress probability (default 40% full / 20% partial / 40% plain)
-#   MNEME_STRESS_PARTIAL_PROB=0.20    Partial-stress probability (25-55% of stressed words kept)
+#   MNEME_STRESS_KEEP_PROB=0.90       Full-stress probability (default 90% full / 5% partial / 5% plain for strict \u0301 obedience)
+#   MNEME_STRESS_PARTIAL_PROB=0.05    Partial-stress probability (25-55% of stressed words kept)
 #   R50=""                            Override calibrated minitts.settings.r50 (auto-read from audit_ru.json)
 #   BATCH_SIZE=8 GRAD_ACCUM=4         Effective batch 32; fits 24 GB RTX 4090 without attention OOM
 #   R2_BATCH_SIZE=8 R2_GRAD_ACCUM=4   Optional separate microbatch overrides for Stage 2 (MiniDec STFT+Mel)
@@ -122,11 +126,14 @@ LIBRIVOX_LIST_ONLY="${LIBRIVOX_LIST_ONLY:-0}"
 LIBRIVOX_DOWNLOAD_ONLY="${LIBRIVOX_DOWNLOAD_ONLY:-0}"
 EVAL_ASR_BACKEND="${EVAL_ASR_BACKEND:-gigaam}"
 EVAL_GIGAAM_MODEL="${EVAL_GIGAAM_MODEL:-v4_rnnt}"
+EVAL_CHUNK_LINES="${EVAL_CHUNK_LINES:-2}"
+EVAL_CHUNK_PAUSE_MS="${EVAL_CHUNK_PAUSE_MS:-260}"
+REFS_FILE="${REFS_FILE:-}"
 MAILABS_DIR="${MAILABS_DIR:-}"
 POEMS_SOURCE="${POEMS_SOURCE:-}"
 AUDIO_FORMAT="${AUDIO_FORMAT:-flac}"
-export MNEME_STRESS_KEEP_PROB="${MNEME_STRESS_KEEP_PROB:-0.40}"
-export MNEME_STRESS_PARTIAL_PROB="${MNEME_STRESS_PARTIAL_PROB:-0.20}"
+export MNEME_STRESS_KEEP_PROB="${MNEME_STRESS_KEEP_PROB:-0.90}"
+export MNEME_STRESS_PARTIAL_PROB="${MNEME_STRESS_PARTIAL_PROB:-0.05}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 BATCH_SIZE="${BATCH_SIZE:-8}"
@@ -917,20 +924,49 @@ stage_patch_runtime() {
   echo "[patch-runtime] Installed patched neutts wheel with language='ru'."
 }
 
+resolve_refs_file() {
+  if [ -n "${REFS_FILE}" ]; then
+    echo "${REFS_FILE}"
+  elif [ -s "${DATA_DIR}/refs_poetry.jsonl" ]; then
+    echo "${DATA_DIR}/refs_poetry.jsonl"
+  else
+    echo "${DATA_DIR}/refs_dialogs.jsonl"
+  fi
+}
+
+stage_select_refs() {
+  local out_refs="${REFS_FILE:-${DATA_DIR}/refs_poetry.jsonl}"
+  if ! is_forced && [ -s "${out_refs}" ] && [ "${out_refs}" -nt "${DATA_DIR}/train.jsonl" ]; then
+    echo "[select-refs] Poetry references already up-to-date (${out_refs}); skipping (set FORCE=1 to rebuild)."
+    return
+  fi
+  activate_venv
+  if [ ! -f "${DATA_DIR}/train.jsonl" ]; then
+    echo "ERROR: ${DATA_DIR}/train.jsonl missing. Run '$0 prepare' first." >&2
+    exit 1
+  fi
+  python3 "${SCRIPT_DIR}/select_poetry_refs.py" \
+    --manifest "${DATA_DIR}/train.jsonl" \
+    --out "${out_refs}"
+}
+
 stage_voices() {
   local stamp="${VOICES_DIR}/.voices_done"
   local backbone="${RELEASE_DIR}/neutts-backbone-q8_0.gguf"
+  local refs
+  refs="$(resolve_refs_file)"
   if ! is_forced \
     && [ -f "${stamp}" ] \
     && [ -f "${backbone}" ] \
     && [ "${stamp}" -nt "${backbone}" ] \
+    && [ "${stamp}" -nt "${refs}" ] \
     && compgen -G "${VOICES_DIR}/*.mtv" >/dev/null; then
     echo "[voices] Baked .mtv voices already up-to-date in ${VOICES_DIR}; skipping (set FORCE=1 to rebake)."
     return
   fi
   activate_venv
   mkdir -p "${VOICES_DIR}"
-  python3 - "${RELEASE_DIR}" "${DATA_DIR}/refs_dialogs.jsonl" "${VOICES_DIR}" <<'PY'
+  python3 - "${RELEASE_DIR}" "${refs}" "${VOICES_DIR}" <<'PY'
 import json, sys
 from pathlib import Path
 from neutts import NeuTTSMini
@@ -981,9 +1017,10 @@ stage_preview() {
     echo "ERROR: No checkpoint GGUF found. Pass CKPT=/path/to/neutts-backbone-q8_0.gguf or wait for first save_every checkpoint." >&2
     exit 1
   fi
-  local refs="${DATA_DIR}/refs_dialogs.jsonl"
+  local refs
+  refs="$(resolve_refs_file)"
   if [ ! -f "${refs}" ]; then
-    echo "ERROR: ${refs} missing. Run '$0 prepare' first." >&2
+    echo "ERROR: ${refs} missing. Run '$0 prepare' or '$0 select-refs' first." >&2
     exit 1
   fi
 
@@ -996,18 +1033,20 @@ stage_preview() {
     ln -sf "$(realpath "${BASE_MODEL_DIR}/neutts-voice-encoder-q8_0.gguf")" "${model_dir}/neutts-voice-encoder-q8_0.gguf"
   fi
 
-  echo "[preview] Using backbone (CPU-only): ${backbone}"
-  python3 - "${model_dir}" "${refs}" "${out_dir}" "${VOICE:-all}" "${TEXT:-}" <<'PY'
-import json, sys, time
+  echo "[preview] Using backbone (CPU-only): ${backbone} | refs=${refs} | chunk_lines=${EVAL_CHUNK_LINES}"
+  python3 - "${model_dir}" "${refs}" "${out_dir}" "${VOICE:-all}" "${TEXT:-}" "${EVAL_CHUNK_LINES}" "${EVAL_CHUNK_PAUSE_MS}" <<'PY'
+import json, sys
 from pathlib import Path
-import numpy as np
 import soundfile as sf
 from neutts import NeuTTSMini
+from eval_ru_poetry import synthesize_prompt
 from ru_text import normalize_ru_eval
 
 model_dir, refs_path, out_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 voice_filter = sys.argv[4].strip().lower()
 custom_text = sys.argv[5].strip()
+chunk_lines = int(sys.argv[6])
+chunk_pause_ms = int(sys.argv[7])
 
 refs = [json.loads(ln) for ln in refs_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 if voice_filter and voice_filter != "all":
@@ -1019,10 +1058,10 @@ if custom_text:
     prompts = [("custom", custom_text)]
 else:
     prompts = [
-        ("stanza", "Мороз и солнце; день чудесный!\nЕщё ты дремлешь, друг прелестный —\nПора, красавица, проснись!"),
-        ("short_hint", "Отлично, теперь следующая строфа."),
-        ("homograph_stressed", "Стари\u0301нный за\u0301мок стоя\u0301л на горе\u0301, а замо\u0301к на дверях заржаве\u0301л."),
-        ("homograph_unstressed", "Старинный замок стоял на горе, а замок на дверях заржавел."),
+        ("stanza_pushkin", "Моро\u0301з и со\u0301лнце; день чуде\u0301сный!\nЕщё ты дре\u0301млешь, друг преле\u0301стный —\nПора\u0301, краса\u0301вица, просни\u0301сь:\nОткро\u0301й сомкну\u0301ты не\u0301гой взо\u0301ры."),
+        ("stanza_lukomorye", "У лукомо\u0301рья дуб зелёный;\nЗлата\u0301я цепь на ду\u0301бе том:\nИ днём и но\u0301чью кот учёный\nВсё хо\u0301дит по цепи\u0301 круго\u0301м."),
+        ("homograph_stressed", "Стари\u0301нный за\u0301мок стоя\u0301л на холме\u0301, а тяжёлый замо\u0301к на воро\u0301тах заржаве\u0301л."),
+        ("homograph_unstressed", "Старинный замок стоял на холме, а тяжёлый замок на воротах заржавел."),
     ]
 
 tts = NeuTTSMini(
@@ -1037,13 +1076,13 @@ for r in refs:
     name = r["speaker_id"].replace("dialogs_", "")
     tts.add_voice(name, r["audio_path"], normalize_ru_eval(r["text"]))
     for cat, raw in prompts:
-        norm = normalize_ru_eval(raw)
-        t0 = time.perf_counter()
-        audio = tts.infer(norm, speaker=name)
-        elapsed = time.perf_counter() - t0
-        wav = np.asarray(audio, dtype=np.float32)
-        if wav.ndim > 1:
-            wav = wav.mean(axis=1)
+        wav, elapsed = synthesize_prompt(
+            tts,
+            raw,
+            speaker=name,
+            chunk_lines=chunk_lines,
+            chunk_pause_ms=chunk_pause_ms,
+        )
         dur = wav.size / 24000.0
         rtf = elapsed / max(dur, 1e-4)
         out_wav = out_dir / f"{name}_{cat}.wav"
@@ -1055,10 +1094,13 @@ PY
 stage_eval() {
   local results_json="${WORK_DIR}/eval_ru_results.json"
   local backbone="${RELEASE_DIR}/neutts-backbone-q8_0.gguf"
+  local refs
+  refs="$(resolve_refs_file)"
   if ! is_forced \
     && [ -s "${results_json}" ] \
     && [ -f "${backbone}" ] \
-    && [ "${results_json}" -nt "${backbone}" ]; then
+    && [ "${results_json}" -nt "${backbone}" ] \
+    && [ "${results_json}" -nt "${refs}" ]; then
     echo "[eval] Evaluation results already up-to-date (${results_json}); skipping (set FORCE=1 to re-eval)."
     return
   fi
@@ -1066,14 +1108,17 @@ stage_eval() {
   if [ "${EVAL_ASR_BACKEND}" = "gigaam" ]; then
     ensure_gigaam_installed
   fi
+  echo "[eval] Using refs=${refs} | chunk_lines=${EVAL_CHUNK_LINES}"
   python3 "${SCRIPT_DIR}/eval_ru_poetry.py" \
     --model-dir "${RELEASE_DIR}" \
-    --refs "${DATA_DIR}/refs_dialogs.jsonl" \
+    --refs "${refs}" \
     --prompts "${SCRIPT_DIR}/benchmarks/ru_poetry_prompts.jsonl" \
     --finetune-repo "${FINETUNE_DIR}" \
     --asr-backend "${EVAL_ASR_BACKEND}" \
     --gigaam-model "${EVAL_GIGAAM_MODEL}" \
     --gigaam-cache-dir "${LIBRIVOX_POETRY_DIR}/gigaam_models" \
+    --chunk-lines "${EVAL_CHUNK_LINES}" \
+    --chunk-pause-ms "${EVAL_CHUNK_PAUSE_MS}" \
     --wav-dir "${WORK_DIR}/eval_wavs" \
     --out-json "${results_json}"
 }
@@ -1090,6 +1135,7 @@ case "${stage}" in
   train-r2) stage_train_r2 ;;
   soup) stage_soup ;;
   patch-runtime) stage_patch_runtime ;;
+  select-refs) stage_select_refs ;;
   voices) stage_voices ;;
   preview) stage_preview ;;
   eval) stage_eval ;;
@@ -1103,11 +1149,12 @@ case "${stage}" in
     stage_train_r2
     stage_soup
     stage_patch_runtime
+    stage_select_refs
     stage_voices
     stage_eval
     ;;
   *)
-    echo "Usage: $0 {setup|fetch-poetry|prepare|audit|synth|pack|train-r1|train-r2|soup|patch-runtime|voices|preview|eval|all}" >&2
+    echo "Usage: $0 {setup|fetch-poetry|prepare|audit|synth|pack|train-r1|train-r2|soup|patch-runtime|select-refs|voices|preview|eval|all}" >&2
     exit 1
     ;;
 esac
