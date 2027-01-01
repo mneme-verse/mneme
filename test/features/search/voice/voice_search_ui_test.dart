@@ -1209,6 +1209,12 @@ void main() {
         expect(field.maxLines, 3);
         expect(field.keyboardType, TextInputType.text);
         expect(field.textInputAction, TextInputAction.search);
+        expect(field.decoration?.border, InputBorder.none);
+        expect(field.decoration?.enabledBorder, InputBorder.none);
+        expect(field.decoration?.focusedBorder, InputBorder.none);
+        expect(field.decoration?.disabledBorder, InputBorder.none);
+        expect(field.decoration?.errorBorder, InputBorder.none);
+        expect(field.decoration?.focusedErrorBorder, InputBorder.none);
 
         final scheme = Theme.of(
           tester.element(find.byKey(const ValueKey('test-mic-btn'))),

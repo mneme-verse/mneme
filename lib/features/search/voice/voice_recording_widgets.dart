@@ -347,6 +347,11 @@ class _VoiceSearchBarState extends State<VoiceSearchBar> {
                             vertical: 10,
                           ),
                           border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          errorBorder: InputBorder.none,
+                          focusedErrorBorder: InputBorder.none,
                           hintText: effectiveHint,
                           hintStyle: theme.textTheme.bodyLarge?.copyWith(
                             color: scheme.onSurfaceVariant,
