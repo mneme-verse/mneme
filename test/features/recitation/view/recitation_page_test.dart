@@ -252,11 +252,53 @@ void main() {
       await tester.pump();
       when(
         () => bindings.streamText(any()),
-      ).thenReturn('Once upon a banana');
+      ).thenReturn('Once upon a banana dreary');
       audio.pushChunk(pcm16(1600));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('tally-substituted')), findsOneWidget);
     });
+
+    testWidgets(
+      'defers trailing partial word in summary until next word or stop',
+      (tester) async {
+        final driver = openDriver();
+        addTearDown(driver.dispose);
+        await pumpPage(tester, driver);
+        await tester.pump();
+        await tester.pump();
+
+        // Trailing half-recognized word is deferred in both poem body and
+        // summary header while listening.
+        when(
+          () => bindings.streamText(any()),
+        ).thenReturn('Once upon a mid');
+        audio.pushChunk(pcm16(1600));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('tally-substituted')), findsNothing);
+        expect(find.text('100%'), findsOneWidget);
+        expect(find.byKey(const ValueKey('heard-3')), findsNothing);
+
+        // Once another word arrives after a mistake, both update.
+        when(
+          () => bindings.streamText(any()),
+        ).thenReturn('Once upon a banana mid');
+        audio.pushChunk(pcm16(1600));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('tally-substituted')), findsOneWidget);
+        expect(find.text('75%'), findsOneWidget);
+        expect(find.byKey(const ValueKey('heard-4')), findsNothing);
+
+        // Stopping finalizes recognition so the trailing word is reported.
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('tally-substituted')), findsOneWidget);
+        expect(find.text('60%'), findsOneWidget);
+        expect(find.byKey(const ValueKey('heard-4')), findsOneWidget);
+      },
+    );
 
     testWidgets('a take locates the poem and reports feedback', (
       tester,
@@ -1472,8 +1514,186 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'tapping author link while listening stops mic and exits listening UI',
+      (tester) async {
+        String? tappedAuthor;
+        final driver = openDriver();
+        addTearDown(driver.dispose);
+        await tester.pumpWidget(
+          RepositoryProvider<PoetryRepository>.value(
+            value: poetry,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                driver: driver,
+                player: _FakeRecordingPlayer(),
+                onAuthorTap: (author) => tappedAuthor = author,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        when(
+          () => bindings.streamText(any()),
+        ).thenReturn('Once upon a midnight');
+        audio.pushChunk(pcm16(1600));
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.stop), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-located-author-link')),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tappedAuthor, isA<String>());
+        expect(driver.isListening, isFalse);
+        expect(find.byIcon(Icons.mic), findsOneWidget);
+        expect(find.byIcon(Icons.stop), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'canceling download and retrying ignores stale canceled start',
+      (tester) async {
+        const recordChannel = MethodChannel('com.llfbandit.record/messages');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              ..setMockMethodCallHandler(recordChannel, (_) async => null);
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(recordChannel, null);
+        });
+        final firstInstall = Completer<File>();
+        final secondInstall = Completer<File>();
+        var callCount = 0;
+        final resources = _MockResourceRepository();
+        final statesController = StreamController<ResourceState>.broadcast();
+        addTearDown(statesController.close);
+        when(() => resources.states).thenAnswer((_) => statesController.stream);
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.modelFile(any())).thenReturn(File('/tmp/m.gguf'));
+        when(() => resources.cancel(any())).thenAnswer((_) {
+          if (!firstInstall.isCompleted) {
+            firstInstall.completeError(
+              const InstallCanceledException('canceled'),
+            );
+          }
+        });
+        final ruModel = speechModelById(russianSpeechModelId)!;
+        when(() => resources.installSpeechModel(ruModel)).thenAnswer((_) {
+          callCount++;
+          return callCount == 1 ? firstInstall.future : secondInstall.future;
+        });
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'ru',
+                autoStart: false,
+                player: _FakeRecordingPlayer(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // First start triggers download confirmation dialog.
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Cancel download while firstInstall is still pending.
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-download-cancel')),
+        );
+        await tester.pumpAndSettle();
+
+        // Immediately retry; second start enters downloading state.
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+          findsOneWidget,
+        );
+
+        // Now let the first canceled future finish; it must NOT clear the
+        // second start's progress bar.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'switching language chip updates cubit language filter',
+      (tester) async {
+        final mockRepo = _MockPoetryRepo();
+        final seen = <String?>[];
+        when(
+          () => mockRepo.findCandidatePassages(
+            any(),
+            language: any(named: 'language'),
+          ),
+        ).thenAnswer((inv) async {
+          seen.add(inv.namedArguments[#language] as String?);
+          return const [];
+        });
+        when(
+          () => mockRepo.onPoemsDownloaded,
+        ).thenAnswer((_) => const Stream<Set<String>>.empty());
+
+        final driver = _RecordingVocabDriver(onVocab: (_) {}, audio: audio);
+        await tester.pumpWidget(
+          RepositoryProvider<PoetryRepository>.value(
+            value: mockRepo,
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'ru',
+                availableLanguages: const ['ru', 'en'],
+                driver: driver,
+                player: _FakeRecordingPlayer(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('recitation-lang-en')));
+        await tester.pumpAndSettle();
+        await driver.onTranscript('once upon a midnight');
+        await tester.pump();
+        expect(seen, contains('en'));
+      },
+    );
   });
 }
+
+class _MockPoetryRepo extends Mock implements PoetryRepository {}
 
 class _NoopShardLoader implements CorpusShardLoader {
   @override

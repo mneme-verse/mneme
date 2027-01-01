@@ -1500,6 +1500,97 @@ void main() {
         expect(probeCubit.state.located?.poemId, 1);
       },
     );
+
+    test('scores 1:M spoken numbers at 1.0 in partial recitation', () async {
+      const body =
+          'In 1984 the moon was bright and clear over the silent valley';
+      final numNormalizer = CldrNumberNormalizer(
+        loadAsset: (path) => File(path).readAsString(),
+      );
+      when(
+        () => poetryRepository.findCandidatePassages(any()),
+      ).thenAnswer(
+        (_) async => [candidate(body: body, language: 'en', endToken: 12)],
+      );
+      final numCubit = RecitationCubit(
+        poetryRepository: poetryRepository,
+        numberNormalizer: numNormalizer,
+      );
+      addTearDown(numCubit.close);
+      numCubit.start();
+      await numCubit.onTranscript('in nineteen eighty four the moon');
+      expect(numCubit.state.located, isNotNull);
+      expect(numCubit.state.score, 1.0);
+    });
+
+    test('reduces partial recitation score when a word is skipped', () async {
+      when(
+        () => poetryRepository.findCandidatePassages(any()),
+      ).thenAnswer((_) async => [candidate()]);
+      final skipCubit = RecitationCubit(poetryRepository: poetryRepository);
+      addTearDown(skipCubit.close);
+      skipCubit.start();
+      // 4 matched (once, upon, midnight, dreary) + 1 skipped (a) = 4/5 = 0.8.
+      await skipCubit.onTranscript('once upon midnight dreary');
+      expect(skipCubit.state.located, isNotNull);
+      expect(skipCubit.state.score, 0.8);
+    });
+
+    test('preloads number normalizer on fast extension path', () async {
+      const body = 'Once upon a midnight dreary in 19 the moon was bright';
+      var loads = 0;
+      final numNormalizer = CldrNumberNormalizer(
+        loadAsset: (path) {
+          loads++;
+          return File(path).readAsString();
+        },
+      );
+      when(
+        () => poetryRepository.findCandidatePassages(any()),
+      ).thenAnswer(
+        (_) async => [candidate(body: body, language: 'en', endToken: 4)],
+      );
+      final extCubit = RecitationCubit(
+        poetryRepository: poetryRepository,
+        numberNormalizer: numNormalizer,
+      );
+      addTearDown(extCubit.close);
+      extCubit.start();
+      // Initial locate window [0, 4) has no digits.
+      await extCubit.onTranscript('once upon a midnight');
+      expect(extCubit.state.located, isNotNull);
+      expect(loads, 0);
+      // Fast extension path extends past token 4 and sees expected '19'.
+      await extCubit.onTranscript('once upon a midnight dreary in nineteen');
+      expect(loads, greaterThan(0));
+      expect(extCubit.state.feedback[6].verdict, WordVerdict.correct);
+      expect(extCubit.state.score, 1.0);
+    });
+
+    test('setLanguageFilter updates language passed to repository', () async {
+      final seen = <String?>[];
+      when(
+        () => poetryRepository.findCandidatePassages(
+          any(),
+          language: any(named: 'language'),
+        ),
+      ).thenAnswer((inv) async {
+        seen.add(inv.namedArguments[#language] as String?);
+        return const [];
+      });
+      final langCubit = RecitationCubit(
+        poetryRepository: poetryRepository,
+        languageFilter: 'ru',
+      );
+      addTearDown(langCubit.close);
+      langCubit.start();
+      await langCubit.onTranscript('hello world test');
+      langCubit.setLanguageFilter('en');
+      await langCubit.onTranscript('hello world test');
+      langCubit.setLanguageFilter('');
+      await langCubit.onTranscript('hello world test');
+      expect(seen, ['ru', 'en', null]);
+    });
   });
 }
 

@@ -59,6 +59,24 @@ typedef _ResolvedToken = ({
   _TokenTransition? transition,
 });
 
+/// Returns the token index of a trailing substituted word in [feedback]
+/// that should be deferred while live streaming so half-recognized words
+/// do not flash as errors, or `null` if none should be deferred.
+int? deferredTrailingErrorToken(
+  List<WordFeedback> feedback, {
+  required bool deferTrailingError,
+}) {
+  if (!deferTrailingError) return null;
+  for (var i = feedback.length - 1; i >= 0; i--) {
+    final item = feedback[i];
+    if (item.verdict == WordVerdict.pending) continue;
+    return item.verdict == WordVerdict.wrong && item.heard != null
+        ? item.tokenIndex
+        : null;
+  }
+  return null;
+}
+
 /// Renders a located poem with its original line breaks, punctuation, and
 /// inline word-level recitation feedback.
 ///
@@ -142,21 +160,17 @@ class _RecitationPoemTextState extends State<RecitationPoemText>
     int spokenFrontier,
   })
   _analyzeFeedback(RecitationPoemText widget) {
-    final feedbackByToken = <int, WordFeedback>{
-      for (final item in widget.feedback) item.tokenIndex: item,
-    };
-    final nonPending = <int>[
-      for (final item in widget.feedback)
-        if (item.verdict != WordVerdict.pending) item.tokenIndex,
-    ];
-    if (widget.deferTrailingError && nonPending.isNotEmpty) {
-      final trailingIndex = nonPending.last;
-      final trailing = feedbackByToken[trailingIndex];
-      if (trailing != null &&
-          trailing.verdict == WordVerdict.wrong &&
-          trailing.heard != null) {
-        feedbackByToken.remove(trailingIndex);
-        nonPending.removeLast();
+    final deferredToken = deferredTrailingErrorToken(
+      widget.feedback,
+      deferTrailingError: widget.deferTrailingError,
+    );
+    final feedbackByToken = <int, WordFeedback>{};
+    final nonPending = <int>[];
+    for (final item in widget.feedback) {
+      if (item.tokenIndex == deferredToken) continue;
+      feedbackByToken[item.tokenIndex] = item;
+      if (item.verdict != WordVerdict.pending) {
+        nonPending.add(item.tokenIndex);
       }
     }
     final firstRecited = nonPending.isEmpty ? null : nonPending.first;
