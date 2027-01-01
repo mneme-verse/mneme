@@ -71,6 +71,61 @@ def score_poetry_ref(
     return is_primary, score
 
 
+def _probe_audio_duration(path_str: str) -> float:
+    try:
+        import soundfile as sf
+
+        return float(sf.info(path_str).duration)
+    except Exception:
+        return 0.0
+
+
+def load_cache_metadata(manifest_path: Path) -> dict[str, dict[str, Any]]:
+    """Load auxiliary metadata (`duration_s`, `emotion`) from sibling `cache/*.jsonl` if present."""
+    cache_dir = manifest_path.parent / "cache"
+    meta_by_id: dict[str, dict[str, Any]] = {}
+    if not cache_dir.is_dir():
+        return meta_by_id
+    for name in ("dialogs.jsonl", "librivox_poetry.jsonl"):
+        p = cache_dir / name
+        if not p.is_file():
+            continue
+        try:
+            for ln in p.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                row = json.loads(ln)
+                uid = str(row.get("id") or "")
+                if uid:
+                    meta_by_id[uid] = row
+        except Exception:
+            continue
+    return meta_by_id
+
+
+def enrich_rows_from_cache(
+    rows: list[dict[str, Any]],
+    cache_meta: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge `duration_s` and `emotion` from per-source cache records into cleaned manifest rows."""
+    if not cache_meta:
+        return rows
+    enriched: list[dict[str, Any]] = []
+    for r in rows:
+        uid = str(r.get("id") or "")
+        aux = cache_meta.get(uid)
+        if aux is None:
+            enriched.append(r)
+            continue
+        merged = dict(r)
+        if "duration_s" not in merged and "duration_s" in aux:
+            merged["duration_s"] = aux["duration_s"]
+        if "emotion" not in merged and "emotion" in aux:
+            merged["emotion"] = aux["emotion"]
+        enriched.append(merged)
+    return enriched
+
+
 def select_refs_from_rows(
     rows: list[dict[str, Any]],
     *,
@@ -80,12 +135,17 @@ def select_refs_from_rows(
     lvp_male: int = 2,
     lvp_female: int = 2,
     check_files: bool = True,
+    duration_fn=None,
 ) -> list[dict[str, Any]]:
     """Pick best declarative/poetry reference per Dialogs speaker plus top LibriVox poetry readers."""
+    probe_dur = duration_fn if duration_fn is not None else _probe_audio_duration
     by_spk: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for r in rows:
         spk = str(r.get("speaker_id") or "").strip()
         if not spk:
+            continue
+        src = str(r.get("source") or "")
+        if src not in ("dialogs", "librivox_poetry"):
             continue
         if check_files:
             ap = Path(str(r.get("audio_path") or ""))
@@ -94,21 +154,34 @@ def select_refs_from_rows(
         by_spk[spk].append(r)
 
     def _best_clip_for_speaker(clips: list[dict[str, Any]], source: str) -> tuple[float, dict[str, Any]] | None:
+        # Sort by SNR descending first so lazy audio header probing inspects clean clips first.
+        ordered = sorted(clips, key=lambda c: float(c.get("snr_proxy_db") or 0.0), reverse=True)
         primary: list[tuple[float, dict[str, Any]]] = []
         fallback: list[tuple[float, dict[str, Any]]] = []
-        for r in clips:
-            dur = float(r.get("duration_s") or 0.0)
-            if not (min_dur <= dur <= max_dur):
-                continue
+        probed = 0
+        for r in ordered:
             text = str(r.get("text") or "").strip()
-            if len(text.split()) < 6:
+            n_words = len(text.split())
+            if n_words < 6 or n_words > 30:
+                continue
+            raw_dur = r.get("duration_s")
+            if raw_dur is None:
+                # Cap lazy soundfile.info probes per speaker once we have plenty of primary candidates.
+                if len(primary) >= 12 and probed >= 40:
+                    break
+                dur = float(probe_dur(str(r.get("audio_path") or "")))
+                probed += 1
+            else:
+                dur = float(raw_dur)
+            if not (min_dur <= dur <= max_dur):
                 continue
             snr = float(r.get("snr_proxy_db") or 20.0)
             emotion = str(r.get("emotion") or "").strip().lower()
             is_prim, sc = score_poetry_ref(text, dur, snr, source=source, emotion=emotion)
+            rec_with_dur = r if raw_dur is not None else dict(r, duration_s=dur)
             if is_prim:
-                primary.append((sc, r))
-            fallback.append((sc, r))
+                primary.append((sc, rec_with_dur))
+            fallback.append((sc, rec_with_dur))
         pool = primary if primary else fallback
         if not pool:
             return None
@@ -203,6 +276,9 @@ def main() -> None:
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
 
     rows = [json.loads(ln) for ln in manifest_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    cache_meta = load_cache_metadata(manifest_path)
+    if cache_meta:
+        rows = enrich_rows_from_cache(rows, cache_meta)
     selected = select_refs_from_rows(
         rows,
         min_dur=args.min_dur,

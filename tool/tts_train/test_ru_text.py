@@ -414,6 +414,59 @@ class TestSelectPoetryRefs(unittest.TestCase):
         self.assertIn("poetry_female_1_ref", by_id)
         self.assertEqual(by_id["poetry_female_1_ref"]["orig_speaker_id"], "lvp_female_top")
 
+    def test_cleaned_manifest_enriches_from_cache_and_duration_fallback(self) -> None:
+        import json
+        import tempfile
+        import select_poetry_refs as spr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            manifest_path = root / "train.jsonl"
+
+            # Cleaned train.jsonl rows have NO duration_s or emotion (stripped by _clean_row).
+            cleaned_rows = [
+                {
+                    "id": "d_poem",
+                    "source": "dialogs",
+                    "speaker_id": "dialogs_sveta",
+                    "gender": "female",
+                    "audio_path": "/fake/d_poem.flac",
+                    "text": f"Ти{COMBINING_ACUTE}хо све{COMBINING_ACUTE}тит луна{COMBINING_ACUTE} над спя{COMBINING_ACUTE}щим ле{COMBINING_ACUTE}сом в ночи{COMBINING_ACUTE}.",
+                    "snr_proxy_db": 33.0,
+                },
+                {
+                    "id": "d_fallback",
+                    "source": "dialogs",
+                    "speaker_id": "dialogs_masha",
+                    "gender": "female",
+                    "audio_path": "/fake/d_fallback.flac",
+                    "text": f"Вечере{COMBINING_ACUTE}ет над ти{COMBINING_ACUTE}хою реко{COMBINING_ACUTE}й в ста{COMBINING_ACUTE}ром са{COMBINING_ACUTE}ду.",
+                    "snr_proxy_db": 31.0,
+                },
+            ]
+            manifest_path.write_text("\n".join(json.dumps(r) for r in cleaned_rows) + "\n", encoding="utf-8")
+            # Cache only has d_poem (not d_fallback) so both code paths are exercised.
+            (cache_dir / "dialogs.jsonl").write_text(
+                json.dumps({"id": "d_poem", "duration_s": 6.1, "emotion": "poem"}) + "\n",
+                encoding="utf-8",
+            )
+
+            cache_meta = spr.load_cache_metadata(manifest_path)
+            enriched = spr.enrich_rows_from_cache(cleaned_rows, cache_meta)
+            selected = spr.select_refs_from_rows(
+                enriched,
+                lvp_male=0,
+                lvp_female=0,
+                check_files=False,
+                duration_fn=lambda p: 5.8 if p.endswith("d_fallback.flac") else 0.0,
+            )
+            by_id = {r["ref_id"]: r for r in selected}
+            self.assertEqual(by_id["dialogs_sveta_ref"]["emotion"], "poem")
+            self.assertAlmostEqual(by_id["dialogs_sveta_ref"]["duration_s"], 6.1)
+            self.assertAlmostEqual(by_id["dialogs_masha_ref"]["duration_s"], 5.8)
+
 
 if __name__ == "__main__":
     unittest.main()
