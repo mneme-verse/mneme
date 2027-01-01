@@ -1170,7 +1170,7 @@ def run_e2e(
             complete_english_onboarding(long_page)
 
             click_semantic(long_page, "Search or recite", role="button")
-            wait_for_text(long_page, "Listening", timeout_s=120)
+            wait_for_text(long_page, "Stop", timeout_s=120)
 
             max_correct = 0
             saw_title = False
