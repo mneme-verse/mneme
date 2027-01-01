@@ -1076,6 +1076,27 @@ void main() {
               .text,
           contains('gentle dawn'),
         );
+
+        // Escalate again -> Stop saves/reloads study state; Clear exits inline.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await fakeDriver2.onTranscript(
+            'Line 1 about gentle dawn and quiet sky\n'
+            'Line 2 about gentle dawn and quiet sky',
+          );
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
       },
     );
 

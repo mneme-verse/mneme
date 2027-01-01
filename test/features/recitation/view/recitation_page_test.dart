@@ -1801,23 +1801,34 @@ void main() {
         expect(find.byKey(const ValueKey('recitation-lang-ru')), findsNothing);
         expect(find.byKey(const ValueKey('recitation-lang-en')), findsNothing);
 
-        final scheme = Theme.of(
-          tester.element(find.byType(FloatingActionButton)),
-        ).colorScheme;
-        final idleFab = tester.widget<FloatingActionButton>(
-          find.byType(FloatingActionButton),
+        final micFinder = find.byKey(const ValueKey('recitation-voice-button'));
+        final micButtonFinder = find.descendant(
+          of: micFinder,
+          matching: find.byType(IconButton),
         );
-        expect(idleFab.backgroundColor, scheme.primaryContainer);
-        expect(idleFab.foregroundColor, scheme.onPrimaryContainer);
+        final scheme = Theme.of(tester.element(micFinder)).colorScheme;
+        final idleButton = tester.widget<IconButton>(micButtonFinder);
+        expect(
+          idleButton.style?.backgroundColor?.resolve({}),
+          scheme.primaryContainer,
+        );
+        expect(
+          idleButton.style?.foregroundColor?.resolve({}),
+          scheme.onPrimaryContainer,
+        );
 
-        // Start listening -> primary Stop FAB, shared VoiceWaveform, cancel X.
-        await tester.tap(find.byType(FloatingActionButton));
+        // Start listening -> primary Stop button, waveform, cancel X.
+        await tester.tap(micButtonFinder);
         await tester.pumpAndSettle();
-        final stopFab = tester.widget<FloatingActionButton>(
-          find.byType(FloatingActionButton),
+        final stopButton = tester.widget<IconButton>(micButtonFinder);
+        expect(
+          stopButton.style?.backgroundColor?.resolve({}),
+          scheme.primary,
         );
-        expect(stopFab.backgroundColor, scheme.primary);
-        expect(stopFab.foregroundColor, scheme.onPrimary);
+        expect(
+          stopButton.style?.foregroundColor?.resolve({}),
+          scheme.onPrimary,
+        );
         expect(
           find.byKey(const ValueKey('recitation-audio-level')),
           findsOneWidget,

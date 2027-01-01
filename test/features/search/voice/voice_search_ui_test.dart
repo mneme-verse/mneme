@@ -606,10 +606,27 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         expect(find.byType(RecitationPage), findsOneWidget);
-        await tester.tap(find.byTooltip('Stop'));
+        driver!.onAudioLevel?.call(0.6);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
         await tester.pumpAndSettle();
 
         expect(await study.isStudyingPoem('en:poem:1'), isTrue);
+
+        // Restart inline recitation directly from VoiceSearchBar, cancel, then
+        // close via Clear when idle.
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('home-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
       },
     );
 
@@ -939,6 +956,46 @@ void main() {
           find.byKey(const ValueKey('recitation-back-to-search')),
         );
         await tester.pumpAndSettle();
+
+        // Escalate -> Stop triggers onStudyChanged; Clear closes inline view.
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('author-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
+
+        // Escalate -> typing exits inline recitation back to author search.
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(RecitationPage), findsOneWidget);
+        await tester.enterText(
+          find.descendant(
+            of: find.byKey(const ValueKey('author-search-input')),
+            matching: find.byType(TextField),
+          ),
+          'sunlight',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(RecitationPage), findsNothing);
 
         // Author switch cancels active voice search cleanly.
         await tester.tap(

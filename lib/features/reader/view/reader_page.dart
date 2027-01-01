@@ -226,6 +226,11 @@ class _ReaderViewState extends State<ReaderView> {
   final GlobalKey _bodyKey = GlobalKey();
   AppPreferencesCubit? _prefsCubit;
   VoiceSearchController? _voice;
+  RecitationHandoff? _activeRecitation;
+  String? _recitationLanguage;
+  String? _recitationModelId;
+  final RecitationSessionController _recitationController =
+      RecitationSessionController();
   Poem? _activePoem;
   String? _activePoemKey;
   String? _activePoemLanguage;
@@ -319,6 +324,13 @@ class _ReaderViewState extends State<ReaderView> {
     _setQueryFromVoice(query);
   }
 
+  void _closeInlineRecitation() {
+    _recitationController.reset();
+    _activeRecitation = null;
+    _recitationLanguage = null;
+    _recitationModelId = null;
+  }
+
   void _handleVoiceEscalation(RecitationHandoff handoff) {
     if (!mounted) {
       // coverage:ignore-start
@@ -327,38 +339,20 @@ class _ReaderViewState extends State<ReaderView> {
       return;
       // coverage:ignore-end
     }
-    final poem = _activePoem;
     final lang = _voice?.activeLanguage ?? 'en';
     final modelId = resolveSpeechModelForVoice(
       context,
       language: lang,
       overrideModelId: widget.speechModelId,
     );
-    unawaited(
-      Navigator.of(context)
-          .push(
-            RecitationPage.route(
-              handoff: handoff,
-              language: lang,
-              availableLanguages: [lang],
-              modelId: modelId,
-              target: _buildRecitationTarget(),
-              escalatedFromSearch: true,
-              onBackToSearch: _applyReturnedSearchQuery,
-              onAuthorTap: onAuthorTap,
-            ),
-          )
-          .then((_) async {
-            if (!mounted || poem == null) return;
-            _prepareReloadRestore();
-            await context.read<ReaderCubit>().load(
-              poem.id,
-              poemKey: poem.poemKey,
-              language: poem.language,
-            );
-            onStudyChanged?.call();
-          }),
+    _recitationController.prepareForHandoff(
+      isListening: handoff.driver.isListening,
     );
+    setState(() {
+      _activeRecitation = handoff;
+      _recitationLanguage = lang;
+      _recitationModelId = modelId;
+    });
   }
 
   T? _maybeRead<T>(BuildContext context) {
@@ -503,6 +497,7 @@ class _ReaderViewState extends State<ReaderView> {
     _stopVoiceIfOpen();
     _voice?.discardPendingFinalTranscript();
     setState(() {
+      _closeInlineRecitation();
       _query = value;
       if (value.trim().isNotEmpty) _externalSearchDismissed = false;
       _activeMatchIndex = 0;
@@ -686,6 +681,7 @@ class _ReaderViewState extends State<ReaderView> {
       );
     }
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
+    _recitationController.dispose();
     _voice?.dispose();
     _searchFocusNode.dispose();
     _searchController.dispose();
@@ -811,6 +807,25 @@ class _ReaderViewState extends State<ReaderView> {
         ? '0/0'
         : '${_activeMatchIndex + 1}/${_matches.length}';
 
+    Widget clearButton() => IconButton(
+      key: const ValueKey('reader-search-clear'),
+      style: _searchBarActionStyle,
+      tooltip: l10n.clearSearch,
+      icon: const Icon(Icons.close, size: 20),
+      onPressed: () {
+        if (_activeRecitation != null) {
+          setState(_closeInlineRecitation);
+          _clearSearchQuery();
+          return;
+        }
+        if (voice != null && voice.isOpen) {
+          unawaited(voice.cancel(clearTranscript: true));
+          return;
+        }
+        _clearSearchQuery();
+      },
+    );
+
     List<Widget> queryControls({required bool showClear}) => [
       if (hasQuery) ...[
         Padding(
@@ -838,20 +853,7 @@ class _ReaderViewState extends State<ReaderView> {
           icon: const Icon(Icons.keyboard_arrow_down, size: 20),
           onPressed: _matches.length > 1 ? _nextMatch : null,
         ),
-        if (showClear)
-          IconButton(
-            key: const ValueKey('reader-search-clear'),
-            style: _searchBarActionStyle,
-            tooltip: l10n.clearSearch,
-            icon: const Icon(Icons.close, size: 20),
-            onPressed: () {
-              if (voice != null && voice.isOpen) {
-                unawaited(voice.cancel(clearTranscript: true));
-                return;
-              }
-              _clearSearchQuery();
-            },
-          ),
+        if (showClear) clearButton(),
       ],
     ];
 
@@ -874,15 +876,18 @@ class _ReaderViewState extends State<ReaderView> {
     }
 
     return ListenableBuilder(
-      listenable: voice,
+      listenable: Listenable.merge([voice, _recitationController]),
       builder: (context, _) {
-        final voiceState = switch (voice.phase) {
-          VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
-          VoiceSearchPhase.preparing ||
-          VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
-          VoiceSearchPhase.idle ||
-          VoiceSearchPhase.error => VoiceButtonVisualState.idle,
-        };
+        final isReciting = _activeRecitation != null;
+        final voiceState = isReciting
+            ? _recitationController.voiceState
+            : switch (voice.phase) {
+                VoiceSearchPhase.listening => VoiceButtonVisualState.listening,
+                VoiceSearchPhase.preparing ||
+                VoiceSearchPhase.downloading => VoiceButtonVisualState.busy,
+                VoiceSearchPhase.idle ||
+                VoiceSearchPhase.error => VoiceButtonVisualState.idle,
+              };
         final isListening = voiceState == VoiceButtonVisualState.listening;
         return VoiceSearchBar(
           key: const ValueKey('reader-search-input'),
@@ -890,16 +895,25 @@ class _ReaderViewState extends State<ReaderView> {
           focusNode: _searchFocusNode,
           hintText: l10n.searchOrReciteHint,
           voiceState: voiceState,
-          audioLevel: voice.audioLevel,
-          silenceProgress: voice.silenceProgress,
+          isFinalizing: isReciting && _recitationController.isFinalizing,
+          audioLevel: isReciting
+              ? _recitationController.audioLevel
+              : voice.audioLevel,
+          silenceProgress: isReciting ? null : voice.silenceProgress,
           voiceButtonKey: const ValueKey('reader-voice-search-button'),
-          onVoicePressed: () => unawaited(_toggleVoiceSearch()),
+          onVoicePressed: isReciting
+              ? _recitationController.toggle
+              : () => unawaited(_toggleVoiceSearch()),
           onVoiceCancel: isListening
-              ? () => unawaited(voice.cancel(clearTranscript: true))
+              ? (isReciting
+                    ? _recitationController.cancel
+                    : () => unawaited(voice.cancel(clearTranscript: true)))
               : null,
           onChanged: _onSearchChanged,
           onSubmitted: onSubmitted,
-          trailing: queryControls(showClear: !isListening),
+          trailing: isReciting
+              ? [if (hasQuery && !isListening) clearButton()]
+              : queryControls(showClear: !isListening),
         );
       },
     );
@@ -907,7 +921,7 @@ class _ReaderViewState extends State<ReaderView> {
 
   Widget? _buildVoiceDock(BuildContext context) {
     final voice = _voice;
-    if (voice == null || reviewMode) return null;
+    if (voice == null || reviewMode || _activeRecitation != null) return null;
     final lang =
         _activePoemLanguage ?? _prefsCubit?.state.lastVoiceLanguage ?? 'en';
     String? resolveModel(String selectedLang) => resolveSpeechModelForVoice(
@@ -1051,34 +1065,83 @@ class _ReaderViewState extends State<ReaderView> {
           _cachedMatchQuery = null;
         }
         final isCustom = loaded != null && isUserPoemKey(loaded.poem.poemKey);
-        final body = NotificationListener<ScrollEndNotification>(
-          onNotification: (notification) {
-            _saveOffsetIfChanged(_activePoemKey, notification.metrics.pixels);
-            return false;
-          },
-          child: _ReaderBody(
-            state: state,
-            scrollController: _scrollController,
-            bodyKey: _bodyKey,
-            matches: _matches,
-            activeMatchIndex: _activeMatchIndex,
-            onRetry: () => unawaited(context.read<ReaderCubit>().retry()),
-            onAuthorTap: (author) {
-              _stopVoiceIfOpen();
-              final callback = onAuthorTap;
-              if (callback != null) {
-                callback(author);
-              } else {
-                Navigator.of(context).push(
-                  AuthorPage.route(
-                    authorName: author,
-                    activeLanguages: [loaded!.poem.language],
-                    speechModelId: widget.speechModelId,
+        final activePoem = _activePoem;
+        final body = AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          child: _activeRecitation != null
+              ? RecitationPage(
+                  key: ObjectKey(_activeRecitation),
+                  embedded: true,
+                  sessionController: _recitationController,
+                  handoff: _activeRecitation,
+                  language: _recitationLanguage,
+                  availableLanguages: [?_recitationLanguage],
+                  modelId: _recitationModelId,
+                  target: _buildRecitationTarget(),
+                  escalatedFromSearch: true,
+                  onAuthorTap: onAuthorTap,
+                  onStudyChanged: () {
+                    if (!mounted || activePoem == null) return;
+                    _prepareReloadRestore();
+                    unawaited(
+                      context.read<ReaderCubit>().load(
+                        activePoem.id,
+                        poemKey: activePoem.poemKey,
+                        language: activePoem.language,
+                      ),
+                    );
+                    onStudyChanged?.call();
+                  },
+                  onBackToSearch: (query) {
+                    if (!mounted) return;
+                    setState(_closeInlineRecitation);
+                    _applyReturnedSearchQuery(query);
+                    if (activePoem != null) {
+                      _prepareReloadRestore();
+                      unawaited(
+                        context.read<ReaderCubit>().load(
+                          activePoem.id,
+                          poemKey: activePoem.poemKey,
+                          language: activePoem.language,
+                        ),
+                      );
+                    }
+                    onStudyChanged?.call();
+                  },
+                )
+              : NotificationListener<ScrollEndNotification>(
+                  onNotification: (notification) {
+                    _saveOffsetIfChanged(
+                      _activePoemKey,
+                      notification.metrics.pixels,
+                    );
+                    return false;
+                  },
+                  child: _ReaderBody(
+                    state: state,
+                    scrollController: _scrollController,
+                    bodyKey: _bodyKey,
+                    matches: _matches,
+                    activeMatchIndex: _activeMatchIndex,
+                    onRetry: () =>
+                        unawaited(context.read<ReaderCubit>().retry()),
+                    onAuthorTap: (author) {
+                      _stopVoiceIfOpen();
+                      final callback = onAuthorTap;
+                      if (callback != null) {
+                        callback(author);
+                      } else {
+                        Navigator.of(context).push(
+                          AuthorPage.route(
+                            authorName: author,
+                            activeLanguages: [loaded!.poem.language],
+                            speechModelId: widget.speechModelId,
+                          ),
+                        );
+                      }
+                    },
                   ),
-                );
-              }
-            },
-          ),
+                ),
         );
 
         final intervalLabels =

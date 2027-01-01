@@ -230,7 +230,11 @@ class _HomeViewState extends State<HomeView> {
       <({String author, String initialQuery})>[];
   String _desktopAuthorQuery = '';
   VoiceSearchController? _voice;
-  bool _isDesktop = false;
+  RecitationHandoff? _activeRecitation;
+  String? _recitationLanguage;
+  String? _recitationModelId;
+  final RecitationSessionController _recitationController =
+      RecitationSessionController();
   bool _localSearchHintDismissed = false;
   bool _localSearchIndexPromptDismissed = false;
   bool _autoLandedSection = false;
@@ -1212,6 +1216,13 @@ class _HomeViewState extends State<HomeView> {
     }
   }
 
+  void _closeInlineRecitation() {
+    _recitationController.reset();
+    _activeRecitation = null;
+    _recitationLanguage = null;
+    _recitationModelId = null;
+  }
+
   void _handleVoiceEscalation(RecitationHandoff handoff) {
     if (!mounted) {
       // coverage:ignore-start
@@ -1220,30 +1231,16 @@ class _HomeViewState extends State<HomeView> {
       return;
       // coverage:ignore-end
     }
-    final isDesktop = _isDesktop;
     final lang = _voice?.activeLanguage ?? _resolveVoiceLanguage();
-    unawaited(
-      Navigator.of(context)
-          .push(
-            RecitationPage.route(
-              handoff: handoff,
-              language: lang,
-              availableLanguages: _activeLanguages,
-              modelId: _resolveSpeechModelId(lang),
-              escalatedFromSearch: true,
-              onBackToSearch: _applyReturnedSearchQuery,
-              onAuthorTap: isDesktop
-                  ? (author) {
-                      Navigator.of(context).pop();
-                      _openAuthor(author, isDesktop: true);
-                    }
-                  : null,
-            ),
-          )
-          .then((_) {
-            if (mounted) _refreshAfterChange();
-          }),
+    final modelId = _resolveSpeechModelId(lang);
+    _recitationController.prepareForHandoff(
+      isListening: handoff.driver.isListening,
     );
+    setState(() {
+      _activeRecitation = handoff;
+      _recitationLanguage = lang;
+      _recitationModelId = modelId;
+    });
   }
 
   void _applyReturnedSearchQuery(String query) {
@@ -1449,6 +1446,7 @@ class _HomeViewState extends State<HomeView> {
   @override
   void dispose() {
     unawaited(_indexProgressSub?.cancel());
+    _recitationController.dispose();
     _voice?.dispose();
     _searchController.dispose();
     super.dispose();
@@ -1485,6 +1483,11 @@ class _HomeViewState extends State<HomeView> {
   }
 
   void _clearQuery() {
+    if (_activeRecitation != null) {
+      setState(_closeInlineRecitation);
+      _clearQueryState();
+      return;
+    }
     final voice = _voice;
     if (voice != null && voice.isOpen) {
       unawaited(voice.cancel(clearTranscript: true));
@@ -1928,7 +1931,6 @@ class _HomeViewState extends State<HomeView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 840;
-        _isDesktop = isDesktop;
 
         if (isDesktop) {
           final currentEntry = _desktopAuthorStack.lastOrNull;
@@ -2242,50 +2244,81 @@ class _HomeViewState extends State<HomeView> {
             ),
             child: _buildSearchBar(),
           ),
-          _buildFilterPresetAndBar(isDesktop: isDesktop),
+          if (_activeRecitation == null)
+            _buildFilterPresetAndBar(isDesktop: isDesktop),
           Expanded(
-            child: BlocBuilder<SearchCubit, SearchState>(
-              builder: (context, state) {
-                return switch (state) {
-                  SearchInitial() || SearchLoading() => const Center(
-                    child: CircularProgressIndicator(),
-                  ),
-                  SearchError(:final message) => Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(message, textAlign: TextAlign.center),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              child: _activeRecitation != null
+                  ? RecitationPage(
+                      key: ObjectKey(_activeRecitation),
+                      embedded: true,
+                      sessionController: _recitationController,
+                      handoff: _activeRecitation,
+                      language: _recitationLanguage,
+                      availableLanguages: _activeLanguages,
+                      modelId: _recitationModelId,
+                      escalatedFromSearch: true,
+                      onStudyChanged: () {
+                        if (mounted) _refreshAfterChange();
+                      },
+                      onBackToSearch: (query) {
+                        if (!mounted) return;
+                        setState(_closeInlineRecitation);
+                        _applyReturnedSearchQuery(query);
+                      },
+                      onAuthorTap: isDesktop
+                          ? (author) {
+                              setState(_closeInlineRecitation);
+                              _openAuthor(author, isDesktop: true);
+                            }
+                          : null,
+                    )
+                  : BlocBuilder<SearchCubit, SearchState>(
+                      builder: (context, state) {
+                        return switch (state) {
+                          SearchInitial() || SearchLoading() => const Center(
+                            child: CircularProgressIndicator(),
+                          ),
+                          SearchError(:final message) => Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(message, textAlign: TextAlign.center),
+                            ),
+                          ),
+                          SearchLoaded() => _buildLoadedContent(
+                            state,
+                            isDesktop: isDesktop,
+                          ),
+                        };
+                      },
                     ),
-                  ),
-                  SearchLoaded() => _buildLoadedContent(
-                    state,
-                    isDesktop: isDesktop,
-                  ),
-                };
-              },
             ),
           ),
-          if (_voice case final voice?)
-            VoiceSearchDock(
-              controller: voice,
-              onCancel: () => unawaited(voice.cancel()),
-              onRetry: () => unawaited(
-                voice.retry(confirmDownload: _confirmVoiceModelDownload),
-              ),
-              onLanguageSelected: (lang) => unawaited(
-                voice.switchLanguage(
-                  lang,
-                  modelId: _resolveSpeechModelId(lang),
-                  confirmDownload: _confirmVoiceModelDownload,
+          if (_activeRecitation == null)
+            if (_voice case final voice?)
+              VoiceSearchDock(
+                controller: voice,
+                onCancel: () => unawaited(voice.cancel()),
+                onRetry: () => unawaited(
+                  voice.retry(confirmDownload: _confirmVoiceModelDownload),
                 ),
+                onLanguageSelected: (lang) => unawaited(
+                  voice.switchLanguage(
+                    lang,
+                    modelId: _resolveSpeechModelId(lang),
+                    confirmDownload: _confirmVoiceModelDownload,
+                  ),
+                ),
+                modelIdResolver: _resolveSpeechModelId,
+                footerBuilder: (context, lang, shellBuilder) =>
+                    VoiceFtsIndexHint(
+                      key: ValueKey('voice-fts-index-$lang'),
+                      language: lang,
+                      onInstalled: _onVoiceFtsInstalled,
+                      shellBuilder: shellBuilder,
+                    ),
               ),
-              modelIdResolver: _resolveSpeechModelId,
-              footerBuilder: (context, lang, shellBuilder) => VoiceFtsIndexHint(
-                key: ValueKey('voice-fts-index-$lang'),
-                language: lang,
-                onInstalled: _onVoiceFtsInstalled,
-                shellBuilder: shellBuilder,
-              ),
-            ),
         ],
       ),
     );
@@ -2315,6 +2348,7 @@ class _HomeViewState extends State<HomeView> {
       _stopVoiceIfOpen();
       _voice?.discardPendingFinalTranscript();
       setState(() {
+        _closeInlineRecitation();
         _query = value;
         _authorsExpanded = false;
         _passagesExpanded = false;
@@ -2351,21 +2385,31 @@ class _HomeViewState extends State<HomeView> {
     }
 
     return ListenableBuilder(
-      listenable: voice,
+      listenable: Listenable.merge([voice, _recitationController]),
       builder: (context, _) {
-        final voiceState = _voiceButtonState(voice.phase);
+        final isReciting = _activeRecitation != null;
+        final voiceState = isReciting
+            ? _recitationController.voiceState
+            : _voiceButtonState(voice.phase);
         final isListening = voiceState == VoiceButtonVisualState.listening;
         return VoiceSearchBar(
           key: const ValueKey('home-search-input'),
           controller: _searchController,
           hintText: l10n.searchOrReciteHint,
           voiceState: voiceState,
-          audioLevel: voice.audioLevel,
-          silenceProgress: voice.silenceProgress,
+          isFinalizing: isReciting && _recitationController.isFinalizing,
+          audioLevel: isReciting
+              ? _recitationController.audioLevel
+              : voice.audioLevel,
+          silenceProgress: isReciting ? null : voice.silenceProgress,
           voiceButtonKey: const ValueKey('home-voice-search-button'),
-          onVoicePressed: () => unawaited(_toggleVoiceSearch()),
+          onVoicePressed: isReciting
+              ? _recitationController.toggle
+              : () => unawaited(_toggleVoiceSearch()),
           onVoiceCancel: isListening
-              ? () => unawaited(voice.cancel(clearTranscript: true))
+              ? (isReciting
+                    ? _recitationController.cancel
+                    : () => unawaited(voice.cancel(clearTranscript: true)))
               : null,
           trailing: [
             if (_query.isNotEmpty && !isListening)

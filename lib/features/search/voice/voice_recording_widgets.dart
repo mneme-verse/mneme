@@ -254,13 +254,6 @@ class VoiceSearchBar extends StatefulWidget {
 }
 
 class _VoiceSearchBarState extends State<VoiceSearchBar> {
-  static final ButtonStyle _compactActionStyle = IconButton.styleFrom(
-    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    minimumSize: const Size(36, 40),
-    padding: EdgeInsets.zero,
-    shape: const CircleBorder(),
-  );
-
   FocusNode? _ownedFocusNode;
 
   FocusNode get _effectiveFocusNode =>
@@ -294,114 +287,232 @@ class _VoiceSearchBarState extends State<VoiceSearchBar> {
         ? l10n.listening
         : (widget.hintText ?? l10n.searchOrReciteHint);
 
+    return _VoiceBarShell(
+      leadingIcon: Icons.search,
+      voiceState: widget.voiceState,
+      audioLevel: widget.audioLevel,
+      waveformKey: widget.waveformKey,
+      trailing: widget.trailing,
+      onVoiceCancel: widget.onVoiceCancel,
+      voiceCancelKey: widget.voiceCancelKey,
+      showVoiceButton: widget.showVoiceButton,
+      voiceButtonKey: widget.voiceButtonKey,
+      onVoicePressed: widget.onVoicePressed,
+      onTap: _effectiveFocusNode.requestFocus,
+      bottomBar: isListening && silence != null
+          ? ValueListenableBuilder<double?>(
+              valueListenable: silence,
+              builder: (context, silenceValue, _) {
+                if (silenceValue == null) return const SizedBox.shrink();
+                return LinearProgressIndicator(
+                  key: widget.silenceProgressKey,
+                  value: silenceValue,
+                  minHeight: 2.5,
+                );
+              },
+            )
+          : null,
+      content: TextField(
+        controller: widget.controller,
+        focusNode: _effectiveFocusNode,
+        minLines: 1,
+        maxLines: 3,
+        keyboardType: TextInputType.text,
+        textInputAction: TextInputAction.search,
+        onChanged: widget.onChanged,
+        onSubmitted: widget.onSubmitted,
+        style: theme.textTheme.bodyLarge,
+        decoration: InputDecoration(
+          isCollapsed: true,
+          contentPadding: const EdgeInsets.symmetric(vertical: 10),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          disabledBorder: InputBorder.none,
+          errorBorder: InputBorder.none,
+          focusedErrorBorder: InputBorder.none,
+          hintText: effectiveHint,
+          hintStyle: theme.textTheme.bodyLarge?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Non-editable voice recording control pill sharing the exact visual chrome
+/// of [VoiceSearchBar], used on standalone `RecitationPage`.
+class VoiceControlBar extends StatelessWidget {
+  const VoiceControlBar({
+    required this.label,
+    required this.voiceState,
+    required this.audioLevel,
+    this.onVoicePressed,
+    this.onVoiceCancel,
+    this.voiceButtonTooltip,
+    this.trailing = const <Widget>[],
+    this.bottomProgress,
+    this.voiceButtonKey,
+    this.voiceCancelKey = const ValueKey('voice-search-cancel'),
+    this.waveformKey = const ValueKey('voice-search-waveform'),
+    super.key,
+  });
+
+  final String label;
+  final VoiceButtonVisualState voiceState;
+  final ValueListenable<double> audioLevel;
+  final VoidCallback? onVoicePressed;
+  final VoidCallback? onVoiceCancel;
+  final String? voiceButtonTooltip;
+  final List<Widget> trailing;
+  final Widget? bottomProgress;
+  final Key? voiceButtonKey;
+  final Key voiceCancelKey;
+  final Key waveformKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return _VoiceBarShell(
+      leadingIcon: Icons.graphic_eq,
+      voiceState: voiceState,
+      audioLevel: audioLevel,
+      waveformKey: waveformKey,
+      trailing: trailing,
+      onVoiceCancel: onVoiceCancel,
+      voiceCancelKey: voiceCancelKey,
+      showVoiceButton: true,
+      voiceButtonKey: voiceButtonKey,
+      voiceButtonTooltip: voiceButtonTooltip,
+      onVoicePressed: onVoicePressed,
+      bottomBar: bottomProgress,
+      content: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodyLarge?.copyWith(
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+class _VoiceBarShell extends StatelessWidget {
+  const _VoiceBarShell({
+    required this.leadingIcon,
+    required this.content,
+    required this.voiceState,
+    required this.audioLevel,
+    required this.waveformKey,
+    required this.trailing,
+    required this.onVoiceCancel,
+    required this.voiceCancelKey,
+    required this.showVoiceButton,
+    required this.voiceButtonKey,
+    required this.onVoicePressed,
+    this.voiceButtonTooltip,
+    this.onTap,
+    this.bottomBar,
+  });
+
+  static final ButtonStyle _compactActionStyle = IconButton.styleFrom(
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    minimumSize: const Size(36, 40),
+    padding: EdgeInsets.zero,
+    shape: const CircleBorder(),
+  );
+
+  final IconData leadingIcon;
+  final Widget content;
+  final VoiceButtonVisualState voiceState;
+  final ValueListenable<double>? audioLevel;
+  final Key waveformKey;
+  final List<Widget> trailing;
+  final VoidCallback? onVoiceCancel;
+  final Key voiceCancelKey;
+  final bool showVoiceButton;
+  final Key? voiceButtonKey;
+  final String? voiceButtonTooltip;
+  final VoidCallback? onVoicePressed;
+  final VoidCallback? onTap;
+  final Widget? bottomBar;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final isListening = voiceState == VoiceButtonVisualState.listening;
+
+    final inner = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 56),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(14, 4, 8, 4),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 34,
+                  height: 28,
+                  child: Center(
+                    child: isListening && audioLevel != null
+                        ? VoiceWaveform(
+                            key: waveformKey,
+                            audioLevel: audioLevel!,
+                            barCount: 5,
+                            height: 22,
+                            barWidth: 2.5,
+                            barSpacing: 1.5,
+                          )
+                        : Icon(leadingIcon, color: scheme.onSurfaceVariant),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: content),
+                const SizedBox(width: 4),
+                ...trailing,
+                if (isListening && onVoiceCancel != null)
+                  IconButton(
+                    key: voiceCancelKey,
+                    style: _compactActionStyle,
+                    tooltip: l10n.voiceSearchCancel,
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: onVoiceCancel,
+                  ),
+                if (showVoiceButton)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 2),
+                    child: VoiceRecordButton(
+                      key: voiceButtonKey,
+                      state: voiceState,
+                      tooltip: voiceButtonTooltip,
+                      onPressed: onVoicePressed,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (bottomBar != null)
+            Positioned(left: 0, right: 0, bottom: 0, child: bottomBar!),
+        ],
+      ),
+    );
+
     return Material(
       color: scheme.surfaceContainerHigh,
       borderRadius: BorderRadius.circular(28),
       clipBehavior: Clip.antiAlias,
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: _effectiveFocusNode.requestFocus,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 56),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(14, 4, 8, 4),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 34,
-                      height: 28,
-                      child: Center(
-                        child: isListening && widget.audioLevel != null
-                            ? VoiceWaveform(
-                                key: widget.waveformKey,
-                                audioLevel: widget.audioLevel!,
-                                barCount: 5,
-                                height: 22,
-                                barWidth: 2.5,
-                                barSpacing: 1.5,
-                              )
-                            : Icon(
-                                Icons.search,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: widget.controller,
-                        focusNode: _effectiveFocusNode,
-                        minLines: 1,
-                        maxLines: 3,
-                        keyboardType: TextInputType.text,
-                        textInputAction: TextInputAction.search,
-                        onChanged: widget.onChanged,
-                        onSubmitted: widget.onSubmitted,
-                        style: theme.textTheme.bodyLarge,
-                        decoration: InputDecoration(
-                          isCollapsed: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 10,
-                          ),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          disabledBorder: InputBorder.none,
-                          errorBorder: InputBorder.none,
-                          focusedErrorBorder: InputBorder.none,
-                          hintText: effectiveHint,
-                          hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    ...widget.trailing,
-                    if (isListening && widget.onVoiceCancel != null)
-                      IconButton(
-                        key: widget.voiceCancelKey,
-                        style: _compactActionStyle,
-                        tooltip: l10n.voiceSearchCancel,
-                        icon: const Icon(Icons.close, size: 20),
-                        onPressed: widget.onVoiceCancel,
-                      ),
-                    if (widget.showVoiceButton)
-                      Padding(
-                        padding: const EdgeInsetsDirectional.only(start: 2),
-                        child: VoiceRecordButton(
-                          key: widget.voiceButtonKey,
-                          state: widget.voiceState,
-                          onPressed: widget.onVoicePressed,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (isListening && silence != null)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: ValueListenableBuilder<double?>(
-                    valueListenable: silence,
-                    builder: (context, silenceValue, _) {
-                      if (silenceValue == null) return const SizedBox.shrink();
-                      return LinearProgressIndicator(
-                        key: widget.silenceProgressKey,
-                        value: silenceValue,
-                        minHeight: 2.5,
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+      child: onTap == null
+          ? inner
+          : GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: onTap,
+              child: inner,
+            ),
     );
   }
 }
