@@ -190,6 +190,128 @@ class TestAlignAndPackFast(unittest.TestCase):
         ]
         self.assertIsNone(apf.spans_from_word_spans(ws_long_gap, n_em=170, dur_s=3.4, res=0.02, dur_max=100))
 
+    def test_item_cache_key_and_validation(self) -> None:
+        from types import SimpleNamespace
+        import align_and_pack_fast as apf
+
+        row = {
+            "id": "ruls_1",
+            "text": "  Моро́з и со́лнце  ",
+            "speaker_id": "ruls_42",
+            "gender": "male",
+            "source": "ruls",
+        }
+        self.assertEqual(
+            apf.item_cache_key(row),
+            ("ruls_1", "Моро́з и со́лнце", "ruls_42", "male", "ruls"),
+        )
+        self.assertIsNone(apf.item_cache_key({"id": "", "text": "ok"}))
+        self.assertIsNone(apf.item_cache_key({"id": "x", "text": "   "}))
+
+        valid_item = {
+            "id": "ruls_1",
+            "text": "Моро́з и со́лнце",
+            "x": SimpleNamespace(shape=(12, 32)),
+            "stream": [1, 2],
+            "spans": [(0.0, 0.5)],
+            "frames": 12,
+        }
+        self.assertTrue(apf.is_valid_cached_item(valid_item))
+
+        bad_frames = dict(valid_item, frames=0)
+        self.assertFalse(apf.is_valid_cached_item(bad_frames))
+
+        bad_shape = dict(valid_item, x=SimpleNamespace(shape=(10, 32)))
+        self.assertFalse(apf.is_valid_cached_item(bad_shape))
+
+        missing_stream = dict(valid_item, stream=[])
+        self.assertFalse(apf.is_valid_cached_item(missing_stream))
+
+    def test_stream_reuse_existing_shards_and_atomic_commit(self) -> None:
+        import align_and_pack_fast as apf
+
+        def _json_load(path: Path) -> object:
+            return json.loads(path.read_text(encoding="utf-8"))
+
+        def _json_save(data: object, path: Path) -> None:
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+        def _packed(uid: str, text: str, spk: str = "spk1", source: str = "ruls", snr: float = 20.0) -> dict:
+            return {
+                "id": uid,
+                "source": source,
+                "speaker_id": spk,
+                "gender": "male",
+                "snr_proxy_db": snr,
+                "text": text,
+                "x": [1.0, 2.0],
+                "stream": [1, 2, 3],
+                "spans": [[0.0, 0.5]],
+                "frames": 3,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "train"
+            extra_dir = root / "val"
+            out_dir.mkdir()
+            extra_dir.mkdir()
+
+            # Old train shards: keep_1 (unchanged), keep_2 (unchanged + duplicate in shard 1),
+            # changed_3 (text changed -> must NOT reuse), dropped_4 (removed from manifest).
+            _json_save([_packed("keep_1", "приве́т"), _packed("changed_3", "ста́рый текст")], out_dir / "shard_00000.pt")
+            _json_save([_packed("keep_2", "мир"), _packed("dropped_4", "удалённый")], out_dir / "shard_00001.pt")
+            # Duplicate of keep_2 + unreadable corrupt shard to ensure graceful handling.
+            _json_save([_packed("keep_2", "мир")], out_dir / "shard_00002.pt")
+            (out_dir / "shard_00003.pt").write_text("{corrupt json", encoding="utf-8")
+
+            # Extra dir (e.g. old val) has moved_5 that migrated into train.
+            _json_save([_packed("moved_5", "из валида́ции", spk="spk2")], extra_dir / "shard_00000.pt")
+
+            manifest_rows = [
+                {"id": "keep_1", "text": "приве́т", "speaker_id": "spk1", "gender": "male", "source": "ruls", "snr_proxy_db": 28.5},
+                {"id": "keep_2", "text": "мир", "speaker_id": "spk1", "gender": "male", "source": "ruls", "snr_proxy_db": 25.0},
+                {"id": "changed_3", "text": "но́вый текст", "speaker_id": "spk1", "gender": "male", "source": "ruls"},
+                {"id": "moved_5", "text": "из валида́ции", "speaker_id": "spk2", "gender": "male", "source": "ruls"},
+                {"id": "new_6", "text": "стихи́", "speaker_id": "lvp_1", "gender": "female", "source": "librivox_poetry"},
+            ]
+
+            staging_dir = out_dir / ".pack_staging"
+            missing, buf, next_idx, reused = apf.stream_reuse_existing_shards(
+                existing_dirs=[out_dir, extra_dir],
+                manifest_rows=manifest_rows,
+                staging_dir=staging_dir,
+                shard_size=2,
+                load_fn=_json_load,
+                save_fn=_json_save,
+            )
+
+            self.assertEqual(reused, 3)
+            self.assertEqual([r["id"] for r in missing], ["changed_3", "new_6"])
+            # shard_size=2 -> 2 items flushed to shard_00000.pt, 1 item left in trailing buffer.
+            self.assertEqual(next_idx, 1)
+            self.assertEqual(len(buf), 1)
+            self.assertEqual(buf[0]["id"], "moved_5")
+
+            # Existing out_dir must still be untouched before commit!
+            self.assertTrue((out_dir / "shard_00003.pt").exists())
+
+            # Simulate flushing trailing buffer + newly packed items into shard_00001.pt, then commit.
+            buf.append(_packed("changed_3", "но́вый текст"))
+            _json_save(buf, staging_dir / f"shard_{next_idx:05d}.pt")
+            n_committed = apf.commit_staging_shards(staging_dir, out_dir)
+            self.assertEqual(n_committed, 2)
+            self.assertFalse(staging_dir.exists())
+            self.assertEqual([p.name for p in sorted(out_dir.glob("shard_*.pt"))], ["shard_00000.pt", "shard_00001.pt"])
+
+            all_final = []
+            for sp in sorted(out_dir.glob("shard_*.pt")):
+                all_final.extend(_json_load(sp))
+            by_id = {it["id"]: it for it in all_final}
+            self.assertEqual(set(by_id.keys()), {"keep_1", "keep_2", "moved_5", "changed_3"})
+            # snr_proxy_db refreshed from manifest row on reused item.
+            self.assertAlmostEqual(by_id["keep_1"]["snr_proxy_db"], 28.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,7 @@
 #   PREPARE_NO_CACHE=0                Set to 1 to bypass per-source cache in prepare
 #   PREPARE_WORKERS=0                 Parallel workers in prepare (0=auto by CPU/RAM, 1=single-process)
 #   PACK_FAST=1                       1 = batched BF16 GPU packer (align_and_pack_fast.py); 0 = legacy pack_parallel.py
+#   PACK_REUSE=1                      1 = incrementally reuse unchanged clips from existing shards (disabled when FORCE=1)
 #   PACK_BATCH_SIZE=32                GPU batch size for align_and_pack_fast.py (default 32; auto-halves on OOM)
 #   PACK_IO_WORKERS=8                 CPU prefetch threads for FLAC decode + resample in pack
 #   PACK_ALIGN_WORKERS=4              CPU threads for CTC Viterbi forced alignment in pack
@@ -153,6 +154,7 @@ RUACCENT_MODEL="${RUACCENT_MODEL:-cascade}"
 RUACCENT_THREADS="${RUACCENT_THREADS:-4}"
 PREPARE_WORKERS="${PREPARE_WORKERS:-0}"
 PACK_FAST="${PACK_FAST:-1}"
+PACK_REUSE="${PACK_REUSE:-1}"
 PACK_BATCH_SIZE="${PACK_BATCH_SIZE:-32}"
 PACK_IO_WORKERS="${PACK_IO_WORKERS:-8}"
 PACK_ALIGN_WORKERS="${PACK_ALIGN_WORKERS:-4}"
@@ -621,12 +623,18 @@ stage_pack() {
     local manifest="$1"
     local out_dir="$2"
     local label="$3"
+    local reuse_from="${4:-}"
     if ! is_forced && has_fresh_shards "${out_dir}" "${manifest}"; then
       echo "[pack] ${label} shards up-to-date in ${out_dir}; skipping (set FORCE=1 to repack)."
       return
     fi
-    rm -f "${out_dir}"/shard_*.pt
     if [ "${PACK_FAST}" = "1" ]; then
+      local reuse_args=()
+      if is_forced || [ "${PACK_REUSE}" = "0" ]; then
+        reuse_args+=(--no-reuse)
+      elif [ -n "${reuse_from}" ]; then
+        reuse_args+=(--reuse-from "${reuse_from}")
+      fi
       python3 "${SCRIPT_DIR}/align_and_pack_fast.py" \
         --manifest "${manifest}" \
         --out-dir "${out_dir}" \
@@ -637,8 +645,10 @@ stage_pack() {
         --custom-romanizer "ru_text:romanize_ru_for_mms_fa" \
         --batch-size "${PACK_BATCH_SIZE}" \
         --io-workers "${PACK_IO_WORKERS}" \
-        --align-workers "${PACK_ALIGN_WORKERS}"
+        --align-workers "${PACK_ALIGN_WORKERS}" \
+        "${reuse_args[@]}"
     else
+      rm -f "${out_dir}"/shard_*.pt
       python3 "${SCRIPT_DIR}/pack_parallel.py" \
         --align-script "${FINETUNE_DIR}/scripts/align_and_pack.py" \
         --manifest "${manifest}" \
@@ -652,7 +662,7 @@ stage_pack() {
   }
   (
     cd "${FINETUNE_DIR}"
-    _pack_one_manifest "${DATA_DIR}/train.jsonl" "${SHARDS_DIR}/train" "Train"
+    _pack_one_manifest "${DATA_DIR}/train.jsonl" "${SHARDS_DIR}/train" "Train" "${SHARDS_DIR}/val"
     _pack_one_manifest "${DATA_DIR}/val.jsonl" "${SHARDS_DIR}/val" "Val"
     if [ "${SKIP_SYNTH}" != "1" ] && [ -s "${SYNTH_DIR}/synth_poetry.jsonl" ]; then
       _pack_one_manifest "${SYNTH_DIR}/synth_poetry.jsonl" "${SHARDS_DIR}/synth" "Synth"

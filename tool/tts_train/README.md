@@ -183,7 +183,7 @@ SKIP_SYNTH=0 POEMS_SOURCE=.poetree/ru tool/tts_train/run_pipeline.sh synth
 Если `--poems-source` не задан, используется встроенный мини-набор классических строф (удобно для smoke-теста).
 
 ### 5. Выравнивание `MMS_FA` и упаковка шардов (`pack`, ~3–5 мин на 4090)
-Упаковывает непрерывные 12.5 Hz латенты (`x_gt`) в компактные `.pt`-шарды (~4–8 GB на весь корпус). По умолчанию (`PACK_FAST=1`) используется батчевый BF16 GPU-упаковщик `align_and_pack_fast.py` (`PACK_BATCH_SIZE=32`, сортировка по длине, 8 CPU-потоков предзагрузки FLAC + 4 потока CTC Viterbi, точный FP32 `VoiceEncoderPT` + авто-деление батча при OOM). Для отката к апстримному `align_and_pack.py` через `pack_parallel.py` задай `PACK_FAST=0 PACK_WORKERS=4`:
+Упаковывает непрерывные 12.5 Hz латенты (`x_gt`) в компактные `.pt`-шарды (~4–8 GB на весь корпус). По умолчанию (`PACK_FAST=1`, `PACK_REUSE=1`) используется батчевый BF16 GPU-упаковщик `align_and_pack_fast.py` (`PACK_BATCH_SIZE=32`, сортировка по длине, 8 CPU-потоков предзагрузки FLAC + 4 потока CTC Viterbi, точный FP32 `VoiceEncoderPT` + авто-деление батча при OOM). При обновлении корпуса уже упакованные клипы с неизменным `(id, text, speaker_id, gender, source)` потоково переиспользуются из существующих шардов (`shard_*.pt` обновляются атомарно из `.pack_staging`, так что на GPU прогоняются только новые/изменённые клипы; для полной перепаковки без кэша задай `PACK_REUSE=0` или `FORCE=1`). Для отката к апстримному `align_and_pack.py` через `pack_parallel.py` задай `PACK_FAST=0 PACK_WORKERS=4`:
 ```bash
 tool/tts_train/run_pipeline.sh pack
 ```
