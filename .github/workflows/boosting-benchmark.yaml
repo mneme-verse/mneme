@@ -114,31 +114,67 @@ jobs:
             fi
           fi
 
-      - name: Restore or save GigaAM-v4 encoder cache
-        uses: actions/cache@v4
+      - name: Restore GigaAM-v4 encoder cache
+        id: restore-enc
+        uses: actions/cache/restore@v4
         with:
           path: tool/boosting/work/results/enc_cache
           key: gigaam-enc-v1-debd6179b994-${{ hashFiles('tool/boosting/manifest_summary.json') }}
 
-      - name: Run calibration optimizer
+      - name: Prepare vocabulary jobs (fail fast before encoding)
         run: |
           PY=tool/boosting/.venv/bin/python
-          EXTRA_ARGS=""
-          if [ "${{ inputs.run_web_sherpa }}" = "true" ]; then
-            EXTRA_ARGS="--run-web-sherpa"
-          fi
           "$PY" tool/boosting/optimize.py \
             --corpus-dir tool/boosting/work/corpus \
             --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
             --eval-bin /tmp/mneme-bench-eval/mneme_gigaam_eval \
             --lib /tmp/mneme-bench-build/transcribe/src/libtranscribe.so \
             --work-dir tool/boosting/work/results \
+            --stage prepare \
+            --threads 4
+
+      - name: Encode corpus shards into .enc cache
+        run: |
+          PY=tool/boosting/.venv/bin/python
+          "$PY" tool/boosting/optimize.py \
+            --corpus-dir tool/boosting/work/corpus \
+            --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+            --eval-bin /tmp/mneme-bench-eval/mneme_gigaam_eval \
+            --lib /tmp/mneme-bench-build/transcribe/src/libtranscribe.so \
+            --work-dir tool/boosting/work/results \
+            --stage encode \
+            --threads 4
+
+      - name: Save GigaAM-v4 encoder cache
+        if: always() && steps.restore-enc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tool/boosting/work/results/enc_cache
+          key: ${{ steps.restore-enc.outputs.cache-primary-key }}
+
+      - name: Run calibration optimizer
+        run: |
+          PY=tool/boosting/.venv/bin/python
+          COMMON=(
+            --corpus-dir tool/boosting/work/corpus
+            --model tool/boosting/work/models/gigaam-v4-e2e-rnnt-Q8_0.gguf
+            --eval-bin /tmp/mneme-bench-eval/mneme_gigaam_eval
+            --lib /tmp/mneme-bench-build/transcribe/src/libtranscribe.so
+            --work-dir tool/boosting/work/results
+            --threads 4
+          )
+          "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage baselines
+          "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage ablate \
             --n-trials "${{ inputs.n_trials }}" \
-            --arms arm_a_static,arm_b_floor,arm_f_cont_floor,arm_g_intra_floor,arm_h_cont_floor_margin \
-            --threads 4 \
-            $EXTRA_ARGS
+            --arms arm_a_static,arm_b_floor,arm_f_cont_floor,arm_g_intra_floor,arm_h_cont_floor_margin
+          "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage val
+          "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage test
+          if [ "${{ inputs.run_web_sherpa }}" = "true" ]; then
+            "$PY" tool/boosting/optimize.py "${COMMON[@]}" --stage sherpa
+          fi
 
       - name: Upload benchmark report artifacts
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: boosting-calibration-report
