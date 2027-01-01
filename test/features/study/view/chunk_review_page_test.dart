@@ -2207,6 +2207,61 @@ void main() {
         expect(find.byKey(const ValueKey('chunk-undo-grade')), findsNothing);
       },
     );
+
+    testWidgets(
+      'undo stops active voice listener and shorter hidden chunk disposes '
+      'unused recognizers',
+      (tester) async {
+        final items = await createItemsForPoem(
+          poemKey: 'test:chunk-undo-listening',
+          title: 'Undo Listening',
+          body: 'Alpha beta gamma delta\n\nSolo',
+        );
+        expect(items.length, 2);
+        final driver = makeDriver();
+        addTearDown(driver.dispose);
+
+        await pumpApp(
+          tester,
+          ChunkReviewPage(
+            chunks: items,
+            recitationDriver: driver,
+            recordingPlayer: _FakeRecordingPlayer(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hide chunk 1 (4 hidden tokens -> 4 recognizers), then lower
+        // concealment in place so unused recognizers are disposed.
+        await tester.tap(find.text('Hide'));
+        await tester.pumpAndSettle();
+        final slider = tester.widget<Slider>(
+          find.byKey(const ValueKey('chunk-concealment-slider')),
+        );
+        slider.onChanged!(0.1);
+        await tester.pumpAndSettle();
+
+        // Grade chunk 1 -> moves to chunk 2 with undo available.
+        await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-undo-grade')), findsOneWidget);
+
+        // Start listening on chunk 2, then tap Undo -> stops active driver.
+        await tester.tap(
+          find.byKey(const ValueKey('chunk-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(driver.isListening, isTrue);
+
+        await tester.tap(find.byKey(const ValueKey('chunk-undo-grade')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+        expect(driver.isListening, isFalse);
+        expect(find.text('Chunk 1 of 2'), findsOneWidget);
+      },
+    );
   });
 }
 

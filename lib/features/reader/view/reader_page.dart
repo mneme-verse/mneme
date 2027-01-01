@@ -1053,13 +1053,11 @@ class _ReaderViewState extends State<ReaderView> {
               if (callback != null) {
                 callback(author);
               } else {
-                unawaited(
-                  Navigator.of(context).push(
-                    AuthorPage.route(
-                      authorName: author,
-                      activeLanguages: [loaded!.poem.language],
-                      speechModelId: widget.speechModelId,
-                    ),
+                Navigator.of(context).push(
+                  AuthorPage.route(
+                    authorName: author,
+                    activeLanguages: [loaded!.poem.language],
+                    speechModelId: widget.speechModelId,
                   ),
                 );
               }

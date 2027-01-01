@@ -1633,7 +1633,8 @@ void main() {
           speechModelIdForLanguage('en'),
         );
 
-        // Cancel explicit language via manager even when installingLanguage is null.
+        // Cancel explicit language via manager even when installingLanguage
+        // is null.
         final cancelGate = Completer<void>();
         when(() => resources.isLanguageInstalled('fr')).thenReturn(false);
         when(() => manifestClient.fetchManifestPreferCache(retry: false))
@@ -1823,7 +1824,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
         expect(cubit.state.activeModules, isEmpty);
 
-        // Trigger speech failure for 'fr' and verify retry passes language 'fr'.
+        // Trigger speech failure for 'fr' and verify retry passes language
+        // 'fr'.
         unawaited(cubit.selectModel(defaultSpeechModelId, language: 'fr'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));

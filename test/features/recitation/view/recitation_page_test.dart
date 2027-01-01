@@ -1690,6 +1690,61 @@ void main() {
         expect(seen, contains('en'));
       },
     );
+
+    testWidgets(
+      'external InstallCanceledException clears prepare progress and stops '
+      'listening',
+      (tester) async {
+        const recordChannel = MethodChannel('com.llfbandit.record/messages');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              ..setMockMethodCallHandler(recordChannel, (_) async => null);
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(recordChannel, null);
+        });
+        final resources = _MockResourceRepository();
+        final statesController = StreamController<ResourceState>.broadcast();
+        addTearDown(statesController.close);
+        when(() => resources.states).thenAnswer((_) => statesController.stream);
+        when(() => resources.isModelPresent(any())).thenReturn(false);
+        when(() => resources.modelFile(any())).thenReturn(File('/tmp/m.gguf'));
+        final ruModel = speechModelById(russianSpeechModelId)!;
+        when(() => resources.installSpeechModel(ruModel)).thenAnswer(
+          (_) async => throw const InstallCanceledException('external'),
+        );
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<PoetryRepository>.value(value: poetry),
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RecitationPage(
+                language: 'ru',
+                autoStart: false,
+                player: _FakeRecordingPlayer(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byIcon(Icons.mic));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('voice-download-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('recitation-prepare-progress')),
+          findsNothing,
+        );
+        expect(find.byIcon(Icons.mic), findsOneWidget);
+      },
+    );
   });
 }
 

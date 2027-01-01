@@ -2174,10 +2174,8 @@ class _ConcealableChunkTextState extends State<_ConcealableChunkText> {
       final isPeeked = widget.peekedTokens.contains(i);
       if (hasHiddenLetters) {
         activeIndices.add(i);
-        final recognizer = _recognizers.putIfAbsent(
-          i,
-          () => TapGestureRecognizer(),
-        )..onTap = () => widget.onTogglePeek(i);
+        final recognizer = _recognizers.putIfAbsent(i, TapGestureRecognizer.new)
+          ..onTap = () => widget.onTogglePeek(i);
         spans.add(
           TextSpan(
             text: isPeeked ? surface : masked,

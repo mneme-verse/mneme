@@ -1246,6 +1246,6 @@ class _SlowStopDriver extends _FakeDriver {
   @override
   Future<void> stop() async {
     await onStop();
-    onTranscript(finalText);
+    await onTranscript(finalText);
   }
 }

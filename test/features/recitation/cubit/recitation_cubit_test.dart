@@ -1510,7 +1510,7 @@ void main() {
       when(
         () => poetryRepository.findCandidatePassages(any()),
       ).thenAnswer(
-        (_) async => [candidate(body: body, language: 'en', endToken: 12)],
+        (_) async => [candidate(body: body)],
       );
       final numCubit = RecitationCubit(
         poetryRepository: poetryRepository,
@@ -1566,6 +1566,59 @@ void main() {
       expect(extCubit.state.feedback[6].verdict, WordVerdict.correct);
       expect(extCubit.state.score, 1.0);
     });
+
+    test(
+      'aborts lookup-loop number normalizer preload when attempt is superseded '
+      'mid-load',
+      () async {
+        const body = 'Once upon a midnight dreary in 19 the moon was bright';
+        final lookupGate = Completer<List<RecitationCandidate>>();
+        final cldrGate = Completer<String>();
+        String? requestedPath;
+        final numNormalizer = CldrNumberNormalizer(
+          loadAsset: (path) {
+            requestedPath = path;
+            return cldrGate.future;
+          },
+        );
+        var lookups = 0;
+        when(
+          () => poetryRepository.findCandidatePassages(any()),
+        ).thenAnswer((_) {
+          lookups++;
+          if (lookups == 1) return lookupGate.future;
+          return Future.value([
+            candidate(body: body, language: 'en', endToken: 4),
+          ]);
+        });
+        final cubit = RecitationCubit(
+          poetryRepository: poetryRepository,
+          numberNormalizer: numNormalizer,
+        );
+        addTearDown(cubit.close);
+        cubit.start();
+
+        // Start iteration 1 (in flight while state.located is still null).
+        final loopFuture = cubit.onTranscript('once upon a midnight');
+        await Future<void>.delayed(Duration.zero);
+
+        // Queue a follow-up transcript containing 'nineteen' so iteration 2
+        // runs inside _runLookupLoop with state.located non-null.
+        unawaited(
+          cubit.onTranscript('once upon a midnight dreary in nineteen'),
+        );
+        lookupGate.complete([
+          candidate(body: body, language: 'en', endToken: 4),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+        expect(requestedPath, isNotNull);
+
+        cubit.stop();
+        cldrGate.complete(File(requestedPath!).readAsStringSync());
+        await loopFuture;
+        expect(cubit.state.phase, RecitationPhase.idle);
+      },
+    );
 
     test('setLanguageFilter updates language passed to repository', () async {
       final seen = <String?>[];
