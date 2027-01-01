@@ -3160,6 +3160,7 @@ class _HomeViewState extends State<HomeView> {
     final scheme = theme.colorScheme;
 
     return BlocBuilder<SearchCubit, SearchState>(
+      buildWhen: (_, next) => next is SearchLoaded,
       builder: (context, state) {
         if (state is SearchLoaded) {
           final (chunk, chunkList, chunkIdx, poem) = _resolveDesktopDetail(
