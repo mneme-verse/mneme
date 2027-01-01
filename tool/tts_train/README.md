@@ -2,11 +2,29 @@
 
 Этот каталог (`tool/tts_train/`) содержит готовый воспроизводимый пайплайн для дообучения [`neuphonic/neutts-mini-1`](https://huggingface.co/neuphonic/neutts-mini-1) (~37M backbone + ~10M frozen SEANet decoder, ~78 MB Q8_0 GGUF без voice encoder) под русский язык на **RTX 4090 (24 GB VRAM)** с поддержкой:
 
-- **опциональных ударений (`\u0301`)** через stress-dropout (`MNEME_STRESS_KEEP_PROB=0.65`, буква `ё` сохраняется всегда);
+- **универсальных опциональных ударений (`\u0301`)** через режим 40/20/40 (`MNEME_STRESS_KEEP_PROB=0.40`, `MNEME_STRESS_PARTIAL_PROB=0.20`, 40% plain; буква `ё` сохраняется всегда);
 - **поэтической декламации по строфам** (2–4 строки с мягкими паузами на переносе строки);
 - **коротких подсказок** (1–3 слова без затухания и скачков F0);
-- **2–3 встроенных студийных голосов `.mtv`** из `langswap/dialogs-ru-emotional-conversations` (OpenRAIL);
-- **чистого датасет-стека без NC-ND и SA** (`Dialogs` + `RuLS` + опционально `M-AILABS`, `Common Voice ru`, `Balalaika-Longform` + синтетика от Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base`).
+- **2–3 встроенных студийных голосов `.mtv`** из `langswap/dialogs-ru-emotional-conversations` (`OpenRAIL`, фильтр `DIALOGS_EMOTIONS=neutral,poem` с предпочтением повествовательных референсов);
+- **чистого датасет-стека без NC-ND и SA** (`Dialogs` + `RuLS` + `Common Voice 17.0 ru` `CC0-1.0` + опционально `M-AILABS` `BSD-3-Clause`, `fleurs_val` `CC-BY-4.0`, синтетика от Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base`).
+
+---
+
+## Аудит лицензий датасетов
+
+| Источник | Лицензия | Статус | Примечания |
+|---|---|---|---|
+| `istupakov/russian_librispeech` (`ruls`) | Public Domain (LibriVox) / `CC-BY-4.0` | ✅ Используется (по умолчанию) | ~98 ч, `speaker_id` из пути, пол проверяется по F0 (`pyin` + автокорреляция). |
+| `fsicoli/common_voice_17_0` (`common_voice`) | `CC0-1.0` (Public Domain) | ✅ Используется (по умолчанию) | Негейченное зеркало (`transcript/ru/{train,dev,test}.tsv` + `audio/ru/{train,dev,test}/*.tar`), по умолчанию `CV_SPLITS=train,dev`. |
+| `langswap/dialogs-ru-emotional-conversations` (`dialogs`) | `OpenRAIL` | ✅ Используется (по умолчанию) | Royalty-free, коммерческое использование бесплатно, письменное согласие актёров, стандартные ограничения ответственного ИИ (тот же класс, что у базовой модели под NeuTTS Open License v1.1; не является SPDX permissive-лицензией). По умолчанию берём `neutral,poem`. |
+| `M-AILABS ru_RU` (`mailabs`) | Modified `BSD-3-Clause` | ✅ Опционально (локально) | Архив `https://ics.tau-ceti.space/data/Training/stt_tts/ru_RU.tgz` (~46ч 47м, 3 диктора LibriVox, 16 kHz WAV с 0.5 с тишины). |
+| `google/fleurs` (`fleurs_val`) | `CC-BY-4.0` | ✅ Только eval | Отложенная валидация. |
+| `lab260/Balalaika-longform` | YouTube `CC BY` без версии | ❌ Исключён | Нет версии CC, независимого аудита прав на книги/озвучку и согласия дикторов на TTS; длинные 30–900 с сегменты с автотранскриптами. Удалён из кода и пайплайна. |
+| `Vikhrmodels/ToneBooks` | Тег `apache-2.0` (недостоверный) | ❌ Отклонён | Внутри встречаются современные коммерческие аудиокниги с авторским правом без подтверждённого происхождения прав. |
+| `RUSLAN` | `CC BY-NC-SA 4.0` | ❌ Запрещён | `NC` + `SA` запрещены правилами `AGENTS.md`. |
+| `OpenSTT` / `Balalaika-SFT` | `CC BY-NC 4.0` | ❌ Запрещён | `NC` запрещена правилами `AGENTS.md`. |
+| `SberDevices/Golos` | Custom SA-like | ❌ Запрещён | Copyleft/SA-условия несовместимы с `AGENTS.md`. |
+| `SOVA RuDevices` | `CC-BY-4.0` | ⚠️ Не включён | Лицензия чистая, но нет `speaker_id` для multi-clip pairing (`--require-multi-clip`). |
 
 ---
 
@@ -14,23 +32,24 @@
 
 | Файл | Назначение |
 |---|---|
-| `ru_text.py` | Тонкая обёртка вокруг **`RUNorm` (MIT)** и **`RUAccent` (MIT)**: типографика/паузы на `\n`, `+`→`\u0301`, восстановление `\u0301` для омографов при вызове `RUNorm`, stress-dropout (`--custom-normalizer`), нарезка стихов на строфы с `word_map`. |
-| `prepare_ru_manifests.py` | Скачивание/кэширование датасетов (`dialogs`, `ruls`, `mailabs`, `common_voice`, `balalaika_longform`, `fleurs_val`), ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0, нормализация **`RUNorm base`** (`RUNORM_MODEL=base|lite|rules`) → ударения и `ё` через **`RUAccent v2 cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`), создание `train.jsonl`, `val.jsonl`, `audit_20.jsonl`, `refs_dialogs.jsonl`. |
+| `ru_text.py` | Тонкая обёртка вокруг **`RUNorm` (MIT)** и **`RUAccent` (MIT)**: типографика/паузы на `\n`, `+`→`\u0301`, восстановление `\u0301` для омографов при вызове `RUNorm`, 3-режимный stress-dropout (`full` / `partial` / `plain`, `40/20/40`), нарезка стихов на строфы с `word_map`. |
+| `prepare_ru_manifests.py` | Скачивание/кэширование датасетов (`dialogs`, `ruls`, `common_voice`, опционально `mailabs`, `fleurs_val`), декодирование через `soundfile` с fallback на `ffmpeg`, ресемплинг в mono 24 kHz FLAC/WAV, фильтр SNR/clipping, проверка пола по `pyin` F0 (с автокорреляционным NumPy fallback), нормализация **`RUNorm base`** (`RUNORM_MODEL=base|lite|rules`) → ударения и `ё` через **`RUAccent v2 cascade`**, создание `train.jsonl`, `val.jsonl` (1M+1F RuLS + 2M+2F CV + Dialogs), `audit_20.jsonl`, `refs_dialogs.jsonl`. |
 | `generate_poetry_synth.py` | Генерация синтетических строф и коротких подсказок голосами Masha/Dima/Sveta через Apache-2.0 `Qwen3-TTS-12Hz-1.7B-Base` (с `RUNorm` перед `RUAccent`) и фильтрацией по `faster-whisper` WER. |
 | `patches/russian_normaliser.patch` | Патч для `neuphonic/neutts` (регистрация `language="ru"` в C++ `LightNormaliser` для офлайн-инференса на Android/Web, сохранение `\u0301`, числа/даты/аббревиатуры, безопасный AVX2 check). |
 | `benchmarks/ru_poetry_prompts.jsonl` | 60 промптов для оценки: 20 классических строф, 15 коротких подсказок, 15 омографов с `\u0301` и 10 тех же омографов без ударений. |
 | `eval_ru_poetry.py` | Автооценка: WER/CER (`faster-whisper`), тишина/обрывы, F0 gender-flips, speaker cosine similarity, CPU RTF и вердикт Go/No-Go. |
 | `Containerfile` | Образ `docker.io/nvidia/cuda:12.6.3-devel-ubuntu24.04` с преднастроенными системными утилитами для запуска обучения в **Podman** с RTX 4090. |
-| `run_pipeline.sh` | Пошаговый оркестратор всех этапов (`RUNORM_MODEL=base`, `uroman` для `MMS_FA`, автоопределение `podman`/`native` для сборки wheel). |
+| `run_pipeline.sh` | Пошаговый оркестратор v2 (`SOURCES=dialogs,ruls,common_voice`, `DIALOGS_EMOTIONS=neutral,poem`, `40/20/40` stress-dropout, `R1_STEPS=12000`, `R2_STEPS=1500`, авто-подбор весов источников, warm-start из EMA `backbone_fp32.safetensors`). |
 | `requirements-ru.txt` | Python-зависимости (`torchcodec`, `runorm[ml,download]`, `ruaccent`, `uroman` и др.). |
-| `test_ru_text.py` | Юнит-тесты для `ru_text.py`, JSONL-бенчмарка и целостности C++-патча. |
+| `test_ru_text.py` | Юнит-тесты для `ru_text.py`, 40/20/40 stress-dropout, JSONL-бенчмарка и целостности C++-патча. |
+| `test_prepare_ru_manifests.py` | Юнит-тесты для парсинга TSV/CSV, фильтра эмоций, `ffmpeg`/F0 fallback и multi-source `split_train_val`. |
 
 ---
 
 ## Что нужно заранее
 
 1. **Linux + NVIDIA RTX 4090 (24 GB VRAM)** и CUDA (для `train_minitts.py` хватает < 6 GB VRAM в BF16; 24 GB нужны главным образом для быстрого `Qwen3-TTS` на этапе `synth` и больших батчей).
-2. **~150–200 GB свободного места на NVMe SSD** (при использовании `AUDIO_FORMAT=flac` и стриминга/лимитов на `common_voice` / `balalaika_longform`).
+2. **~150–200 GB свободного места на NVMe SSD** (при использовании `AUDIO_FORMAT=flac` и локального кэша `dialogs`, `ruls`, `common_voice`).
    - Если рабочую папку лучше держать на другом диске, задай `export WORK_DIR=/mnt/nvme/neutts_ru`.
 3. **Системные утилиты:** `podman` + `nvidia-container-toolkit` (CDI: `nvidia.com/gpu=all`). При запуске через `tool/tts_train/Containerfile` утилиты `git`, `python3`, `ffmpeg`, `cmake`, `ninja` уже предустановлены внутри образа (при нативном запуске на хосте поставь их отдельно).
 4. **Доступ к Hugging Face:**
@@ -96,6 +115,19 @@
 
 ---
 
+## Миграция с v1 на v2
+
+Если на диске уже лежат чекпоинты от прогона v1 (`dialogs` + `ruls`, `65/35` stress-dropout, `30k` шагов), **переименуй их до запуска `train-r1` / `train-r2`**, чтобы пайплайн v2 не продолжил обучение поверх старого состояния оптимизатора:
+
+```bash
+mv /work/runs/ru_r1 /work/runs/ru_r1_v1
+mv /work/runs/ru_r2 /work/runs/ru_r2_v1
+```
+
+Локальные HF-снэпшоты (`dialogs`, `ruls`) и кэш аудио переиспользуются автоматически. После обновления выполни `prepare` → `pack` → `train-r1` → `train-r2`.
+
+---
+
 ## Пошаговый запуск
 
 Все команды выполняются из корня репозитория `mneme`.
@@ -111,18 +143,18 @@ tool/tts_train/run_pipeline.sh setup
 ```
 
 ### 2. Подготовка данных (`prepare`)
-По умолчанию качаются `dialogs` (20.6 ч, OpenRAIL) + `ruls` (~98 ч, PD/CC-BY-4.0):
+По умолчанию (v2) готовятся `dialogs` (`DIALOGS_EMOTIONS=neutral,poem`, `OpenRAIL`) + `ruls` (~98 ч, PD/CC-BY-4.0) + `common_voice` (`CV_REPO=fsicoli/common_voice_17_0`, `CV_SPLITS=train,dev`, `CC0-1.0`):
 ```bash
 tool/tts_train/run_pipeline.sh prepare
 ```
-Полный чистый набор (дополнительно `common_voice`, `balalaika_longform`, локальный `M-AILABS` и held-out `fleurs_val`):
+Полный чистый набор (дополнительно локальный `M-AILABS` из `https://ics.tau-ceti.space/data/Training/stt_tts/ru_RU.tgz` и held-out `fleurs_val`):
 ```bash
-SOURCES=dialogs,ruls,mailabs,common_voice,balalaika_longform,fleurs_val \
+SOURCES=dialogs,ruls,common_voice,mailabs,fleurs_val \
 MAILABS_DIR=/path/to/ru_RU \
 tool/tts_train/run_pipeline.sh prepare
 ```
 Для быстрого smoke-теста можно добавить `SKIP_RUACCENT=1`.
-Повторный запуск `prepare` использует локальные HF-снэпшоты (`dialogs`, `ruls`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Модель ударений по умолчанию — **RUAccent v2 `cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`, `RUACCENT_THREADS=4`, без зависимости от `transformers`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
+Повторный запуск `prepare` проверяет `pipeline_v == 2`, `sources` и `dialogs_emotions` в `manifest_summary.json`, использует локальные HF-снэпшоты (`dialogs`, `ruls`, `common_voice`), кэш по каждому источнику (`$WORK_DIR/data/cache/*.jsonl`), пропускает уже записанные аудиофайлы и пишет манифесты атомарно. Модель ударений по умолчанию — **RUAccent v2 `cascade`** (`RUACCENT_MODEL=cascade|large|medium|small`, `RUACCENT_THREADS=4`, без зависимости от `transformers`). Для принудительной пересборки кэша задай `PREPARE_NO_CACHE=1`.
 
 ### 3. Gate 0 — аудит базовой модели и декодера (`audit`, ~10 мин)
 **Обязательно выполни до долгого обучения!**
@@ -134,44 +166,45 @@ tool/tts_train/run_pipeline.sh audit
 - Послушай `.tts_train_work/audit_wavs/*_recon.wav`: русские шипящие (`ж, ш, щ, ч`), `ы` и мягкие согласные должны звучать чисто. Если замороженный 10M `minidec` сильно мылит звук — сначала дообучи `minidec` отдельно, прежде чем тратить часы на backbone.
 
 ### 4. Синтетика стихов и коротких подсказок (`synth`, опционально, ~2–4 ч на 4090)
-По умолчанию этап выключен (`SKIP_SYNTH=1`), чтобы сначала обучить модель на чистых живых записях (`dialogs` + `ruls`). Чтобы включить синтетику, передай `SKIP_SYNTH=0` и путь к корпусу стихов (`.poetree/ru`, SQLite-база Mneme `.db` или `.txt`/`.jsonl`):
+По умолчанию этап выключен (`SKIP_SYNTH=1`), чтобы сначала обучить модель на чистых живых записях (`dialogs` + `ruls` + `common_voice`). Чтобы включить синтетику, передай `SKIP_SYNTH=0` и путь к корпусу стихов (`.poetree/ru`, SQLite-база Mneme `.db` или `.txt`/`.jsonl`):
 ```bash
 SKIP_SYNTH=0 POEMS_SOURCE=.poetree/ru tool/tts_train/run_pipeline.sh synth
 ```
 Если `--poems-source` не задан, используется встроенный мини-набор классических строф (удобно для smoke-теста).
 
 ### 5. Выравнивание `MMS_FA` и упаковка шардов (`pack`, ~2–4 ч)
-Упаковывает непрерывные 12.5 Hz латенты (`x_gt`) в компактные `.pt`-шарды (~4–7 GB на весь корпус):
+Упаковывает непрерывные 12.5 Hz латенты (`x_gt`) в компактные `.pt`-шарды (~4–8 GB на весь корпус). При пересборке старые `shard_*.pt` очищаются перед упаковкой:
 ```bash
 tool/tts_train/run_pipeline.sh pack
 ```
 После успешного `pack` (если `minidec` прошёл Gate 0) сырые FLAC/WAV из `.tts_train_work/data/audio` при нехватке места можно архивировать или удалить.
 
-### 6. Обучение Stage 1 (`train-r1`, ~2–4 ч на 4090)
-Полный BF16 + EMA файнтьюн `37M minitts` с `--balanced-sampling --require-multi-clip --male-share 0.50`, `--ev-label-smoothing 0.0` и stress-dropout `MNEME_STRESS_KEEP_PROB=0.65`:
+### 6. Обучение Stage 1 (`train-r1`, ~1–2 ч на 4090)
+Полный BF16 + EMA файнтьюн `37M minitts` с `--balanced-sampling --require-multi-clip --male-share 0.50`, `--ev-label-smoothing 0.0`, авто-весами источников (`dialogs=0.15,ruls=0.45,common_voice=0.40` для базового набора; переопределяется через `R1_SOURCE_WEIGHTS`) и stress-dropout `40/20/40` (`MNEME_STRESS_KEEP_PROB=0.40`, `MNEME_STRESS_PARTIAL_PROB=0.20`):
 ```bash
 tool/tts_train/run_pipeline.sh train-r1
 ```
 Полезные переопределения:
-- `R1_STEPS=30000 R1_LR=2e-4 BATCH_SIZE=8 GRAD_ACCUM=4` (эффективный batch = 32; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` включён по умолчанию, чтобы избежать OOM на длинных клипах).
+- `R1_STEPS=12000 R1_SAVE_EVERY=1000 R1_LR=2e-4 BATCH_SIZE=8 GRAD_ACCUM=4` (эффективный batch = 32; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` включён по умолчанию, чтобы избежать OOM на длинных клипах).
 - `HF_REPO=<you>/<private-ckpt-repo>` — автозагрузка чекпоинтов в приватный HF-репозиторий.
 - Можно также запускать `tool/tts_train/run_pipeline.sh all`: готовые этапы (`setup`, `prepare`, `audit`, `pack`, `soup`, `patch-runtime`, `voices`, `eval`) пропускаются автоматически, а `train-r1`/`train-r2` продолжают с последнего сохранённого чекпоинта (`FORCE=1` принудительно перезапускает этапы).
 
-### 7. Доводка Stage 2 (`train-r2`, ~25–45 мин на 4090)
-Warm-start с последним чекпоинтом Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`) и смещает веса в пользу `Dialogs` (`dialogs=0.55,ruls=0.45`, или с учётом `synth_*`, если синтетика включена):
+### 7. Доводка Stage 2 (`train-r2`, ~20–35 мин на 4090)
+Warm-start с **EMA-весами** (`backbone_fp32.safetensors`, fallback на `ema_state.pt` / `trainer.pt`) лучшего/последнего чекпоинта Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`), `R2_STEPS=1500`, `R2_LR=3e-5` и смещает веса в пользу `Dialogs` (`dialogs=0.35,ruls=0.40,common_voice=0.25` для базового набора; переопределяется через `R2_SOURCE_WEIGHTS`):
 ```bash
 tool/tts_train/run_pipeline.sh train-r2
 ```
 **За чем следить:** сравнивай `val ev` и `val flow`. Если `val ev` начинает расти после 1–3k шагов, а `val flow` падает — останови обучение раньше и возьми лучший по `val ev` чекпоинт для soup.
 
 ### 8. FP32 Weight Soup и экспорт Q8_0 GGUF (`soup`)
+По умолчанию берёт последние EMA-чекпоинты (`backbone_fp32.safetensors`) из `ru_r1` и `ru_r2`:
 ```bash
 tool/tts_train/run_pipeline.sh soup
 ```
 При желании укажи конкретные чекпоинты:
 ```bash
-CKPT1=.tts_train_work/runs/ru_r1/step_028000/trainer.pt \
-CKPT2=.tts_train_work/runs/ru_r2/step_001500/trainer.pt \
+CKPT1=.tts_train_work/runs/ru_r1/step_008000/backbone_fp32.safetensors \
+CKPT2=.tts_train_work/runs/ru_r2/step_001000/backbone_fp32.safetensors \
 SOUP_WEIGHTS=0.5,0.5 \
 tool/tts_train/run_pipeline.sh soup
 ```

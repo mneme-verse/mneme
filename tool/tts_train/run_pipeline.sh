@@ -21,14 +21,21 @@
 #
 # Key env overrides:
 #   WORK_DIR=.tts_train_work          Working directory on NVMe SSD (~150-200 GB free recommended)
-#   SOURCES=dialogs,ruls              Full clean set: dialogs,ruls,mailabs,common_voice,balalaika_longform,fleurs_val
+#   SOURCES=dialogs,ruls,common_voice Full clean set: dialogs,ruls,common_voice,mailabs,fleurs_val
+#   DIALOGS_EMOTIONS=neutral,poem     Filter Dialogs emotions (set 'all' to disable filtering)
+#   CV_REPO=fsicoli/common_voice_17_0 Ungated CC0-1.0 Common Voice 17.0 mirror
+#   CV_SPLITS=train,dev               Common Voice splits to include (excludes test by default)
 #   MAILABS_DIR=""                    Optional local path to extracted M-AILABS ru_RU
 #   POEMS_SOURCE=""                   Optional path to .poetree/ru, Mneme .db, or .txt/.jsonl
-#   MNEME_STRESS_KEEP_PROB=0.65       Stress-dropout keep probability (0.65 = 65% stressed, 35% plain)
+#   MNEME_STRESS_KEEP_PROB=0.40       Full-stress probability (default 40% full / 20% partial / 40% plain)
+#   MNEME_STRESS_PARTIAL_PROB=0.20    Partial-stress probability (25-55% of stressed words kept)
 #   R50=""                            Override calibrated minitts.settings.r50 (auto-read from audit_ru.json)
 #   BATCH_SIZE=8 GRAD_ACCUM=4         Effective batch 32; fits 24 GB RTX 4090 without attention OOM
 #   R2_BATCH_SIZE=8 R2_GRAD_ACCUM=4   Optional separate microbatch overrides for Stage 2 (MiniDec STFT+Mel)
-#   R1_STEPS=30000 R2_STEPS=3000      Training steps for Round 1 & Round 2 polish
+#   R1_STEPS=12000 R1_SAVE_EVERY=1000 Stage 1 steps and checkpoint interval
+#   R2_STEPS=1500 R2_LR=3e-5          Stage 2 polish steps and learning rate
+#   R1_SOURCE_WEIGHTS=""              Optional explicit --source-weights for Stage 1
+#   R2_SOURCE_WEIGHTS=""              Optional explicit --source-weights for Stage 2
 #   SKIP_SYNTH=1                      Skip synthetic Qwen3-TTS stage by default (set 0 to enable)
 #   FORCE=0                           Set to 1 to force re-running stages even if outputs already exist
 #   CKPT=""                           Optional path to a checkpoint GGUF for preview (alias: PREVIEW_GGUF)
@@ -60,21 +67,27 @@ RELEASE_DIR="${RELEASE_DIR:-${WORK_DIR}/release_ru}"
 WHEELS_DIR="${WHEELS_DIR:-${WORK_DIR}/wheels}"
 VOICES_DIR="${VOICES_DIR:-${RELEASE_DIR}/voices}"
 
-SOURCES="${SOURCES:-dialogs,ruls}"
+SOURCES="${SOURCES:-dialogs,ruls,common_voice}"
+DIALOGS_EMOTIONS="${DIALOGS_EMOTIONS:-neutral,poem}"
+CV_REPO="${CV_REPO:-fsicoli/common_voice_17_0}"
+CV_SPLITS="${CV_SPLITS:-train,dev}"
 MAILABS_DIR="${MAILABS_DIR:-}"
 POEMS_SOURCE="${POEMS_SOURCE:-}"
 AUDIO_FORMAT="${AUDIO_FORMAT:-flac}"
-export MNEME_STRESS_KEEP_PROB="${MNEME_STRESS_KEEP_PROB:-0.65}"
+export MNEME_STRESS_KEEP_PROB="${MNEME_STRESS_KEEP_PROB:-0.40}"
+export MNEME_STRESS_PARTIAL_PROB="${MNEME_STRESS_PARTIAL_PROB:-0.20}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 BATCH_SIZE="${BATCH_SIZE:-8}"
 GRAD_ACCUM="${GRAD_ACCUM:-4}"
 R2_BATCH_SIZE="${R2_BATCH_SIZE:-${BATCH_SIZE}}"
 R2_GRAD_ACCUM="${R2_GRAD_ACCUM:-${GRAD_ACCUM}}"
-R1_STEPS="${R1_STEPS:-30000}"
+R1_STEPS="${R1_STEPS:-12000}"
+R1_SAVE_EVERY="${R1_SAVE_EVERY:-1000}"
 R1_LR="${R1_LR:-2e-4}"
-R2_STEPS="${R2_STEPS:-3000}"
-R2_LR="${R2_LR:-5e-5}"
+R2_STEPS="${R2_STEPS:-1500}"
+R2_LR="${R2_LR:-3e-5}"
+R1_SOURCE_WEIGHTS="${R1_SOURCE_WEIGHTS:-}"
 R2_SOURCE_WEIGHTS="${R2_SOURCE_WEIGHTS:-}"
 CFG_STEPS="${CFG_STEPS:-6}"
 CFG_TEMP="${CFG_TEMP:-0.2}"
@@ -103,6 +116,12 @@ has_shards() {
   [ -d "${dir}" ] && compgen -G "${dir}/shard_*.pt" >/dev/null
 }
 
+has_fresh_shards() {
+  local dir="$1"
+  local manifest="$2"
+  [ -f "${dir}/shard_00000.pt" ] && [ -f "${manifest}" ] && [ "${dir}/shard_00000.pt" -nt "${manifest}" ]
+}
+
 latest_ckpt() {
   local run_dir="$1"
   local latest_dir=""
@@ -112,6 +131,108 @@ latest_ckpt() {
   if [ -n "${latest_dir}" ] && [ -f "${latest_dir}/trainer.pt" ]; then
     echo "${latest_dir}/trainer.pt"
   fi
+}
+
+latest_ema_ckpt() {
+  local run_dir="$1"
+  local latest_dir=""
+  if [ -d "${run_dir}" ]; then
+    latest_dir="$(compgen -G "${run_dir}/step_*" | sort | tail -n 1 || true)"
+  fi
+  if [ -z "${latest_dir}" ]; then
+    return
+  fi
+  if [ -f "${latest_dir}/backbone_fp32.safetensors" ]; then
+    echo "${latest_dir}/backbone_fp32.safetensors"
+  elif [ -f "${latest_dir}/ema_state.pt" ]; then
+    echo "${latest_dir}/ema_state.pt"
+  elif [ -f "${latest_dir}/trainer.pt" ]; then
+    echo "${latest_dir}/trainer.pt"
+  fi
+}
+
+resolve_warm_start_ckpt() {
+  local raw="$1"
+  if [ -z "${raw}" ]; then
+    return
+  fi
+  if [ -d "${raw}" ]; then
+    if [ -f "${raw}/backbone_fp32.safetensors" ]; then
+      echo "${raw}/backbone_fp32.safetensors"
+    elif [ -f "${raw}/ema_state.pt" ]; then
+      echo "${raw}/ema_state.pt"
+    elif [ -f "${raw}/trainer.pt" ]; then
+      echo "WARN: Using ${raw}/trainer.pt (raw weights); prefer backbone_fp32.safetensors for EMA warm-start." >&2
+      echo "${raw}/trainer.pt"
+    fi
+    return
+  fi
+  if [[ "${raw}" == *trainer.pt ]] && [ -f "${raw}" ]; then
+    local sibling
+    sibling="$(dirname "${raw}")/backbone_fp32.safetensors"
+    if [ -f "${sibling}" ]; then
+      echo "WARN: ${raw} holds raw non-EMA weights; consider INIT_PT=${sibling} for clean EMA warm-start." >&2
+    fi
+  fi
+  echo "${raw}"
+}
+
+resolve_source_weights() {
+  local stage="$1"
+  if [ "${stage}" = "r1" ] && [ -n "${R1_SOURCE_WEIGHTS}" ]; then
+    echo "${R1_SOURCE_WEIGHTS}"
+    return
+  fi
+  if [ "${stage}" = "r2" ] && [ -n "${R2_SOURCE_WEIGHTS}" ]; then
+    echo "${R2_SOURCE_WEIGHTS}"
+    return
+  fi
+  local has_synth=0
+  if has_shards "${SHARDS_DIR}/synth"; then
+    has_synth=1
+  fi
+  python3 - "${stage}" "${DATA_DIR}/manifest_summary.json" "${SOURCES}" "${has_synth}" <<'PY'
+import json, sys
+from pathlib import Path
+
+stage, summary_path, sources_env, has_synth = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "1"
+if stage == "r1":
+    weights_map = {
+        "dialogs": "0.15",
+        "ruls": "0.45",
+        "common_voice": "0.40",
+        "mailabs": "0.20",
+        "synth_stanza": "0.10",
+        "synth_short_hint": "0.05",
+    }
+else:
+    weights_map = {
+        "dialogs": "0.35",
+        "ruls": "0.40",
+        "common_voice": "0.25",
+        "mailabs": "0.20",
+        "synth_stanza": "0.25",
+        "synth_short_hint": "0.10",
+    }
+
+present = set()
+if summary_path.is_file():
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    by_src = summary.get("by_source_hours") or {}
+    if by_src:
+        present = {str(k).strip().lower() for k, v in by_src.items() if float(v or 0) >= 0}
+    else:
+        present = {str(s).strip().lower() for s in summary.get("sources", []) if str(s).strip()}
+else:
+    present = {s.strip().lower() for s in sources_env.split(",") if s.strip()}
+
+present.discard("fleurs_val")
+if has_synth:
+    present.update({"synth_stanza", "synth_short_hint"})
+
+if len(present) >= 2 and present.issubset(weights_map):
+    print(",".join(f"{k}={weights_map[k]}" for k in sorted(present)))
+PY
 }
 
 activate_venv() {
@@ -181,24 +302,35 @@ stage_prepare() {
     && [ -s "${DATA_DIR}/val.jsonl" ] \
     && [ -s "${DATA_DIR}/audit_20.jsonl" ] \
     && [ -s "${DATA_DIR}/manifest_summary.json" ]; then
-    if python3 - "${DATA_DIR}/manifest_summary.json" "${SOURCES}" "${DATA_DIR}" <<'PY'
+    if python3 - "${DATA_DIR}/manifest_summary.json" "${SOURCES}" "${DATA_DIR}" "${DIALOGS_EMOTIONS}" <<'PY'
 import json, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if summary.get("pipeline_v") != 2:
+    sys.exit(1)
 wanted = sorted({s.strip().lower() for s in sys.argv[2].split(",") if s.strip()})
 have = sorted({str(s).strip().lower() for s in summary.get("sources", [])})
 if have != wanted:
     sys.exit(1)
-if "dialogs" in wanted and not (Path(sys.argv[3]) / "refs_dialogs.jsonl").is_file():
-    sys.exit(1)
+if "dialogs" in wanted:
+    want_em = [e.strip().lower() for e in sys.argv[4].split(",") if e.strip()]
+    want_em = ["all"] if (not want_em or "all" in want_em) else sorted(set(want_em))
+    have_em = sorted({str(e).strip().lower() for e in summary.get("dialogs_emotions", [])})
+    if have_em != want_em:
+        sys.exit(1)
+    if not (Path(sys.argv[3]) / "refs_dialogs.jsonl").is_file():
+        sys.exit(1)
 PY
     then
-      echo "[prepare] Manifests already match SOURCES=${SOURCES} in ${DATA_DIR}; skipping (set FORCE=1 or PREPARE_NO_CACHE=1 to rebuild)."
+      echo "[prepare] Manifests already match v2 SOURCES=${SOURCES} DIALOGS_EMOTIONS=${DIALOGS_EMOTIONS} in ${DATA_DIR}; skipping (set FORCE=1 or PREPARE_NO_CACHE=1 to rebuild)."
       return
     fi
   fi
   activate_venv
   local extra_args=(
+    --dialogs-emotions "${DIALOGS_EMOTIONS}"
+    --cv-repo "${CV_REPO}"
+    --cv-splits "${CV_SPLITS}"
     --runorm-model "${RUNORM_MODEL}"
     --ruaccent-model "${RUACCENT_MODEL}"
     --ruaccent-threads "${RUACCENT_THREADS}"
@@ -288,26 +420,29 @@ stage_pack() {
   )
   (
     cd "${FINETUNE_DIR}"
-    if ! is_forced && has_shards "${SHARDS_DIR}/train"; then
-      echo "[pack] Train shards already present in ${SHARDS_DIR}/train; skipping (set FORCE=1 to repack)."
+    if ! is_forced && has_fresh_shards "${SHARDS_DIR}/train" "${DATA_DIR}/train.jsonl"; then
+      echo "[pack] Train shards up-to-date in ${SHARDS_DIR}/train; skipping (set FORCE=1 to repack)."
     else
+      rm -f "${SHARDS_DIR}/train"/shard_*.pt
       python3 scripts/align_and_pack.py \
         --manifest "${DATA_DIR}/train.jsonl" \
         --out-dir "${SHARDS_DIR}/train" \
         "${pack_args[@]}"
     fi
-    if ! is_forced && has_shards "${SHARDS_DIR}/val"; then
-      echo "[pack] Val shards already present in ${SHARDS_DIR}/val; skipping (set FORCE=1 to repack)."
+    if ! is_forced && has_fresh_shards "${SHARDS_DIR}/val" "${DATA_DIR}/val.jsonl"; then
+      echo "[pack] Val shards up-to-date in ${SHARDS_DIR}/val; skipping (set FORCE=1 to repack)."
     else
+      rm -f "${SHARDS_DIR}/val"/shard_*.pt
       python3 scripts/align_and_pack.py \
         --manifest "${DATA_DIR}/val.jsonl" \
         --out-dir "${SHARDS_DIR}/val" \
         "${pack_args[@]}"
     fi
     if [ "${SKIP_SYNTH}" != "1" ] && [ -s "${SYNTH_DIR}/synth_poetry.jsonl" ]; then
-      if ! is_forced && has_shards "${SHARDS_DIR}/synth"; then
-        echo "[pack] Synth shards already present in ${SHARDS_DIR}/synth; skipping (set FORCE=1 to repack)."
+      if ! is_forced && has_fresh_shards "${SHARDS_DIR}/synth" "${SYNTH_DIR}/synth_poetry.jsonl"; then
+        echo "[pack] Synth shards up-to-date in ${SHARDS_DIR}/synth; skipping (set FORCE=1 to repack)."
       else
+        rm -f "${SHARDS_DIR}/synth"/shard_*.pt
         python3 scripts/align_and_pack.py \
           --manifest "${SYNTH_DIR}/synth_poetry.jsonl" \
           --out-dir "${SHARDS_DIR}/synth" \
@@ -331,6 +466,12 @@ stage_train_r1() {
   if has_shards "${SHARDS_DIR}/synth"; then
     train_dirs="${train_dirs},${SHARDS_DIR}/synth"
   fi
+  local src_weights_spec
+  src_weights_spec="$(resolve_source_weights r1)"
+  local src_weights=()
+  if [ -n "${src_weights_spec}" ]; then
+    src_weights=(--source-weights "${src_weights_spec}")
+  fi
   local resume_args=()
   if ! is_forced; then
     local latest_r1
@@ -344,7 +485,7 @@ stage_train_r1() {
   if [ -n "${HF_REPO}" ]; then
     hf_args+=(--hf-repo "${HF_REPO}" --hf-subdir ru_r1)
   fi
-  echo "[train-r1] Starting Stage 1 (steps=${R1_STEPS}, bs=${BATCH_SIZE}x${GRAD_ACCUM}, lr=${R1_LR}, r50=${r50}, stress_keep=${MNEME_STRESS_KEEP_PROB})"
+  echo "[train-r1] Starting Stage 1 (steps=${R1_STEPS}, save_every=${R1_SAVE_EVERY}, bs=${BATCH_SIZE}x${GRAD_ACCUM}, lr=${R1_LR}, r50=${r50}, stress_keep=${MNEME_STRESS_KEEP_PROB}, stress_partial=${MNEME_STRESS_PARTIAL_PROB}, weights=${src_weights_spec:-auto})"
   (
     cd "${FINETUNE_DIR}"
     python3 -m src.train_minitts \
@@ -355,12 +496,13 @@ stage_train_r1() {
       --out-dir "${run_dir}" \
       --batch-size "${BATCH_SIZE}" --grad-accum "${GRAD_ACCUM}" \
       --balanced-sampling --require-multi-clip --male-share 0.50 \
+      "${src_weights[@]}" \
       --drop-ref-p 0.05 --drop-text-p 0.10 \
       --custom-normalizer "ru_text:normalize_ru_train_stress_dropout" \
       --ev-weight 0.5 --ev-label-smoothing 0.0 --flow-weight 1.0 \
       --ema-decay 0.999 --lr "${R1_LR}" --warmup-steps 500 --max-steps "${R1_STEPS}" \
       --cfg-steps "${CFG_STEPS}" --cfg-temp "${CFG_TEMP}" --cfg-voice "${CFG_VOICE}" \
-      --save-every 2000 --eval-every 500 \
+      --save-every "${R1_SAVE_EVERY}" --eval-every 500 \
       "${resume_args[@]}" \
       "${hf_args[@]}"
   )
@@ -385,29 +527,30 @@ stage_train_r2() {
     echo "[train-r2] Resuming Stage 2 from checkpoint: ${latest_r2}"
     init_args+=(--init-pt "${latest_r2}")
   else
-    local init_pt="${INIT_PT:-$(latest_ckpt "${RUNS_DIR}/ru_r1")}"
+    local init_pt
+    init_pt="$(resolve_warm_start_ckpt "${INIT_PT:-$(latest_ema_ckpt "${RUNS_DIR}/ru_r1")}")"
     if [ -z "${init_pt}" ] || [ ! -f "${init_pt}" ]; then
       echo "ERROR: Stage 1 checkpoint not found under ${RUNS_DIR}/ru_r1. Run '$0 train-r1' first." >&2
       exit 1
     fi
-    echo "[train-r2] Warm-starting Stage 2 polish from ${init_pt}"
+    echo "[train-r2] Warm-starting Stage 2 polish from EMA weights: ${init_pt}"
     init_args+=(--init-pt "${init_pt}" --warm-start)
   fi
   local train_dirs="${SHARDS_DIR}/train"
-  local src_weights=()
   if has_shards "${SHARDS_DIR}/synth"; then
     train_dirs="${train_dirs},${SHARDS_DIR}/synth"
-    src_weights=(--source-weights "${R2_SOURCE_WEIGHTS:-dialogs=0.40,synth_stanza=0.25,synth_short_hint=0.10,ruls=0.25}")
-  elif [ -n "${R2_SOURCE_WEIGHTS}" ]; then
-    src_weights=(--source-weights "${R2_SOURCE_WEIGHTS}")
-  elif [[ ",${SOURCES}," == *",dialogs,"* ]] && [[ ",${SOURCES}," == *",ruls,"* ]]; then
-    src_weights=(--source-weights "dialogs=0.55,ruls=0.45")
+  fi
+  local src_weights_spec
+  src_weights_spec="$(resolve_source_weights r2)"
+  local src_weights=()
+  if [ -n "${src_weights_spec}" ]; then
+    src_weights=(--source-weights "${src_weights_spec}")
   fi
   local hf_args=()
   if [ -n "${HF_REPO}" ]; then
     hf_args+=(--hf-repo "${HF_REPO}" --hf-subdir ru_r2)
   fi
-  echo "[train-r2] Starting Stage 2 (steps=${R2_STEPS}, bs=${R2_BATCH_SIZE}x${R2_GRAD_ACCUM}, lr=${R2_LR}, r50=${r50})"
+  echo "[train-r2] Starting Stage 2 (steps=${R2_STEPS}, bs=${R2_BATCH_SIZE}x${R2_GRAD_ACCUM}, lr=${R2_LR}, r50=${r50}, stress_keep=${MNEME_STRESS_KEEP_PROB}, stress_partial=${MNEME_STRESS_PARTIAL_PROB}, weights=${src_weights_spec:-auto})"
   (
     cd "${FINETUNE_DIR}"
     python3 -m src.train_minitts \
@@ -436,8 +579,8 @@ stage_soup() {
   activate_venv
   local r50
   r50="$(resolve_r50)"
-  local c1="${CKPT1:-$(latest_ckpt "${RUNS_DIR}/ru_r1")}"
-  local c2="${CKPT2:-$(latest_ckpt "${RUNS_DIR}/ru_r2")}"
+  local c1="${CKPT1:-$(latest_ema_ckpt "${RUNS_DIR}/ru_r1")}"
+  local c2="${CKPT2:-$(latest_ema_ckpt "${RUNS_DIR}/ru_r2")}"
   if [ -z "${c1}" ] || [ ! -f "${c1}" ] || [ -z "${c2}" ] || [ ! -f "${c2}" ]; then
     echo "ERROR: Missing checkpoints for soup (c1='${c1}', c2='${c2}'). Run train-r1 and train-r2 first." >&2
     exit 1

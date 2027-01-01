@@ -93,8 +93,10 @@ class TestRuText(unittest.TestCase):
 
     def test_stress_dropout_word_count_invariant(self) -> None:
         sample = f"Стари{COMBINING_ACUTE}нный за{COMBINING_ACUTE}мок стоя{COMBINING_ACUTE}л на холме{COMBINING_ACUTE}, а ёлка зеленела."
-        old = os.environ.get("MNEME_STRESS_KEEP_PROB")
+        old_keep = os.environ.get("MNEME_STRESS_KEEP_PROB")
+        old_partial = os.environ.get("MNEME_STRESS_PARTIAL_PROB")
         try:
+            os.environ.pop("MNEME_STRESS_PARTIAL_PROB", None)
             os.environ["MNEME_STRESS_KEEP_PROB"] = "0.0"
             dropped = normalize_ru_train_stress_dropout(sample)
             self.assertNotIn(COMBINING_ACUTE, dropped)
@@ -106,10 +108,87 @@ class TestRuText(unittest.TestCase):
             self.assertEqual(kept, sample)
             self.assertEqual(len(kept.split()), len(sample.split()))
         finally:
-            if old is None:
+            if old_keep is None:
                 os.environ.pop("MNEME_STRESS_KEEP_PROB", None)
             else:
-                os.environ["MNEME_STRESS_KEEP_PROB"] = old
+                os.environ["MNEME_STRESS_KEEP_PROB"] = old_keep
+            if old_partial is None:
+                os.environ.pop("MNEME_STRESS_PARTIAL_PROB", None)
+            else:
+                os.environ["MNEME_STRESS_PARTIAL_PROB"] = old_partial
+
+    def test_stress_dropout_partial_mode(self) -> None:
+        import random
+
+        sample = (
+            f"Стари{COMBINING_ACUTE}нный за{COMBINING_ACUTE}мок стоя{COMBINING_ACUTE}л "
+            f"на высо{COMBINING_ACUTE}ком холме{COMBINING_ACUTE}, а ёлка зелене{COMBINING_ACUTE}ла."
+        )
+        total_stressed = sum(1 for tok in sample.split() if COMBINING_ACUTE in tok)
+        old_keep = os.environ.get("MNEME_STRESS_KEEP_PROB")
+        old_partial = os.environ.get("MNEME_STRESS_PARTIAL_PROB")
+        rng_state = random.getstate()
+        try:
+            random.seed(7)
+            os.environ["MNEME_STRESS_KEEP_PROB"] = "0.0"
+            os.environ["MNEME_STRESS_PARTIAL_PROB"] = "1.0"
+            for _ in range(50):
+                out = normalize_ru_train_stress_dropout(sample)
+                kept_stressed = sum(1 for tok in out.split() if COMBINING_ACUTE in tok)
+                self.assertGreater(kept_stressed, 0)
+                self.assertLess(kept_stressed, total_stressed)
+                self.assertIn("ёлка", out)
+                self.assertEqual(len(out.split()), len(sample.split()))
+        finally:
+            random.setstate(rng_state)
+            if old_keep is None:
+                os.environ.pop("MNEME_STRESS_KEEP_PROB", None)
+            else:
+                os.environ["MNEME_STRESS_KEEP_PROB"] = old_keep
+            if old_partial is None:
+                os.environ.pop("MNEME_STRESS_PARTIAL_PROB", None)
+            else:
+                os.environ["MNEME_STRESS_PARTIAL_PROB"] = old_partial
+
+    def test_stress_dropout_default_40_20_40_distribution(self) -> None:
+        import random
+
+        sample = (
+            f"Стари{COMBINING_ACUTE}нный за{COMBINING_ACUTE}мок стоя{COMBINING_ACUTE}л "
+            f"на высо{COMBINING_ACUTE}ком холме{COMBINING_ACUTE}, а ёлка зелене{COMBINING_ACUTE}ла."
+        )
+        plain = strip_stress_marks(sample)
+        old_keep = os.environ.get("MNEME_STRESS_KEEP_PROB")
+        old_partial = os.environ.get("MNEME_STRESS_PARTIAL_PROB")
+        rng_state = random.getstate()
+        try:
+            random.seed(12345)
+            os.environ.pop("MNEME_STRESS_KEEP_PROB", None)
+            os.environ.pop("MNEME_STRESS_PARTIAL_PROB", None)
+            counts = {"full": 0, "partial": 0, "plain": 0}
+            for _ in range(300):
+                out = normalize_ru_train_stress_dropout(sample)
+                self.assertIn("ёлка", out)
+                self.assertEqual(len(out.split()), len(sample.split()))
+                if out == sample:
+                    counts["full"] += 1
+                elif out == plain:
+                    counts["plain"] += 1
+                else:
+                    counts["partial"] += 1
+            self.assertGreaterEqual(counts["full"], 80)
+            self.assertGreaterEqual(counts["partial"], 30)
+            self.assertGreaterEqual(counts["plain"], 80)
+        finally:
+            random.setstate(rng_state)
+            if old_keep is None:
+                os.environ.pop("MNEME_STRESS_KEEP_PROB", None)
+            else:
+                os.environ["MNEME_STRESS_KEEP_PROB"] = old_keep
+            if old_partial is None:
+                os.environ.pop("MNEME_STRESS_PARTIAL_PROB", None)
+            else:
+                os.environ["MNEME_STRESS_PARTIAL_PROB"] = old_partial
 
     def test_chunk_poem_for_tts(self) -> None:
         poem = (

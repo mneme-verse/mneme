@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -10,6 +12,14 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+
+try:
+    import numpy as _real_np
+
+    _HAS_REAL_NUMPY = True
+except ImportError:
+    _real_np = None
+    _HAS_REAL_NUMPY = False
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -292,6 +302,238 @@ class TestPrepareRuManifests(unittest.TestCase):
                 self.assertEqual(res, snap_dir)
                 self.assertEqual(len(calls), 1)
                 self.assertNotIn("local_files_only", calls[0])
+
+    def test_parse_allowed_emotions(self) -> None:
+        self.assertEqual(pm.parse_allowed_emotions("neutral,poem"), {"neutral", "poem"})
+        self.assertEqual(pm.parse_allowed_emotions(" Poem , Neutral "), {"neutral", "poem"})
+        self.assertIsNone(pm.parse_allowed_emotions("all"))
+        self.assertIsNone(pm.parse_allowed_emotions(""))
+        self.assertIsNone(pm.parse_allowed_emotions("neutral,all"))
+
+    def test_score_dialogs_ref(self) -> None:
+        is_prim_decl, score_poem = pm.score_dialogs_ref("Ти́хий ве́чер.", 6.5, 30.0, "poem")
+        self.assertTrue(is_prim_decl)
+
+        is_prim_q, _ = pm.score_dialogs_ref("Как дела́?", 6.5, 30.0, "poem")
+        self.assertFalse(is_prim_q)
+
+        is_prim_exc, _ = pm.score_dialogs_ref("Приве́т!", 6.5, 30.0, "neutral")
+        self.assertFalse(is_prim_exc)
+
+        _, score_neutral = pm.score_dialogs_ref("Ти́хий ве́чер.", 6.5, 30.0, "neutral")
+        self.assertGreater(score_poem, score_neutral)
+
+        _, score_off_len = pm.score_dialogs_ref("Ти́хий ве́чер.", 5.1, 30.0, "poem")
+        self.assertGreater(score_poem, score_off_len)
+
+    def test_parse_cv_tsv_unescaped_quotes_and_filters(self) -> None:
+        header = "client_id\tpath\tsentence\tup_votes\tdown_votes\n"
+        lines = [
+            'spk1\tclip1.mp3\tОн сказал "Цитата" тихо.\t2\t0\n',
+            "spk2\tclip2.mp3\tПлохая запись.\t1\t1\n",
+            "spk3\tclip3.mp3\t\t2\t0\n",
+            "\tclip4.mp3\tБез диктора.\t2\t0\n",
+            "spk5\tclip5.mp3\tХорошая фраза.\t0\t\n",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tsv_path = Path(tmp) / "train.tsv"
+            tsv_path.write_text(header + "".join(lines), encoding="utf-8")
+            rows = pm.parse_cv_tsv(tsv_path)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["client_id"], "spk1")
+            self.assertEqual(rows[0]["sentence"], 'Он сказал "Цитата" тихо.')
+            self.assertEqual(rows[1]["client_id"], "spk5")
+
+    def test_decode_audio_bytes_ffmpeg_fallback(self) -> None:
+        class _FakeSoundFileCtx:
+            def __init__(self, bio) -> None:
+                self._data = bio.getvalue()
+                self.samplerate = 24000
+
+            def __enter__(self):
+                if self._data == b"raw-mp3-bytes":
+                    raise RuntimeError("unsupported format")
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+            def read(self, dtype: str = "float32"):
+                self.assert_dtype = dtype
+                return [0.1, -0.1]
+
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            return types.SimpleNamespace(returncode=0, stdout=b"RIFF-fake-wav", stderr=b"")
+
+        with (
+            mock.patch.object(pm.sf, "SoundFile", create=True, side_effect=_FakeSoundFileCtx),
+            mock.patch.object(pm.subprocess, "run", side_effect=_fake_run),
+        ):
+            arr, sr = pm.decode_audio_bytes(b"raw-mp3-bytes", filename="sample.mp3")
+            self.assertEqual(arr, [0.1, -0.1])
+            self.assertEqual(sr, 24000)
+            self.assertEqual(len(seen_cmds), 1)
+            cmd = seen_cmds[0]
+            self.assertEqual(cmd[0], "ffmpeg")
+            self.assertIn("-f", cmd)
+            self.assertEqual(cmd[cmd.index("-f") + 1], "wav")
+            self.assertEqual(cmd[cmd.index("-acodec") + 1], "pcm_s16le")
+            self.assertEqual(cmd[-1], "pipe:1")
+
+        def _fake_fail(cmd, **kwargs):
+            return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"bad input")
+
+        with (
+            mock.patch.object(pm.sf, "SoundFile", create=True, side_effect=_FakeSoundFileCtx),
+            mock.patch.object(pm.subprocess, "run", side_effect=_fake_fail),
+            self.assertRaisesRegex(RuntimeError, "ffmpeg=bad input"),
+        ):
+            pm.decode_audio_bytes(b"raw-mp3-bytes", filename="broken.mp3")
+
+    def test_estimate_median_f0_hz_pyin_fallback_warns_once(self) -> None:
+        class _FakeArr:
+            def __init__(self, n: int) -> None:
+                self._n = n
+                self.size = n
+
+            def astype(self, _dtype):
+                return self
+
+            def __getitem__(self, sl):
+                if isinstance(sl, slice):
+                    start, stop, step = sl.indices(self._n)
+                    return _FakeArr(len(range(start, stop, step)))
+                return 0.0
+
+        fake_librosa = types.ModuleType("librosa")
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        fake_librosa.pyin = _boom
+
+        old_warned = pm._PYIN_WARNED
+        pm._PYIN_WARNED = False
+        self.addCleanup(setattr, pm, "_PYIN_WARNED", old_warned)
+
+        buf = io.StringIO()
+        arr = _FakeArr(16000)
+        with (
+            mock.patch.dict(sys.modules, {"librosa": fake_librosa}),
+            mock.patch.object(pm, "_estimate_median_f0_autocorr", return_value=125.0) as mock_ac,
+            contextlib.redirect_stdout(buf),
+        ):
+            f1 = pm.estimate_median_f0_hz(arr, sr=16000)
+            f2 = pm.estimate_median_f0_hz(arr, sr=16000)
+
+        self.assertEqual(f1, 125.0)
+        self.assertEqual(f2, 125.0)
+        self.assertEqual(mock_ac.call_count, 2)
+        self.assertEqual(buf.getvalue().count("librosa.pyin failed (boom)"), 1)
+
+    @unittest.skipIf(not _HAS_REAL_NUMPY, "numpy not installed")
+    def test_estimate_median_f0_autocorr_real_numpy(self) -> None:
+        sr = 16000
+        t = _real_np.arange(sr * 2, dtype=_real_np.float32) / sr
+        male = (0.5 * _real_np.sin(2.0 * _real_np.pi * 120.0 * t)).astype(_real_np.float32)
+        female = (0.5 * _real_np.sin(2.0 * _real_np.pi * 220.0 * t)).astype(_real_np.float32)
+
+        with mock.patch.object(pm, "np", _real_np):
+            f_male = pm._estimate_median_f0_autocorr(male, sr=sr)
+            f_female = pm._estimate_median_f0_autocorr(female, sr=sr)
+
+        self.assertIsNotNone(f_male)
+        self.assertIsNotNone(f_female)
+        self.assertAlmostEqual(f_male, 120.0, delta=5.0)
+        self.assertAlmostEqual(f_female, 220.0, delta=5.0)
+
+    def test_split_train_val_multisource_holdout_cap_and_shuffle(self) -> None:
+        records: list[dict] = []
+        # RuLS: 3 male + 3 female speakers, 90 clips each -> 1M+1F held out, capped at 80/spk.
+        for g in ("male", "female"):
+            for i in range(3):
+                spk = f"ruls_{g}_{i}"
+                for j in range(90):
+                    records.append(
+                        {
+                            "id": f"{spk}_{j}",
+                            "source": "ruls",
+                            "speaker_id": spk,
+                            "gender": g,
+                            "text": f"Уникальный текст {spk} номер {j}.",
+                        }
+                    )
+
+        # Common Voice: 3 male + 3 female speakers, 25 clips each -> 2M+2F held out, capped at 20/spk.
+        for g in ("male", "female"):
+            for i in range(3):
+                spk = f"cv_{g}_{i}"
+                for j in range(25):
+                    records.append(
+                        {
+                            "id": f"{spk}_{j}",
+                            "source": "common_voice",
+                            "speaker_id": spk,
+                            "gender": g,
+                            "text": f"Фраза корпуса {spk} номер {j}.",
+                        }
+                    )
+
+        # Dialogs: 2 speakers, 50 clips each -> 40 each in val, 10 each in train.
+        for spk in ("dialogs_dima", "dialogs_masha"):
+            for j in range(50):
+                records.append(
+                    {
+                        "id": f"{spk}_{j}",
+                        "source": "dialogs",
+                        "speaker_id": spk,
+                        "gender": "male" if "dima" in spk else "female",
+                        "text": f"Диалог {spk} реплика {j}.",
+                    }
+                )
+
+        train_rows, val_rows, holdout_speakers = pm.split_train_val(records, seed=42)
+        holdout_set = set(holdout_speakers)
+
+        ruls_holdout = [s for s in holdout_speakers if s.startswith("ruls_")]
+        cv_holdout = [s for s in holdout_speakers if s.startswith("cv_")]
+        self.assertEqual(len(ruls_holdout), 2)
+        self.assertEqual(sum(1 for s in ruls_holdout if "_male_" in s), 1)
+        self.assertEqual(sum(1 for s in ruls_holdout if "_female_" in s), 1)
+        self.assertEqual(len(cv_holdout), 4)
+        self.assertEqual(sum(1 for s in cv_holdout if "_male_" in s), 2)
+        self.assertEqual(sum(1 for s in cv_holdout if "_female_" in s), 2)
+
+        # Per-source and per-speaker caps in val.
+        val_ruls = [r for r in val_rows if r["source"] == "ruls"]
+        val_cv = [r for r in val_rows if r["source"] == "common_voice"]
+        val_dialogs = [r for r in val_rows if r["source"] == "dialogs"]
+        self.assertEqual(len(val_ruls), 160)
+        self.assertEqual(len(val_cv), 80)
+        self.assertEqual(len(val_dialogs), 80)
+        self.assertTrue(all(r["speaker_id"] not in holdout_set for r in train_rows))
+
+        # Stressed/unstressed text overlap with a val item must be excluded from train.
+        sample_val = val_dialogs[0]
+        dup_rec = {
+            "id": "dup_ruls_overlap",
+            "source": "ruls",
+            "speaker_id": "ruls_male_extra",
+            "gender": "male",
+            "text": sample_val["text"].replace("и", "и\u0301", 1),
+        }
+        train_rows2, val_rows2, _ = pm.split_train_val(records + [dup_rec], seed=42)
+        self.assertTrue(any(r["id"] == sample_val["id"] for r in val_rows2))
+        self.assertFalse(any(r["id"] == "dup_ruls_overlap" for r in train_rows2))
+
+        # val_rows is shuffled rather than grouped contiguously by source.
+        val_sources = [r["source"] for r in val_rows]
+        self.assertEqual(set(val_sources), {"ruls", "common_voice", "dialogs"})
+        transitions = sum(1 for a, b in zip(val_sources, val_sources[1:]) if a != b)
+        self.assertGreater(transitions, 10)
 
 
 if __name__ == "__main__":

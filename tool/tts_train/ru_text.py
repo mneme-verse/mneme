@@ -16,7 +16,8 @@ CRITICAL INVARIANT:
   `normalize_ru_train_stress_dropout()` runs *after* MMS_FA forced alignment inside
   `MiniTTSShardDataset.__getitem__`, which splits on whitespace and pairs words with
   precomputed `spans`. Therefore it MUST NEVER add, remove, or split words — it only
-  toggles combining acute marks (`\\u0301`) with probability `MNEME_STRESS_KEEP_PROB`.
+  toggles combining acute marks (`\\u0301`) across full / partial / plain modes
+  controlled by `MNEME_STRESS_KEEP_PROB` and `MNEME_STRESS_PARTIAL_PROB`.
 """
 
 from __future__ import annotations
@@ -216,18 +217,64 @@ def normalize_ru_eval(text: str, *, normalizer: TextNormalizer | None = None) ->
     )
 
 
+def _apply_partial_stress_dropout(text: str) -> str:
+    """Strip combining acute (`\\u0301`) from a random subset of stressed words.
+
+    Preserves exact whitespace delimiters, word count, punctuation, and `ё`/`Ё`.
+    When two or more stressed words exist, guarantees at least one stays stressed
+    and at least one becomes plain so every partial utterance mixes both styles.
+    """
+    parts = re.split(r"(\s+)", text)
+    stressed_idxs = [
+        i for i, tok in enumerate(parts)
+        if tok and not tok.isspace() and COMBINING_ACUTE in tok
+    ]
+    if not stressed_idxs:
+        return text
+
+    p_word = random.uniform(0.25, 0.55)
+    keep_mask = [random.random() < p_word for _ in stressed_idxs]
+    if len(stressed_idxs) >= 2:
+        if not any(keep_mask):
+            keep_mask[random.randrange(len(stressed_idxs))] = True
+        elif all(keep_mask):
+            keep_mask[random.randrange(len(stressed_idxs))] = False
+
+    for idx, keep in zip(stressed_idxs, keep_mask):
+        if not keep:
+            parts[idx] = parts[idx].replace(COMBINING_ACUTE, "")
+    return "".join(parts)
+
+
 def normalize_ru_train_stress_dropout(text: str) -> str:
     """Pluggable `--custom-normalizer` for `ekremcet/neutts-mini-1-finetune/src/train_minitts.py`.
 
-    Randomly drops combining acute stress marks (`\\u0301`) on the whole utterance with
-    probability `1 - MNEME_STRESS_KEEP_PROB` (default `0.65`), while ALWAYS preserving
-    `ё`/`Ё` and exact whitespace-delimited word count (required by `spans` alignment).
+    Uses a 3-mode schedule (default 40% full / 20% partial / 40% plain):
+      - `MNEME_STRESS_KEEP_PROB` (default `0.40`): probability of keeping all `\\u0301` marks.
+      - `MNEME_STRESS_PARTIAL_PROB` (default `min(0.20, 1 - keep_prob)`, or `0.0` when
+        `keep_prob <= 0.0` or `keep_prob >= 1.0` and unset): probability of keeping `\\u0301`
+        on a random 25%–55% subset of stressed words.
+      - Remaining probability: strips all `\\u0301` marks.
+
+    ALWAYS preserves `ё`/`Ё` and exact whitespace-delimited word count (required by
+    `spans` alignment).
     """
-    keep_prob = float(os.environ.get("MNEME_STRESS_KEEP_PROB", "0.65"))
-    if keep_prob <= 0.0:
-        out = strip_stress_marks(text)
-    elif keep_prob >= 1.0 or random.random() < keep_prob:
+    keep_prob = float(os.environ.get("MNEME_STRESS_KEEP_PROB", "0.40"))
+    partial_env = os.environ.get("MNEME_STRESS_PARTIAL_PROB")
+    if partial_env is None or partial_env.strip() == "":
+        if keep_prob <= 0.0 or keep_prob >= 1.0:
+            partial_prob = 0.0
+        else:
+            partial_prob = min(0.20, max(0.0, 1.0 - keep_prob))
+    else:
+        partial_prob = float(partial_env)
+        partial_prob = max(0.0, min(partial_prob, max(0.0, 1.0 - max(0.0, keep_prob))))
+
+    r = random.random()
+    if r < keep_prob:
         out = text
+    elif r < keep_prob + partial_prob:
+        out = _apply_partial_stress_dropout(text)
     else:
         out = strip_stress_marks(text)
 
