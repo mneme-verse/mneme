@@ -1,0 +1,91 @@
+# Periodic Cloudflare R2 & Pages quota check and cleanup.
+#
+# Runs daily at 03:00 UTC to prune superseded corpus packs (anything not
+# referenced by `latest.json` or `lib/resources/corpus_manifest.dart`),
+# closed-PR APKs under `pr-apks/`, stale cache intermediates, legacy `pr-*`
+# preview deployments, and old `staging`/`main` Pages deployments.
+#
+# Required repository secrets:
+# - CLOUDFLARE_API_TOKEN (R2:Edit and Pages:Edit)
+# - CLOUDFLARE_ACCOUNT_ID
+#
+# Optional repository variables:
+# - CLOUDFLARE_R2_BUCKET (default: mneme-assets)
+# - CLOUDFLARE_R2_CACHE_BUCKET (e.g. mneme-cache)
+# - CLOUDFLARE_PAGES_PROJECT (default: mneme)
+name: cloudflare-cleanup
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Report what would be deleted without deleting anything'
+        required: false
+        default: true
+        type: boolean
+      keep_staging:
+        description: 'Number of newest staging Pages deployments to keep'
+        required: false
+        default: '5'
+        type: string
+      keep_prod:
+        description: 'Number of newest production Pages deployments to keep'
+        required: false
+        default: '20'
+        type: string
+      keep_corpus_tags:
+        description: 'Comma-separated extra corpus release tags to protect (e.g. data-v1.0+17)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: cloudflare-cleanup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@v7
+
+      - name: 🧹 Check quotas and clean up obsolete Cloudflare resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET || 'mneme-assets' }}
+          CLOUDFLARE_R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CACHE_BUCKET }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'mneme' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEEP_STAGING: ${{ inputs.keep_staging || '5' }}
+          KEEP_PROD: ${{ inputs.keep_prod || '20' }}
+          KEEP_CORPUS_TAGS: ${{ inputs.keep_corpus_tags }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::warning::Skipping Cloudflare cleanup: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set."
+            exit 0
+          fi
+          mode_flag="--apply"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${DRY_RUN:-true}" = "true" ]; then
+            mode_flag="--dry-run"
+          fi
+          args=(
+            "$mode_flag"
+            --keep-staging "$KEEP_STAGING"
+            --keep-prod "$KEEP_PROD"
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          )
+          if [ -n "${KEEP_CORPUS_TAGS:-}" ]; then
+            args+=(--keep-corpus-tags "$KEEP_CORPUS_TAGS")
+          fi
+          python3 tool/cleanup_cloudflare.py "${args[@]}"
