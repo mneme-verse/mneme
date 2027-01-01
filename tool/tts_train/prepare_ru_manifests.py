@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import csv
 import io
 import json
 import math
+import os
 import random
 import re
 import sys
@@ -136,8 +138,20 @@ def infer_gender_from_f0(median_f0: float | None) -> str:
 
 def save_audio(out_path: Path, arr: np.ndarray, audio_format: str) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.tmp")
     subtype = "PCM_16"
-    sf.write(str(out_path), arr, TARGET_SR, subtype=subtype, format=audio_format.upper())
+    try:
+        sf.write(str(tmp_path), arr, TARGET_SR, subtype=subtype, format=audio_format.upper())
+        os.replace(tmp_path, out_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def save_audio_if_missing(out_path: Path, arr: np.ndarray, audio_format: str) -> None:
+    if out_path.is_file() and out_path.stat().st_size > 0:
+        return
+    save_audio(out_path, arr, audio_format)
 
 
 def decode_audio_bytes(raw_bytes: bytes) -> tuple[np.ndarray, int]:
@@ -145,8 +159,18 @@ def decode_audio_bytes(raw_bytes: bytes) -> tuple[np.ndarray, int]:
         return f.read(dtype="float32"), int(f.samplerate)
 
 
+def cast_audio_decode_false(ds, column: str = "audio"):
+    """Disable datasets' built-in audio decoding so dict bytes/path work without torchcodec."""
+    try:
+        from datasets import Audio
+
+        return ds.cast_column(column, Audio(decode=False))
+    except Exception:
+        return ds
+
+
 def extract_hf_audio(audio_field) -> tuple[np.ndarray, int] | None:
-    """Handle HF Audio dict (`array`/`sampling_rate` or `bytes` or `path`) robustly."""
+    """Handle HF Audio dict (`array`/`sampling_rate`, `bytes`, `path`) and torchcodec AudioDecoder."""
     if audio_field is None:
         return None
     if isinstance(audio_field, dict):
@@ -157,7 +181,39 @@ def extract_hf_audio(audio_field) -> tuple[np.ndarray, int] | None:
         if audio_field.get("path") and Path(audio_field["path"]).is_file():
             arr, sr = sf.read(audio_field["path"], dtype="float32")
             return arr, int(sr)
+    # datasets 4.x returns torchcodec.decoders.AudioDecoder when decode=True.
+    if hasattr(audio_field, "get_all_samples"):
+        samples = audio_field.get_all_samples()
+        data = samples.data
+        if hasattr(data, "detach"):
+            data = data.detach().cpu().numpy()
+        return np.asarray(data, dtype=np.float32), int(samples.sample_rate)
     return None
+
+
+def detect_csv_delimiter(header_line: str) -> str:
+    """Detect CSV delimiter (`|`, `,`, `;`, or `\\t`) from a header line."""
+    counts = {d: header_line.count(d) for d in ("|", ",", ";", "\t")}
+    best = max(counts, key=lambda d: counts[d])
+    return best if counts[best] > 0 else ","
+
+
+def parse_ruls_speaker_id(row: dict) -> str:
+    """Extract speaker ID from RuLS rows (`audio/<reader_id>/<book_id>/<file>.wav`)."""
+    filepath = str(row.get("audio_filepath") or "").replace("\\", "/").strip()
+    if filepath:
+        parts = [p for p in filepath.split("/") if p]
+        # Expected layout: audio/<speaker_id>/<book_id>/<utterance>.wav
+        if len(parts) >= 3 and parts[0].lower() == "audio":
+            return f"ruls_{parts[1]}"
+        if len(parts) >= 3:
+            return f"ruls_{parts[0]}"
+    raw_spk = str(row.get("speaker_id") or row.get("reader_id") or row.get("id") or "0").strip()
+    if raw_spk == "0" or raw_spk == str(row.get("id", "")).strip():
+        m = re.match(r"^([^_-]+)[_-]", raw_spk)
+        if m:
+            raw_spk = m.group(1)
+    return f"ruls_{raw_spk}"
 
 
 def dedup_key(text: str) -> str:
@@ -207,14 +263,97 @@ def prepare_text(raw_text: str, accentizer: TextAccentizer, runorm=None) -> str:
     return normalize_ru_text(t, keep_stress=True, newline_pause=", ", normalizer=rn, use_runorm=rn is not None)
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def write_json_atomic(path: Path, obj: dict) -> None:
+    write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+
+
 def write_jsonl(path: Path, rows: Iterable[dict]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
     count = 0
-    with path.open("w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-            count += 1
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                count += 1
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
     return count
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    rows: list[dict] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
+def load_source_cache(
+    cache_dir: Path,
+    source: str,
+    expected_meta: dict,
+    *,
+    has_refs: bool = False,
+) -> tuple[list[dict], list[dict]] | None:
+    """Return cached `(records, refs)` when metadata matches and all audio files exist."""
+    meta_path = cache_dir / f"{source}.meta.json"
+    recs_path = cache_dir / f"{source}.jsonl"
+    refs_path = cache_dir / f"{source}_refs.jsonl"
+    if not (meta_path.is_file() and recs_path.is_file()):
+        return None
+    if has_refs and not refs_path.is_file():
+        return None
+    try:
+        stored_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if stored_meta != expected_meta:
+            return None
+        records = read_jsonl(recs_path)
+        refs = read_jsonl(refs_path) if has_refs else []
+    except Exception:
+        return None
+    if not records:
+        return None
+    for rec in records:
+        audio_path = Path(rec.get("audio_path", ""))
+        if not (audio_path.is_file() and audio_path.stat().st_size > 0):
+            return None
+    return records, refs
+
+
+def save_source_cache(
+    cache_dir: Path,
+    source: str,
+    meta: dict,
+    records: list[dict],
+    refs: list[dict] | None = None,
+) -> None:
+    if not records:
+        return
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    write_jsonl(cache_dir / f"{source}.jsonl", records)
+    if refs is not None:
+        write_jsonl(cache_dir / f"{source}_refs.jsonl", refs)
+    write_json_atomic(cache_dir / f"{source}.meta.json", meta)
 
 
 def ingest_dialogs(
@@ -249,14 +388,28 @@ def ingest_dialogs(
     csv_files = [local_dir / n for n in ("metadata.csv", "train.csv", "val.csv", "test.csv") if (local_dir / n).is_file()]
     if csv_files and (local_dir / "wavs").is_dir():
         meta_path = csv_files[0]
-        with meta_path.open("r", encoding="utf-8") as fh:
-            reader = csv.DictReader(fh)
+        with meta_path.open("r", encoding="utf-8-sig", newline="") as fh:
+            header_line = fh.readline()
+            delimiter = detect_csv_delimiter(header_line)
+            fh.seek(0)
+            reader = csv.DictReader(fh, delimiter=delimiter)
             raw_rows = list(reader)
+        print(f"[dialogs] Loaded {len(raw_rows)} rows from {meta_path.name} (delimiter={delimiter!r})", flush=True)
 
-        for idx, row in enumerate(tqdm(raw_rows, desc="dialogs")):
-            if total_s >= max_s:
-                break
-            rel_wav = (
+        def _resolve_dialog_wav(rel_wav: str) -> Path | None:
+            cand = Path(rel_wav)
+            if cand.is_file():
+                return cand
+            cand = local_dir / rel_wav
+            if cand.is_file():
+                return cand
+            cand = local_dir / "wavs" / Path(rel_wav).name
+            if cand.is_file():
+                return cand
+            return None
+
+        def _row_rel_wav(row: dict) -> str:
+            return (
                 row.get("audio_path")
                 or row.get("file_name")
                 or row.get("wav")
@@ -264,14 +417,58 @@ def ingest_dialogs(
                 or row.get("filename")
                 or ""
             ).strip()
+
+        # HF snapshot_download caps listings near 10,000 files; fetch any missing wavs listed in metadata.csv.
+        missing_rel_wavs = sorted(
+            {
+                rel
+                for row in raw_rows
+                if (rel := _row_rel_wav(row)) and _resolve_dialog_wav(rel) is None
+            }
+        )
+        fetched_paths: dict[str, Path] = {}
+        if missing_rel_wavs:
+            from huggingface_hub import hf_hub_download
+
+            print(
+                f"[dialogs] {len(missing_rel_wavs)} wavs missing from snapshot cache; fetching via hf_hub_download ...",
+                flush=True,
+            )
+
+            def _fetch_one(rel: str) -> tuple[str, Path | None]:
+                repo_rel = rel if rel.startswith("wavs/") else f"wavs/{Path(rel).name}"
+                try:
+                    p = hf_hub_download(
+                        repo_id="langswap/dialogs-ru-emotional-conversations",
+                        filename=repo_rel,
+                        repo_type="dataset",
+                        cache_dir=str(hf_cache_dir) if hf_cache_dir else None,
+                    )
+                    return rel, Path(p)
+                except Exception:
+                    return rel, None
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                for rel, fetched in tqdm(
+                    pool.map(_fetch_one, missing_rel_wavs),
+                    total=len(missing_rel_wavs),
+                    desc="dialogs-fetch",
+                ):
+                    if fetched is not None and fetched.is_file():
+                        fetched_paths[rel] = fetched
+            print(
+                f"[dialogs] Fetched {len(fetched_paths)}/{len(missing_rel_wavs)} missing wavs",
+                flush=True,
+            )
+
+        for idx, row in enumerate(tqdm(raw_rows, desc="dialogs")):
+            if total_s >= max_s:
+                break
+            rel_wav = _row_rel_wav(row)
             if not rel_wav:
                 continue
-            src_wav = Path(rel_wav)
-            if not src_wav.is_file():
-                src_wav = local_dir / rel_wav
-            if not src_wav.is_file():
-                src_wav = local_dir / "wavs" / Path(rel_wav).name
-            if not src_wav.is_file():
+            src_wav = _resolve_dialog_wav(rel_wav) or fetched_paths.get(rel_wav)
+            if src_wav is None or not src_wav.is_file():
                 continue
 
             raw_spk = str(row.get("speaker_id") or row.get("speaker") or "M").strip().upper()[:1]
@@ -300,7 +497,7 @@ def ingest_dialogs(
 
             utt_id = f"dialogs_{spk_name}_{idx:06d}"
             out_path = audio_dir / "dialogs" / f"{utt_id}.{audio_format}"
-            save_audio(out_path, w24, audio_format)
+            save_audio_if_missing(out_path, w24, audio_format)
             rec = {
                 "id": utt_id,
                 "audio_path": str(out_path.resolve()),
@@ -327,11 +524,20 @@ def ingest_dialogs(
 
         print("[dialogs] Falling back to HF datasets parquet loader ...", flush=True)
         ds = load_dataset("langswap/dialogs-ru-emotional-conversations", split="train")
+        ds = cast_audio_decode_false(ds, "audio")
+        decode_failures = 0
         for idx, row in enumerate(tqdm(ds, desc="dialogs-hf")):
             if total_s >= max_s:
                 break
-            decoded = extract_hf_audio(row.get("audio"))
+            audio_field = row.get("audio")
+            decoded = extract_hf_audio(audio_field)
             if decoded is None:
+                if audio_field is not None:
+                    decode_failures += 1
+                    if decode_failures >= 5 and not records:
+                        raise RuntimeError(
+                            f"[dialogs] Failed to decode audio field (type={type(audio_field).__name__})."
+                        )
                 continue
             w24 = resample_mono_24k(decoded[0], decoded[1])
             dur = w24.size / TARGET_SR
@@ -348,7 +554,7 @@ def ingest_dialogs(
                 continue
             utt_id = f"dialogs_{spk_name}_{idx:06d}"
             out_path = audio_dir / "dialogs" / f"{utt_id}.{audio_format}"
-            save_audio(out_path, w24, audio_format)
+            save_audio_if_missing(out_path, w24, audio_format)
             rec = {
                 "id": utt_id,
                 "audio_path": str(out_path.resolve()),
@@ -415,13 +621,26 @@ def ingest_ruls(
             break
         try:
             ds = load_dataset("istupakov/russian_librispeech", split=split_name, streaming=True)
-        except Exception:
+            ds = cast_audio_decode_false(ds, "audio")
+        except Exception as exc:
+            print(f"[ruls] Skipping split {split_name}: {exc}", flush=True)
             continue
+        decode_failures = 0
         for idx, row in enumerate(tqdm(ds, desc=f"ruls:{split_name}")):
             if total_s >= max_s:
                 break
-            decoded = extract_hf_audio(row.get("audio"))
+            raw_dur = row.get("duration")
+            if isinstance(raw_dur, (int, float)) and (raw_dur < min_dur or raw_dur > max_dur):
+                continue
+            audio_field = row.get("audio")
+            decoded = extract_hf_audio(audio_field)
             if decoded is None:
+                if audio_field is not None:
+                    decode_failures += 1
+                    if decode_failures >= 5 and not records:
+                        raise RuntimeError(
+                            f"[ruls] Failed to decode audio field (type={type(audio_field).__name__})."
+                        )
                 continue
             w24 = resample_mono_24k(decoded[0], decoded[1])
             dur = w24.size / TARGET_SR
@@ -430,20 +649,20 @@ def ingest_ruls(
             snr = compute_snr_proxy_db(w24)
             if snr < min_snr_db:
                 continue
-            raw_text = str(row.get("text") or row.get("transcript") or row.get("sentence") or "").strip()
+            raw_text = str(
+                row.get("text_no_preprocessing")
+                or row.get("text")
+                or row.get("transcript")
+                or row.get("sentence")
+                or ""
+            ).strip()
             if not raw_text:
                 continue
             norm_text = prepare_text(raw_text, accentizer)
             if not norm_text:
                 continue
 
-            raw_spk = str(row.get("speaker_id") or row.get("reader_id") or row.get("id") or "0")
-            # If id looks like "<spk>-<chapter>-<utt>", extract speaker prefix.
-            if raw_spk == "0" or raw_spk == str(row.get("id", "")):
-                m = re.match(r"^([^_-]+)[_-]", raw_spk)
-                if m:
-                    raw_spk = m.group(1)
-            speaker_id = f"ruls_{raw_spk}"
+            speaker_id = parse_ruls_speaker_id(row)
 
             if len(spk_f0_samples[speaker_id]) < 12:
                 f0 = estimate_median_f0_hz(w24)
@@ -452,7 +671,7 @@ def ingest_ruls(
 
             utt_id = f"ruls_{split_name}_{idx:06d}"
             out_path = audio_dir / "ruls" / f"{utt_id}.{audio_format}"
-            save_audio(out_path, w24, audio_format)
+            save_audio_if_missing(out_path, w24, audio_format)
             records.append(
                 {
                     "id": utt_id,
@@ -538,7 +757,7 @@ def ingest_mailabs(
                     continue
                 utt_id = f"mailabs_{speaker_name}_{meta.parent.name}_{line_idx:05d}"
                 out_path = audio_dir / "mailabs" / f"{utt_id}.{audio_format}"
-                save_audio(out_path, w24, audio_format)
+                save_audio_if_missing(out_path, w24, audio_format)
                 records.append(
                     {
                         "id": utt_id,
@@ -573,17 +792,26 @@ def ingest_common_voice(
 
     print(f"[common_voice] Streaming {cv_repo} (ru) ...", flush=True)
     ds = load_dataset(cv_repo, "ru", split="train", streaming=True)
+    ds = cast_audio_decode_false(ds, "audio")
     records: list[dict] = []
     spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
     spk_declared: dict[str, str] = {}
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+    decode_failures = 0
 
     for idx, row in enumerate(tqdm(ds, desc="common_voice")):
         if total_s >= max_s:
             break
-        decoded = extract_hf_audio(row.get("audio"))
+        audio_field = row.get("audio")
+        decoded = extract_hf_audio(audio_field)
         if decoded is None:
+            if audio_field is not None:
+                decode_failures += 1
+                if decode_failures >= 5 and not records:
+                    raise RuntimeError(
+                        f"[common_voice] Failed to decode audio field (type={type(audio_field).__name__})."
+                    )
             continue
         w24 = resample_mono_24k(decoded[0], decoded[1])
         dur = w24.size / TARGET_SR
@@ -615,7 +843,7 @@ def ingest_common_voice(
             continue
         utt_id = f"cv_{idx:07d}"
         out_path = audio_dir / "common_voice" / f"{utt_id}.{audio_format}"
-        save_audio(out_path, w24, audio_format)
+        save_audio_if_missing(out_path, w24, audio_format)
         records.append(
             {
                 "id": utt_id,
@@ -671,16 +899,25 @@ def ingest_balalaika_longform(
 
     print("[balalaika_longform] Streaming lab260/Balalaika-longform ...", flush=True)
     ds = load_dataset("lab260/Balalaika-longform", split="train", streaming=True)
+    ds = cast_audio_decode_false(ds, "audio")
     records: list[dict] = []
     spk_f0_samples: dict[str, list[float]] = collections.defaultdict(list)
     total_s = 0.0
     max_s = max_hours * 3600.0 if max_hours > 0 else float("inf")
+    decode_failures = 0
 
     for idx, row in enumerate(tqdm(ds, desc="balalaika_longform")):
         if total_s >= max_s:
             break
-        decoded = extract_hf_audio(row.get("audio"))
+        audio_field = row.get("audio")
+        decoded = extract_hf_audio(audio_field)
         if decoded is None:
+            if audio_field is not None:
+                decode_failures += 1
+                if decode_failures >= 5 and not records:
+                    raise RuntimeError(
+                        f"[balalaika_longform] Failed to decode audio field (type={type(audio_field).__name__})."
+                    )
             continue
         w24 = resample_mono_24k(decoded[0], decoded[1])
         dur = w24.size / TARGET_SR
@@ -705,7 +942,7 @@ def ingest_balalaika_longform(
             continue
         utt_id = f"blf_{idx:07d}"
         out_path = audio_dir / "balalaika_longform" / f"{utt_id}.{audio_format}"
-        save_audio(out_path, w24, audio_format)
+        save_audio_if_missing(out_path, w24, audio_format)
         records.append(
             {
                 "id": utt_id,
@@ -743,12 +980,21 @@ def ingest_fleurs_eval(
 
     print("[fleurs_val] Loading google/fleurs (ru_ru, test) ...", flush=True)
     ds = load_dataset("google/fleurs", "ru_ru", split="test", streaming=True)
+    ds = cast_audio_decode_false(ds, "audio")
     records: list[dict] = []
+    decode_failures = 0
     for idx, row in enumerate(tqdm(ds, desc="fleurs_val", total=max_items)):
         if idx >= max_items:
             break
-        decoded = extract_hf_audio(row.get("audio"))
+        audio_field = row.get("audio")
+        decoded = extract_hf_audio(audio_field)
         if decoded is None:
+            if audio_field is not None:
+                decode_failures += 1
+                if decode_failures >= 5 and not records:
+                    raise RuntimeError(
+                        f"[fleurs_val] Failed to decode audio field (type={type(audio_field).__name__})."
+                    )
             continue
         w24 = resample_mono_24k(decoded[0], decoded[1])
         dur = w24.size / TARGET_SR
@@ -760,7 +1006,7 @@ def ingest_fleurs_eval(
         norm_text = prepare_text(raw_text, accentizer)
         utt_id = f"fleurs_{idx:05d}"
         out_path = audio_dir / "fleurs_val" / f"{utt_id}.{audio_format}"
-        save_audio(out_path, w24, audio_format)
+        save_audio_if_missing(out_path, w24, audio_format)
         gender_val = row.get("gender")
         gender = "male" if gender_val == 0 else ("female" if gender_val == 1 else "unknown")
         records.append(
@@ -884,17 +1130,18 @@ def main() -> None:
     ap.add_argument("--ruaccent-model", default="big_poetry", help="RUAccent omograph model size")
     ap.add_argument("--ruaccent-device", default="auto", choices=["auto", "cpu", "cuda"])
     ap.add_argument("--skip-ruaccent", action="store_true", help="Skip stress/yo annotation (fast smoke test)")
+    ap.add_argument("--no-cache", action="store_true", help="Ignore per-source cache under <out-dir>/cache and re-ingest")
     ap.add_argument("--hf-cache-dir", default=None)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
-    import os
     os.environ["RUNORM_MODEL"] = args.runorm_model
     # Fail fast if the requested RUNorm backend is missing.
     get_runorm(args.runorm_model)
 
     out_dir = Path(args.out_dir).resolve()
     audio_dir = out_dir / "audio"
+    cache_dir = out_dir / "cache"
     audio_dir.mkdir(parents=True, exist_ok=True)
     sources = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
 
@@ -908,23 +1155,45 @@ def main() -> None:
     dialog_refs: list[dict] = []
     hf_cache = Path(args.hf_cache_dir) if args.hf_cache_dir else None
 
+    base_meta = {
+        "audio_format": args.audio_format,
+        "min_dur": args.min_dur,
+        "max_dur": args.max_dur,
+        "min_snr_db": args.min_snr_db,
+        "runorm_model": args.runorm_model,
+        "ruaccent_model": args.ruaccent_model,
+        "skip_ruaccent": args.skip_ruaccent,
+    }
+
     if "dialogs" in sources:
-        recs, refs = ingest_dialogs(
-            audio_dir=audio_dir,
-            audio_format=args.audio_format,
-            accentizer=accentizer,
-            min_dur=args.min_dur,
-            max_dur=args.max_dur,
-            min_snr_db=args.min_snr_db,
-            max_hours=args.max_hours_per_source,
-            hf_cache_dir=hf_cache,
-        )
+        dialogs_meta = {**base_meta, "max_hours": args.max_hours_per_source, "schema_v": 2}
+        cached = None if args.no_cache else load_source_cache(cache_dir, "dialogs", dialogs_meta, has_refs=True)
+        if cached is not None:
+            recs, refs = cached
+            print(f"[dialogs] Loaded {len(recs)} clips, {len(refs)} voice refs from cache", flush=True)
+        else:
+            recs, refs = ingest_dialogs(
+                audio_dir=audio_dir,
+                audio_format=args.audio_format,
+                accentizer=accentizer,
+                min_dur=args.min_dur,
+                max_dur=args.max_dur,
+                min_snr_db=args.min_snr_db,
+                max_hours=args.max_hours_per_source,
+                hf_cache_dir=hf_cache,
+            )
+            save_source_cache(cache_dir, "dialogs", dialogs_meta, recs, refs=refs)
         all_records.extend(recs)
         dialog_refs = refs
 
     if "ruls" in sources:
-        all_records.extend(
-            ingest_ruls(
+        ruls_meta = {**base_meta, "max_hours": args.max_hours_per_source, "schema_v": 2}
+        cached = None if args.no_cache else load_source_cache(cache_dir, "ruls", ruls_meta)
+        if cached is not None:
+            recs = cached[0]
+            print(f"[ruls] Loaded {len(recs)} clips from cache", flush=True)
+        else:
+            recs = ingest_ruls(
                 audio_dir=audio_dir,
                 audio_format=args.audio_format,
                 accentizer=accentizer,
@@ -933,12 +1202,23 @@ def main() -> None:
                 min_snr_db=args.min_snr_db,
                 max_hours=args.max_hours_per_source,
             )
-        )
+            save_source_cache(cache_dir, "ruls", ruls_meta, recs)
+        all_records.extend(recs)
 
     if "mailabs" in sources:
         if args.mailabs_dir:
-            all_records.extend(
-                ingest_mailabs(
+            mailabs_meta = {
+                **base_meta,
+                "max_hours": args.max_hours_per_source,
+                "mailabs_dir": str(Path(args.mailabs_dir).resolve()),
+                "schema_v": 2,
+            }
+            cached = None if args.no_cache else load_source_cache(cache_dir, "mailabs", mailabs_meta)
+            if cached is not None:
+                recs = cached[0]
+                print(f"[mailabs] Loaded {len(recs)} clips from cache", flush=True)
+            else:
+                recs = ingest_mailabs(
                     mailabs_dir=Path(args.mailabs_dir),
                     audio_dir=audio_dir,
                     audio_format=args.audio_format,
@@ -948,13 +1228,19 @@ def main() -> None:
                     min_snr_db=args.min_snr_db,
                     max_hours=args.max_hours_per_source,
                 )
-            )
+                save_source_cache(cache_dir, "mailabs", mailabs_meta, recs)
+            all_records.extend(recs)
         else:
             print("[mailabs] Skipping: pass --mailabs-dir /path/to/ru_RU to enable M-AILABS.", flush=True)
 
     if "common_voice" in sources:
-        all_records.extend(
-            ingest_common_voice(
+        cv_meta = {**base_meta, "max_hours": args.max_cv_hours, "cv_repo": args.cv_repo, "schema_v": 2}
+        cached = None if args.no_cache else load_source_cache(cache_dir, "common_voice", cv_meta)
+        if cached is not None:
+            recs = cached[0]
+            print(f"[common_voice] Loaded {len(recs)} clips from cache", flush=True)
+        else:
+            recs = ingest_common_voice(
                 cv_repo=args.cv_repo,
                 audio_dir=audio_dir,
                 audio_format=args.audio_format,
@@ -964,11 +1250,17 @@ def main() -> None:
                 min_snr_db=args.min_snr_db,
                 max_hours=args.max_cv_hours,
             )
-        )
+            save_source_cache(cache_dir, "common_voice", cv_meta, recs)
+        all_records.extend(recs)
 
     if "balalaika_longform" in sources:
-        all_records.extend(
-            ingest_balalaika_longform(
+        blf_meta = {**base_meta, "max_hours": args.max_balalaika_hours, "schema_v": 2}
+        cached = None if args.no_cache else load_source_cache(cache_dir, "balalaika_longform", blf_meta)
+        if cached is not None:
+            recs = cached[0]
+            print(f"[balalaika_longform] Loaded {len(recs)} clips from cache", flush=True)
+        else:
+            recs = ingest_balalaika_longform(
                 audio_dir=audio_dir,
                 audio_format=args.audio_format,
                 accentizer=accentizer,
@@ -977,15 +1269,30 @@ def main() -> None:
                 min_snr_db=args.min_snr_db,
                 max_hours=args.max_balalaika_hours,
             )
-        )
+            save_source_cache(cache_dir, "balalaika_longform", blf_meta, recs)
+        all_records.extend(recs)
 
     eval_fleurs_rows: list[dict] = []
     if "fleurs_val" in sources:
-        eval_fleurs_rows = ingest_fleurs_eval(
-            audio_dir=audio_dir,
-            audio_format=args.audio_format,
-            accentizer=accentizer,
-        )
+        fleurs_meta = {
+            "audio_format": args.audio_format,
+            "runorm_model": args.runorm_model,
+            "ruaccent_model": args.ruaccent_model,
+            "skip_ruaccent": args.skip_ruaccent,
+            "max_items": 300,
+            "schema_v": 2,
+        }
+        cached = None if args.no_cache else load_source_cache(cache_dir, "fleurs_val", fleurs_meta)
+        if cached is not None:
+            eval_fleurs_rows = cached[0]
+            print(f"[fleurs_val] Loaded {len(eval_fleurs_rows)} eval clips from cache", flush=True)
+        else:
+            eval_fleurs_rows = ingest_fleurs_eval(
+                audio_dir=audio_dir,
+                audio_format=args.audio_format,
+                accentizer=accentizer,
+            )
+            save_source_cache(cache_dir, "fleurs_val", fleurs_meta, eval_fleurs_rows)
         write_jsonl(out_dir / "eval_fleurs.jsonl", eval_fleurs_rows)
 
     if not all_records:
@@ -1039,10 +1346,7 @@ def main() -> None:
             for g in sorted({r["gender"] for r in train_rows})
         },
     }
-    (out_dir / "manifest_summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    write_json_atomic(out_dir / "manifest_summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 

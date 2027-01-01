@@ -32,6 +32,7 @@
 #   CONTAINER_ENGINE=""               Optional engine override when auto (defaults to podman, then docker)
 #   MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64
 #   PYTHON_TAG=cp312-cp312
+#   PREPARE_NO_CACHE=0                Set to 1 to bypass per-source cache in prepare
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -125,6 +126,9 @@ stage_prepare() {
   fi
   if [ "${SKIP_RUACCENT}" = "1" ]; then
     extra_args+=(--skip-ruaccent)
+  fi
+  if [ "${PREPARE_NO_CACHE:-0}" = "1" ]; then
+    extra_args+=(--no-cache)
   fi
   python3 "${SCRIPT_DIR}/prepare_ru_manifests.py" \
     --out-dir "${DATA_DIR}" \
