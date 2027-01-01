@@ -72,7 +72,11 @@
 #   PYTHON_TAG=cp312-cp312
 #   PREPARE_NO_CACHE=0                Set to 1 to bypass per-source cache in prepare
 #   PREPARE_WORKERS=0                 Parallel workers in prepare (0=auto by CPU/RAM, 1=single-process)
-#   PACK_WORKERS=4                    Parallel GPU workers in pack (~1.5 GB VRAM each; 4-6 fits 24 GB 4090)
+#   PACK_FAST=1                       1 = batched BF16 GPU packer (align_and_pack_fast.py); 0 = legacy pack_parallel.py
+#   PACK_BATCH_SIZE=32                GPU batch size for align_and_pack_fast.py (default 32; auto-halves on OOM)
+#   PACK_IO_WORKERS=8                 CPU prefetch threads for FLAC decode + resample in pack
+#   PACK_ALIGN_WORKERS=4              CPU threads for CTC Viterbi forced alignment in pack
+#   PACK_WORKERS=4                    Parallel GPU processes when PACK_FAST=0
 #   RUACCENT_MODEL=cascade            RUAccent v2 tier: cascade | large | medium | small (or legacy 1.x name)
 #   RUACCENT_THREADS=4                ONNX Runtime threads for RUAccent v2 (used when PREPARE_WORKERS=1)
 set -euo pipefail
@@ -148,6 +152,10 @@ export RUNORM_MODEL
 RUACCENT_MODEL="${RUACCENT_MODEL:-cascade}"
 RUACCENT_THREADS="${RUACCENT_THREADS:-4}"
 PREPARE_WORKERS="${PREPARE_WORKERS:-0}"
+PACK_FAST="${PACK_FAST:-1}"
+PACK_BATCH_SIZE="${PACK_BATCH_SIZE:-32}"
+PACK_IO_WORKERS="${PACK_IO_WORKERS:-8}"
+PACK_ALIGN_WORKERS="${PACK_ALIGN_WORKERS:-4}"
 PACK_WORKERS="${PACK_WORKERS:-4}"
 SKIP_RUACCENT="${SKIP_RUACCENT:-0}"
 SKIP_SYNTH="${SKIP_SYNTH:-1}"
@@ -609,44 +617,45 @@ stage_synth() {
 
 stage_pack() {
   activate_venv
-  local pack_args=(
-    --align-script "${FINETUNE_DIR}/scripts/align_and_pack.py"
-    --base-dir "${BASE_MODEL_DIR}"
-    --lang ru
-    --romanizer uroman
-    --custom-romanizer "ru_text:romanize_ru_for_mms_fa"
-    --workers "${PACK_WORKERS}"
-  )
+  _pack_one_manifest() {
+    local manifest="$1"
+    local out_dir="$2"
+    local label="$3"
+    if ! is_forced && has_fresh_shards "${out_dir}" "${manifest}"; then
+      echo "[pack] ${label} shards up-to-date in ${out_dir}; skipping (set FORCE=1 to repack)."
+      return
+    fi
+    rm -f "${out_dir}"/shard_*.pt
+    if [ "${PACK_FAST}" = "1" ]; then
+      python3 "${SCRIPT_DIR}/align_and_pack_fast.py" \
+        --manifest "${manifest}" \
+        --out-dir "${out_dir}" \
+        --base-dir "${BASE_MODEL_DIR}" \
+        --finetune-repo "${FINETUNE_DIR}" \
+        --lang ru \
+        --romanizer uroman \
+        --custom-romanizer "ru_text:romanize_ru_for_mms_fa" \
+        --batch-size "${PACK_BATCH_SIZE}" \
+        --io-workers "${PACK_IO_WORKERS}" \
+        --align-workers "${PACK_ALIGN_WORKERS}"
+    else
+      python3 "${SCRIPT_DIR}/pack_parallel.py" \
+        --align-script "${FINETUNE_DIR}/scripts/align_and_pack.py" \
+        --manifest "${manifest}" \
+        --out-dir "${out_dir}" \
+        --base-dir "${BASE_MODEL_DIR}" \
+        --lang ru \
+        --romanizer uroman \
+        --custom-romanizer "ru_text:romanize_ru_for_mms_fa" \
+        --workers "${PACK_WORKERS}"
+    fi
+  }
   (
     cd "${FINETUNE_DIR}"
-    if ! is_forced && has_fresh_shards "${SHARDS_DIR}/train" "${DATA_DIR}/train.jsonl"; then
-      echo "[pack] Train shards up-to-date in ${SHARDS_DIR}/train; skipping (set FORCE=1 to repack)."
-    else
-      rm -f "${SHARDS_DIR}/train"/shard_*.pt
-      python3 "${SCRIPT_DIR}/pack_parallel.py" \
-        --manifest "${DATA_DIR}/train.jsonl" \
-        --out-dir "${SHARDS_DIR}/train" \
-        "${pack_args[@]}"
-    fi
-    if ! is_forced && has_fresh_shards "${SHARDS_DIR}/val" "${DATA_DIR}/val.jsonl"; then
-      echo "[pack] Val shards up-to-date in ${SHARDS_DIR}/val; skipping (set FORCE=1 to repack)."
-    else
-      rm -f "${SHARDS_DIR}/val"/shard_*.pt
-      python3 "${SCRIPT_DIR}/pack_parallel.py" \
-        --manifest "${DATA_DIR}/val.jsonl" \
-        --out-dir "${SHARDS_DIR}/val" \
-        "${pack_args[@]}"
-    fi
+    _pack_one_manifest "${DATA_DIR}/train.jsonl" "${SHARDS_DIR}/train" "Train"
+    _pack_one_manifest "${DATA_DIR}/val.jsonl" "${SHARDS_DIR}/val" "Val"
     if [ "${SKIP_SYNTH}" != "1" ] && [ -s "${SYNTH_DIR}/synth_poetry.jsonl" ]; then
-      if ! is_forced && has_fresh_shards "${SHARDS_DIR}/synth" "${SYNTH_DIR}/synth_poetry.jsonl"; then
-        echo "[pack] Synth shards up-to-date in ${SHARDS_DIR}/synth; skipping (set FORCE=1 to repack)."
-      else
-        rm -f "${SHARDS_DIR}/synth"/shard_*.pt
-        python3 "${SCRIPT_DIR}/pack_parallel.py" \
-          --manifest "${SYNTH_DIR}/synth_poetry.jsonl" \
-          --out-dir "${SHARDS_DIR}/synth" \
-          "${pack_args[@]}"
-      fi
+      _pack_one_manifest "${SYNTH_DIR}/synth_poetry.jsonl" "${SHARDS_DIR}/synth" "Synth"
     fi
   )
 }

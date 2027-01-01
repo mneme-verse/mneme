@@ -153,5 +153,43 @@ class TestPackParallel(unittest.TestCase):
                 )
 
 
+class TestAlignAndPackFast(unittest.TestCase):
+    def test_length_bucketed_batches_preserves_all_rows_and_sorts_within_window(self) -> None:
+        import align_and_pack_fast as apf
+
+        rows = [{"id": f"u{i}", "duration_s": float((i * 7) % 13 + 1)} for i in range(25)]
+        batches = apf.build_length_bucketed_batches(rows, batch_size=4, window_multiplier=3)
+        # Window size = 12 -> 3 windows: [0:12] -> 3 batches of 4, [12:24] -> 3 batches of 4, [24:25] -> 1 batch of 1.
+        self.assertEqual([len(b) for b in batches], [4, 4, 4, 4, 4, 4, 1])
+        flat_ids = {r["id"] for b in batches for r in b}
+        self.assertEqual(flat_ids, {r["id"] for r in rows})
+        # Within the first window (first 3 batches), durations are monotonically non-decreasing.
+        win0_durs = [r["duration_s"] for b in batches[:3] for r in b]
+        self.assertEqual(win0_durs, sorted(win0_durs))
+
+    def test_prepare_rom_words_and_spans_validation(self) -> None:
+        from types import SimpleNamespace
+        import align_and_pack_fast as apf
+
+        rom = lambda w: apf.clean_fa_token(w)
+        self.assertEqual(apf.prepare_rom_words("hello — world!", rom), ["hello", "world"])
+        self.assertIsNone(apf.prepare_rom_words("— ... !", rom))
+
+        # Valid word spans (100 emission frames over 2.0 s => 0.02 s/frame).
+        ws = [
+            [SimpleNamespace(start=5, end=25)],
+            [SimpleNamespace(start=30, end=80)],
+        ]
+        spans = apf.spans_from_word_spans(ws, n_em=100, dur_s=2.0, res=0.02, dur_max=100)
+        self.assertEqual(spans, [(0.1, 0.5), (0.6, 1.6)])
+
+        # Gap > DUR_MAX * RES (2.0 s) must be rejected.
+        ws_long_gap = [
+            [SimpleNamespace(start=0, end=10)],
+            [SimpleNamespace(start=150, end=160)],
+        ]
+        self.assertIsNone(apf.spans_from_word_spans(ws_long_gap, n_em=170, dur_s=3.4, res=0.02, dur_max=100))
+
+
 if __name__ == "__main__":
     unittest.main()
