@@ -191,7 +191,12 @@ def objective_from_bucket(
 ) -> Tuple[bool, float]:
     """Returns (feasible, scalar_score) prioritizing hard anti-hallucination caps."""
     clean_acc = float(b.get("clean_word_acc", 0.0))
-    rare_acc = float(b.get("rare_word_acc", clean_acc))
+    if int(b.get("rare_expected", 0)) > 0:
+        rare_acc = float(b["rare_word_acc"])
+    elif tts_bucket is not None and int(tts_bucket.get("rare_expected", 0)) > 0:
+        rare_acc = float(tts_bucket["rare_word_acc"])
+    else:
+        rare_acc = clean_acc
     sub_rate = float(b.get("sub_hallucination_rate", 0.0))
     prep_rate = float(b.get("prep_hallucination_rate", 0.0))
     common_reg = float(b.get("common_word_regression", 0.0))
@@ -261,13 +266,18 @@ def run_arm_optuna(
         "word_boost": optuna.distributions.FloatDistribution(0.2, 1.8),
         "phrase_boost": optuna.distributions.FloatDistribution(0.0, 1.0),
         "min_word_boost": optuna.distributions.FloatDistribution(0.5, 4.0),
-        "bigram_bonus": optuna.distributions.FloatDistribution(0.0, 0.8),
-        "ilm_weight": optuna.distributions.FloatDistribution(0.0, 0.5),
+        "bigram_bonus": optuna.distributions.FloatDistribution(0.0, 1.2),
+        "ilm_weight": optuna.distributions.FloatDistribution(0.0, 0.7),
     }
     if arm_name in ("arm_b_floor", "arm_e_floor_margin"):
         distributions["acoustic_floor"] = optuna.distributions.FloatDistribution(1.5, 8.0)
-    if arm_name in ("arm_c_margin", "arm_e_floor_margin"):
+    if arm_name in ("arm_f_cont_floor", "arm_g_intra_floor", "arm_h_cont_floor_margin"):
+        distributions["acoustic_floor"] = optuna.distributions.FloatDistribution(1.0, 6.0)
+        distributions["continuation_floor_delta"] = optuna.distributions.FloatDistribution(0.5, 8.0)
+    if arm_name in ("arm_c_margin", "arm_e_floor_margin", "arm_h_cont_floor_margin"):
         distributions["margin_gate"] = optuna.distributions.FloatDistribution(0.3, 4.0)
+    if arm_name == "arm_h_cont_floor_margin":
+        distributions["continuation_intra_only"] = optuna.distributions.CategoricalDistribution([True, False])
     if arm_name == "arm_d_entropy":
         distributions["entropy_gate"] = optuna.distributions.FloatDistribution(0.05, 0.6)
     if arm_name != "arm_a_static":
@@ -279,6 +289,9 @@ def run_arm_optuna(
         for rec in prev_recs:
             c = rec["cfg"]
             params = {k: c[k] for k in distributions if k in c}
+            if "continuation_floor_delta" in distributions and "continuation_floor" in c and "acoustic_floor" in c:
+                delta = round(float(c["continuation_floor"]) - float(c["acoustic_floor"]), 3)
+                params["continuation_floor_delta"] = min(8.0, max(0.5, delta))
             study.add_trial(
                 optuna.trial.create_trial(
                     params=params,
@@ -327,17 +340,28 @@ def run_arm_optuna(
                 "word_boost": round(tr.suggest_float("word_boost", 0.2, 1.8), 3),
                 "phrase_boost": round(tr.suggest_float("phrase_boost", 0.0, 1.0), 3),
                 "min_word_boost": round(tr.suggest_float("min_word_boost", 0.5, 4.0), 3),
-                "bigram_bonus": round(tr.suggest_float("bigram_bonus", 0.0, 0.8), 3),
-                "ilm_weight": round(tr.suggest_float("ilm_weight", 0.0, 0.5), 3),
+                "bigram_bonus": round(tr.suggest_float("bigram_bonus", 0.0, 1.2), 3),
+                "ilm_weight": round(tr.suggest_float("ilm_weight", 0.0, 0.7), 3),
                 "ilm_mode": 0,
                 "acoustic_floor": 0.0,
+                "continuation_floor": 0.0,
+                "continuation_intra_only": False,
                 "margin_gate": 0.0,
                 "entropy_gate": 0.0,
                 "gate_ilm": True,
             }
             if arm_name in ("arm_b_floor", "arm_e_floor_margin"):
                 cfg["acoustic_floor"] = round(tr.suggest_float("acoustic_floor", 1.5, 8.0), 3)
-            if arm_name in ("arm_c_margin", "arm_e_floor_margin"):
+            if arm_name in ("arm_f_cont_floor", "arm_g_intra_floor", "arm_h_cont_floor_margin"):
+                af = round(tr.suggest_float("acoustic_floor", 1.0, 6.0), 3)
+                delta = round(tr.suggest_float("continuation_floor_delta", 0.5, 8.0), 3)
+                cfg["acoustic_floor"] = af
+                cfg["continuation_floor"] = round(af + delta, 3)
+            if arm_name == "arm_g_intra_floor":
+                cfg["continuation_intra_only"] = True
+            if arm_name == "arm_h_cont_floor_margin":
+                cfg["continuation_intra_only"] = tr.suggest_categorical("continuation_intra_only", [True, False])
+            if arm_name in ("arm_c_margin", "arm_e_floor_margin", "arm_h_cont_floor_margin"):
                 cfg["margin_gate"] = round(tr.suggest_float("margin_gate", 0.3, 4.0), 3)
             if arm_name == "arm_d_entropy":
                 cfg["entropy_gate"] = round(tr.suggest_float("entropy_gate", 0.05, 0.6), 3)
@@ -708,13 +732,19 @@ def _unboosted_cfgs() -> List[Dict[str, Any]]:
         },
         {
             "id": "current_default",
-            "beam_size": 4,
-            "word_boost": 1.0,
-            "phrase_boost": 0.5,
-            "min_word_boost": 3.0,
-            "bigram_bonus": 0.3,
-            "ilm_weight": 0.3,
+            "beam_size": 2,
+            "word_boost": 0.489,
+            "phrase_boost": 0.033,
+            "min_word_boost": 1.408,
+            "bigram_bonus": 0.149,
+            "ilm_weight": 0.153,
             "ilm_mode": 0,
+            "acoustic_floor": 0.0,
+            "continuation_floor": 0.0,
+            "continuation_intra_only": False,
+            "margin_gate": 0.0,
+            "entropy_gate": 0.0,
+            "gate_ilm": True,
         },
     ]
 
@@ -726,6 +756,9 @@ def _write_summary(work_dir: Path, primary_mode: str, args: argparse.Namespace) 
         "arm_c_margin",
         "arm_d_entropy",
         "arm_e_floor_margin",
+        "arm_f_cont_floor",
+        "arm_g_intra_floor",
+        "arm_h_cont_floor_margin",
     ]
     arm_results: Dict[str, Any] = {}
     for arm in arms:
@@ -785,6 +818,7 @@ def main() -> int:
         default="all",
     )
     parser.add_argument("--arm", default=None, help="Single arm name for --stage ablate")
+    parser.add_argument("--arms", default=None, help="Comma-separated list of arms to run for --stage ablate")
     parser.add_argument("--shard", default=None, help="Single encode shard: ru_train,en_train,val,test")
     parser.add_argument("--train-search-clips", type=int, default=80)
     parser.add_argument("--refine-full-train", action="store_true", help="Refine top-4 arm candidates on 100%% of train")
@@ -825,6 +859,9 @@ def main() -> int:
         "arm_c_margin",
         "arm_d_entropy",
         "arm_e_floor_margin",
+        "arm_f_cont_floor",
+        "arm_g_intra_floor",
+        "arm_h_cont_floor_margin",
     ]
     unboosted_cfg = _unboosted_cfgs()
 
@@ -958,9 +995,17 @@ def main() -> int:
             ]
         )
 
-    # 4. Gating ablation arms (Arm A..E)
+    # 4. Gating ablation arms
     if want("ablate"):
-        target_arms = [args.arm] if args.arm else all_arms
+        if args.arm:
+            target_arms = [args.arm]
+        elif args.arms:
+            target_arms = [a.strip() for a in args.arms.split(",") if a.strip()]
+            unknown = [a for a in target_arms if a not in all_arms]
+            if unknown:
+                raise SystemExit(f"Unknown arm(s): {', '.join(unknown)}. Valid: {', '.join(all_arms)}")
+        else:
+            target_arms = all_arms
         search_jobs = (
             jobs_dir / "jobs_train_search.jsonl"
             if (args.train_search_clips > 0 and (jobs_dir / "jobs_train_search.jsonl").exists())

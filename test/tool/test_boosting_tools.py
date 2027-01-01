@@ -111,5 +111,75 @@ class SplitDisjointnessTest(unittest.TestCase):
         build_corpus.validate_manifest_record(sample)
 
 
+class ObjectiveTest(unittest.TestCase):
+    def test_rare_word_acc_falls_back_to_tts_bucket(self) -> None:
+        import optimize  # noqa: E402
+
+        human = {
+            "clean_word_acc": 0.96,
+            "rare_expected": 0,
+            "rare_word_acc": 0.0,
+            "sub_hallucination_rate": 0.01,
+            "prep_hallucination_rate": 0.0,
+            "common_word_regression": -0.02,
+        }
+        tts_low = {"rare_expected": 50, "rare_word_acc": 0.80, "tts_err_targets": 20, "tts_err_hallucination_rate": 0.02}
+        tts_high = {"rare_expected": 50, "rare_word_acc": 0.95, "tts_err_targets": 20, "tts_err_hallucination_rate": 0.02}
+
+        feas_low, score_low = optimize.objective_from_bucket(
+            human, max_sub_halluc=0.02, max_prep_halluc=0.02, max_common_reg=0.001, tts_bucket=tts_low
+        )
+        feas_high, score_high = optimize.objective_from_bucket(
+            human, max_sub_halluc=0.02, max_prep_halluc=0.02, max_common_reg=0.001, tts_bucket=tts_high
+        )
+        self.assertTrue(feas_low)
+        self.assertTrue(feas_high)
+        self.assertGreater(score_high, score_low)
+        self.assertAlmostEqual(score_high - score_low, 0.35 * (0.95 - 0.80), places=6)
+
+        # Human rare_word_acc takes precedence when rare_expected > 0.
+        human_with_rare = dict(human, rare_expected=10, rare_word_acc=0.90)
+        _, score_h = optimize.objective_from_bucket(
+            human_with_rare, max_sub_halluc=0.02, max_prep_halluc=0.02, max_common_reg=0.001, tts_bucket=tts_low
+        )
+        self.assertAlmostEqual(score_h - score_low, 0.35 * (0.90 - 0.80), places=6)
+
+    def test_cap_violations_mark_infeasible_and_penalize(self) -> None:
+        import optimize  # noqa: E402
+
+        base = {
+            "clean_word_acc": 0.97,
+            "rare_expected": 0,
+            "sub_hallucination_rate": 0.0,
+            "prep_hallucination_rate": 0.0,
+            "common_word_regression": 0.0,
+        }
+        tts_ok = {"rare_expected": 40, "rare_word_acc": 0.9, "tts_err_targets": 20, "tts_err_hallucination_rate": 0.0}
+        ok_feas, ok_score = optimize.objective_from_bucket(
+            base, max_sub_halluc=0.02, max_prep_halluc=0.02, max_common_reg=0.001, tts_bucket=tts_ok
+        )
+        self.assertTrue(ok_feas)
+
+        for field, val in (
+            ("sub_hallucination_rate", 0.05),
+            ("prep_hallucination_rate", 0.05),
+            ("common_word_regression", 0.02),
+        ):
+            bad = dict(base)
+            bad[field] = val
+            feas, score = optimize.objective_from_bucket(
+                bad, max_sub_halluc=0.02, max_prep_halluc=0.02, max_common_reg=0.001, tts_bucket=tts_ok
+            )
+            self.assertFalse(feas, f"Expected infeasible for {field}={val}")
+            self.assertLess(score, ok_score)
+
+        tts_bad = dict(tts_ok, tts_err_hallucination_rate=0.10)
+        feas, score = optimize.objective_from_bucket(
+            base, max_sub_halluc=0.02, max_prep_halluc=0.02, max_common_reg=0.001, tts_bucket=tts_bad
+        )
+        self.assertFalse(feas)
+        self.assertLess(score, ok_score)
+
+
 if __name__ == "__main__":
     unittest.main()

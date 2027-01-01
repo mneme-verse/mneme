@@ -220,20 +220,93 @@ compared to `0.0952` / `0.0833` for `hotwordsScore = 1.5`. Per-phrase `:score`
 overrides showed no advantage over a uniform `0.8` global score once the cap is
 enforced, so all Web defaults are set to `0.8`.
 
-## 7. Shipped Production Defaults
+## 7. Round 2 Calibration: Rare-Word Objective & Continuation Floor Ablation (`run 53124400225`)
+
+After observing poetic/rare-word under-boosting on real Android recitations
+(e.g. `исторья → история`, `драгой → дорогой`, `рассчетливо → расчетливо`), we
+fixed `objective_from_bucket()` in `tool/boosting/optimize.py` to fall back to
+`tts_bucket["rare_word_acc"]` when `human["rare_expected"] == 0` (restoring the
+intended 35% rare-word weight), expanded `bigram_bonus` (`0.0–1.2`) and
+`ilm_weight` (`0.0–0.7`) bounds, and added continuation-aware acoustic floor
+arms (`arm_f_cont_floor`, `arm_g_intra_floor`, `arm_h_cont_floor_margin`,
+env-overridable via `TRANSCRIBE_GIGAAM_CONT_FLOOR` and
+`TRANSCRIBE_GIGAAM_CONT_INTRA_ONLY`).
+
+Each of the 4 focused arms ran 40 Optuna TPE trials on the stratified 80-clip
+`train` split (`beam_size ∈ {2, 3}`), sending top-3 candidates to 100% of `val`
+(`stream`).
+
+### 7.1 Gating Ablation (`val`, 100% `stream`)
+
+| Config | `beam` | `wb` | `pb` | `mwb` | `bg` | `ilm` | `floor` | `cont_floor` | `intra_only` | `h_acc` | `sub` (`n/233`) | `prep` (`n/179`) | `t_acc` | `t_rare` | `t_err` (`n/43`) | `dec_ms` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `unboosted` | 4 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | F | 0.9310 | 0.0043 (1) | 0.0000 (0) | 0.8703 | 0.8354 | 0.0698 | 412.6 |
+| `current_default` (PR #201) | 2 | 0.237 | 0.213 | 0.521 | 0.773 | 0.207 | 1.522 | 0.000 | F | 0.9690 | 0.0129 (3) | 0.0000 (0) | 0.9375 | 0.9419 | 0.1163 | 199.2 |
+| `val_arm_b_floor_t021` | 2 | 0.213 | 0.241 | 0.597 | 0.440 | 0.283 | 1.535 | 0.000 | F | 0.9626 | 0.0129 (3) | 0.0000 (0) | 0.9134 | 0.9153 | 0.1163 | 188.6 |
+| `val_arm_f_cont_floor_t028` | 2 | 0.512 | 0.109 | 2.772 | 0.358 | 0.104 | 2.180 | 6.793 | F | 0.9677 | 0.0129 (3) | 0.0000 (0) | 0.9334 | 0.9443 | 0.1395 | 197.1 |
+| `val_arm_g_intra_floor_t016` | 2 | 0.248 | 0.364 | 2.296 | 0.014 | 0.142 | 5.812 | 9.261 | T | 0.9677 | 0.0086 (2) | 0.0000 (0) | 0.9431 | 0.9443 | 0.1163 | 197.7 |
+| **`val_arm_a_static_t011` (winner)** | **2** | **0.489** | **0.033** | **1.408** | **0.149** | **0.153** | **0.000** | **0.000** | **F** | **0.9697** | **0.0086 (2)** | **0.0000 (0)** | **0.9467** | **0.9516** | **0.1163** | **200.2** |
+| `val_arm_a_static_t038` (rejected) | 2 | — | — | — | — | — | 0.000 | 0.000 | F | 0.9735 | 0.0215 (5) | 0.0000 (0) | 0.9554 | 0.9661 | 0.1395 | 204.0 |
+
+*(Note: on this rebuilt `val` split, `unboosted` had `t_err = 0.0698` and all feasible boosted arms tied at `t_err = 0.1163`.)*
+
+### 7.2 Beam Width Ablation (`val`, `stream`, `val_arm_a_static_t011` Weights)
+
+| Config | `h_acc` | `sub` (`n/233`) | `prep` (`n/179`) | `reg` | `tts_acc` | `tts_rare` | `tts_err` (`n/43`) | `dec_ms` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `unboosted` (`beam=4`) | 0.9310 | 0.0043 (1) | 0.0000 (0) | — | 0.8703 | 0.8354 | 0.0698 | 412.6 |
+| `beam=1` | 0.9361 | 0.0043 (1) | 0.0000 (0) | -0.0052 | 0.8913 | 0.8644 | 0.0930 | 109.2 |
+| **`beam=2` (selected)** | **0.9697** | **0.0086 (2)** | **0.0000 (0)** | **-0.0387** | **0.9467** | **0.9516** | **0.1163** | **200.0** |
+| `beam=3` | 0.9729 | 0.0172 (4) | 0.0000 (0) | -0.0419 | 0.9498 | 0.9540 | 0.1395 | 360.8 |
+| `beam=4` | 0.9852 | 0.0172 (4) | 0.0000 (0) | -0.0542 | 0.9549 | 0.9637 | 0.1395 | 484.6 |
+
+### 7.3 Held-Out `test` Verification (One-Shot)
+
+| Config | Bucket | `acc` | `rare` | `sub` (`n/total`) | `prep` (`n/total`) | `reg` | `tts_err` (`n/N`) | `dec_ms` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `unboosted` | `test::human::stream` | 0.9474 | — | 0.0037 (1/271) | 0.0151 (3/199) | — | — | 400.8 |
+| `current_default` (PR #201) | `test::human::stream` | 0.9698 | — | 0.0111 (3/271) | 0.0000 (0/199) | -0.0225 | — | 188.0 |
+| **`val_arm_a_static_t011`** | **`test::human::stream`** | **0.9742** | — | **0.0111 (3/271)** | **0.0000 (0/199)** | **-0.0269** | — | **191.4** |
+| `current_default` (PR #201) | `test::ru::human::stream` | 0.9701 | — | 0.0000 (0/111) | 0.0000 (0/84) | -0.0261 | — | 164.1 |
+| **`val_arm_a_static_t011`** | **`test::ru::human::stream`** | **0.9720** | — | **0.0000 (0/111)** | **0.0000 (0/84)** | **-0.0280** | — | **165.8** |
+| `current_default` (PR #201) | `test::en::human::stream` | 0.9697 | — | 0.0187 (3/160) | 0.0000 (0/115) | -0.0210 | — | 205.8 |
+| **`val_arm_a_static_t011`** | **`test::en::human::stream`** | **0.9752** | — | **0.0187 (3/160)** | **0.0000 (0/115)** | **-0.0264** | — | **210.4** |
+| `unboosted` | `test::tts::stream` | 0.8138 | 0.7019 | 0.0000 (0/78) | 0.1319 (12/91) | — | 0.0426 (2/47) | 730.9 |
+| `current_default` (PR #201) | `test::tts::stream` | 0.9087 | 0.8774 | 0.0385 (3/78) | 0.0549 (5/91) | -0.0729 | 0.0213 (1/47) | 376.0 |
+| **`val_arm_a_static_t011`** | **`test::tts::stream`** | **0.9154** | **0.8846** | **0.0385 (3/78)** | **0.0549 (5/91)** | **-0.0794** | **0.0426 (2/47)** | **383.0** |
+| `current_default` (PR #201) | `test::ru::tts::stream` | 0.8855 | 0.8732 | 0.0769 (3/39) | 0.0638 (3/47) | -0.0972 | 0.0385 (1/26) | 363.0 |
+| **`val_arm_a_static_t011`** | **`test::ru::tts::stream`** | **0.8928** | **0.8779** | **0.0769 (3/39)** | **0.0638 (3/47)** | **-0.1053** | **0.0769 (2/26)** | **361.1** |
+| `current_default` (PR #201) | `test::en::tts::stream` | 0.9261 | 0.8818 | 0.0000 (0/39) | 0.0455 (2/44) | -0.0563 | 0.0000 (0/21) | 389.0 |
+| **`val_arm_a_static_t011`** | **`test::en::tts::stream`** | **0.9324** | **0.8916** | **0.0000 (0/39)** | **0.0455 (2/44)** | **-0.0618** | **0.0000 (0/21)** | **404.9** |
+| `current_default` (PR #201) | `test::human::offline` | 0.9792 | — | 0.0111 (3/271) | 0.0050 (1/199) | -0.0214 | — | 210.6 |
+| **`val_arm_a_static_t011`** | **`test::human::offline`** | **0.9808** | — | **0.0111 (3/271)** | **0.0000 (0/199)** | **-0.0230** | — | **210.7** |
+
+Lowering `phrase_boost` (`0.213 → 0.033`) and `bigram_bonus` (`0.773 → 0.149`)
+kept preposition hallucinations at **`0/199 (0.0000)`** even with
+`acoustic_floor = 0.0`, while doubling `word_boost` (`0.237 → 0.489`) and
+raising `min_word_boost` **2.7×** (`0.521 → 1.408`) improved held-out
+`test::human::stream` by **`+0.44%`** (`0.9698 → 0.9742`) and
+`test::tts::stream` rare-word recall by **`+0.72%`** (`0.8774 → 0.8846`) with
+identical substitution hallucinations (`3/271 = 0.0111 <= 0.02`, RU `0/111`),
+`tts_err = 0.0426 (2/47 <= 0.05)`, and only `+1.8%` decoder latency
+(`188.0 → 191.4 ms`, **2.1× faster** than unboosted `beam=4`).
+
+## 8. Shipped Production Defaults
 
 - **Native GigaAM-v4 (`tool/cmake/patches/03-gigaam-phrase-boost.patch`, `src/arch/gigaam/model.cpp`):**
   - `kDefaultBeamSize = 2`
-  - `kDefaultWordBoost = 0.237f`
-  - `kDefaultPhraseBoost = 0.213f`
-  - `kDefaultMinWordBoost = 0.521f`
-  - `kDefaultBigramBonus = 0.773f`
-  - `kDefaultIlmWeight = 0.207f`
+  - `kDefaultWordBoost = 0.489f`
+  - `kDefaultPhraseBoost = 0.033f`
+  - `kDefaultMinWordBoost = 1.408f`
+  - `kDefaultBigramBonus = 0.149f`
+  - `kDefaultIlmWeight = 0.153f`
   - `kDefaultIlmMode = 0`
-  - `kDefaultBoostFloor = 1.522f`
+  - `kDefaultBoostFloor = 0.0f` (disabled; env-overridable via `TRANSCRIBE_GIGAAM_BOOST_FLOOR`)
+  - `kDefaultContFloor = 0.0f` (disabled; env-overridable via `TRANSCRIBE_GIGAAM_CONT_FLOOR`)
+  - `kDefaultContIntraOnly = 0` (`false`; env-overridable via `TRANSCRIBE_GIGAAM_CONT_INTRA_ONLY`)
   - `kDefaultMarginGate = 0.0f` (disabled; env-overridable via `TRANSCRIBE_GIGAAM_MARGIN_GATE`)
   - `kDefaultEntropyGate = 0.0f` (disabled; env-overridable via `TRANSCRIBE_GIGAAM_ENTROPY_GATE`)
-  - `kDefaultGateIlm = 0` (`false`)
+  - `kDefaultGateIlm = 1` (`true`; no-op while all gates are `0.0f`)
 - **Web `sherpa-onnx` (`lib/recitation/engine/recitation_engine_config.dart`, `web/sherpa/mneme_sherpa_worker.js`):**
   - `beamSize = 4`
   - `hotwordsScore = 0.8`
@@ -241,7 +314,7 @@ enforced, so all Web defaults are set to `0.8`.
   - `hotwordsPrepScore = 0.8`
   - `hotwordsPhraseScore = 0.8`
 
-## 8. Reproduction & CI Workflow
+## 9. Reproduction & CI Workflow
 
 All benchmark audio, `.enc` caches, and Python virtualenvs live under
 gitignored `tool/boosting/work/` and `tool/boosting/.venv/`. Only metadata
