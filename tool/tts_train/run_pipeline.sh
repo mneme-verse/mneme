@@ -15,6 +15,7 @@
 #   soup           FP32 weight soup of best checkpoints -> Q8_0 GGUF export
 #   patch-runtime  Clone neuphonic/neutts, apply russian_normaliser.patch, build & install wheel
 #   voices         Bake permanent .mtv voice files for Masha / Dima / Sveta (from Dialogs refs)
+#   preview        Synthesize CPU-only preview WAVs from the latest (or CKPT) GGUF while training runs
 #   eval           Run Go/No-Go evaluation (stanzas, short hints, stressed/unstressed homographs)
 #   all            Run setup -> prepare -> audit -> synth -> pack -> train-r1 -> train-r2 -> soup -> patch-runtime -> voices -> eval
 #
@@ -30,6 +31,9 @@
 #   R1_STEPS=30000 R2_STEPS=3000      Training steps for Round 1 & Round 2 polish
 #   SKIP_SYNTH=1                      Skip synthetic Qwen3-TTS stage by default (set 0 to enable)
 #   FORCE=0                           Set to 1 to force re-running stages even if outputs already exist
+#   CKPT=""                           Optional path to a checkpoint GGUF for preview (alias: PREVIEW_GGUF)
+#   TEXT=""                           Optional custom Russian text for preview stage
+#   VOICE=all                         Voice filter for preview stage: all | masha | dima | sveta
 #   HF_REPO=""                        Optional private HF repo for checkpoint backups
 #   WHEEL_BUILD_MODE=auto             Wheel build mode: auto | native | podman | docker
 #   CONTAINER_ENGINE=""               Optional engine override when auto (defaults to podman, then docker)
@@ -572,18 +576,119 @@ from neutts import NeuTTSMini
 from ru_text import normalize_ru_eval
 
 model_dir, refs_path, out_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-tts = NeuTTSMini(str(model_dir), language="ru")
+tts = NeuTTSMini(
+    str(model_dir),
+    language="ru",
+    seed=42,
+    watermark=False,
+    telemetry=False,
+)
 for ln in refs_path.read_text(encoding="utf-8").splitlines():
     if not ln.strip():
         continue
     r = json.loads(ln)
     name = r["speaker_id"].replace("dialogs_", "")
-    tts.add_voice(name, r["audio_path"], normalize_ru_eval(r["text"]))
     out_mtv = out_dir / f"{name}.mtv"
-    tts.save_voice(name, str(out_mtv))
+    tts.add_voice(name, r["audio_path"], normalize_ru_eval(r["text"]), save_as=str(out_mtv))
     print(f"[voices] Saved {out_mtv}")
 PY
   touch "${stamp}"
+}
+
+stage_preview() {
+  activate_venv
+  if ! python3 -c "import neutts" >/dev/null 2>&1; then
+    stage_patch_runtime
+  fi
+
+  local backbone="${PREVIEW_GGUF:-${CKPT:-}}"
+  if [ -z "${backbone}" ]; then
+    local latest_dir=""
+    if [ -d "${RUNS_DIR}/ru_r2" ]; then
+      latest_dir="$(compgen -G "${RUNS_DIR}/ru_r2/step_*" | sort | tail -n 1 || true)"
+    fi
+    if [ -z "${latest_dir}" ] && [ -d "${RUNS_DIR}/ru_r1" ]; then
+      latest_dir="$(compgen -G "${RUNS_DIR}/ru_r1/step_*" | sort | tail -n 1 || true)"
+    fi
+    if [ -n "${latest_dir}" ] && [ -f "${latest_dir}/neutts-backbone-q8_0.gguf" ]; then
+      backbone="${latest_dir}/neutts-backbone-q8_0.gguf"
+    elif [ -f "${RELEASE_DIR}/neutts-backbone-q8_0.gguf" ]; then
+      backbone="${RELEASE_DIR}/neutts-backbone-q8_0.gguf"
+    fi
+  fi
+  if [ -z "${backbone}" ] || [ ! -f "${backbone}" ]; then
+    echo "ERROR: No checkpoint GGUF found. Pass CKPT=/path/to/neutts-backbone-q8_0.gguf or wait for first save_every checkpoint." >&2
+    exit 1
+  fi
+  local refs="${DATA_DIR}/refs_dialogs.jsonl"
+  if [ ! -f "${refs}" ]; then
+    echo "ERROR: ${refs} missing. Run '$0 prepare' first." >&2
+    exit 1
+  fi
+
+  local model_dir="${WORK_DIR}/preview_model"
+  local out_dir="${WORK_DIR}/preview_wavs"
+  mkdir -p "${model_dir}" "${out_dir}"
+  ln -sf "$(realpath "${backbone}")" "${model_dir}/neutts-backbone-q8_0.gguf"
+  ln -sf "$(realpath "${BASE_MODEL_DIR}/neutts-decoder-q8_0.gguf")" "${model_dir}/neutts-decoder-q8_0.gguf"
+  if [ -f "${BASE_MODEL_DIR}/neutts-voice-encoder-q8_0.gguf" ]; then
+    ln -sf "$(realpath "${BASE_MODEL_DIR}/neutts-voice-encoder-q8_0.gguf")" "${model_dir}/neutts-voice-encoder-q8_0.gguf"
+  fi
+
+  echo "[preview] Using backbone (CPU-only): ${backbone}"
+  python3 - "${model_dir}" "${refs}" "${out_dir}" "${VOICE:-all}" "${TEXT:-}" <<'PY'
+import json, sys, time
+from pathlib import Path
+import numpy as np
+import soundfile as sf
+from neutts import NeuTTSMini
+from ru_text import normalize_ru_eval
+
+model_dir, refs_path, out_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+voice_filter = sys.argv[4].strip().lower()
+custom_text = sys.argv[5].strip()
+
+refs = [json.loads(ln) for ln in refs_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+if voice_filter and voice_filter != "all":
+    refs = [r for r in refs if r["speaker_id"].replace("dialogs_", "").lower() == voice_filter]
+if not refs:
+    sys.exit(f"ERROR: No voice matching VOICE={voice_filter!r} in {refs_path}")
+
+if custom_text:
+    prompts = [("custom", custom_text)]
+else:
+    prompts = [
+        ("stanza", "Мороз и солнце; день чудесный!\nЕщё ты дремлешь, друг прелестный —\nПора, красавица, проснись!"),
+        ("short_hint", "Отлично, теперь следующая строфа."),
+        ("homograph_stressed", "Стари\u0301нный за\u0301мок стоя\u0301л на горе\u0301, а замо\u0301к на дверях заржаве\u0301л."),
+        ("homograph_unstressed", "Старинный замок стоял на горе, а замок на дверях заржавел."),
+    ]
+
+tts = NeuTTSMini(
+    str(model_dir),
+    language="ru",
+    seed=42,
+    n_threads=4,
+    watermark=False,
+    telemetry=False,
+)
+for r in refs:
+    name = r["speaker_id"].replace("dialogs_", "")
+    tts.add_voice(name, r["audio_path"], normalize_ru_eval(r["text"]))
+    for cat, raw in prompts:
+        norm = normalize_ru_eval(raw)
+        t0 = time.perf_counter()
+        audio = tts.infer(norm, speaker=name)
+        elapsed = time.perf_counter() - t0
+        wav = np.asarray(audio, dtype=np.float32)
+        if wav.ndim > 1:
+            wav = wav.mean(axis=1)
+        dur = wav.size / 24000.0
+        rtf = elapsed / max(dur, 1e-4)
+        out_wav = out_dir / f"{name}_{cat}.wav"
+        sf.write(str(out_wav), wav, 24000, subtype="PCM_16")
+        print(f"[preview] {out_wav} (dur={dur:.2f}s, cpu_rtf={rtf:.3f})", flush=True)
+PY
 }
 
 stage_eval() {
@@ -618,6 +723,7 @@ case "${stage}" in
   soup) stage_soup ;;
   patch-runtime) stage_patch_runtime ;;
   voices) stage_voices ;;
+  preview) stage_preview ;;
   eval) stage_eval ;;
   all)
     stage_setup
@@ -633,7 +739,7 @@ case "${stage}" in
     stage_eval
     ;;
   *)
-    echo "Usage: $0 {setup|prepare|audit|synth|pack|train-r1|train-r2|soup|patch-runtime|voices|eval|all}" >&2
+    echo "Usage: $0 {setup|prepare|audit|synth|pack|train-r1|train-r2|soup|patch-runtime|voices|preview|eval|all}" >&2
     exit 1
     ;;
 esac

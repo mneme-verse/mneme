@@ -141,7 +141,14 @@ def main() -> None:
         raise RuntimeError("Both --refs and --prompts must be non-empty JSONL files.")
 
     print(f"[eval] Loading NeuTTSMini(language='ru') from {model_dir} ...", flush=True)
-    tts = NeuTTSMini(str(model_dir), language="ru", n_threads=args.n_threads)
+    tts = NeuTTSMini(
+        str(model_dir),
+        language="ru",
+        seed=42,
+        n_threads=args.n_threads,
+        watermark=False,
+        telemetry=False,
+    )
 
     venc_pack = load_voice_encoder(model_dir, Path(args.finetune_repo) if args.finetune_repo else None)
     ref_embeds: dict[str, np.ndarray | None] = {}
@@ -180,7 +187,7 @@ def main() -> None:
             cat = pr.get("category", "general")
             norm_text = normalize_ru_eval(pr["text"])
             t0 = time.perf_counter()
-            audio = tts.synthesize(norm_text, voice=ref["ref_id"])
+            audio = tts.infer(norm_text, speaker=ref["ref_id"])
             elapsed = time.perf_counter() - t0
             wav = np.asarray(audio, dtype=np.float32)
             if wav.ndim > 1:
