@@ -2244,36 +2244,21 @@ class _HomeViewState extends State<HomeView> {
             ),
             child: _buildSearchBar(),
           ),
-          if (_activeRecitation == null)
+          if (_activeRecitation == null || isDesktop)
             _buildFilterPresetAndBar(isDesktop: isDesktop),
           Expanded(
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 220),
-              child: _activeRecitation != null
-                  ? RecitationPage(
-                      key: ObjectKey(_activeRecitation),
-                      embedded: true,
-                      sessionController: _recitationController,
-                      handoff: _activeRecitation,
-                      language: _recitationLanguage,
-                      availableLanguages: _activeLanguages,
-                      modelId: _recitationModelId,
-                      escalatedFromSearch: true,
-                      onStudyChanged: () {
-                        if (mounted) _refreshAfterChange();
-                      },
-                      onBackToSearch: (query) {
-                        if (!mounted) return;
-                        setState(_closeInlineRecitation);
-                        _applyReturnedSearchQuery(query);
-                      },
-                      onAuthorTap: isDesktop
-                          ? (author) {
-                              setState(_closeInlineRecitation);
-                              _openAuthor(author, isDesktop: true);
-                            }
-                          : null,
-                    )
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                alignment: Alignment.topCenter,
+                children: [
+                  ...previousChildren,
+                  ?currentChild,
+                ],
+              ),
+              child: !isDesktop && _activeRecitation != null
+                  ? _buildInlineRecitation(isDesktop: false)
                   : BlocBuilder<SearchCubit, SearchState>(
                       builder: (context, state) {
                         return switch (state) {
@@ -2320,6 +2305,43 @@ class _HomeViewState extends State<HomeView> {
                     ),
               ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildInlineRecitation({required bool isDesktop}) {
+    final recitation = RecitationPage(
+      key: ObjectKey(_activeRecitation),
+      embedded: true,
+      sessionController: _recitationController,
+      handoff: _activeRecitation,
+      language: _recitationLanguage,
+      availableLanguages: _activeLanguages,
+      modelId: _recitationModelId,
+      escalatedFromSearch: true,
+      onStudyChanged: () {
+        if (mounted) _refreshAfterChange();
+      },
+      onBackToSearch: (query) {
+        if (!mounted) return;
+        setState(_closeInlineRecitation);
+        _applyReturnedSearchQuery(query);
+      },
+      onAuthorTap: isDesktop
+          ? (author) {
+              setState(_closeInlineRecitation);
+              _openAuthor(author, isDesktop: true);
+            }
+          : null,
+    );
+    if (!isDesktop) return recitation;
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: recitation,
+        ),
       ),
     );
   }
@@ -3130,6 +3152,9 @@ class _HomeViewState extends State<HomeView> {
   }
 
   Widget _buildDesktopDetailPane() {
+    if (_activeRecitation != null) {
+      return _buildInlineRecitation(isDesktop: true);
+    }
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;

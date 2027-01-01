@@ -1188,6 +1188,14 @@ class _AuthorViewState extends State<AuthorView> {
         Expanded(
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 220),
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              fit: StackFit.expand,
+              alignment: Alignment.topCenter,
+              children: [
+                ...previousChildren,
+                ?currentChild,
+              ],
+            ),
             child: _activeRecitation != null
                 ? RecitationPage(
                     key: ObjectKey(_activeRecitation),

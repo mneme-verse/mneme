@@ -948,7 +948,9 @@ def run_e2e(
                     and not any("Listening" in s for s in labels)
                 ):
                     saw_prepare_bar = True
-                if any("Listening" in s for s in labels):
+                if any("Listening" in s for s in labels) or (
+                    any(s == "Stop" for s in labels) and "progressbar" in roles
+                ):
                     saw_listening = True
                     if "progressbar" in roles:
                         saw_audio_level = True
@@ -989,7 +991,9 @@ def run_e2e(
             page.wait_for_timeout(300)
             print("  PASS: Stopped free recitation take, saved to study, and verified playback")
 
-            click_semantic(page, "Back", role="button")
+            click_semantic(page, "Search results", role="button")
+            page.wait_for_timeout(200)
+            click_semantic(page, "Clear search", role="button", max_x=396)
             wait_for_text(page, "Due", timeout_s=10)
 
             # 4) Poem -> already In study from Step 3 -> Recite (cached model)
@@ -1040,7 +1044,9 @@ def run_e2e(
                 snap = semantics_snapshot(page)
                 labels = [n["label"] or n["text"] for n in snap]
                 roles = [n["role"] for n in snap]
-                if any("Listening" in s for s in labels):
+                if any("Listening" in s for s in labels) or (
+                    any(s == "Stop" for s in labels) and "progressbar" in roles
+                ):
                     saw_listening = True
                     if "progressbar" in roles:
                         saw_audio_level = True
@@ -1071,15 +1077,15 @@ def run_e2e(
             )
             print("  PASS: Real sherpa-onnx WASM produced transcript & feedback in browser")
 
-            click_semantic(page, "Stop", role="button")
+            click_semantic(page, "Stop", role="button", min_x=396)
             wait_for_text(page, "Saved", timeout_s=15)
             print("  PASS: Stopped take and saved to study")
 
             # 5) ChunkReviewPage voice check (reuses cached model)
             print("Step 5: ChunkReviewPage inline voice check")
-            click_semantic(page, "Back", role="button")
+            click_semantic(page, "Search results", role="button", min_x=396)
             page.wait_for_timeout(300)
-            click_semantic(page, "Clear search", role="button")
+            click_semantic(page, "Clear search", role="button", max_x=396)
             wait_for_text(page, "Status", timeout_s=10)
             # Chunks created by recording/Add to study live under Mistakes or
             # Unlearned (Due shows whole-poem ReaderPage review).

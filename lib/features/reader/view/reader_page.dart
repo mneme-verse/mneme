@@ -1068,6 +1068,14 @@ class _ReaderViewState extends State<ReaderView> {
         final activePoem = _activePoem;
         final body = AnimatedSwitcher(
           duration: const Duration(milliseconds: 220),
+          layoutBuilder: (currentChild, previousChildren) => Stack(
+            fit: StackFit.expand,
+            alignment: Alignment.topCenter,
+            children: [
+              ...previousChildren,
+              ?currentChild,
+            ],
+          ),
           child: _activeRecitation != null
               ? RecitationPage(
                   key: ObjectKey(_activeRecitation),

@@ -851,7 +851,10 @@ void main() {
         await tester.tap(find.byIcon(Icons.stop));
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('recitation-finalizing-fab')),
+          find.descendant(
+            of: find.byKey(const ValueKey('recitation-voice-button')),
+            matching: find.byType(CircularProgressIndicator),
+          ),
           findsOneWidget,
         );
         stopCompleter.complete();
