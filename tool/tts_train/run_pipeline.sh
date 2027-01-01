@@ -99,7 +99,16 @@ resolve_r50() {
   fi
   local audit_json="${WORK_DIR}/audit_ru.json"
   if [ -f "${audit_json}" ]; then
-    python3 -c "import json; d=json.load(open('${audit_json}')); print(d['recommended_r50'])"
+    python3 - "${audit_json}" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+val = d.get("recommended_r50")
+if val is None:
+    val = (d.get("tokenizer_and_r50") or {}).get("recommended_r50")
+if val is None:
+    sys.exit(f"ERROR: recommended_r50 not found in {sys.argv[1]}. Pass R50=<float> explicitly.")
+print(val)
+PY
     return
   fi
   echo "ERROR: R50 is unset and ${audit_json} does not exist. Run: $0 audit" >&2
