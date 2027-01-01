@@ -133,12 +133,12 @@ tool/tts_train/run_pipeline.sh audit
 - `.tts_train_work/audit_ru.json`: должно быть `"byte_fallback": true`, `"unk_frac": 0.0`, запомни `recommended_r50` (дальше скрипт подхватывает его автоматически).
 - Послушай `.tts_train_work/audit_wavs/*_recon.wav`: русские шипящие (`ж, ш, щ, ч`), `ы` и мягкие согласные должны звучать чисто. Если замороженный 10M `minidec` сильно мылит звук — сначала дообучи `minidec` отдельно, прежде чем тратить часы на backbone.
 
-### 4. Синтетика стихов и коротких подсказок (`synth`, ~2–4 ч на 4090)
-Укажи путь к корпусу стихов (`.poetree/ru`, SQLite-база Mneme `.db` или `.txt`/`.jsonl`):
+### 4. Синтетика стихов и коротких подсказок (`synth`, опционально, ~2–4 ч на 4090)
+По умолчанию этап выключен (`SKIP_SYNTH=1`), чтобы сначала обучить модель на чистых живых записях (`dialogs` + `ruls`). Чтобы включить синтетику, передай `SKIP_SYNTH=0` и путь к корпусу стихов (`.poetree/ru`, SQLite-база Mneme `.db` или `.txt`/`.jsonl`):
 ```bash
-POEMS_SOURCE=.poetree/ru tool/tts_train/run_pipeline.sh synth
+SKIP_SYNTH=0 POEMS_SOURCE=.poetree/ru tool/tts_train/run_pipeline.sh synth
 ```
-Если `--poems-source` не задан, используется встроенный мини-набор классических строф (удобно для smoke-теста). Чтобы пропустить этап — `SKIP_SYNTH=1`.
+Если `--poems-source` не задан, используется встроенный мини-набор классических строф (удобно для smoke-теста).
 
 ### 5. Выравнивание `MMS_FA` и упаковка шардов (`pack`, ~2–4 ч)
 Упаковывает непрерывные 12.5 Hz латенты (`x_gt`) в компактные `.pt`-шарды (~4–7 GB на весь корпус):
@@ -153,11 +153,12 @@ tool/tts_train/run_pipeline.sh pack
 tool/tts_train/run_pipeline.sh train-r1
 ```
 Полезные переопределения:
-- `R1_STEPS=30000 R1_LR=2e-4 BATCH_SIZE=32 GRAD_ACCUM=1`
+- `R1_STEPS=30000 R1_LR=2e-4 BATCH_SIZE=8 GRAD_ACCUM=4` (эффективный batch = 32; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` включён по умолчанию, чтобы избежать OOM на длинных клипах).
 - `HF_REPO=<you>/<private-ckpt-repo>` — автозагрузка чекпоинтов в приватный HF-репозиторий.
+- Можно также запускать `tool/tts_train/run_pipeline.sh all`: готовые этапы (`setup`, `prepare`, `audit`, `pack`, `soup`, `patch-runtime`, `voices`, `eval`) пропускаются автоматически, а `train-r1`/`train-r2` продолжают с последнего сохранённого чекпоинта (`FORCE=1` принудительно перезапускает этапы).
 
 ### 7. Доводка Stage 2 (`train-r2`, ~25–45 мин на 4090)
-Warm-start с последним чекпоинтом Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`) и смещает веса в пользу `Dialogs` и стихов (`synth_stanza` / `synth_short_hint`):
+Warm-start с последним чекпоинтом Stage 1, добавляет перцептивный loss `MiniDec` (`stft_weight=0.15`, `mel_weight=0.5`) и смещает веса в пользу `Dialogs` (`dialogs=0.55,ruls=0.45`, или с учётом `synth_*`, если синтетика включена):
 ```bash
 tool/tts_train/run_pipeline.sh train-r2
 ```

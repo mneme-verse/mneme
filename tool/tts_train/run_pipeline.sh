@@ -25,8 +25,11 @@
 #   POEMS_SOURCE=""                   Optional path to .poetree/ru, Mneme .db, or .txt/.jsonl
 #   MNEME_STRESS_KEEP_PROB=0.65       Stress-dropout keep probability (0.65 = 65% stressed, 35% plain)
 #   R50=""                            Override calibrated minitts.settings.r50 (auto-read from audit_ru.json)
-#   BATCH_SIZE=32 GRAD_ACCUM=1        RTX 4090 (24 GB VRAM) defaults (< 6 GB for BF16 37M)
+#   BATCH_SIZE=8 GRAD_ACCUM=4         Effective batch 32; fits 24 GB RTX 4090 without attention OOM
+#   R2_BATCH_SIZE=8 R2_GRAD_ACCUM=4   Optional separate microbatch overrides for Stage 2 (MiniDec STFT+Mel)
 #   R1_STEPS=30000 R2_STEPS=3000      Training steps for Round 1 & Round 2 polish
+#   SKIP_SYNTH=1                      Skip synthetic Qwen3-TTS stage by default (set 0 to enable)
+#   FORCE=0                           Set to 1 to force re-running stages even if outputs already exist
 #   HF_REPO=""                        Optional private HF repo for checkpoint backups
 #   WHEEL_BUILD_MODE=auto             Wheel build mode: auto | native | podman | docker
 #   CONTAINER_ENGINE=""               Optional engine override when auto (defaults to podman, then docker)
@@ -58,13 +61,17 @@ MAILABS_DIR="${MAILABS_DIR:-}"
 POEMS_SOURCE="${POEMS_SOURCE:-}"
 AUDIO_FORMAT="${AUDIO_FORMAT:-flac}"
 export MNEME_STRESS_KEEP_PROB="${MNEME_STRESS_KEEP_PROB:-0.65}"
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
-BATCH_SIZE="${BATCH_SIZE:-32}"
-GRAD_ACCUM="${GRAD_ACCUM:-1}"
+BATCH_SIZE="${BATCH_SIZE:-8}"
+GRAD_ACCUM="${GRAD_ACCUM:-4}"
+R2_BATCH_SIZE="${R2_BATCH_SIZE:-${BATCH_SIZE}}"
+R2_GRAD_ACCUM="${R2_GRAD_ACCUM:-${GRAD_ACCUM}}"
 R1_STEPS="${R1_STEPS:-30000}"
 R1_LR="${R1_LR:-2e-4}"
 R2_STEPS="${R2_STEPS:-3000}"
 R2_LR="${R2_LR:-5e-5}"
+R2_SOURCE_WEIGHTS="${R2_SOURCE_WEIGHTS:-}"
 CFG_STEPS="${CFG_STEPS:-6}"
 CFG_TEMP="${CFG_TEMP:-0.2}"
 CFG_VOICE="${CFG_VOICE:-0.3}"
@@ -78,9 +85,30 @@ export RUNORM_MODEL
 RUACCENT_MODEL="${RUACCENT_MODEL:-cascade}"
 RUACCENT_THREADS="${RUACCENT_THREADS:-4}"
 SKIP_RUACCENT="${SKIP_RUACCENT:-0}"
-SKIP_SYNTH="${SKIP_SYNTH:-0}"
+SKIP_SYNTH="${SKIP_SYNTH:-1}"
+FORCE="${FORCE:-0}"
 
 export PYTHONPATH="${SCRIPT_DIR}:${FINETUNE_DIR}:${PYTHONPATH:-}"
+
+is_forced() {
+  [ "${FORCE}" = "1" ]
+}
+
+has_shards() {
+  local dir="$1"
+  [ -d "${dir}" ] && compgen -G "${dir}/shard_*.pt" >/dev/null
+}
+
+latest_ckpt() {
+  local run_dir="$1"
+  local latest_dir=""
+  if [ -d "${run_dir}" ]; then
+    latest_dir="$(compgen -G "${run_dir}/step_*" | sort | tail -n 1 || true)"
+  fi
+  if [ -n "${latest_dir}" ] && [ -f "${latest_dir}/trainer.pt" ]; then
+    echo "${latest_dir}/trainer.pt"
+  fi
+}
 
 activate_venv() {
   if [ -f "${VENV_DIR}/bin/activate" ]; then
@@ -117,6 +145,16 @@ PY
 
 stage_setup() {
   mkdir -p "${WORK_DIR}" "${DATA_DIR}" "${SYNTH_DIR}" "${SHARDS_DIR}" "${RUNS_DIR}" "${RELEASE_DIR}" "${WHEELS_DIR}"
+  local stamp="${VENV_DIR}/.setup_done"
+  if ! is_forced \
+    && [ -d "${FINETUNE_DIR}" ] \
+    && [ -x "${VENV_DIR}/bin/python" ] \
+    && [ -f "${stamp}" ] \
+    && [ "${stamp}" -nt "${SCRIPT_DIR}/requirements-ru.txt" ] \
+    && [ "${stamp}" -nt "${FINETUNE_DIR}/requirements.txt" ]; then
+    echo "[setup] Already complete (${stamp}); skipping (set FORCE=1 to reinstall)."
+    return
+  fi
   if [ ! -d "${FINETUNE_DIR}" ]; then
     git clone https://github.com/ekremcet/neutts-mini-1-finetune.git "${FINETUNE_DIR}"
   fi
@@ -127,11 +165,34 @@ stage_setup() {
   pip install --upgrade pip
   pip install -r "${FINETUNE_DIR}/requirements.txt"
   pip install -r "${SCRIPT_DIR}/requirements-ru.txt"
+  touch "${stamp}"
   echo "[setup] Done. Next: accept gate at https://huggingface.co/neuphonic/neutts-mini-1 and run 'hf auth login'."
-  echo "[setup] Optional for synth stage: pip install qwen-tts"
+  echo "[setup] Optional for synth stage (SKIP_SYNTH=0): pip install qwen-tts"
 }
 
 stage_prepare() {
+  if ! is_forced \
+    && [ "${PREPARE_NO_CACHE:-0}" != "1" ] \
+    && [ -s "${DATA_DIR}/train.jsonl" ] \
+    && [ -s "${DATA_DIR}/val.jsonl" ] \
+    && [ -s "${DATA_DIR}/audit_20.jsonl" ] \
+    && [ -s "${DATA_DIR}/manifest_summary.json" ]; then
+    if python3 - "${DATA_DIR}/manifest_summary.json" "${SOURCES}" "${DATA_DIR}" <<'PY'
+import json, sys
+from pathlib import Path
+summary = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+wanted = sorted({s.strip().lower() for s in sys.argv[2].split(",") if s.strip()})
+have = sorted({str(s).strip().lower() for s in summary.get("sources", [])})
+if have != wanted:
+    sys.exit(1)
+if "dialogs" in wanted and not (Path(sys.argv[3]) / "refs_dialogs.jsonl").is_file():
+    sys.exit(1)
+PY
+    then
+      echo "[prepare] Manifests already match SOURCES=${SOURCES} in ${DATA_DIR}; skipping (set FORCE=1 or PREPARE_NO_CACHE=1 to rebuild)."
+      return
+    fi
+  fi
   activate_venv
   local extra_args=(
     --runorm-model "${RUNORM_MODEL}"
@@ -144,7 +205,7 @@ stage_prepare() {
   if [ "${SKIP_RUACCENT}" = "1" ]; then
     extra_args+=(--skip-ruaccent)
   fi
-  if [ "${PREPARE_NO_CACHE:-0}" = "1" ]; then
+  if [ "${PREPARE_NO_CACHE:-0}" = "1" ] || is_forced; then
     extra_args+=(--no-cache)
   fi
   python3 "${SCRIPT_DIR}/prepare_ru_manifests.py" \
@@ -155,6 +216,12 @@ stage_prepare() {
 }
 
 stage_audit() {
+  if ! is_forced \
+    && [ -s "${WORK_DIR}/audit_ru.json" ] \
+    && [ -s "${BASE_MODEL_DIR}/neutts-backbone-q8_0.gguf" ]; then
+    echo "[audit] Gate 0 already completed (${WORK_DIR}/audit_ru.json); skipping (set FORCE=1 to rerun)."
+    return
+  fi
   activate_venv
   local manifest="${DATA_DIR}/audit_20.jsonl"
   if [ ! -f "${manifest}" ]; then
@@ -178,6 +245,10 @@ stage_audit() {
 stage_synth() {
   if [ "${SKIP_SYNTH}" = "1" ]; then
     echo "[synth] SKIP_SYNTH=1 — skipping synthetic poetry generation."
+    return
+  fi
+  if ! is_forced && [ -s "${SYNTH_DIR}/synth_poetry.jsonl" ]; then
+    echo "[synth] Synthetic manifest already exists (${SYNTH_DIR}/synth_poetry.jsonl); skipping (set FORCE=1 to regenerate)."
     return
   fi
   activate_venv
@@ -213,36 +284,63 @@ stage_pack() {
   )
   (
     cd "${FINETUNE_DIR}"
-    python3 scripts/align_and_pack.py \
-      --manifest "${DATA_DIR}/train.jsonl" \
-      --out-dir "${SHARDS_DIR}/train" \
-      "${pack_args[@]}"
-    python3 scripts/align_and_pack.py \
-      --manifest "${DATA_DIR}/val.jsonl" \
-      --out-dir "${SHARDS_DIR}/val" \
-      "${pack_args[@]}"
-    if [ -f "${SYNTH_DIR}/synth_poetry.jsonl" ]; then
+    if ! is_forced && has_shards "${SHARDS_DIR}/train"; then
+      echo "[pack] Train shards already present in ${SHARDS_DIR}/train; skipping (set FORCE=1 to repack)."
+    else
       python3 scripts/align_and_pack.py \
-        --manifest "${SYNTH_DIR}/synth_poetry.jsonl" \
-        --out-dir "${SHARDS_DIR}/synth" \
+        --manifest "${DATA_DIR}/train.jsonl" \
+        --out-dir "${SHARDS_DIR}/train" \
         "${pack_args[@]}"
+    fi
+    if ! is_forced && has_shards "${SHARDS_DIR}/val"; then
+      echo "[pack] Val shards already present in ${SHARDS_DIR}/val; skipping (set FORCE=1 to repack)."
+    else
+      python3 scripts/align_and_pack.py \
+        --manifest "${DATA_DIR}/val.jsonl" \
+        --out-dir "${SHARDS_DIR}/val" \
+        "${pack_args[@]}"
+    fi
+    if [ "${SKIP_SYNTH}" != "1" ] && [ -s "${SYNTH_DIR}/synth_poetry.jsonl" ]; then
+      if ! is_forced && has_shards "${SHARDS_DIR}/synth"; then
+        echo "[pack] Synth shards already present in ${SHARDS_DIR}/synth; skipping (set FORCE=1 to repack)."
+      else
+        python3 scripts/align_and_pack.py \
+          --manifest "${SYNTH_DIR}/synth_poetry.jsonl" \
+          --out-dir "${SHARDS_DIR}/synth" \
+          "${pack_args[@]}"
+      fi
     fi
   )
 }
 
 stage_train_r1() {
+  local run_dir="${RUNS_DIR}/ru_r1"
+  local final_ckpt="${run_dir}/step_$(printf '%06d' "${R1_STEPS}")/trainer.pt"
+  if ! is_forced && [ -f "${final_ckpt}" ]; then
+    echo "[train-r1] Final checkpoint already exists (${final_ckpt}); skipping (set FORCE=1 to retrain)."
+    return
+  fi
   activate_venv
   local r50
   r50="$(resolve_r50)"
   local train_dirs="${SHARDS_DIR}/train"
-  if [ -d "${SHARDS_DIR}/synth" ]; then
+  if has_shards "${SHARDS_DIR}/synth"; then
     train_dirs="${train_dirs},${SHARDS_DIR}/synth"
+  fi
+  local resume_args=()
+  if ! is_forced; then
+    local latest_r1
+    latest_r1="$(latest_ckpt "${run_dir}")"
+    if [ -n "${latest_r1}" ]; then
+      echo "[train-r1] Resuming from checkpoint: ${latest_r1}"
+      resume_args+=(--init-pt "${latest_r1}")
+    fi
   fi
   local hf_args=()
   if [ -n "${HF_REPO}" ]; then
     hf_args+=(--hf-repo "${HF_REPO}" --hf-subdir ru_r1)
   fi
-  echo "[train-r1] Starting Stage 1 (steps=${R1_STEPS}, lr=${R1_LR}, r50=${r50}, stress_keep=${MNEME_STRESS_KEEP_PROB})"
+  echo "[train-r1] Starting Stage 1 (steps=${R1_STEPS}, bs=${BATCH_SIZE}x${GRAD_ACCUM}, lr=${R1_LR}, r50=${r50}, stress_keep=${MNEME_STRESS_KEEP_PROB})"
   (
     cd "${FINETUNE_DIR}"
     python3 -m src.train_minitts \
@@ -250,7 +348,7 @@ stage_train_r1() {
       --lang ru --r50 "${r50}" \
       --train-shards "${train_dirs}" \
       --val-shards "${SHARDS_DIR}/val" \
-      --out-dir "${RUNS_DIR}/ru_r1" \
+      --out-dir "${run_dir}" \
       --batch-size "${BATCH_SIZE}" --grad-accum "${GRAD_ACCUM}" \
       --balanced-sampling --require-multi-clip --male-share 0.50 \
       --drop-ref-p 0.05 --drop-text-p 0.10 \
@@ -259,37 +357,64 @@ stage_train_r1() {
       --ema-decay 0.999 --lr "${R1_LR}" --warmup-steps 500 --max-steps "${R1_STEPS}" \
       --cfg-steps "${CFG_STEPS}" --cfg-temp "${CFG_TEMP}" --cfg-voice "${CFG_VOICE}" \
       --save-every 2000 --eval-every 500 \
+      "${resume_args[@]}" \
       "${hf_args[@]}"
   )
 }
 
 stage_train_r2() {
+  local run_dir="${RUNS_DIR}/ru_r2"
+  local final_ckpt="${run_dir}/step_$(printf '%06d' "${R2_STEPS}")/trainer.pt"
+  if ! is_forced && [ -f "${final_ckpt}" ]; then
+    echo "[train-r2] Final checkpoint already exists (${final_ckpt}); skipping (set FORCE=1 to retrain)."
+    return
+  fi
   activate_venv
   local r50
   r50="$(resolve_r50)"
-  local init_pt="${INIT_PT:-$(ls -1d "${RUNS_DIR}/ru_r1"/step_* | sort | tail -n 1)/trainer.pt}"
+  local init_args=()
+  local latest_r2=""
+  if ! is_forced; then
+    latest_r2="$(latest_ckpt "${run_dir}")"
+  fi
+  if [ -n "${latest_r2}" ]; then
+    echo "[train-r2] Resuming Stage 2 from checkpoint: ${latest_r2}"
+    init_args+=(--init-pt "${latest_r2}")
+  else
+    local init_pt="${INIT_PT:-$(latest_ckpt "${RUNS_DIR}/ru_r1")}"
+    if [ -z "${init_pt}" ] || [ ! -f "${init_pt}" ]; then
+      echo "ERROR: Stage 1 checkpoint not found under ${RUNS_DIR}/ru_r1. Run '$0 train-r1' first." >&2
+      exit 1
+    fi
+    echo "[train-r2] Warm-starting Stage 2 polish from ${init_pt}"
+    init_args+=(--init-pt "${init_pt}" --warm-start)
+  fi
   local train_dirs="${SHARDS_DIR}/train"
   local src_weights=()
-  if [ -d "${SHARDS_DIR}/synth" ]; then
+  if has_shards "${SHARDS_DIR}/synth"; then
     train_dirs="${train_dirs},${SHARDS_DIR}/synth"
-    src_weights=(--source-weights "dialogs=0.40,synth_stanza=0.25,synth_short_hint=0.10,ruls=0.25")
+    src_weights=(--source-weights "${R2_SOURCE_WEIGHTS:-dialogs=0.40,synth_stanza=0.25,synth_short_hint=0.10,ruls=0.25}")
+  elif [ -n "${R2_SOURCE_WEIGHTS}" ]; then
+    src_weights=(--source-weights "${R2_SOURCE_WEIGHTS}")
+  elif [[ ",${SOURCES}," == *",dialogs,"* ]] && [[ ",${SOURCES}," == *",ruls,"* ]]; then
+    src_weights=(--source-weights "dialogs=0.55,ruls=0.45")
   fi
   local hf_args=()
   if [ -n "${HF_REPO}" ]; then
     hf_args+=(--hf-repo "${HF_REPO}" --hf-subdir ru_r2)
   fi
-  echo "[train-r2] Starting Stage 2 polish from ${init_pt} (steps=${R2_STEPS}, lr=${R2_LR}, r50=${r50})"
+  echo "[train-r2] Starting Stage 2 (steps=${R2_STEPS}, bs=${R2_BATCH_SIZE}x${R2_GRAD_ACCUM}, lr=${R2_LR}, r50=${r50})"
   (
     cd "${FINETUNE_DIR}"
     python3 -m src.train_minitts \
       --base-gguf "${BASE_MODEL_DIR}/neutts-backbone-q8_0.gguf" \
       --dec-gguf "${BASE_MODEL_DIR}/neutts-decoder-q8_0.gguf" \
-      --init-pt "${init_pt}" --warm-start \
+      "${init_args[@]}" \
       --lang ru --r50 "${r50}" \
       --train-shards "${train_dirs}" \
       --val-shards "${SHARDS_DIR}/val" \
-      --out-dir "${RUNS_DIR}/ru_r2" \
-      --batch-size "${BATCH_SIZE}" --grad-accum "${GRAD_ACCUM}" \
+      --out-dir "${run_dir}" \
+      --batch-size "${R2_BATCH_SIZE}" --grad-accum "${R2_GRAD_ACCUM}" \
       --balanced-sampling --require-multi-clip --male-share 0.50 \
       "${src_weights[@]}" \
       --drop-ref-p 0.05 --drop-text-p 0.05 \
@@ -307,8 +432,22 @@ stage_soup() {
   activate_venv
   local r50
   r50="$(resolve_r50)"
-  local c1="${CKPT1:-$(ls -1d "${RUNS_DIR}/ru_r1"/step_* | sort | tail -n 1)/trainer.pt}"
-  local c2="${CKPT2:-$(ls -1d "${RUNS_DIR}/ru_r2"/step_* | sort | tail -n 1)/trainer.pt}"
+  local c1="${CKPT1:-$(latest_ckpt "${RUNS_DIR}/ru_r1")}"
+  local c2="${CKPT2:-$(latest_ckpt "${RUNS_DIR}/ru_r2")}"
+  if [ -z "${c1}" ] || [ ! -f "${c1}" ] || [ -z "${c2}" ] || [ ! -f "${c2}" ]; then
+    echo "ERROR: Missing checkpoints for soup (c1='${c1}', c2='${c2}'). Run train-r1 and train-r2 first." >&2
+    exit 1
+  fi
+  local out_backbone="${RELEASE_DIR}/neutts-backbone-q8_0.gguf"
+  local out_decoder="${RELEASE_DIR}/neutts-decoder-q8_0.gguf"
+  if ! is_forced \
+    && [ -s "${out_backbone}" ] \
+    && [ -s "${out_decoder}" ] \
+    && [ "${out_backbone}" -nt "${c1}" ] \
+    && [ "${out_backbone}" -nt "${c2}" ]; then
+    echo "[soup] Release bundle already up-to-date (${out_backbone}); skipping (set FORCE=1 to rebuild)."
+    return
+  fi
   mkdir -p "${RELEASE_DIR}"
   (
     cd "${FINETUNE_DIR}"
@@ -330,6 +469,14 @@ stage_soup() {
 
 stage_patch_runtime() {
   activate_venv
+  local stamp="${WHEELS_DIR}/.installed_ru"
+  if ! is_forced \
+    && [ -f "${stamp}" ] \
+    && [ "${stamp}" -nt "${SCRIPT_DIR}/patches/russian_normaliser.patch" ] \
+    && python3 -c "import neutts" >/dev/null 2>&1; then
+    echo "[patch-runtime] Patched neutts wheel already installed (${stamp}); skipping (set FORCE=1 to rebuild)."
+    return
+  fi
   if [ ! -d "${NEUTTS_DIR}" ]; then
     git clone --recurse-submodules https://github.com/neuphonic/neutts.git "${NEUTTS_DIR}"
   fi
@@ -401,10 +548,21 @@ stage_patch_runtime() {
   esac
 
   pip install --force-reinstall "${WHEELS_DIR}"/neutts-*.whl
+  touch "${stamp}"
   echo "[patch-runtime] Installed patched neutts wheel with language='ru'."
 }
 
 stage_voices() {
+  local stamp="${VOICES_DIR}/.voices_done"
+  local backbone="${RELEASE_DIR}/neutts-backbone-q8_0.gguf"
+  if ! is_forced \
+    && [ -f "${stamp}" ] \
+    && [ -f "${backbone}" ] \
+    && [ "${stamp}" -nt "${backbone}" ] \
+    && compgen -G "${VOICES_DIR}/*.mtv" >/dev/null; then
+    echo "[voices] Baked .mtv voices already up-to-date in ${VOICES_DIR}; skipping (set FORCE=1 to rebake)."
+    return
+  fi
   activate_venv
   mkdir -p "${VOICES_DIR}"
   python3 - "${RELEASE_DIR}" "${DATA_DIR}/refs_dialogs.jsonl" "${VOICES_DIR}" <<'PY'
@@ -425,9 +583,19 @@ for ln in refs_path.read_text(encoding="utf-8").splitlines():
     tts.save_voice(name, str(out_mtv))
     print(f"[voices] Saved {out_mtv}")
 PY
+  touch "${stamp}"
 }
 
 stage_eval() {
+  local results_json="${WORK_DIR}/eval_ru_results.json"
+  local backbone="${RELEASE_DIR}/neutts-backbone-q8_0.gguf"
+  if ! is_forced \
+    && [ -s "${results_json}" ] \
+    && [ -f "${backbone}" ] \
+    && [ "${results_json}" -nt "${backbone}" ]; then
+    echo "[eval] Evaluation results already up-to-date (${results_json}); skipping (set FORCE=1 to re-eval)."
+    return
+  fi
   activate_venv
   python3 "${SCRIPT_DIR}/eval_ru_poetry.py" \
     --model-dir "${RELEASE_DIR}" \
@@ -435,7 +603,7 @@ stage_eval() {
     --prompts "${SCRIPT_DIR}/benchmarks/ru_poetry_prompts.jsonl" \
     --finetune-repo "${FINETUNE_DIR}" \
     --wav-dir "${WORK_DIR}/eval_wavs" \
-    --out-json "${WORK_DIR}/eval_ru_results.json"
+    --out-json "${results_json}"
 }
 
 stage="${1:-}"
