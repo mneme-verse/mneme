@@ -375,6 +375,73 @@ void main() {
     );
 
     testWidgets(
+      'HomePage inline recitation clears search bar on Next poem and does not '
+      'restore old query on back',
+      (tester) async {
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            HomePage(
+              language: 'en',
+              languages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('home-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        final searchBar = tester.widget<TextField>(
+          find.descendant(
+            of: find.byKey(const ValueKey('home-search-input')),
+            matching: find.byType(TextField),
+          ),
+        );
+        expect(searchBar.controller?.text, isNotEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(searchBar.controller?.text, isEmpty);
+        expect(
+          tester
+              .widget<TextField>(
+                find.descendant(
+                  of: find.byKey(const ValueKey('home-search-input')),
+                  matching: find.byType(TextField),
+                ),
+              )
+              .decoration
+              ?.hintText,
+          'Listening…',
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(RecitationPage), findsNothing);
+        expect(searchBar.controller?.text, isEmpty);
+      },
+    );
+
+    testWidgets(
       'voice dock warns about a missing full-text index even after the home '
       'index card was dismissed and installs it in place',
       (tester) async {
@@ -766,6 +833,73 @@ void main() {
       expect(find.byType(RecitationPage), findsOneWidget);
       expect(find.text('Morning Song'), findsOneWidget);
     });
+
+    testWidgets(
+      'AuthorPage inline recitation clears search bar on Next poem and does '
+      'not restore old query on back',
+      (tester) async {
+        _FakeDriver? driver;
+        await tester.pumpWidget(
+          wrap(
+            AuthorPage(
+              authorName: 'Alice Poet',
+              activeLanguages: const ['en'],
+              voiceDriverFactory: ({required language, modelId}) {
+                driver = _FakeDriver(language: language);
+                return driver!;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('author-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        await driver!.onTranscript(
+          'golden sunlight warms the quiet morning hills',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        final searchBar = tester.widget<TextField>(
+          find.descendant(
+            of: find.byKey(const ValueKey('author-search-input')),
+            matching: find.byType(TextField),
+          ),
+        );
+        expect(searchBar.controller?.text, isNotEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('recitation-next-poem')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(searchBar.controller?.text, isEmpty);
+        expect(
+          tester
+              .widget<TextField>(
+                find.descendant(
+                  of: find.byKey(const ValueKey('author-search-input')),
+                  matching: find.byType(TextField),
+                ),
+              )
+              .decoration
+              ?.hintText,
+          'Listening…',
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-back-to-search')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(RecitationPage), findsNothing);
+        expect(searchBar.controller?.text, isEmpty);
+      },
+    );
 
     testWidgets(
       'covers dock error/retry, waveform, cancel/stop, '

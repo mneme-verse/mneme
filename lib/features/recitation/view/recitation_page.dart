@@ -164,6 +164,7 @@ class RecitationPage extends StatefulWidget {
     this.embedded = false,
     this.sessionController,
     this.onStudyChanged,
+    this.onPoemAdvanced,
     super.key,
   });
 
@@ -182,6 +183,7 @@ class RecitationPage extends StatefulWidget {
   final bool embedded;
   final RecitationSessionController? sessionController;
   final VoidCallback? onStudyChanged;
+  final VoidCallback? onPoemAdvanced;
 
   static Route<bool> route({
     String? language,
@@ -660,6 +662,7 @@ class _RecitationPageState extends State<RecitationPage> {
       _peekedLines = const <int>{};
       _peekedPoemId = null;
     });
+    widget.onPoemAdvanced?.call();
     unawaited(_persistCompletedPoems());
   }
 
@@ -1064,7 +1067,9 @@ class _RecitationPageState extends State<RecitationPage> {
     }
     final query = _cubit.state.hypothesis.isNotEmpty
         ? _cubit.state.hypothesis
-        : (widget.handoff?.initialQuery ?? '');
+        : (_cubit.state.completed.isNotEmpty
+              ? ''
+              : (widget.handoff?.initialQuery ?? ''));
     _cubit.stop();
     _syncSessionBusy();
     if (!mounted) return;

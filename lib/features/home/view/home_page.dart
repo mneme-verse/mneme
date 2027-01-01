@@ -2327,6 +2327,7 @@ class _HomeViewState extends State<HomeView> {
       onStudyChanged: () {
         if (mounted) _refreshAfterChange();
       },
+      onPoemAdvanced: _clearQueryState,
       onBackToSearch: isDesktop
           ? null
           : (query) {

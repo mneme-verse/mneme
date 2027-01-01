@@ -1212,6 +1212,7 @@ class _AuthorViewState extends State<AuthorView> {
                         _load(immediate: true);
                       }
                     },
+                    onPoemAdvanced: _clearQueryState,
                     onBackToSearch: (query) {
                       if (!mounted) return;
                       setState(_closeInlineRecitation);
