@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/app/view/app.dart' show StudyReminderSyncTrigger;
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
@@ -197,7 +198,8 @@ class SettingsView extends StatefulWidget {
   }
 }
 
-class _SettingsViewState extends State<SettingsView> {
+class _SettingsViewState extends State<SettingsView>
+    with WidgetsBindingObserver {
   static const _busyReason = 'settings_download';
   static final RegExp _whitespacePattern = RegExp(r'\s+');
 
@@ -206,18 +208,35 @@ class _SettingsViewState extends State<SettingsView> {
   WebSessionController? _webSession;
   Object? _routeToken;
   bool _reminderPermissionDenied = false;
+  bool _exactAlarmsAllowed = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _webSession = maybeReadWebSession(context);
     _routeToken = _webSession?.registerRoute(const SavedSettingsRoute());
     unawaited(_refreshReminderPermission());
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshReminderPermission());
+    }
+  }
+
   StudyReminderService? _maybeReadReminderService(BuildContext context) {
     try {
       return context.read<StudyReminderService>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  StudyReminderSyncTrigger? _maybeReadReminderSync(BuildContext context) {
+    try {
+      return context.read<StudyReminderSyncTrigger>();
     } on ProviderNotFoundException {
       return null;
     }
@@ -231,9 +250,60 @@ class _SettingsViewState extends State<SettingsView> {
     if (service == null) return;
     final prefs = _maybeReadPrefs(context);
     final enabled = await service.areNotificationsEnabled();
+    final exactAllowed = await service.canScheduleExactAlarms();
     final wantEnabled = prefs?.state.studyReminders.enabled ?? false;
     if (!mounted) return;
-    setState(() => _reminderPermissionDenied = wantEnabled && !enabled);
+    setState(() {
+      _reminderPermissionDenied = wantEnabled && !enabled;
+      _exactAlarmsAllowed = exactAllowed;
+    });
+  }
+
+  Future<void> _requestExactAlarms(BuildContext context) async {
+    final service = _maybeReadReminderService(context);
+    final syncTrigger = _maybeReadReminderSync(context);
+    if (service == null) return;
+    final allowed = await service.requestExactAlarmsPermission();
+    if (!mounted) return;
+    setState(() => _exactAlarmsAllowed = allowed);
+    syncTrigger?.sync();
+  }
+
+  Future<void> _sendTestReminder(BuildContext context) async {
+    final l10n = context.l10n;
+    final messenger = ScaffoldMessenger.of(context);
+    final service = _maybeReadReminderService(context);
+    if (service == null) return;
+    var enabled = await service.areNotificationsEnabled();
+    if (!enabled) {
+      enabled = await service.requestPermission();
+    }
+    if (!mounted) return;
+    if (!enabled) {
+      setState(() => _reminderPermissionDenied = true);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(l10n.studyRemindersTestFailedSnack)),
+        );
+      return;
+    }
+    final sent = await service.sendTestNotification(
+      strings: studyReminderStringsFromL10n(l10n),
+      body: l10n.studyRemindersTestBody,
+    );
+    if (!mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            sent
+                ? l10n.studyRemindersTestSentSnack
+                : l10n.studyRemindersTestFailedSnack,
+          ),
+        ),
+      );
   }
 
   Future<void> _toggleReminders(
@@ -257,36 +327,46 @@ class _SettingsViewState extends State<SettingsView> {
     if (!mounted) return;
     if (!granted) {
       setState(() => _reminderPermissionDenied = true);
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(l10n.studyRemindersPermissionDenied),
-          action:
-              canOpenAppSettings(
-                isWeb: widget.isWeb,
-                platform: widget.platform,
-              )
-              ? SnackBarAction(
-                  label: l10n.openAppSettings,
-                  onPressed: () => unawaited(
-                    openSystemAppSettings(
-                      isWeb: widget.isWeb,
-                      platform: widget.platform,
-                    ),
-                  ),
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(l10n.studyRemindersPermissionDenied),
+            action:
+                canOpenAppSettings(
+                  isWeb: widget.isWeb,
+                  platform: widget.platform,
                 )
-              : null,
-        ),
-      );
+                ? SnackBarAction(
+                    label: l10n.openAppSettings,
+                    onPressed: () => unawaited(
+                      openSystemAppSettings(
+                        isWeb: widget.isWeb,
+                        platform: widget.platform,
+                      ),
+                    ),
+                  )
+                : null,
+          ),
+        );
       return;
     }
-    setState(() => _reminderPermissionDenied = false);
+    final exactAllowed =
+        service == null || await service.canScheduleExactAlarms();
+    if (!mounted) return;
+    setState(() {
+      _reminderPermissionDenied = false;
+      _exactAlarmsAllowed = exactAllowed;
+    });
     await prefsCubit.setStudyReminders(
       current.copyWith(enabled: true, promptDismissed: true),
     );
     if (!mounted) return;
-    messenger.showSnackBar(
-      SnackBar(content: Text(l10n.studyRemindersEnabledSnack)),
-    );
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(l10n.studyRemindersEnabledSnack)),
+      );
   }
 
   Future<void> _pickReminderTime(
@@ -357,6 +437,7 @@ class _SettingsViewState extends State<SettingsView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     final token = _routeToken;
     if (token != null) {
@@ -728,8 +809,25 @@ class _SettingsViewState extends State<SettingsView> {
             'напоминания',
             'уведомления',
           ])) {
-        studyItems.add(
-          StudyRemindersSection(
+        final reminderService = _maybeReadReminderService(context);
+        Widget buildSection(StudyReminderStatus status) {
+          final next = status.nextScheduledAt;
+          final String? statusText;
+          if (!prefsState.studyReminders.enabled || !status.hasSynced) {
+            statusText = null;
+          } else if (next != null) {
+            final matL10n = MaterialLocalizations.of(context);
+            final dateLabel = matL10n.formatShortMonthDay(next);
+            final timeLabel = matL10n.formatTimeOfDay(
+              TimeOfDay.fromDateTime(next),
+            );
+            statusText = l10n.studyRemindersNextScheduled(
+              '$dateLabel, $timeLabel',
+            );
+          } else {
+            statusText = l10n.studyRemindersNoneDue;
+          }
+          return StudyRemindersSection(
             title: l10n.studyRemindersTitle,
             subtitle: l10n.studyRemindersSubtitle,
             timeLabel: l10n.studyRemindersTimeLabel,
@@ -740,6 +838,17 @@ class _SettingsViewState extends State<SettingsView> {
             atLeastOneDayHint: l10n.studyRemindersAtLeastOneDay,
             config: prefsState.studyReminders,
             permissionDenied: _reminderPermissionDenied,
+            scheduleStatusText: statusText,
+            exactAlarmsAllowed: _exactAlarmsAllowed,
+            exactAlarmHintText: l10n.studyRemindersExactAlarmHint,
+            exactAlarmButtonLabel: l10n.studyRemindersAllowExactButton,
+            onRequestExactAlarms: reminderService != null
+                ? () => unawaited(_requestExactAlarms(context))
+                : null,
+            testNotificationLabel: l10n.studyRemindersTestButton,
+            onSendTestNotification: reminderService != null
+                ? () => unawaited(_sendTestReminder(context))
+                : null,
             onToggle: (enabled) =>
                 unawaited(_toggleReminders(context, prefsCubit, enabled)),
             onPickTime: () => unawaited(_pickReminderTime(context, prefsCubit)),
@@ -751,7 +860,16 @@ class _SettingsViewState extends State<SettingsView> {
                 platform: widget.platform,
               ),
             ),
-          ),
+          );
+        }
+
+        studyItems.add(
+          reminderService != null
+              ? ValueListenableBuilder<StudyReminderStatus>(
+                  valueListenable: reminderService.status,
+                  builder: (_, status, _) => buildSection(status),
+                )
+              : buildSection(const StudyReminderStatus()),
         );
       }
       if (studyItems.isNotEmpty) {

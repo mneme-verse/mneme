@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:mneme/db/study_database.dart';
@@ -13,8 +14,35 @@ import 'package:timezone/timezone.dart' as tz;
 /// Android notification channel identifier for study reminders.
 const String studyReminderChannelId = 'mneme_study_reminders';
 
-/// Android monochrome drawable icon used for study reminder notifications.
-const String studyReminderNotificationIcon = '@drawable/ic_notification_lyre';
+/// Android monochrome drawable icon name used for study reminder
+/// notifications.
+///
+/// `flutter_local_notifications` passes `defType = "drawable"` to
+/// `Resources.getIdentifier`, so this must be the bare resource name without
+/// the `@drawable/` prefix.
+const String studyReminderNotificationIcon = 'ic_notification_lyre';
+
+/// Notification ID reserved for the user-triggered test notification in
+/// Settings so it never overwrites rolling study reminder slots.
+const int studyReminderTestNotificationId = 2199;
+
+/// Observable snapshot of the latest study reminder sync outcome.
+@immutable
+class StudyReminderStatus {
+  const StudyReminderStatus({
+    this.hasSynced = false,
+    this.scheduledTimes = const <DateTime>[],
+    this.exactAlarmsAllowed = true,
+  });
+
+  final bool hasSynced;
+  final List<DateTime> scheduledTimes;
+  final bool exactAlarmsAllowed;
+
+  /// Soonest scheduled reminder time, or `null` when no slot is queued.
+  DateTime? get nextScheduledAt =>
+      scheduledTimes.isEmpty ? null : scheduledTimes.first;
+}
 
 /// Supplies study state and built-in corpus titles to [StudyReminderService].
 abstract class StudyReminderDataSource {
@@ -29,6 +57,9 @@ abstract class StudyReminderBackend {
   Future<void> initialize(void Function(String? payload) onTap);
   Future<bool> requestPermission();
   Future<bool> areNotificationsEnabled();
+  Future<bool> canScheduleExactAlarms();
+  Future<bool> requestExactAlarmsPermission();
+  Future<int> pendingNotificationCount();
   Future<String?> consumeLaunchPayload();
   Future<void> cancelIds(List<int> ids);
   Future<void> schedule(
@@ -36,6 +67,12 @@ abstract class StudyReminderBackend {
     required String channelName,
     required String channelDescription,
     String? timeZoneId,
+  });
+  Future<void> showTestNotification({
+    required String title,
+    required String body,
+    required String channelName,
+    required String channelDescription,
   });
 }
 
@@ -72,6 +109,37 @@ class FlutterLocalNotificationsReminderBackend implements StudyReminderBackend {
         AndroidFlutterLocalNotificationsPlugin
       >();
 
+  Future<void> _ensureChannel(
+    String channelName,
+    String channelDescription,
+  ) async {
+    await _androidPlugin?.createNotificationChannel(
+      AndroidNotificationChannel(
+        studyReminderChannelId,
+        channelName,
+        description: channelDescription,
+        importance: Importance.high,
+      ),
+    );
+  }
+
+  NotificationDetails _notificationDetails(
+    String channelName,
+    String channelDescription,
+  ) {
+    return NotificationDetails(
+      android: AndroidNotificationDetails(
+        studyReminderChannelId,
+        channelName,
+        channelDescription: channelDescription,
+        icon: studyReminderNotificationIcon,
+        importance: Importance.high,
+        priority: Priority.high,
+        visibility: NotificationVisibility.private,
+      ),
+    );
+  }
+
   @override
   Future<void> initialize(void Function(String? payload) onTap) async {
     _ensureTimeZonesInitialized();
@@ -92,6 +160,22 @@ class FlutterLocalNotificationsReminderBackend implements StudyReminderBackend {
   @override
   Future<bool> areNotificationsEnabled() async {
     return await _androidPlugin?.areNotificationsEnabled() ?? false;
+  }
+
+  @override
+  Future<bool> canScheduleExactAlarms() async {
+    return await _androidPlugin?.canScheduleExactNotifications() ?? false;
+  }
+
+  @override
+  Future<bool> requestExactAlarmsPermission() async {
+    return await _androidPlugin?.requestExactAlarmsPermission() ?? false;
+  }
+
+  @override
+  Future<int> pendingNotificationCount() async {
+    final pending = await _plugin.pendingNotificationRequests();
+    return pending.length;
   }
 
   @override
@@ -116,28 +200,57 @@ class FlutterLocalNotificationsReminderBackend implements StudyReminderBackend {
     String? timeZoneId,
   }) async {
     _ensureTimeZonesInitialized();
+    await _ensureChannel(channelName, channelDescription);
     final location = _resolveLocation(timeZoneId);
     final scheduledDate = tz.TZDateTime.from(
       reminder.scheduledAt.toUtc(),
       location,
     );
-    final details = NotificationDetails(
-      android: AndroidNotificationDetails(
-        studyReminderChannelId,
+    final details = _notificationDetails(channelName, channelDescription);
+    final exact = await canScheduleExactAlarms();
+    try {
+      await _plugin.zonedSchedule(
+        id: reminder.id,
+        title: reminder.title,
+        body: reminder.body,
+        scheduledDate: scheduledDate,
+        notificationDetails: details,
+        androidScheduleMode: exact
+            ? AndroidScheduleMode.exactAllowWhileIdle
+            : AndroidScheduleMode.inexactAllowWhileIdle,
+        payload: reminder.payload,
+      );
+    } on PlatformException catch (error) {
+      if (!exact || error.code != 'exact_alarms_not_permitted') rethrow;
+      await _plugin.zonedSchedule(
+        id: reminder.id,
+        title: reminder.title,
+        body: reminder.body,
+        scheduledDate: scheduledDate,
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        payload: reminder.payload,
+      );
+    }
+  }
+
+  @override
+  Future<void> showTestNotification({
+    required String title,
+    required String body,
+    required String channelName,
+    required String channelDescription,
+  }) async {
+    await _ensureChannel(channelName, channelDescription);
+    await _plugin.show(
+      id: studyReminderTestNotificationId,
+      title: title,
+      body: body,
+      notificationDetails: _notificationDetails(
         channelName,
-        channelDescription: channelDescription,
-        icon: studyReminderNotificationIcon,
-        visibility: NotificationVisibility.private,
+        channelDescription,
       ),
-    );
-    await _plugin.zonedSchedule(
-      id: reminder.id,
-      title: reminder.title,
-      body: reminder.body,
-      scheduledDate: scheduledDate,
-      notificationDetails: details,
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      payload: reminder.payload,
+      payload: studyReminderPayloadOpenDue,
     );
   }
 
@@ -171,12 +284,17 @@ class StudyReminderService {
 
   final StreamController<void> _openDueController =
       StreamController<void>.broadcast();
+  final ValueNotifier<StudyReminderStatus> _status =
+      ValueNotifier<StudyReminderStatus>(const StudyReminderStatus());
   bool _initialized = false;
   bool _disposed = false;
   bool _launchPayloadConsumed = false;
 
   /// Broadcast stream firing when a user taps a reminder notification.
   Stream<void> get onOpenDue => _openDueController.stream;
+
+  /// Latest synced reminder schedule status for Settings UI and diagnostics.
+  ValueListenable<StudyReminderStatus> get status => _status;
 
   /// Initializes the underlying notification backend once on supported
   /// platforms.
@@ -238,11 +356,86 @@ class StudyReminderService {
     }
   }
 
+  /// Returns whether Android exact alarms are currently allowed.
+  Future<bool> canScheduleExactAlarms() async {
+    if (!_isSupported() || _disposed) return false;
+    try {
+      return await _backend.canScheduleExactAlarms();
+    } on Object catch (error, stackTrace) {
+      onDiagnosticError?.call(
+        'reminder_exact_alarm_check_failed',
+        error,
+        stackTrace,
+      );
+      return false;
+    }
+  }
+
+  /// Requests Android exact-alarm access (opens system Alarms & reminders).
+  Future<bool> requestExactAlarmsPermission() async {
+    if (!_isSupported() || _disposed) return false;
+    try {
+      return await _backend.requestExactAlarmsPermission();
+    } on Object catch (error, stackTrace) {
+      onDiagnosticError?.call(
+        'reminder_exact_alarm_request_failed',
+        error,
+        stackTrace,
+      );
+      return false;
+    }
+  }
+
+  /// Returns the number of OS-pending notifications, or `null` on failure or
+  /// unsupported platforms.
+  Future<int?> pendingNotificationCount() async {
+    if (!_isSupported() || _disposed) return null;
+    try {
+      return await _backend.pendingNotificationCount();
+    } on Object catch (error, stackTrace) {
+      onDiagnosticError?.call(
+        'reminder_pending_count_failed',
+        error,
+        stackTrace,
+      );
+      return null;
+    }
+  }
+
+  /// Sends an immediate test notification so the user can confirm OS delivery.
+  Future<bool> sendTestNotification({
+    required StudyReminderStrings strings,
+    required String body,
+  }) async {
+    if (!_isSupported() || _disposed) return false;
+    try {
+      if (!_initialized) {
+        await initialize();
+      }
+      await _backend.showTestNotification(
+        title: strings.title,
+        body: body,
+        channelName: strings.channelName,
+        channelDescription: strings.channelDescription,
+      );
+      return true;
+    } on Object catch (error, stackTrace) {
+      onDiagnosticError?.call('reminder_test_failed', error, stackTrace);
+      return false;
+    }
+  }
+
   /// Cancels all rolling reminder slots.
   Future<void> cancelAll() async {
     if (!_isSupported() || _disposed) return;
     try {
       await _backend.cancelIds(studyReminderNotificationIds);
+      if (!_disposed) {
+        _status.value = StudyReminderStatus(
+          hasSynced: true,
+          exactAlarmsAllowed: _status.value.exactAlarmsAllowed,
+        );
+      }
     } on Object catch (error, stackTrace) {
       onDiagnosticError?.call('reminder_cancel_failed', error, stackTrace);
     }
@@ -266,6 +459,9 @@ class StudyReminderService {
     }
 
     try {
+      if (!_initialized) {
+        await initialize();
+      }
       final effectiveNow = now ?? DateTime.now();
       final chunks = await dataSource.loadChunks();
       final cards = await dataSource.loadCards();
@@ -298,8 +494,15 @@ class StudyReminderService {
         strings: strings,
         now: effectiveNow,
       );
+      final exactAllowed = await canScheduleExactAlarms();
       if (planned.isEmpty) {
         await _backend.cancelIds(studyReminderNotificationIds);
+        if (!_disposed) {
+          _status.value = StudyReminderStatus(
+            hasSynced: true,
+            exactAlarmsAllowed: exactAllowed,
+          );
+        }
         return;
       }
 
@@ -321,15 +524,25 @@ class StudyReminderService {
       if (unusedIds.isNotEmpty) {
         await _backend.cancelIds(unusedIds);
       }
+      if (!_disposed) {
+        _status.value = StudyReminderStatus(
+          hasSynced: true,
+          scheduledTimes: List<DateTime>.unmodifiable(
+            <DateTime>[for (final reminder in planned) reminder.scheduledAt],
+          ),
+          exactAlarmsAllowed: exactAllowed,
+        );
+      }
     } on Object catch (error, stackTrace) {
       onDiagnosticError?.call('reminder_sync_failed', error, stackTrace);
     }
   }
 
-  /// Releases the notification tap stream controller.
+  /// Releases the notification tap stream controller and status notifier.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _status.dispose();
     unawaited(_openDueController.close());
   }
 

@@ -2330,6 +2330,43 @@
             }
         }
     },
+    "studyRemindersNextScheduled": "Next reminder: {when}",
+    "@studyRemindersNextScheduled": {
+        "description": "Status line showing when the next local reminder is scheduled",
+        "placeholders": {
+            "when": {
+                "type": "String"
+            }
+        }
+    },
+    "studyRemindersNoneDue": "No stanzas are due in the next 14 days. A reminder will be scheduled automatically once you add a poem to study.",
+    "@studyRemindersNoneDue": {
+        "description": "Status line shown when reminders are enabled but no study items are due"
+    },
+    "studyRemindersExactAlarmHint": "Android may delay reminders by several minutes to save battery. Allow exact reminders for timely delivery.",
+    "@studyRemindersExactAlarmHint": {
+        "description": "Explanation shown when exact alarm access is not granted"
+    },
+    "studyRemindersAllowExactButton": "Allow exact time",
+    "@studyRemindersAllowExactButton": {
+        "description": "Button opening Android Alarms & reminders settings"
+    },
+    "studyRemindersTestButton": "Send test notification",
+    "@studyRemindersTestButton": {
+        "description": "Button triggering an immediate test notification"
+    },
+    "studyRemindersTestBody": "Notifications are working. Your study reminders will look like this.",
+    "@studyRemindersTestBody": {
+        "description": "Body of the user-triggered test notification"
+    },
+    "studyRemindersTestSentSnack": "Test notification sent",
+    "@studyRemindersTestSentSnack": {
+        "description": "Snackbar confirming test notification dispatch"
+    },
+    "studyRemindersTestFailedSnack": "Could not send test notification. Check notification permissions in Android settings.",
+    "@studyRemindersTestFailedSnack": {
+        "description": "Snackbar shown when test notification dispatch fails"
+    },
     "reminderOptInTitle": "Gentle reminders",
     "@reminderOptInTitle": {
         "description": "Heading of the one-time non-modal reminder opt-in card"

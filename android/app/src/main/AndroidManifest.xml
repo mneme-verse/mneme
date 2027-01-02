@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Reschedule optional on-device study reminders after reboot or app update. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Optional exact timing for user-enabled study reminders (fallback to inexact if denied). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Live recitation audio capture for offline speech recognition. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Keep live recitation recording alive when the screen dims or locks. -->

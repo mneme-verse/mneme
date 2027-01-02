@@ -63,9 +63,13 @@ class _FakeBackend implements StudyReminderBackend {
   String? launchPayload;
   bool permissionGranted = true;
   bool notificationsEnabled = true;
+  bool exactAlarmsAllowed = false;
+  int pendingCount = 0;
   int scheduleCount = 0;
   int cancelCount = 0;
   int initCount = 0;
+  int testNotificationCount = 0;
+  Error? testNotificationError;
 
   @override
   Future<void> initialize(void Function(String? payload) onTap) async {
@@ -78,6 +82,18 @@ class _FakeBackend implements StudyReminderBackend {
 
   @override
   Future<bool> areNotificationsEnabled() async => notificationsEnabled;
+
+  @override
+  Future<bool> canScheduleExactAlarms() async => exactAlarmsAllowed;
+
+  @override
+  Future<bool> requestExactAlarmsPermission() async {
+    exactAlarmsAllowed = true;
+    return true;
+  }
+
+  @override
+  Future<int> pendingNotificationCount() async => pendingCount;
 
   @override
   Future<String?> consumeLaunchPayload() async => launchPayload;
@@ -96,6 +112,58 @@ class _FakeBackend implements StudyReminderBackend {
   }) async {
     scheduleCount++;
   }
+
+  @override
+  Future<void> showTestNotification({
+    required String title,
+    required String body,
+    required String channelName,
+    required String channelDescription,
+  }) async {
+    final error = testNotificationError;
+    if (error != null) throw error;
+    testNotificationCount++;
+  }
+}
+
+String _testBodyWithPoem(int count, String title) => '$count due ($title)';
+String _testBodyNeutral(int count) => '$count due';
+
+class _OneChunkDataSource implements StudyReminderDataSource {
+  _OneChunkDataSource(this.dueAt);
+
+  final DateTime dueAt;
+
+  @override
+  Future<List<StudyChunk>> loadChunks() async => <StudyChunk>[
+    StudyChunk(
+      id: 1,
+      poemKey: 'poetree:en:1',
+      chunkIndex: 0,
+      startToken: 0,
+      endToken: 4,
+      startLine: 0,
+      endLine: 0,
+      excerpt: 'Line',
+      status: 'mastered',
+      wrongWordsCount: 0,
+      totalWordsCount: 4,
+      lastScore: 1,
+      state: 1,
+      dueMillis: dueAt.millisecondsSinceEpoch,
+      lastReviewMillis: 1,
+      updatedAtMillis: dueAt.millisecondsSinceEpoch,
+    ),
+  ];
+
+  @override
+  Future<List<StudyCard>> loadCards() async => const <StudyCard>[];
+
+  @override
+  Future<int> loadNewLearnedToday(DateTime now) async => 0;
+
+  @override
+  Future<String?> loadCorpusPoemTitle(String poemKey) async => 'Winter';
 }
 
 class _DummyCubit extends Cubit<int> {
@@ -624,6 +692,9 @@ void main() {
               RepositoryProvider<StudyReminderService>.value(
                 value: reminderService,
               ),
+              RepositoryProvider<StudyReminderSyncTrigger>.value(
+                value: StudyReminderSyncTrigger(() {}),
+              ),
               RepositoryProvider<DiagnosticLogStoreRef>.value(
                 value: DiagnosticLogStoreRef(logStore),
               ),
@@ -719,6 +790,80 @@ void main() {
         await tapVisible(toggle);
         expect(prefsCubit.state.studyReminders.enabled, isTrue);
 
+        // Sync with no due items -> shows none-due status line.
+        await reminderService.cancelAll();
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('settings-reminders-status')),
+          findsOneWidget,
+        );
+
+        // Sync with a future chunk -> shows formatted next reminder time.
+        final now = DateTime.now();
+        await reminderService.sync(
+          config: prefsCubit.state.studyReminders,
+          dataSource: _OneChunkDataSource(
+            now.subtract(const Duration(days: 1)),
+          ),
+          dailyNewChunkLimit: 3,
+          strings: const StudyReminderStrings(
+            channelName: 'Study',
+            channelDescription: 'Desc',
+            title: 'Mneme',
+            bodyWithPoem: _testBodyWithPoem,
+            bodyNeutral: _testBodyNeutral,
+          ),
+          now: now,
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Next reminder:'), findsOneWidget);
+
+        // Test notification while OS notifications denied -> failure snackbar.
+        backend
+          ..notificationsEnabled = false
+          ..permissionGranted = false;
+        await tapVisible(find.byKey(const ValueKey('settings-reminders-test')));
+        expect(
+          find.textContaining('Could not send test notification'),
+          findsOneWidget,
+        );
+
+        // Resume refreshes permissions; test notification succeeds when
+        // granted.
+        backend.notificationsEnabled = true;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+
+        backend.testNotificationError = StateError('boom');
+        await tapVisible(find.byKey(const ValueKey('settings-reminders-test')));
+        expect(backend.testNotificationCount, 0);
+        expect(
+          find.textContaining('Could not send test notification'),
+          findsOneWidget,
+        );
+
+        backend.testNotificationError = null;
+        await tapVisible(find.byKey(const ValueKey('settings-reminders-test')));
+        expect(backend.testNotificationCount, 1);
+        expect(find.text('Test notification sent'), findsOneWidget);
+
+        // Exact alarm opt-in button grants exact alarms and triggers sync.
+        await tapVisible(
+          find.byKey(const ValueKey('settings-reminders-allow-exact')),
+        );
+        expect(backend.exactAlarmsAllowed, isTrue);
+
         // Speech section no longer duplicates the Diagnostics entry.
         expect(
           find.byKey(const ValueKey('settings-diagnostics-speech')),
@@ -731,6 +876,82 @@ void main() {
           scrollDown: true,
         );
         expect(find.byType(DiagnosticsPage), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('- Exact alarms allowed: true'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'exact-alarm opt-in works without StudyReminderSyncTrigger provider',
+      (tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final prefs = await SharedPreferences.getInstance();
+        final prefsCubit = AppPreferencesCubit(prefs: Future.value(prefs));
+        await prefsCubit.load();
+        addTearDown(prefsCubit.close);
+        await prefsCubit.setStudyReminders(
+          const StudyReminderConfig(enabled: true),
+        );
+
+        final backend = _FakeBackend();
+        final reminderService = StudyReminderService(
+          backend: backend,
+          isSupported: () => true,
+        );
+        addTearDown(reminderService.dispose);
+
+        final tempDir = Directory.systemTemp.createTempSync(
+          'mneme_reminders_nosync_',
+        );
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final resources = ResourceRepository(
+          modelDir: Directory('${tempDir.path}/models')..createSync(),
+          corpusDir: Directory('${tempDir.path}/corpus')..createSync(),
+        );
+
+        await tester.pumpWidget(
+          MultiRepositoryProvider(
+            providers: [
+              RepositoryProvider<ResourceRepository>.value(value: resources),
+              RepositoryProvider<StudyReminderService>.value(
+                value: reminderService,
+              ),
+            ],
+            child: BlocProvider<AppPreferencesCubit>.value(
+              value: prefsCubit,
+              child: MaterialApp(
+                localizationsDelegates: appLocalizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: SettingsPage(
+                  language: 'en',
+                  languages: const ['en'],
+                  prefs: prefs,
+                  isWeb: false,
+                  platform: TargetPlatform.android,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final button = find.byKey(
+          const ValueKey('settings-reminders-allow-exact'),
+        );
+        await tester.scrollUntilVisible(
+          button,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+
+        expect(backend.exactAlarmsAllowed, isTrue);
       },
     );
   });

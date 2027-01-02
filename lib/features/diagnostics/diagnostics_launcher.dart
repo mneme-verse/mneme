@@ -1,9 +1,13 @@
 import 'package:flutter/foundation.dart' show TargetPlatform, kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/features/diagnostics/audio_diagnostics_runner.dart';
 import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
+import 'package:mneme/features/diagnostics/diagnostic_report_builder.dart';
 import 'package:mneme/features/diagnostics/view/diagnostics_page.dart';
+import 'package:mneme/features/reminders/study_reminder_config.dart';
+import 'package:mneme/features/reminders/study_reminder_service.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/resources/resource_locks.dart';
@@ -115,6 +119,18 @@ Route<void> buildDiagnosticsRoute(
   } on ProviderNotFoundException {
     selectedModels = null;
   }
+  StudyReminderService? reminderService;
+  try {
+    reminderService = context.read<StudyReminderService>();
+  } on ProviderNotFoundException {
+    reminderService = null;
+  }
+  AppPreferencesCubit? prefsCubit;
+  try {
+    prefsCubit = context.read<AppPreferencesCubit>();
+  } on ProviderNotFoundException {
+    prefsCubit = null;
+  }
 
   final effectiveLang = activeLanguage ?? activeLanguages.firstOrNull;
   final effectiveSelected = selectedSpeechModelsByLanguage.isNotEmpty
@@ -138,11 +154,37 @@ Route<void> buildDiagnosticsRoute(
     isWeb: isWeb,
   );
 
+  final canLoadReminders =
+      canUseStudyReminders(isWeb: isWeb, platform: platform) &&
+      reminderService != null &&
+      prefsCubit != null;
+  final loadReminderStatus = canLoadReminders
+      ? () async {
+          final service = reminderService!;
+          final prefs = prefsCubit!;
+          final cfg = prefs.state.studyReminders;
+          final osEnabled = await service.areNotificationsEnabled();
+          final exactAllowed = await service.canScheduleExactAlarms();
+          final pending = await service.pendingNotificationCount();
+          return ReminderDiagnosticsSnapshot(
+            enabled: cfg.enabled,
+            hour: cfg.hour,
+            minute: cfg.minute,
+            weekdays: cfg.weekdays.toList()..sort(),
+            osNotificationsEnabled: osEnabled,
+            exactAlarmsAllowed: exactAllowed,
+            pendingCount: pending,
+            nextScheduledAt: service.status.value.nextScheduledAt,
+          );
+        }
+      : null;
+
   return MaterialPageRoute<void>(
     builder: (_) => DiagnosticsPage(
       initialFocusReport: initialFocusReport,
       logStore: logStore,
       audioRunner: audioRunner,
+      loadReminderStatus: loadReminderStatus,
       activeLanguages: activeLanguages,
       installedModulesByLanguage: installedModulesByLanguage,
       selectedSpeechModelsByLanguage: effectiveSelected,

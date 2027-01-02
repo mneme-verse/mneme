@@ -96,6 +96,51 @@ void main() {
       expect(minimal, contains('- Installed speech models: none'));
       expect(minimal, contains('- Not run yet'));
       expect(minimal, contains('- No events recorded'));
+      expect(minimal, isNot(contains('\nReminders\n')));
+
+      final withReminders = buildDiagnosticReport(
+        DiagnosticReportInput(
+          device: device,
+          reminderStatus: ReminderDiagnosticsSnapshot(
+            enabled: true,
+            hour: 9,
+            minute: 5,
+            weekdays: const <int>[7, 1, 3],
+            osNotificationsEnabled: true,
+            exactAlarmsAllowed: false,
+            pendingCount: 2,
+            nextScheduledAt: DateTime.utc(2027, 1, 3, 7, 5),
+          ),
+        ),
+      );
+      expect(withReminders, contains('\nReminders\n'));
+      expect(withReminders, contains('- Enabled: true'));
+      expect(withReminders, contains('- Time: 09:05'));
+      expect(withReminders, contains('- Weekdays (1=Mon..7=Sun): 1, 3, 7'));
+      expect(withReminders, contains('- OS notifications enabled: true'));
+      expect(withReminders, contains('- Exact alarms allowed: false'));
+      expect(withReminders, contains('- Pending OS notifications: 2'));
+      expect(
+        withReminders,
+        contains('- Next scheduled: 2027-01-03T07:05:00.000Z'),
+      );
+
+      final withEmptyReminders = buildDiagnosticReport(
+        const DiagnosticReportInput(
+          device: device,
+          reminderStatus: ReminderDiagnosticsSnapshot(
+            enabled: false,
+            hour: 20,
+            minute: 0,
+            weekdays: <int>[],
+            osNotificationsEnabled: false,
+            exactAlarmsAllowed: false,
+          ),
+        ),
+      );
+      expect(withEmptyReminders, contains('- Weekdays (1=Mon..7=Sun): none'));
+      expect(withEmptyReminders, contains('- Pending OS notifications: n/a'));
+      expect(withEmptyReminders, contains('- Next scheduled: none'));
 
       final codeOnly = buildDiagnosticReport(
         const DiagnosticReportInput(

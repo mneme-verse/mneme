@@ -19,6 +19,13 @@ class StudyRemindersSection extends StatelessWidget {
     required this.onPickTime,
     required this.onToggleWeekday,
     required this.onOpenSystemSettings,
+    this.scheduleStatusText,
+    this.exactAlarmsAllowed = true,
+    this.exactAlarmHintText,
+    this.exactAlarmButtonLabel,
+    this.onRequestExactAlarms,
+    this.testNotificationLabel,
+    this.onSendTestNotification,
     super.key,
   }) : assert(
          weekdayLabels.length == 7,
@@ -39,6 +46,13 @@ class StudyRemindersSection extends StatelessWidget {
   final VoidCallback onPickTime;
   final ValueChanged<int> onToggleWeekday;
   final VoidCallback onOpenSystemSettings;
+  final String? scheduleStatusText;
+  final bool exactAlarmsAllowed;
+  final String? exactAlarmHintText;
+  final String? exactAlarmButtonLabel;
+  final VoidCallback? onRequestExactAlarms;
+  final String? testNotificationLabel;
+  final VoidCallback? onSendTestNotification;
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +61,16 @@ class StudyRemindersSection extends StatelessWidget {
     final formattedTime = MaterialLocalizations.of(context).formatTimeOfDay(
       TimeOfDay(hour: config.hour, minute: config.minute),
     );
+    final showExactAlarmHint =
+        config.enabled &&
+        !exactAlarmsAllowed &&
+        exactAlarmHintText != null &&
+        exactAlarmButtonLabel != null &&
+        onRequestExactAlarms != null;
+    final showTestButton =
+        config.enabled &&
+        testNotificationLabel != null &&
+        onSendTestNotification != null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -107,6 +131,61 @@ class StudyRemindersSection extends StatelessWidget {
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
+                  ),
+                ],
+                if (scheduleStatusText != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    scheduleStatusText!,
+                    key: const ValueKey('settings-reminders-status'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (showExactAlarmHint) ...[
+                  const SizedBox(height: 12),
+                  DecoratedBox(
+                    key: const ValueKey('settings-reminders-exact-alarm-hint'),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            exactAlarmHintText!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            key: const ValueKey(
+                              'settings-reminders-allow-exact',
+                            ),
+                            onPressed: onRequestExactAlarms,
+                            icon: const Icon(Icons.alarm_on_outlined, size: 18),
+                            label: Text(exactAlarmButtonLabel!),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (showTestButton) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    key: const ValueKey('settings-reminders-test'),
+                    onPressed: onSendTestNotification,
+                    icon: const Icon(
+                      Icons.notifications_active_outlined,
+                      size: 18,
+                    ),
+                    label: Text(testNotificationLabel!),
                   ),
                 ],
               ],

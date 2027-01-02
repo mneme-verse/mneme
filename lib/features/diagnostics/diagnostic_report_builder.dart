@@ -3,6 +3,31 @@ import 'package:mneme/features/diagnostics/audio_diagnostics_runner.dart';
 import 'package:mneme/features/diagnostics/device_diagnostics_info.dart';
 import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
 
+/// Non-identifying study reminder status included in diagnostic reports.
+@immutable
+class ReminderDiagnosticsSnapshot {
+  /// Creates a reminder diagnostics snapshot.
+  const ReminderDiagnosticsSnapshot({
+    required this.enabled,
+    required this.hour,
+    required this.minute,
+    required this.weekdays,
+    required this.osNotificationsEnabled,
+    required this.exactAlarmsAllowed,
+    this.pendingCount,
+    this.nextScheduledAt,
+  });
+
+  final bool enabled;
+  final int hour;
+  final int minute;
+  final List<int> weekdays;
+  final bool osNotificationsEnabled;
+  final bool exactAlarmsAllowed;
+  final int? pendingCount;
+  final DateTime? nextScheduledAt;
+}
+
 /// Inputs used to assemble a user-previewed plain-text diagnostic report.
 @immutable
 class DiagnosticReportInput {
@@ -13,6 +38,7 @@ class DiagnosticReportInput {
     this.installedModulesByLanguage = const <String, List<String>>{},
     this.selectedSpeechModelsByLanguage = const <String, String>{},
     this.installedSpeechModels = const <String>[],
+    this.reminderStatus,
     this.audioResult,
     this.events = const <DiagnosticEvent>[],
   });
@@ -31,6 +57,9 @@ class DiagnosticReportInput {
 
   /// Speech model IDs installed locally.
   final List<String> installedSpeechModels;
+
+  /// Optional non-identifying study reminder scheduling status (Android).
+  final ReminderDiagnosticsSnapshot? reminderStatus;
 
   /// Most recent microphone/speech check result, if run.
   final AudioDiagnosticResult? audioResult;
@@ -91,10 +120,36 @@ String buildDiagnosticReport(
     }
   }
 
+  buffer.writeln(
+    '- Installed speech models: ${_joinOrNone(input.installedSpeechModels)}',
+  );
+
+  final reminder = input.reminderStatus;
+  if (reminder != null) {
+    final hh = reminder.hour.toString().padLeft(2, '0');
+    final mm = reminder.minute.toString().padLeft(2, '0');
+    final sortedDays = reminder.weekdays.toList()..sort();
+    buffer
+      ..writeln()
+      ..writeln('Reminders')
+      ..writeln('- Enabled: ${reminder.enabled}')
+      ..writeln('- Time: $hh:$mm')
+      ..writeln(
+        '- Weekdays (1=Mon..7=Sun): '
+        '${sortedDays.isEmpty ? 'none' : sortedDays.join(', ')}',
+      )
+      ..writeln(
+        '- OS notifications enabled: ${reminder.osNotificationsEnabled}',
+      )
+      ..writeln('- Exact alarms allowed: ${reminder.exactAlarmsAllowed}')
+      ..writeln('- Pending OS notifications: ${reminder.pendingCount ?? 'n/a'}')
+      ..writeln(
+        '- Next scheduled: '
+        '${reminder.nextScheduledAt?.toUtc().toIso8601String() ?? 'none'}',
+      );
+  }
+
   buffer
-    ..writeln(
-      '- Installed speech models: ${_joinOrNone(input.installedSpeechModels)}',
-    )
     ..writeln()
     ..writeln('Audio & Speech Check');
 

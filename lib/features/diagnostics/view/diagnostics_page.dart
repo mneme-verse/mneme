@@ -151,6 +151,7 @@ class DiagnosticsPage extends StatefulWidget {
     this.audioRunner,
     this.deviceInfo,
     this.loadDeviceInfo,
+    this.loadReminderStatus,
     this.activeLanguages = const <String>[],
     this.installedModulesByLanguage = const <String, List<String>>{},
     this.selectedSpeechModelsByLanguage = const <String, String>{},
@@ -181,6 +182,9 @@ class DiagnosticsPage extends StatefulWidget {
 
   /// Optional loader override for device metadata.
   final Future<DeviceDiagnosticsInfo> Function()? loadDeviceInfo;
+
+  /// Optional loader for non-identifying study reminder status (Android).
+  final Future<ReminderDiagnosticsSnapshot?> Function()? loadReminderStatus;
 
   /// Currently enabled library languages.
   final List<String> activeLanguages;
@@ -228,6 +232,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
   StreamController<AudioFormatTelemetry>? _telemetryController;
   bool _ownsAudioRunner = false;
   DeviceDiagnosticsInfo? _deviceInfo;
+  ReminderDiagnosticsSnapshot? _reminderStatus;
   AudioDiagnosticResult? _lastResult;
   bool _isRunningCheck = false;
   bool _logExpanded = false;
@@ -252,7 +257,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
     }
 
     _deviceInfo = widget.deviceInfo;
-    if (_deviceInfo == null) {
+    if (_deviceInfo == null || widget.loadReminderStatus != null) {
       unawaited(_loadDeviceInfo());
     }
 
@@ -291,15 +296,25 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
   }
 
   Future<void> _loadDeviceInfo() async {
-    final loader =
-        widget.loadDeviceInfo ??
-        () => loadDeviceDiagnosticsInfo(
-          isWeb: widget.isWeb,
-          platform: widget.platform,
-        );
-    final info = await loader();
+    var info = _deviceInfo;
+    if (info == null) {
+      final loader =
+          widget.loadDeviceInfo ??
+          () => loadDeviceDiagnosticsInfo(
+            isWeb: widget.isWeb,
+            platform: widget.platform,
+          );
+      info = await loader();
+    }
+    final reminderLoader = widget.loadReminderStatus;
+    final reminderStatus = reminderLoader != null
+        ? await reminderLoader()
+        : _reminderStatus;
     if (!mounted) return;
-    setState(() => _deviceInfo = info);
+    setState(() {
+      _deviceInfo = info;
+      _reminderStatus = reminderStatus;
+    });
   }
 
   AudioDiagnosticsRunner _ensureAudioRunner() {
@@ -358,6 +373,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
         installedModulesByLanguage: widget.installedModulesByLanguage,
         selectedSpeechModelsByLanguage: widget.selectedSpeechModelsByLanguage,
         installedSpeechModels: widget.installedSpeechModels,
+        reminderStatus: _reminderStatus,
         audioResult: _lastResult,
         events: _logStore.entries,
       ),

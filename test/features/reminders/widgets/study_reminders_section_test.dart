@@ -143,4 +143,62 @@ void main() {
       expect(opened, 1);
     },
   );
+
+  testWidgets(
+    'shows status text, exact-alarm prompt, and test notification button',
+    (tester) async {
+      var requestedExact = 0;
+      var sentTest = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StudyRemindersSection(
+                title: 'Study reminders',
+                subtitle: 'Notify when poems are due',
+                timeLabel: 'Reminder time',
+                daysLabel: 'Active days',
+                weekdayLabels: weekdays,
+                permissionDeniedText:
+                    'Notifications are disabled in system settings.',
+                openSettingsLabel: 'Open settings',
+                atLeastOneDayHint: 'Keep at least one day selected.',
+                config: const StudyReminderConfig(enabled: true),
+                permissionDenied: false,
+                scheduleStatusText: 'Next reminder: Jan 2, 8:00 PM',
+                exactAlarmsAllowed: false,
+                exactAlarmHintText:
+                    'Allow exact reminders for timely delivery.',
+                exactAlarmButtonLabel: 'Allow exact time',
+                onRequestExactAlarms: () => requestedExact++,
+                testNotificationLabel: 'Send test notification',
+                onSendTestNotification: () => sentTest++,
+                onToggle: (_) {},
+                onPickTime: () {},
+                onToggleWeekday: (_) {},
+                onOpenSystemSettings: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        find.byKey(const ValueKey('settings-reminders-status')),
+        findsOneWidget,
+      );
+      expect(find.text('Next reminder: Jan 2, 8:00 PM'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-reminders-exact-alarm-hint')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('settings-reminders-allow-exact')),
+      );
+      expect(requestedExact, 1);
+      await tester.tap(find.byKey(const ValueKey('settings-reminders-test')));
+      expect(sentTest, 1);
+    },
+  );
 }

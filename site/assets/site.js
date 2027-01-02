@@ -153,7 +153,7 @@
 
       priv4Title: '4. Foreground Services, Notifications & Reminders',
       priv4Body:
-        'On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps. POST_NOTIFICATIONS and RECEIVE_BOOT_COMPLETED are also used for optional, user-enabled local study reminders scheduled 100% on-device (no remote push servers), with content hidden on locked screens via Android’s private notification visibility.',
+        'On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps. POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, and optional SCHEDULE_EXACT_ALARM are also used for optional, user-enabled local study reminders scheduled 100% on-device (no remote push servers), with content hidden on locked screens via Android’s private notification visibility.',
 
       priv5Title: '5. Imported Files & Shared Content',
       priv5Body:
@@ -322,7 +322,7 @@
 
       priv4Title: '4. Фоновые службы, уведомления и напоминания',
       priv4Body:
-        'На Android службы переднего плана и уведомления (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) используются для того, чтобы запущенные пользователем сессии декламации и загрузки офлайн-ресурсов не прерывались при блокировке экрана или переключении приложений. Разрешения POST_NOTIFICATIONS и RECEIVE_BOOT_COMPLETED также применяются для необязательных локальных напоминаний об учёбе, которые пользователь включает самостоятельно и которые планируются на 100% на устройстве (без удалённых push-серверов); их содержимое скрывается на экране блокировки через приватный режим отображения уведомлений Android.',
+        'На Android службы переднего плана и уведомления (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) используются для того, чтобы запущенные пользователем сессии декламации и загрузки офлайн-ресурсов не прерывались при блокировке экрана или переключении приложений. Разрешения POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED и необязательное SCHEDULE_EXACT_ALARM также применяются для локальных напоминаний об учёбе, которые пользователь включает самостоятельно и которые планируются на 100% на устройстве (без удалённых push-серверов); их содержимое скрывается на экране блокировки через приватный режим отображения уведомлений Android.',
 
       priv5Title: '5. Импортированные файлы и переданный текст',
       priv5Body:

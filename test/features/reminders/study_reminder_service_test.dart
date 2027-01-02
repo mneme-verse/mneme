@@ -16,11 +16,18 @@ class _FakeBackend implements StudyReminderBackend {
   String? launchPayload;
   bool permissionGranted = true;
   bool notificationsEnabled = true;
+  bool exactAlarmsAllowed = false;
+  int pendingCount = 0;
+  int testNotificationCalls = 0;
 
   Error? initError;
   Error? launchError;
   Error? requestPermissionError;
   Error? checkEnabledError;
+  Error? checkExactError;
+  Error? requestExactError;
+  Error? pendingCountError;
+  Error? testNotificationError;
   Error? cancelError;
   Error? scheduleError;
 
@@ -43,6 +50,27 @@ class _FakeBackend implements StudyReminderBackend {
     events.add('areNotificationsEnabled');
     if (checkEnabledError != null) throw checkEnabledError!;
     return notificationsEnabled;
+  }
+
+  @override
+  Future<bool> canScheduleExactAlarms() async {
+    events.add('canScheduleExactAlarms');
+    if (checkExactError != null) throw checkExactError!;
+    return exactAlarmsAllowed;
+  }
+
+  @override
+  Future<bool> requestExactAlarmsPermission() async {
+    events.add('requestExactAlarmsPermission');
+    if (requestExactError != null) throw requestExactError!;
+    return exactAlarmsAllowed;
+  }
+
+  @override
+  Future<int> pendingNotificationCount() async {
+    events.add('pendingNotificationCount');
+    if (pendingCountError != null) throw pendingCountError!;
+    return pendingCount;
   }
 
   @override
@@ -72,6 +100,18 @@ class _FakeBackend implements StudyReminderBackend {
     channelNames.add(channelName);
     channelDescriptions.add(channelDescription);
     timeZones.add(timeZoneId);
+  }
+
+  @override
+  Future<void> showTestNotification({
+    required String title,
+    required String body,
+    required String channelName,
+    required String channelDescription,
+  }) async {
+    events.add('showTestNotification');
+    if (testNotificationError != null) throw testNotificationError!;
+    testNotificationCalls++;
   }
 }
 
@@ -308,7 +348,11 @@ void main() {
       );
 
       expect(backend.scheduled, isEmpty);
-      expect(backend.events, <String>['cancel:2101,2102,2103']);
+      expect(backend.events, <String>[
+        'initialize',
+        'canScheduleExactAlarms',
+        'cancel:2101,2102,2103',
+      ]);
     });
 
     test(
@@ -351,6 +395,8 @@ void main() {
 
         // Full 3-slot window skips cancel completely.
         expect(backend.events, <String>[
+          'initialize',
+          'canScheduleExactAlarms',
           'schedule:2101',
           'schedule:2102',
           'schedule:2103',
@@ -400,6 +446,8 @@ void main() {
         );
 
         expect(tailBackend.events, <String>[
+          'initialize',
+          'canScheduleExactAlarms',
           'schedule:2101',
           'schedule:2102',
           'cancel:2103',
@@ -442,6 +490,10 @@ void main() {
           ..launchError = StateError('launch')
           ..requestPermissionError = StateError('perm')
           ..checkEnabledError = StateError('check')
+          ..checkExactError = StateError('exact_check')
+          ..requestExactError = StateError('exact_req')
+          ..pendingCountError = StateError('pending')
+          ..testNotificationError = StateError('test')
           ..cancelError = StateError('cancel')
           ..scheduleError = StateError('schedule');
         final service = StudyReminderService(
@@ -456,6 +508,16 @@ void main() {
         expect(await service.consumeLaunchOpenDue(), isFalse);
         expect(await service.requestPermission(), isFalse);
         expect(await service.areNotificationsEnabled(), isFalse);
+        expect(await service.canScheduleExactAlarms(), isFalse);
+        expect(await service.requestExactAlarmsPermission(), isFalse);
+        expect(await service.pendingNotificationCount(), isNull);
+        expect(
+          await service.sendTestNotification(
+            strings: _strings,
+            body: 'Test body',
+          ),
+          isFalse,
+        );
         await service.cancelAll();
         await service.sync(
           config: const StudyReminderConfig(enabled: true),
@@ -472,9 +534,88 @@ void main() {
           'reminder_launch_payload_failed',
           'reminder_permission_request_failed',
           'reminder_permission_check_failed',
+          'reminder_exact_alarm_check_failed',
+          'reminder_exact_alarm_request_failed',
+          'reminder_pending_count_failed',
+          'reminder_init_failed',
+          'reminder_test_failed',
           'reminder_cancel_failed',
+          'reminder_init_failed',
+          'reminder_exact_alarm_check_failed',
           'reminder_sync_failed',
         ]);
+      },
+    );
+
+    test(
+      'tracks status, exact alarms, pending count, and test notification',
+      () async {
+        final backend = _FakeBackend()
+          ..exactAlarmsAllowed = true
+          ..pendingCount = 2;
+        final service = StudyReminderService(
+          backend: backend,
+          isSupported: () => true,
+          timeZoneResolver: () async => 'Europe/Helsinki',
+        );
+        addTearDown(service.dispose);
+
+        expect(service.status.value.hasSynced, isFalse);
+        expect(service.status.value.nextScheduledAt, isNull);
+        expect(await service.canScheduleExactAlarms(), isTrue);
+        expect(await service.requestExactAlarmsPermission(), isTrue);
+        expect(await service.pendingNotificationCount(), 2);
+        expect(
+          await service.sendTestNotification(
+            strings: _strings,
+            body: 'Notifications work',
+          ),
+          isTrue,
+        );
+        expect(backend.testNotificationCalls, 1);
+
+        await service.sync(
+          config: const StudyReminderConfig(enabled: true),
+          dataSource: _FakeDataSource(
+            chunks: <StudyChunk>[_chunk('ru:1', now)],
+          ),
+          dailyNewChunkLimit: 3,
+          strings: _strings,
+          now: now,
+        );
+        expect(service.status.value.hasSynced, isTrue);
+        expect(service.status.value.exactAlarmsAllowed, isTrue);
+        expect(service.status.value.nextScheduledAt, isNotNull);
+
+        await service.sync(
+          config: const StudyReminderConfig(enabled: true),
+          dataSource: _FakeDataSource(),
+          dailyNewChunkLimit: 3,
+          strings: _strings,
+          now: now,
+        );
+        expect(service.status.value.hasSynced, isTrue);
+        expect(service.status.value.nextScheduledAt, isNull);
+
+        await service.cancelAll();
+        expect(service.status.value.nextScheduledAt, isNull);
+        expect(studyReminderNotificationIcon, 'ic_notification_lyre');
+
+        final unsupported = StudyReminderService(
+          backend: backend,
+          isSupported: () => false,
+        );
+        addTearDown(unsupported.dispose);
+        expect(await unsupported.canScheduleExactAlarms(), isFalse);
+        expect(await unsupported.requestExactAlarmsPermission(), isFalse);
+        expect(await unsupported.pendingNotificationCount(), isNull);
+        expect(
+          await unsupported.sendTestNotification(
+            strings: _strings,
+            body: 'noop',
+          ),
+          isFalse,
+        );
       },
     );
   });

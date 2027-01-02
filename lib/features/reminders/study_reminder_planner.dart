@@ -15,7 +15,7 @@ const String studyReminderPayloadOpenDue = 'open_due';
 const int _scanDaysAhead = 14;
 
 /// Minimum lead time required before scheduling a candidate reminder.
-const Duration _minimumLeadTime = Duration(minutes: 1);
+const Duration _minimumLeadTime = Duration(seconds: 5);
 
 /// Localized text callbacks used when planning reminder notifications.
 @immutable

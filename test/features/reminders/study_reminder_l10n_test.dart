@@ -24,6 +24,14 @@ void main() {
     expect(enStrings.bodyWithPoem(3, 'The Raven'), contains('3'));
     expect(enStrings.bodyNeutral(1), contains('1 stanza'));
     expect(enStrings.bodyNeutral(4), contains('4 stanzas'));
+    expect(en.studyRemindersNextScheduled('Jan 2'), contains('Jan 2'));
+    expect(en.studyRemindersNoneDue, isNotEmpty);
+    expect(en.studyRemindersExactAlarmHint, isNotEmpty);
+    expect(en.studyRemindersAllowExactButton, isNotEmpty);
+    expect(en.studyRemindersTestButton, isNotEmpty);
+    expect(en.studyRemindersTestBody, isNotEmpty);
+    expect(en.studyRemindersTestSentSnack, isNotEmpty);
+    expect(en.studyRemindersTestFailedSnack, isNotEmpty);
     expect(reminderWeekdayLabelsFromL10n(en), hasLength(7));
 
     final ru = AppLocalizationsRu();
@@ -32,6 +40,14 @@ void main() {
     expect(ruStrings.bodyWithPoem(2, 'Ворон'), contains('строфы'));
     expect(ruStrings.bodyWithPoem(5, 'Ворон'), contains('строф'));
     expect(ruStrings.bodyNeutral(3), contains('строфы'));
+    expect(ru.studyRemindersNextScheduled('2 янв.'), contains('2 янв.'));
+    expect(ru.studyRemindersNoneDue, isNotEmpty);
+    expect(ru.studyRemindersExactAlarmHint, isNotEmpty);
+    expect(ru.studyRemindersAllowExactButton, isNotEmpty);
+    expect(ru.studyRemindersTestButton, isNotEmpty);
+    expect(ru.studyRemindersTestBody, isNotEmpty);
+    expect(ru.studyRemindersTestSentSnack, isNotEmpty);
+    expect(ru.studyRemindersTestFailedSnack, isNotEmpty);
     expect(reminderWeekdayLabelsFromL10n(ru), [
       'Пн',
       'Вт',

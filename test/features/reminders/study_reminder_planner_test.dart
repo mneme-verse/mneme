@@ -94,10 +94,32 @@ void main() {
       );
     });
 
-    test('enforces 1-minute lead time, weekday filter, and 3-slot cap', () {
+    test('enforces 5-second lead time, weekday filter, and 3-slot cap', () {
       final chunk = _chunk(id: 1, poemKey: 'ru:1', dueAt: now);
 
-      // Exactly 1 minute ahead is skipped.
+      // 4 seconds ahead is skipped (<= 5s lead time).
+      final fourSecondsAhead = planUpcomingReminders(
+        config: const StudyReminderConfig(
+          enabled: true,
+          hour: 10,
+          minute: 1,
+          weekdays: <int>{2},
+        ),
+        chunks: <StudyChunk>[chunk],
+        wholePoemCards: const <StudyCard>[],
+        corpusPoemTitlesByKey: const <String, String>{'ru:1': 'Winter'},
+        dailyNewChunkLimit: 3,
+        newLearnedToday: 0,
+        strings: _strings,
+        now: DateTime(2026, 12, 29, 10, 0, 56),
+      );
+      expect(fourSecondsAhead, hasLength(1));
+      expect(
+        fourSecondsAhead.single.scheduledAt,
+        DateTime(2026, 12, 29 + 7, 10, 1),
+      );
+
+      // Exactly 1 minute ahead is eligible today.
       final oneMinAhead = planUpcomingReminders(
         config: const StudyReminderConfig(
           enabled: true,
@@ -113,8 +135,10 @@ void main() {
         strings: _strings,
         now: now,
       );
-      expect(oneMinAhead, hasLength(1));
-      expect(oneMinAhead.single.scheduledAt, DateTime(2026, 12, 29 + 7, 10, 1));
+      expect(oneMinAhead.map((r) => r.scheduledAt), <DateTime>[
+        DateTime(2026, 12, 29, 10, 1),
+        DateTime(2027, 1, 5, 10, 1),
+      ]);
 
       // Two minutes ahead is eligible; caps at 3 slots across matching days.
       final capped = planUpcomingReminders(
