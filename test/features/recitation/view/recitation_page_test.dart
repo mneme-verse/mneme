@@ -14,9 +14,9 @@ import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
@@ -162,7 +162,7 @@ void main() {
         child: MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: RecitationPage(driver: driver, autoStart: autoStart),
+          home: ReaderPage.recitation(driver: driver, autoStart: autoStart),
         ),
       ),
     );
@@ -700,7 +700,7 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             home: RepositoryProvider<PoetryRepository>.value(
               value: poetry,
-              child: RecitationPage(
+              child: ReaderPage.recitation(
                 driver: driver,
                 target: RecitationTarget(
                   poemId: 99,
@@ -747,7 +747,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(driver: driver, player: player),
+              home: ReaderPage.recitation(driver: driver, player: player),
             ),
           ),
         );
@@ -844,7 +844,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(driver: driver),
+              home: ReaderPage.recitation(driver: driver),
             ),
           ),
         );
@@ -955,7 +955,7 @@ void main() {
               supportedLocales: AppLocalizations.supportedLocales,
               home: MediaQuery(
                 data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
-                child: RecitationPage(driver: driver),
+                child: ReaderPage.recitation(driver: driver),
               ),
             ),
           ),
@@ -1043,7 +1043,7 @@ void main() {
           child: MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: RecitationPage(
+            home: ReaderPage.recitation(
               driver: driver,
               target: const RecitationTarget(
                 poemId: 1,
@@ -1071,7 +1071,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 driver: driver,
                 target: const RecitationTarget(
                   poemId: 1,
@@ -1186,7 +1186,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(driver: driver),
+              home: ReaderPage.recitation(driver: driver),
             ),
           ),
         );
@@ -1293,7 +1293,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(driver: driver, player: player),
+              home: ReaderPage.recitation(driver: driver, player: player),
             ),
           ),
         );
@@ -1334,7 +1334,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'ru',
                 availableLanguages: const ['ru', 'en'],
                 player: player,
@@ -1391,7 +1391,7 @@ void main() {
             child: const MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(language: 'ru'),
+              home: ReaderPage.recitation(language: 'ru'),
             ),
           ),
         );
@@ -1445,7 +1445,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'ru',
                 autoStart: false,
                 player: _FakeRecordingPlayer(),
@@ -1533,7 +1533,7 @@ void main() {
               child: MaterialApp(
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
-                home: RecitationPage(
+                home: ReaderPage.recitation(
                   driver: driver,
                   player: _FakeRecordingPlayer(),
                 ),
@@ -1566,7 +1566,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 driver: driver,
                 player: _FakeRecordingPlayer(),
                 onAuthorTap: (author) => tappedAuthor = author,
@@ -1638,7 +1638,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'ru',
                 autoStart: false,
                 player: _FakeRecordingPlayer(),
@@ -1720,7 +1720,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'ru',
                 availableLanguages: const ['ru', 'en'],
                 driver: driver,
@@ -1769,7 +1769,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'ru',
                 autoStart: false,
                 player: _FakeRecordingPlayer(),
@@ -1818,7 +1818,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'en',
                 availableLanguages: const ['ru', 'en'],
                 driver: driver,
@@ -1890,7 +1890,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 key: const ValueKey('distinct-models'),
                 language: 'ru',
                 availableLanguages: const ['ru', 'fr'],

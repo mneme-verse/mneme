@@ -17,12 +17,10 @@ import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/recitation/view/recitation_poem_text.dart';
 import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
@@ -260,20 +258,18 @@ void main() {
           '_____ ____ _____',
         );
 
-        // Switch to Reveal mode -> full chunk text.
+        // Switch to Reveal mode -> full poem visible with active chunk.
         await tester.tap(find.text('Reveal'));
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('chunk-revealed-text')),
           findsOneWidget,
         );
-
-        // Open full poem from chunk review.
-        await tester.tap(find.byKey(const ValueKey('chunk-open-full-poem')));
-        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chunk-full-after-text')),
+          findsOneWidget,
+        );
         expect(find.textContaining('Delta epsilon zeta'), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
 
         // Grade Good -> finishes single-chunk session and refreshes StudyPage.
         await tester.tap(find.text('Good'));
@@ -321,7 +317,7 @@ void main() {
             builder: (context) => ElevatedButton(
               onPressed: () async {
                 poppedResult = await Navigator.of(context).push(
-                  ChunkReviewPage.route(
+                  ReaderPage.chunkReviewRoute(
                     chunks: items,
                     recitationDriver: makeDriver(),
                   ),
@@ -491,7 +487,7 @@ void main() {
         ).thenReturn('alpha wrong gamma');
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [item],
             recitationDriver: makeDriver(),
           ),
@@ -644,7 +640,10 @@ void main() {
         final driver = makeDriver();
         await pumpApp(
           tester,
-          ChunkReviewPage(chunks: const [item], recitationDriver: driver),
+          ReaderPage.chunkReview(
+            chunks: const [item],
+            recitationDriver: driver,
+          ),
           studyOverride: failingStudy,
         );
         await tester.pumpAndSettle();
@@ -711,7 +710,10 @@ void main() {
         // Missing ResourceRepository when no driver override is provided.
         await pumpApp(
           tester,
-          const ChunkReviewPage(key: ValueKey('no-driver'), chunks: [item]),
+          const ReaderPage.chunkReview(
+            key: ValueKey('no-driver'),
+            chunks: [item],
+          ),
         );
         await tester.pumpAndSettle();
         await tester.tap(
@@ -757,7 +759,7 @@ void main() {
             child: const MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: ChunkReviewPage(
+              home: ReaderPage.chunkReview(
                 key: ValueKey('default-driver'),
                 chunks: [item],
               ),
@@ -816,7 +818,7 @@ void main() {
 
         await pumpApp(
           tester,
-          const ChunkReviewPage(chunks: [item]),
+          const ReaderPage.chunkReview(chunks: [item]),
           studyOverride: failingStudy,
         );
         await tester.pumpAndSettle();
@@ -974,7 +976,7 @@ void main() {
       when(() => bindings.streamText(any())).thenReturn('Alpha wrong gamma');
       await pumpApp(
         tester,
-        RecitationPage(
+        ReaderPage.recitation(
           driver: makeDriver(),
           target: const RecitationTarget(
             poemId: 1,
@@ -1005,7 +1007,7 @@ void main() {
       when(() => bindings.streamText(any())).thenReturn('Alpha beta gamma');
       await pumpApp(
         tester,
-        RecitationPage(
+        ReaderPage.recitation(
           driver: makeDriver(),
           target: const RecitationTarget(
             poemId: 1,
@@ -1035,7 +1037,7 @@ void main() {
       when(() => bindings.streamText(any())).thenReturn('Alpha beta');
       await pumpApp(
         tester,
-        RecitationPage(
+        ReaderPage.recitation(
           driver: makeDriver(),
           target: const RecitationTarget(
             poemId: 1,
@@ -1064,7 +1066,7 @@ void main() {
     ) async {
       final failingStudy = _MockStudyRepository();
       when(
-        () => failingStudy.recordRecitation(
+        () => failingStudy.recordRecitationWithSnapshot(
           poemKey: any(named: 'poemKey'),
           normalizedText: any(named: 'normalizedText'),
           feedback: any(named: 'feedback'),
@@ -1073,7 +1075,7 @@ void main() {
 
       await pumpApp(
         tester,
-        RecitationPage(
+        ReaderPage.recitation(
           driver: makeDriver(),
           target: const RecitationTarget(
             poemId: 1,
@@ -1134,7 +1136,7 @@ void main() {
         final player = _FakeRecordingPlayer();
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: items,
             recitationDriver: makeDriver(),
             recordingPlayer: player,
@@ -1167,7 +1169,7 @@ void main() {
           findsOneWidget,
         );
 
-        // Start playback and open full poem -> playback pauses.
+        // Start playback and verify grading clears playback.
         final playbackToggle = find.byKey(
           const ValueKey('recitation-playback-toggle'),
         );
@@ -1176,12 +1178,6 @@ void main() {
         await tester.tap(playbackToggle);
         await tester.pump();
         expect(player.plays, 1);
-
-        await tester.tap(find.byKey(const ValueKey('chunk-open-full-poem')));
-        await tester.pumpAndSettle();
-        expect(player.pauses, 1);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
 
         // Grading to the next chunk clears playback.
         final clearsBeforeGrade = player.clears;
@@ -1253,7 +1249,7 @@ void main() {
         body: 'Just one lonely stanza',
       );
 
-      await pumpApp(tester, ChunkReviewPage(chunks: items));
+      await pumpApp(tester, ReaderPage.chunkReview(chunks: items));
       await tester.pumpAndSettle();
 
       expect(
@@ -1287,8 +1283,14 @@ void main() {
               'Four eta theta',
         );
 
-        // First stanza has no before control.
-        await pumpApp(tester, ChunkReviewPage(chunks: items));
+        // First stanza has no before control in Hide mode.
+        await pumpApp(
+          tester,
+          ReaderPage.chunkReview(
+            chunks: items,
+            initialDisplayMode: ChunkDisplayMode.hidden,
+          ),
+        );
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('chunk-context-before-expand')),
@@ -1299,13 +1301,14 @@ void main() {
           findsOneWidget,
         );
 
-        // Last stanza has no after control.
+        // Last stanza has no after control in Hide mode.
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             key: const ValueKey('last-stanza'),
             chunks: items,
             initialIndex: 3,
+            initialDisplayMode: ChunkDisplayMode.hidden,
           ),
         );
         await tester.pumpAndSettle();
@@ -1321,10 +1324,11 @@ void main() {
         // Middle stanza (index 2): collapsed by default on both sides.
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             key: const ValueKey('middle-stanza'),
             chunks: items,
             initialIndex: 2,
+            initialDisplayMode: ChunkDisplayMode.hidden,
           ),
         );
         await tester.pumpAndSettle();
@@ -1456,31 +1460,27 @@ void main() {
 
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [items[0], withMistake, items[2]],
             initialIndex: 1,
+            initialDisplayMode: ChunkDisplayMode.hidden,
             recitationDriver: makeDriver(),
             recordingPlayer: _FakeRecordingPlayer(),
           ),
         );
         await tester.pumpAndSettle();
 
-        // Expand both sides while starting in Mistakes mode.
+        // Expand both sides while in Hide mode.
         await tester.tap(
           find.byKey(const ValueKey('chunk-context-before-expand')),
         );
-        await tester.tap(
-          find.byKey(const ValueKey('chunk-context-after-expand')),
-        );
         await tester.pumpAndSettle();
-
-        // Switch to Hide mode using display mode selector scope.
-        await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('chunk-display-mode')),
-            matching: find.text('Hide'),
-          ),
+        final afterExpand = find.byKey(
+          const ValueKey('chunk-context-after-expand'),
         );
+        await tester.ensureVisible(afterExpand);
+        await tester.pumpAndSettle();
+        await tester.tap(afterExpand);
         await tester.pumpAndSettle();
         expect(
           tester
@@ -1489,6 +1489,17 @@ void main() {
               .toPlainText(),
           '______ _____ _____',
         );
+        expect(find.text('Before alpha beta'), findsOneWidget);
+        expect(find.text('After epsilon zeta'), findsOneWidget);
+
+        // Switch to Mistakes mode -> full poem context still visible.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('chunk-display-mode')),
+            matching: find.text('Mistakes'),
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.text('Before alpha beta'), findsOneWidget);
         expect(find.text('After epsilon zeta'), findsOneWidget);
 
@@ -1535,7 +1546,14 @@ void main() {
           body: 'First line\n\nSecond line\n\nThird line',
         );
 
-        await pumpApp(tester, ChunkReviewPage(chunks: items, initialIndex: 1));
+        await pumpApp(
+          tester,
+          ReaderPage.chunkReview(
+            chunks: items,
+            initialIndex: 1,
+            initialDisplayMode: ChunkDisplayMode.hidden,
+          ),
+        );
         await tester.pumpAndSettle();
         await tester.ensureVisible(
           find.byKey(const ValueKey('chunk-context-before-expand')),
@@ -1561,8 +1579,16 @@ void main() {
           findsOneWidget,
         );
 
-        // Grade -> advances to index 2 and resets context.
+        // Grade -> advances to index 2 and resets context (switching to Hide
+        // verifies context starts collapsed on the next chunk).
         await tester.tap(find.text('Good'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('chunk-display-mode')),
+            matching: find.text('Hide'),
+          ),
+        );
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('chunk-context-before-text')),
@@ -1574,9 +1600,10 @@ void main() {
         await pumpApp(
           tester,
           Scaffold(
-            body: ChunkReviewPage(
+            body: ReaderPage.chunkReview(
               chunks: items,
               initialIndex: 1,
+              initialDisplayMode: ChunkDisplayMode.hidden,
               embedded: true,
             ),
           ),
@@ -1594,9 +1621,10 @@ void main() {
         await pumpApp(
           tester,
           Scaffold(
-            body: ChunkReviewPage(
+            body: ReaderPage.chunkReview(
               chunks: items,
               initialIndex: 2,
+              initialDisplayMode: ChunkDisplayMode.hidden,
               embedded: true,
             ),
           ),
@@ -1649,7 +1677,7 @@ void main() {
         await pumpApp(
           tester,
           Scaffold(
-            body: ChunkReviewPage(
+            body: ReaderPage.chunkReview(
               chunks: [middle],
               recitationDriver: makeDriver(),
               embedded: true,
@@ -1670,8 +1698,7 @@ void main() {
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pumpAndSettle();
 
-        // Mistakes mode highlights both active and inactive matches in
-        // RecitationPoemText.
+        // Search always spans the entire poem (before + chunk(2) + after = 4).
         await tester.enterText(
           find.byKey(const ValueKey('chunk-search-input')),
           'lantern',
@@ -1681,49 +1708,35 @@ void main() {
           find.byKey(const ValueKey('chunk-search-count')),
           findsOneWidget,
         );
-        expect(find.text('1/2'), findsOneWidget);
+        expect(find.text('1/4'), findsOneWidget);
 
         // Enter (onSubmitted) advances match, Shift+Enter goes back.
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
-        expect(find.text('2/2'), findsOneWidget);
+        expect(find.text('2/4'), findsOneWidget);
         await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
         await tester.pumpAndSettle();
-        expect(find.text('1/2'), findsOneWidget);
+        expect(find.text('1/4'), findsOneWidget);
 
         // Escape unfocuses the search bar.
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
 
-        // Switching to Hidden mode must NOT match or reveal hidden chunk text.
+        // Switching to Hide while a search query is active keeps full poem
+        // matches temporarily revealed.
         await tester.tap(find.text('Hide'));
         await tester.pumpAndSettle();
-        expect(find.text('0/0'), findsOneWidget);
-
-        // Expanding before and after context while hidden searches only
-        // visible context (2 matches).
-        await tester.tap(
-          find.byKey(const ValueKey('chunk-context-before-expand')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('1/1'), findsOneWidget);
-
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('chunk-context-after-expand')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('chunk-context-after-expand')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('1/2'), findsOneWidget);
-
-        // Switching to Reveal searches before + chunk(2) + after = 4 matches.
-        await tester.tap(find.text('Reveal'));
-        await tester.pumpAndSettle();
         expect(find.text('1/4'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-full-before-text')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-full-after-text')),
+          findsOneWidget,
+        );
 
         await tester.tap(find.byKey(const ValueKey('chunk-search-next')));
         await tester.pumpAndSettle();
@@ -1739,9 +1752,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('3/4'), findsOneWidget);
 
+        // Clearing search restores collapsed Hide mode concealment.
         await tester.tap(find.byKey(const ValueKey('chunk-search-clear')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('chunk-search-count')), findsNothing);
+        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chunk-full-before-text')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-context-before-expand')),
+          findsOneWidget,
+        );
       },
     );
 
@@ -1756,7 +1779,7 @@ void main() {
         final player = _FakeRecordingPlayer();
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: items,
             recitationDriver: makeDriver(),
             recordingPlayer: player,
@@ -1877,7 +1900,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: ChunkReviewPage(chunks: items),
+              home: ReaderPage.chunkReview(chunks: items),
             ),
           ),
         );
@@ -1933,7 +1956,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: ChunkReviewPage(chunks: items),
+              home: ReaderPage.chunkReview(chunks: items),
             ),
           ),
         );
@@ -2008,7 +2031,7 @@ void main() {
 
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [item],
             recitationDriver: driver,
             recordingPlayer: player,
@@ -2072,7 +2095,7 @@ void main() {
 
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [item],
             recitationDriver: driver,
             recordingPlayer: _FakeRecordingPlayer(),
@@ -2129,7 +2152,7 @@ void main() {
         );
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [item],
             initialDisplayMode: ChunkDisplayMode.revealed,
             recordingPlayer: _FakeRecordingPlayer(),
@@ -2145,13 +2168,17 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('chunk-search-next')));
         await tester.pumpAndSettle();
 
-        // Hide chunk text -> totalMatches drops to 0, counter must be 0/0.
+        // Hide mode with an active search query keeps full-poem matches
+        // temporarily revealed, then restores concealment when cleared.
         await tester.tap(find.text('Hide'));
         await tester.pumpAndSettle();
         final count = tester.widget<Text>(
           find.byKey(const ValueKey('chunk-search-count')),
         );
-        expect(count.data, '0/0');
+        expect(count.data, '2/7');
+        await tester.tap(find.byKey(const ValueKey('chunk-search-clear')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
       },
     );
 
@@ -2196,7 +2223,7 @@ void main() {
             builder: (context, setState) {
               outerSetState = setState;
               return Scaffold(
-                body: ChunkReviewPage(
+                body: ReaderPage.chunkReview(
                   key: const ValueKey('embedded-chunk-review'),
                   chunks: items,
                   initialIndex: currentIndex,
@@ -2256,7 +2283,7 @@ void main() {
         ];
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: items,
             recordingPlayer: _FakeRecordingPlayer(),
           ),
@@ -2296,7 +2323,7 @@ void main() {
 
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: items,
             recitationDriver: driver,
             recordingPlayer: _FakeRecordingPlayer(),
@@ -2350,7 +2377,7 @@ void main() {
 
         await pumpApp(
           tester,
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: items,
             recitationDriver: driver,
             recordingPlayer: _FakeRecordingPlayer(),

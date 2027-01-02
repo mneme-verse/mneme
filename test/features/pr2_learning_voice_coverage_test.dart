@@ -14,7 +14,6 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
@@ -22,7 +21,6 @@ import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/l10n/gen/app_localizations_en.dart';
@@ -742,7 +740,7 @@ void main() {
         final driver = _FakeDriver(stopCompleter: stopCompleter);
         await tester.pumpWidget(
           wrap(
-            ChunkReviewPage(
+            ReaderPage.chunkReview(
               chunks: items,
               recitationDriver: driver,
               autoStopGraceDuration: const Duration(milliseconds: 50),
@@ -810,7 +808,7 @@ void main() {
         await tester.pumpWidget(
           wrap(
             Scaffold(
-              body: ChunkReviewPage(
+              body: ReaderPage.chunkReview(
                 key: const ValueKey('embedded-undo'),
                 chunks: [items.first],
                 embedded: true,
@@ -835,7 +833,7 @@ void main() {
         );
         await tester.pumpWidget(
           wrap(
-            ChunkReviewPage(
+            ReaderPage.chunkReview(
               key: const ValueKey('deny-chunk'),
               chunks: [items.first],
               recitationDriver: denyDriver,
@@ -868,7 +866,7 @@ void main() {
         final driver = _FakeDriver(stopCompleter: stopCompleter);
         await tester.pumpWidget(
           wrap(
-            RecitationPage(
+            ReaderPage.recitation(
               driver: driver,
               platform: TargetPlatform.android,
             ),
@@ -892,7 +890,7 @@ void main() {
         );
         await tester.pumpWidget(
           wrap(
-            RecitationPage(
+            ReaderPage.recitation(
               key: const ValueKey('recitation-deny'),
               driver: denyDriver,
               platform: TargetPlatform.android,

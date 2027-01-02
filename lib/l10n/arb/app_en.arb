@@ -2268,5 +2268,29 @@
     "preparingDatabase": "Preparing…",
     "@preparingDatabase": {
         "description": "Status label shown while finalizing an extracted database before use"
+    },
+    "displayModeMarkup": "Markup",
+    "@displayModeMarkup": {
+        "description": "Toggle label showing word-level recitation feedback markup"
+    },
+    "displayModeCleanText": "Clean text",
+    "@displayModeCleanText": {
+        "description": "Toggle label showing clean unmarked poem text while keeping the recitation recording"
+    },
+    "exitPractice": "Reading",
+    "@exitPractice": {
+        "description": "Button label to exit in-place chunk practice back to reading mode on the same poem"
+    },
+    "nextChunk": "Next chunk",
+    "@nextChunk": {
+        "description": "Action label to advance to the next chunk in the review queue after an expanded recitation"
+    },
+    "dismissVoiceResult": "Close check",
+    "@dismissVoiceResult": {
+        "description": "Tooltip and label to dismiss the completed recitation check banner and return to reading"
+    },
+    "changeFsrsRating": "Adjust rating",
+    "@changeFsrsRating": {
+        "description": "Label introducing inline FSRS rating override chips inside the recitation saved banner"
     }
 }

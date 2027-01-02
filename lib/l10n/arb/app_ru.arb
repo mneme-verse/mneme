@@ -440,5 +440,11 @@
     "websiteTitle": "Сайт",
     "privacyPolicyTitle": "Политика конфиденциальности",
     "extractingArchive": "Распаковка…",
-    "preparingDatabase": "Подготовка…"
+    "preparingDatabase": "Подготовка…",
+    "displayModeMarkup": "Разметка",
+    "displayModeCleanText": "Чистый текст",
+    "exitPractice": "Чтение",
+    "nextChunk": "Следующий фрагмент",
+    "dismissVoiceResult": "Закрыть проверку",
+    "changeFsrsRating": "Изменить оценку"
 }

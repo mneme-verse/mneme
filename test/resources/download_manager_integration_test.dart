@@ -14,13 +14,12 @@ import 'package:mneme/db/seed_data.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
@@ -1312,7 +1311,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'ru',
                 autoStart: false,
                 player: _FakeRecordingPlayer(),
@@ -1369,7 +1368,7 @@ void main() {
               child: MaterialApp(
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
-                home: RecitationPage(
+                home: ReaderPage.recitation(
                   key: const ValueKey('managed-rec'),
                   language: 'ru',
                   autoStart: false,
@@ -1531,7 +1530,7 @@ void main() {
               child: MaterialApp(
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
-                home: ChunkReviewPage(
+                home: ReaderPage.chunkReview(
                   chunks: items,
                   recordingPlayer: _FakeRecordingPlayer(),
                 ),
@@ -1623,7 +1622,7 @@ void main() {
               child: MaterialApp(
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
-                home: ChunkReviewPage(
+                home: ReaderPage.chunkReview(
                   key: const ValueKey('chunk-dispose-detach'),
                   chunks: items,
                   recordingPlayer: _FakeRecordingPlayer(),

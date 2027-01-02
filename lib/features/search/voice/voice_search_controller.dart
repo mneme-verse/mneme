@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/recitation/recitation_session.dart';
 import 'package:mneme/features/search/voice/voice_model_download_dialog.dart';
 import 'package:mneme/recitation/engine/transcribe_engine.dart';
 import 'package:mneme/recitation/matcher.dart';
@@ -42,7 +42,7 @@ typedef VoiceDriverFactory = RecitationDriver Function({
 /// Coordinates offline voice search in `HomePage` and `AuthorPage`, streaming
 /// live transcripts into the search bar, auto-stopping after silence, and
 /// seamlessly handing off the live [RecitationDriver] and [RecitationCubit] to
-/// `RecitationPage` when the user continues reciting a poem.
+/// the unified poem view when the user continues reciting a poem.
 class VoiceSearchController extends ChangeNotifier {
   VoiceSearchController({
     required this._poetryRepository,

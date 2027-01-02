@@ -721,4 +721,182 @@ void main() {
       expect(migrated.schemaVersion, 5);
     });
   });
+
+  group('Recitation snapshots, undo, and FSRS rating override', () {
+    const body = 'Alpha beta gamma\n\nDelta epsilon zeta';
+
+    test(
+      'restores newly added poem completely on undo and overrides ratings '
+      'idempotently without duplicate logs',
+      () async {
+        final normalized = normalizeRecitationText(body);
+        final recorded = await repo.recordRecitationWithSnapshot(
+          poemKey: 'poem:snap-new',
+          normalizedText: normalized,
+          feedback: const [
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 1, verdict: WordVerdict.wrong, heard: 'oops'),
+            (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+          ],
+          now: t0,
+        );
+        expect(recorded.summary.addedPoem, isTrue);
+        expect(recorded.summary.mistakeChunks, 1);
+        expect(recorded.summary.unlearnedChunks, 1);
+        expect(await repo.isStudyingPoem('poem:snap-new'), isTrue);
+
+        // Override to Again -> chunk 0 keeps mistake, poem due reset.
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.again,
+        );
+        var chunks = await repo.chunksForPoem('poem:snap-new');
+        expect(chunks[0].status, 'mistake');
+        expect(chunks[0].wrongWordsCount, 1);
+        expect(chunks[1].status, 'unlearned');
+        var logs = await db.select(db.studyChunkReviewLogs).get();
+        expect(logs, hasLength(1));
+
+        // Override to Hard -> mistake kept for chunk with mistakes.
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.hard,
+        );
+        chunks = await repo.chunksForPoem('poem:snap-new');
+        expect(chunks[0].status, 'mistake');
+        logs = await db.select(db.studyChunkReviewLogs).get();
+        expect(logs, hasLength(1));
+
+        // Override to Easy -> mastered uniformly, still only 1 log entry.
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.easy,
+        );
+        chunks = await repo.chunksForPoem('poem:snap-new');
+        expect(chunks[0].status, 'mastered');
+        expect(chunks[0].wrongWordsCount, 0);
+        expect(chunks[0].lastMistakesJson, isNull);
+        expect(chunks[0].lastScore, 1);
+        logs = await db.select(db.studyChunkReviewLogs).get();
+        expect(logs, hasLength(1));
+
+        // Undo removes newly created poem card, chunks, and logs completely.
+        await repo.restoreRecitationSnapshot(recorded.snapshot);
+        expect(await repo.isStudyingPoem('poem:snap-new'), isFalse);
+        expect(await repo.chunksForPoem('poem:snap-new'), isEmpty);
+        expect(await db.select(db.studyChunkReviewLogs).get(), isEmpty);
+      },
+    );
+
+    test(
+      'restores previously studied poem card and chunks and handles Hard '
+      'on mastered and clean new chunks',
+      () async {
+        final normalized = normalizeRecitationText(body);
+        final initialChunks = await repo.addPoemToStudy(
+          poemKey: 'poem:snap-existing',
+          poemBody: body,
+          now: t0,
+        );
+        await repo.submitChunkReview(
+          chunkId: initialChunks[0].id,
+          rating: fsrs.Rating.good,
+          reviewDateTime: t0,
+        );
+        final beforeCard = await repo.getOrCreateCard('poem:snap-existing');
+        final t1 = t0.add(const Duration(hours: 2));
+
+        final recorded = await repo.recordRecitationWithSnapshot(
+          poemKey: 'poem:snap-existing',
+          normalizedText: normalized,
+          feedback: const [
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 3, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 4, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 5, verdict: WordVerdict.correct, heard: null),
+          ],
+          now: t1,
+        );
+        expect(recorded.summary.addedPoem, isFalse);
+
+        // Hard preserves previously mastered chunk 0 and marks unlearned chunk
+        // 1 as unlearned when clean.
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.hard,
+        );
+        var chunks = await repo.chunksForPoem('poem:snap-existing');
+        expect(chunks[0].status, 'mastered');
+        expect(chunks[1].status, 'unlearned');
+
+        // Again on clean chunks sets unlearned.
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.again,
+        );
+        chunks = await repo.chunksForPoem('poem:snap-existing');
+        expect(chunks[0].status, 'unlearned');
+        expect(chunks[1].status, 'unlearned');
+
+        // Good sets both mastered.
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.good,
+        );
+        chunks = await repo.chunksForPoem('poem:snap-existing');
+        expect(chunks.every((c) => c.status == 'mastered'), isTrue);
+
+        // Undo restores original chunk IDs/statuses and original poem card.
+        await repo.restoreRecitationSnapshot(recorded.snapshot);
+        chunks = await repo.chunksForPoem('poem:snap-existing');
+        expect(chunks[0].id, initialChunks[0].id);
+        expect(chunks[0].status, 'mastered');
+        expect(chunks[1].status, 'unlearned');
+        final restoredCard = await repo.getOrCreateCard('poem:snap-existing');
+        expect(restoredCard.due, beforeCard.due);
+        final logs = await db.select(db.studyChunkReviewLogs).get();
+        expect(logs, hasLength(1));
+        expect(logs.single.reviewMillis, t0.millisecondsSinceEpoch);
+      },
+    );
+
+    test(
+      'overrideRecitationRating with again pulls future card due date back',
+      () async {
+        final normalized = normalizeRecitationText(body);
+        await repo.addPoemToStudy(
+          poemKey: 'poem:snap-future',
+          poemBody: body,
+          now: t0,
+        );
+        await repo.submitReview(
+          poemKey: 'poem:snap-future',
+          rating: fsrs.Rating.easy,
+          reviewDateTime: t0,
+        );
+        final cardBefore = await repo.getOrCreateCard('poem:snap-future');
+        final t1 = t0.add(const Duration(minutes: 5));
+        expect(cardBefore.due.isAfter(t1), isTrue);
+
+        final recorded = await repo.recordRecitationWithSnapshot(
+          poemKey: 'poem:snap-future',
+          normalizedText: normalized,
+          feedback: const [
+            (tokenIndex: 0, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 1, verdict: WordVerdict.correct, heard: null),
+            (tokenIndex: 2, verdict: WordVerdict.correct, heard: null),
+          ],
+          now: t1,
+        );
+        await repo.overrideRecitationRating(
+          snapshot: recorded.snapshot,
+          rating: fsrs.Rating.again,
+        );
+        final cardAfter = await repo.getOrCreateCard('poem:snap-future');
+        expect(cardAfter.due, t1);
+      },
+    );
+  });
 }

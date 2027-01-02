@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/download_error_formatter.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/recitation/recitation_session.dart';
 import 'package:mneme/features/search/voice/voice_recording_widgets.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/l10n/l10n.dart';

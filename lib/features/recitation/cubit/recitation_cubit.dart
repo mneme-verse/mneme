@@ -17,7 +17,7 @@ import 'package:mneme/resources/auto_download_guard.dart';
 const int voiceSearchAutoEscalateMinWords = minLocatedWords;
 
 /// Returns `true` when [state] represents a confident recitation match that
-/// should automatically escalate from voice search into `RecitationPage`.
+/// should automatically escalate from voice search into recitation mode.
 bool shouldAutoEscalateRecitation(RecitationState state) {
   if (state.located == null || state.score < minLocatedScore) return false;
   final matchedWords = state.feedback

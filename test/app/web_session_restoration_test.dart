@@ -18,11 +18,9 @@ import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
@@ -386,8 +384,8 @@ void main() {
             wrapHome(session: session, languages: const ['en']),
           );
           await tester.pumpAndSettle();
-          final restoredChunkPage = tester.widget<ChunkReviewPage>(
-            find.byType(ChunkReviewPage),
+          final restoredChunkPage = tester.widget<ReaderPage>(
+            find.byType(ReaderPage),
           );
           restoredChunkPage.onAuthorTap?.call(customPoem.authorNames);
           await tester.pumpAndSettle();
@@ -395,7 +393,7 @@ void main() {
             tester.element(find.byType(Scaffold).last),
           ).pop();
           await tester.pumpAndSettle();
-          expect(find.byType(ChunkReviewPage), findsOneWidget);
+          expect(find.byType(ReaderPage), findsOneWidget);
           session.dispose();
         }
 
@@ -418,8 +416,8 @@ void main() {
             wrapHome(session: session, languages: const ['en']),
           );
           await tester.pumpAndSettle();
-          final recPage = tester.widget<RecitationPage>(
-            find.byType(RecitationPage),
+          final recPage = tester.widget<ReaderPage>(
+            find.byType(ReaderPage),
           );
           expect(recPage.autoStart, isFalse);
           expect(recPage.target?.poemKey, customPoem.poemKey);
@@ -457,6 +455,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.byType(ImportPoemPage), findsOneWidget);
           expect(find.text('Edited Draft Title'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('import-save-button')));
+          await tester.pumpAndSettle();
           session.dispose();
         }
       },
@@ -499,9 +499,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
-        final chunkWidget = tester.widget<ChunkReviewPage>(
-          find.byType(ChunkReviewPage),
+        expect(find.byType(ReaderPage), findsOneWidget);
+        final chunkWidget = tester.widget<ReaderPage>(
+          find.byType(ReaderPage),
         );
         expect(chunkWidget.initialDisplayMode, ChunkDisplayMode.revealed);
         expect(chunkWidget.initialBeforeContext, 1);
@@ -704,7 +704,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: RecitationPage(
+              home: ReaderPage.recitation(
                 language: 'en',
                 availableLanguages: const ['en', 'ru'],
                 driver: driver,
@@ -787,7 +787,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: ChunkReviewPage(
+              home: ReaderPage.chunkReview(
                 chunks: [item],
                 recordingPlayer: player,
                 initialDisplayMode: ChunkDisplayMode.hidden,
@@ -856,7 +856,7 @@ void main() {
           child: MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: RecitationPage(
+            home: ReaderPage.recitation(
               language: 'en',
               availableLanguages: const ['en', 'ru'],
               driver: driver,
@@ -1024,7 +1024,7 @@ void main() {
         );
         await tester.pumpWidget(wrapHome(session: session));
         await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         session.dispose();
       }
 
@@ -1044,7 +1044,7 @@ void main() {
         );
         await tester.pumpWidget(wrapHome(session: session));
         await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         session.dispose();
       }
 
@@ -1061,7 +1061,7 @@ void main() {
         );
         await tester.pumpWidget(wrapHome(session: session));
         await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         session.dispose();
       }
 
@@ -1155,10 +1155,24 @@ void main() {
           );
           await tester.pumpWidget(wrapHome(session: session));
           await tester.pumpAndSettle();
-          expect(find.byType(RecitationPage), findsOneWidget);
+          expect(session.state.routes, hasLength(1));
+          expect(
+            find.descendant(
+              of: find.byType(AppBar),
+              matching: find.text('Recite'),
+            ),
+            findsOneWidget,
+          );
           await tester.pageBack();
           await tester.pumpAndSettle();
-          expect(find.byType(RecitationPage), findsNothing);
+          expect(session.state.routes, isEmpty);
+          expect(
+            find.descendant(
+              of: find.byType(AppBar),
+              matching: find.text('Recite'),
+            ),
+            findsNothing,
+          );
           session.dispose();
         }
 

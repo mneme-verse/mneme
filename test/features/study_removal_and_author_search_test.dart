@@ -16,7 +16,6 @@ import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
@@ -424,7 +423,7 @@ void main() {
               builder: (context) => ElevatedButton(
                 onPressed: () async {
                   popResult = await Navigator.of(context).push(
-                    ChunkReviewPage.route(
+                    ReaderPage.chunkReviewRoute(
                       chunks: items,
                       initialIndex: 1,
                       recitationDriver: driver,
@@ -514,7 +513,7 @@ void main() {
       await tester.pumpWidget(
         _wrapApp(
           Scaffold(
-            body: ChunkReviewPage(
+            body: ReaderPage.chunkReview(
               chunks: [_toItem(birch, rows.first)],
               embedded: true,
               recitationDriver: _FakeRecitationDriver(),

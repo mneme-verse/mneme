@@ -342,7 +342,7 @@ class _VoiceSearchBarState extends State<VoiceSearchBar> {
 }
 
 /// Non-editable voice recording control pill sharing the exact visual chrome
-/// of [VoiceSearchBar], used on standalone `RecitationPage`.
+/// of [VoiceSearchBar], used in standalone recitation mode.
 class VoiceControlBar extends StatelessWidget {
   const VoiceControlBar({
     required this.label,

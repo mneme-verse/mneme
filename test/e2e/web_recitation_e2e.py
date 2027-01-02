@@ -1033,17 +1033,16 @@ def run_e2e(
             print("  PASS: Free recitation saved 'The Raven' into study")
             click_semantic(page, "Search or recite", role="button", min_x=396)
             # Wait for either the immediate Recite chip (click it) or
-            # auto-escalation straight into RecitationPage ("Search results").
+            # auto-escalation straight into in-place recitation inside ReaderPage.
             escalate_deadline = time.monotonic() + 30
             while time.monotonic() < escalate_deadline:
                 labels_now = all_labels(page)
-                if any("Search results" in s for s in labels_now):
+                if any("Listening" in s for s in labels_now) and any(
+                    "Recite «The Raven»" not in s for s in labels_now
+                ):
                     break
                 if any("Recite «The Raven»" in s for s in labels_now):
                     try:
-                        # ActionChip renders via RawChip with `checked: false` on
-                        # Flutter Web, giving it role="checkbox" rather than
-                        # role="button"; omit role so the chip is actually clicked.
                         click_semantic(
                             page,
                             "Recite «The Raven»",
@@ -1055,7 +1054,6 @@ def run_e2e(
                     except AssertionError:
                         pass
                 page.wait_for_timeout(150)
-            wait_for_text(page, "Search results", timeout_s=10)
 
             saw_listening = False
             saw_audio_level = False
@@ -1099,11 +1097,15 @@ def run_e2e(
 
             click_semantic(page, "Stop", role="button", min_x=396)
             wait_for_text(page, "Saved", timeout_s=15)
-            print("  PASS: Stopped take and saved to study")
+            wait_for_text(page, "Clean text", timeout_s=10)
+            click_semantic(page, "Clean text", min_x=396)
+            page.wait_for_timeout(200)
+            wait_for_text(page, "Play recording", timeout_s=10)
+            click_semantic(page, "Close check", role="button", min_x=396)
+            print("  PASS: Stopped take, saved to study, toggled Clean text, and closed check")
 
-            # 5) ChunkReviewPage voice check (reuses cached model)
-            print("Step 5: ChunkReviewPage inline voice check")
-            click_semantic(page, "Search results", role="button", min_x=396)
+            # 5) Chunk review voice check (reuses cached model)
+            print("Step 5: Chunk review inline voice check")
             page.wait_for_timeout(300)
             click_semantic(page, "Clear search", role="button", max_x=396)
             wait_for_text(page, "Status", timeout_s=10)

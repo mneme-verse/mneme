@@ -11,9 +11,9 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/home/view/home_page.dart';
+import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
@@ -390,9 +390,9 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         expect(
-          tester.getRect(find.byType(RecitationPage)).left,
+          tester.getRect(find.byType(ReaderPage)).left,
           greaterThanOrEqualTo(396),
         );
         expect(
@@ -403,7 +403,7 @@ void main() {
         // Switching preset in the left pane closes inline recitation cleanly.
         await tester.tap(find.text('Due'));
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
       },
     );
 
@@ -436,7 +436,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         final searchBar = tester.widget<TextField>(
           find.descendant(
             of: find.byKey(const ValueKey('home-search-input')),
@@ -449,7 +449,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         expect(searchBar.controller?.text, isEmpty);
         expect(
           tester
@@ -469,7 +469,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
         expect(searchBar.controller?.text, isEmpty);
       },
     );
@@ -723,13 +723,13 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('recitation-back-to-search')),
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
         expect(await study.isStudyingPoem('en:poem:1'), isFalse);
 
         final searchBar = tester.widget<TextField>(
@@ -754,7 +754,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         driver!.onAudioLevel?.call(0.6);
         await tester.pump(const Duration(milliseconds: 100));
         await tester.tap(
@@ -772,10 +772,10 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('voice-search-cancel')));
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('home-search-clear')));
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
       },
     );
 
@@ -863,7 +863,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      expect(find.byType(RecitationPage), findsOneWidget);
+      expect(find.byType(ReaderPage), findsOneWidget);
       expect(find.text('Morning Song'), findsOneWidget);
     });
 
@@ -896,7 +896,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         final searchBar = tester.widget<TextField>(
           find.descendant(
             of: find.byKey(const ValueKey('author-search-input')),
@@ -909,7 +909,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         expect(searchBar.controller?.text, isEmpty);
         expect(
           tester
@@ -929,7 +929,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
         expect(searchBar.controller?.text, isEmpty);
       },
     );
@@ -1013,19 +1013,19 @@ void main() {
         // voice search escalates straight into RecitationPage mid-recitation.
         await driver!.onTranscript('golden sunlight');
         await tester.pump(const Duration(milliseconds: 300));
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
         expect(find.byKey(const ValueKey('voice-search-dock')), findsOneWidget);
         await driver!.onTranscript('golden sunlight warms the');
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
 
         // Back to search works cleanly.
         await tester.tap(
           find.byKey(const ValueKey('recitation-back-to-search')),
         );
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
 
         // Toggle mic button stops while listening; in-bar cancel clears query.
         await tester.tap(
@@ -1167,7 +1167,7 @@ void main() {
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('recitation-back-to-search')),
         );
@@ -1183,14 +1183,14 @@ void main() {
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('author-voice-search-button')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('author-search-clear')));
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
 
         // Escalate -> typing exits inline recitation back to author search.
         await tester.tap(
@@ -1202,7 +1202,7 @@ void main() {
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.enterText(
           find.descendant(
             of: find.byKey(const ValueKey('author-search-input')),
@@ -1211,7 +1211,7 @@ void main() {
           'sunlight',
         );
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsNothing);
 
         // Author switch cancels active voice search cleanly.
         await tester.tap(
@@ -1259,7 +1259,7 @@ void main() {
         String? returnedQuery;
         await tester.pumpWidget(
           wrap(
-            RecitationPage(
+            ReaderPage.recitation(
               handoff: RecitationHandoff(
                 driver: handoffDriver,
                 cubit: handoffCubit,

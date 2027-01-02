@@ -18,7 +18,6 @@ import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
@@ -521,7 +520,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('group-practice-en:alpha')));
     await tester.pumpAndSettle();
-    expect(find.byType(ChunkReviewPage), findsOneWidget);
+    expect(find.byType(ReaderPage), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('chunk-author-link')));
     await tester.pumpAndSettle();
     expect(authorTapped, 'Alice Poet');
@@ -789,7 +788,7 @@ void main() {
     // Tap child chunk -> selects chunk in right pane.
     await tester.tap(find.text('First stanza line').first);
     await tester.pumpAndSettle();
-    expect(find.byType(ChunkReviewPage), findsOneWidget);
+    expect(find.byType(ReaderPage), findsOneWidget);
 
     // Tap group menu -> Full poem -> opens ReaderView in right pane.
     await tester.tap(find.byKey(const ValueKey('poem-card-menu-en:alpha')));
@@ -801,7 +800,7 @@ void main() {
     // Tap Practice all -> opens chunk in right pane.
     await tester.tap(find.byKey(const ValueKey('study-practice-all')));
     await tester.pumpAndSettle();
-    expect(find.byType(ChunkReviewPage), findsOneWidget);
+    expect(find.byType(ReaderPage), findsOneWidget);
 
     // Tap author in group header -> opens embedded AuthorView in left pane.
     await tester.tap(find.byKey(const ValueKey('group-author-link-en:alpha')));

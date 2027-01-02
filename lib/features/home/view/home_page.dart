@@ -21,7 +21,6 @@ import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
@@ -39,7 +38,6 @@ import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -373,7 +371,7 @@ class _HomeViewState extends State<HomeView> {
           unawaited(
             Navigator.of(context)
                 .push(
-                  ChunkReviewPage.route(
+                  ReaderPage.chunkReviewRoute(
                     chunks: items,
                     initialIndex: clampedIndex,
                     speechModelId: _resolveSpeechModelId(
@@ -430,7 +428,7 @@ class _HomeViewState extends State<HomeView> {
           unawaited(
             Navigator.of(context)
                 .push(
-                  RecitationPage.route(
+                  ReaderPage.recitationRoute(
                     language: recitationLang,
                     availableLanguages: _activeLanguages,
                     modelId: _resolveSpeechModelId(recitationLang),
@@ -1810,7 +1808,7 @@ class _HomeViewState extends State<HomeView> {
     unawaited(
       Navigator.of(context)
           .push(
-            ChunkReviewPage.route(
+            ReaderPage.chunkReviewRoute(
               chunks: chunks,
               initialIndex: index,
               speechModelId: _resolveSpeechModelId(chunks[index].language),
@@ -2316,7 +2314,7 @@ class _HomeViewState extends State<HomeView> {
   }
 
   Widget _buildInlineRecitation({required bool isDesktop}) {
-    final recitation = RecitationPage(
+    final recitation = ReaderPage.recitation(
       key: ObjectKey(_activeRecitation),
       embedded: true,
       sessionController: _recitationController,
@@ -3189,7 +3187,7 @@ class _HomeViewState extends State<HomeView> {
               }
               _lastDesktopChunkId = chunk.chunkId;
             }
-            return ChunkReviewPage(
+            return ReaderPage.chunkReview(
               key: const ValueKey('desktop-chunk-review'),
               chunks: chunkList,
               initialIndex: chunkIdx,

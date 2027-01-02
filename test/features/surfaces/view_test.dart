@@ -13,7 +13,6 @@ import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
@@ -378,7 +377,10 @@ void main() {
         expect(find.byTooltip('Practice'), findsOneWidget);
         await tester.tap(iconBtn);
         await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('reader-exit-practice')),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       },
     );

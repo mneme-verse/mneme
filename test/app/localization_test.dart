@@ -13,11 +13,10 @@ import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart';
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
+import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations_ru.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/audio/audio_input.dart';
@@ -873,7 +872,7 @@ void main() {
             locale: const Locale('ru'),
             localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: RecitationPage(
+            home: ReaderPage.recitation(
               language: 'ru',
               modelId: russianSpeechModelId,
               driver: driver,
@@ -946,7 +945,7 @@ void main() {
             locale: const Locale('ru'),
             localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: ChunkReviewPage(
+            home: ReaderPage.chunkReview(
               chunks: const [chunk],
               recitationDriver: driver,
             ),

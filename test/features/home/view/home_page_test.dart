@@ -18,7 +18,6 @@ import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
@@ -1133,7 +1132,7 @@ void main() {
         await tester.ensureVisible(chunkTile.first);
         await tester.tap(chunkTile.first);
         await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
 
         // Grade and undo to exercise desktop embedded onUndone callback.
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));

@@ -16,7 +16,6 @@ import 'package:mneme/features/onboarding/view/onboarding_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
@@ -1171,7 +1170,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       },
@@ -1255,7 +1254,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       },

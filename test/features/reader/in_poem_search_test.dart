@@ -14,7 +14,6 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/voice/voice_search_dock.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/l10n/l10n.dart';
@@ -374,36 +373,39 @@ void main() {
       },
     );
 
-    testWidgets('hides search UI and ignores shortcuts in reviewMode', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        wrap(
-          const ReaderPage(
-            poemId: 1,
-            poemKey: 'test:en:winter-lantern',
-            language: 'en',
-            reviewMode: true,
-            initialSearchQuery: 'lantern',
+    testWidgets(
+      'shows unified search, voice, and concealment UI in reviewMode',
+      (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          wrap(
+            const ReaderPage(
+              poemId: 1,
+              poemKey: 'test:en:winter-lantern',
+              language: 'en',
+              reviewMode: true,
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('reader-search-toggle-button')),
-        findsNothing,
-      );
-      expect(find.byType(VoiceSearchDock), findsNothing);
-
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pump();
-      expect(find.byKey(const ValueKey('reader-search-input')), findsNothing);
-    });
+        expect(
+          find.byKey(const ValueKey('reader-search-input')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-display-mode')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chunk-concealment-slider')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('chunk-hidden-text')), findsOneWidget);
+        expect(find.byKey(const ValueKey('fsrs-grade-good')), findsOneWidget);
+      },
+    );
   });
 
   group('Desktop embedded search and shortcuts', () {
@@ -1086,23 +1088,24 @@ void main() {
           );
         });
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsOneWidget);
-
-        // Tapping Search results restores query in ReaderPage.
-        await tester.tap(
+        expect(find.byType(ReaderPage), findsOneWidget);
+        expect(
           find.byKey(const ValueKey('recitation-back-to-search')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('recitation-score')), findsOneWidget);
+
+        // Stop saves recitation and shows Markup/Clean text toggle + Dismiss.
+        await tester.tap(
+          find.byKey(const ValueKey('reader-voice-search-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Clean text'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('recitation-dismiss-result')),
         );
         await tester.pumpAndSettle();
         expect(find.byType(ReaderPage), findsOneWidget);
-        expect(
-          tester
-              .widget<VoiceSearchBar>(
-                find.byKey(const ValueKey('reader-search-input')),
-              )
-              .controller
-              .text,
-          contains('gentle dawn'),
-        );
 
         // Escalate again -> Stop saves/reloads study state; Clear exits inline.
         await tester.tap(
@@ -1116,14 +1119,14 @@ void main() {
           );
         });
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsOneWidget);
+        expect(find.byType(ReaderPage), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('reader-voice-search-button')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('reader-search-clear')));
         await tester.pumpAndSettle();
-        expect(find.byType(RecitationPage), findsNothing);
+        expect(find.byType(ReaderPage), findsOneWidget);
       },
     );
 

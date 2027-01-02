@@ -12,7 +12,6 @@ import 'package:mneme/db/study_database.dart';
 import 'package:mneme/features/author/view/author_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
@@ -172,7 +171,7 @@ void main() {
       // Tap poem practice play button -> opens ChunkReviewPage.
       await tester.tap(find.byKey(const ValueKey('group-practice-ru:winter')));
       await tester.pumpAndSettle();
-      expect(find.byType(ChunkReviewPage), findsOneWidget);
+      expect(find.byType(ReaderPage), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
 

@@ -15,6 +15,7 @@ import 'package:mneme/app/app.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
+import 'package:mneme/app/widgets/fsrs_grade_bar.dart';
 import 'package:mneme/app/widgets/mneme_logo.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/seed_data.dart';
@@ -26,13 +27,11 @@ import 'package:mneme/features/reader/cubit/reader_cubit.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/settings/view/settings_page.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
@@ -986,11 +985,9 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('reader-practice-button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
+        expect(find.byType(ReaderPage), findsNothing);
 
-        // With StudyRepository and chunks -> opens ChunkReviewPage.
+        // With StudyRepository and chunks -> switches in-place to chunk review.
         await tester.pumpWidget(
           _wrapApp(
             BlocProvider.value(
@@ -1007,9 +1004,17 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('reader-practice-button')));
         await tester.pumpAndSettle();
-        expect(find.byType(ChunkReviewPage), findsOneWidget);
-        await tester.pageBack();
+        expect(
+          find.byKey(const ValueKey('reader-exit-practice')),
+          findsOneWidget,
+        );
+        expect(find.byType(FsrsGradeBar), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('reader-exit-practice')));
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('reader-exit-practice')),
+          findsNothing,
+        );
 
         // Overflow menu -> Remove -> Cancel.
         await tester.tap(find.byKey(const ValueKey('reader-overflow-menu')));
@@ -1029,16 +1034,14 @@ void main() {
         await tester.pumpAndSettle();
         expect((cubitNoStudy.state as ReaderLoaded).isInStudy, isFalse);
 
-        // Practice with no chunks falls back to Recite.
+        // Practice with no chunks starts in-place recitation (no route push).
         await study.addPoemToStudy(poemKey: poem.poemKey, poemBody: '');
         await cubitNoStudy.load(poem.id);
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('reader-practice-button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(RecitationPage), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
+        expect(find.byType(ReaderPage), findsNothing);
 
         // Embedded reviewMode invokes onReviewCompleted.
         var completed = false;
@@ -1309,22 +1312,15 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
         await tester.pumpAndSettle();
 
-        // Select chunk card in desktop pane -> embedded ChunkReviewPage.
+        // Select chunk card in desktop pane -> embedded unified chunk review.
         await tester.tap(find.text(enPoem.title).first);
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('chunk-open-full-poem')),
+          find.byKey(const ValueKey('chunk-display-mode')),
           findsOneWidget,
         );
 
-        // Open full poem from embedded chunk review.
-        await tester.tap(find.byKey(const ValueKey('chunk-open-full-poem')));
-        await tester.pumpAndSettle();
-        expect(find.byType(ReaderPage), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
-
-        // Grade embedded ChunkReviewPage inside StudyPage.
+        // Grade embedded chunk review inside StudyPage.
         await tester.tap(find.byKey(const ValueKey('fsrs-grade-good')));
         await tester.pumpAndSettle();
 
@@ -1398,7 +1394,7 @@ void main() {
           _wrapApp(
             Scaffold(
               key: chunkKey,
-              body: ChunkReviewPage(
+              body: ReaderPage.chunkReview(
                 chunks: chunks,
                 embedded: true,
                 recitationDriver: driver,
@@ -1453,7 +1449,7 @@ void main() {
           _wrapApp(
             Scaffold(
               key: chunkKey,
-              body: ChunkReviewPage(
+              body: ReaderPage.chunkReview(
                 chunks: chunks,
                 initialIndex: 1,
                 embedded: true,
@@ -1526,7 +1522,7 @@ void main() {
         // Untargeted desktop with availableLanguages and injected driver.
         await tester.pumpWidget(
           _wrapApp(
-            RecitationPage(
+            ReaderPage.recitation(
               language: 'ru',
               availableLanguages: const ['ru', 'en'],
               driver: driver,
@@ -1561,7 +1557,7 @@ void main() {
         // banner or language chip.
         await tester.pumpWidget(
           _wrapApp(
-            RecitationPage(
+            ReaderPage.recitation(
               key: const ValueKey('targeted-recitation'),
               language: 'en',
               driver: _FakeRecitationDriver(),
@@ -1599,10 +1595,11 @@ void main() {
       final resources = _MockResourceRepository();
       final modelFile = File('/tmp/nonexistent-model');
       when(() => resources.modelFile(any())).thenReturn(modelFile);
+      when(() => resources.isModelPresent(any())).thenReturn(true);
 
       await tester.pumpWidget(
         _wrapApp(
-          const RecitationPage(
+          const ReaderPage.recitation(
             language: 'ru',
             availableLanguages: ['ru', 'en'],
           ),

@@ -18,7 +18,6 @@ import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/settings/cubit/settings_cubit.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recorded_audio.dart';
 import 'package:mneme/recitation/engine/transcribe_progress.dart';
@@ -297,7 +296,7 @@ void main() {
 
         await tester.pumpWidget(
           wrapWithResources(
-            const ChunkReviewPage(chunks: [enItem, ruItem]),
+            const ReaderPage.chunkReview(chunks: [enItem, ruItem]),
           ),
         );
         await tester.pumpAndSettle();
@@ -347,7 +346,7 @@ void main() {
         final created = _FakeDriver();
         await tester.pumpWidget(
           wrapWithResources(
-            ChunkReviewPage(
+            ReaderPage.chunkReview(
               key: const ValueKey('embedded-switch'),
               chunks: const [enItem],
               embedded: true,
@@ -379,7 +378,7 @@ void main() {
         expect(created.listening, isTrue);
         await tester.pumpWidget(
           wrapWithResources(
-            ChunkReviewPage(
+            ReaderPage.chunkReview(
               key: const ValueKey('embedded-switch'),
               chunks: const [ruItem],
               embedded: true,
@@ -416,7 +415,7 @@ void main() {
         );
         await tester.pumpWidget(
           wrapWithResources(
-            ChunkReviewPage(
+            ReaderPage.chunkReview(
               key: const ValueKey('mismatch-span'),
               chunks: const [mismatchItem],
               embedded: true,
@@ -527,7 +526,7 @@ void main() {
             child: MaterialApp(
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: ChunkReviewPage(
+              home: ReaderPage.chunkReview(
                 chunks: [enChunk, ruChunk],
                 speechModelId: defaultSpeechModelId,
               ),

@@ -10,7 +10,6 @@ import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
@@ -26,7 +25,6 @@ import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
@@ -825,7 +823,7 @@ class _AuthorViewState extends State<AuthorView> {
       return;
     }
     final updated = await Navigator.of(context).push(
-      ChunkReviewPage.route(
+      ReaderPage.chunkReviewRoute(
         chunks: chunks,
         initialIndex: index,
         speechModelId: _resolveSpeechModelId(chunks[index].language),
@@ -1198,7 +1196,7 @@ class _AuthorViewState extends State<AuthorView> {
               ],
             ),
             child: _activeRecitation != null
-                ? RecitationPage(
+                ? ReaderPage.recitation(
                     key: ObjectKey(_activeRecitation),
                     embedded: true,
                     sessionController: _recitationController,

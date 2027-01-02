@@ -16,10 +16,8 @@ import 'package:mneme/features/import/view/import_poem_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
@@ -254,7 +252,7 @@ void main() {
 
     await tester.pumpWidget(
       _wrap(
-        RecitationPage(
+        ReaderPage.recitation(
           language: 'en',
           availableLanguages: const [],
           driver: _FakeDriver(),
@@ -274,7 +272,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(
-      find.byKey(const ValueKey('recitation-target-author-link')),
+      find.byKey(const ValueKey('reader-author-link')),
     );
     await tester.pumpAndSettle();
     expect(find.byType(AuthorPage), findsOneWidget);
@@ -490,7 +488,7 @@ void main() {
     // Practice poem button -> _openChunks(isDesktop: false) -> author link.
     await tester.tap(find.byKey(const ValueKey('group-practice-en:alpha')));
     await tester.pumpAndSettle();
-    expect(find.byType(ChunkReviewPage), findsOneWidget);
+    expect(find.byType(ReaderPage), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('chunk-author-link')));
     await tester.pumpAndSettle();
     expect(find.byType(AuthorPage), findsOneWidget);
@@ -571,7 +569,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('First stanza line'));
     await tester.pumpAndSettle();
-    expect(find.byType(ChunkReviewPage), findsOneWidget);
+    expect(find.byType(ReaderPage), findsOneWidget);
 
     // Back to Home -> voice search escalates to RecitationPage -> onAuthorTap.
     await tester.tap(find.byKey(const ValueKey('author-back-button')));
@@ -584,7 +582,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    final rec = tester.widget<RecitationPage>(find.byType(RecitationPage));
+    final rec = tester.widget<ReaderPage>(find.byType(ReaderPage));
     rec.onAuthorTap!('Bob Bard');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

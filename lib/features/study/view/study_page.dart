@@ -12,7 +12,6 @@ import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/widgets/study_confirm_dialogs.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
@@ -160,7 +159,7 @@ class StudyDetailPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = selection;
     if (current is StudyChunkSelection) {
-      return ChunkReviewPage(
+      return ReaderPage.chunkReview(
         key: const ValueKey('embedded-chunk-review'),
         chunks: current.chunks,
         initialIndex: current.index,
@@ -630,7 +629,7 @@ class _StudyLoadedBodyState extends State<_StudyLoadedBody> {
     int initialIndex,
   ) async {
     final updated = await Navigator.of(context).push(
-      ChunkReviewPage.route(
+      ReaderPage.chunkReviewRoute(
         chunks: chunks,
         initialIndex: initialIndex,
         speechModelId: widget.speechModelId,

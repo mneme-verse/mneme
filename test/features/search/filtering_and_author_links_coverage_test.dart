@@ -15,14 +15,12 @@ import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
-import 'package:mneme/features/recitation/view/recitation_page.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
 import 'package:mneme/features/search/widgets/filter_bar.dart';
 import 'package:mneme/features/search/widgets/poem_list_tile.dart';
 import 'package:mneme/features/search/widgets/study_poem_group_tile.dart';
 import 'package:mneme/features/study/cubit/study_cubit.dart';
-import 'package:mneme/features/study/view/chunk_review_page.dart';
 import 'package:mneme/features/study/view/study_page.dart';
 import 'package:mneme/l10n/gen/app_localizations.dart';
 import 'package:mneme/recitation/audio/recording_player.dart';
@@ -609,7 +607,7 @@ void main() {
       KeyedSubtree(
         key: const ValueKey('chunk-review-default'),
         child: _wrap(
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [chunkItem],
             recitationDriver: driver,
             recordingPlayer: _FakePlayer(),
@@ -634,7 +632,7 @@ void main() {
       KeyedSubtree(
         key: const ValueKey('chunk-review-cb'),
         child: _wrap(
-          ChunkReviewPage(
+          ReaderPage.chunkReview(
             chunks: [chunkItem],
             recitationDriver: _FakeDriver(),
             recordingPlayer: _FakePlayer(),
@@ -656,7 +654,7 @@ void main() {
       KeyedSubtree(
         key: const ValueKey('recitation-default'),
         child: _wrap(
-          RecitationPage(
+          ReaderPage.recitation(
             language: 'en',
             availableLanguages: const ['en'],
             driver: recDriver,
@@ -677,7 +675,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(
-      find.byKey(const ValueKey('recitation-target-author-link')),
+      find.byKey(const ValueKey('reader-author-link')),
     );
     await tester.pumpAndSettle();
     expect(recDriver.stopped, isTrue);
@@ -689,7 +687,7 @@ void main() {
       KeyedSubtree(
         key: const ValueKey('recitation-cb'),
         child: _wrap(
-          RecitationPage(
+          ReaderPage.recitation(
             language: 'en',
             availableLanguages: const ['en'],
             driver: _FakeDriver(),
@@ -711,7 +709,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(
-      find.byKey(const ValueKey('recitation-target-author-link')),
+      find.byKey(const ValueKey('reader-author-link')),
     );
     await tester.pumpAndSettle();
     expect(recTapped, 'Alice Poet');
