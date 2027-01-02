@@ -1,12 +1,12 @@
 import 'dart:async';
-import 'dart:developer';
 import 'dart:io';
 
-import 'package:bloc/bloc.dart';
 import 'package:flutter/widgets.dart';
 import 'package:mneme/app/view/app.dart';
 import 'package:mneme/db/connection/flutter_connection.dart';
 import 'package:mneme/db/database.dart';
+import 'package:mneme/features/diagnostics/diagnostic_error_hooks.dart';
+import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
 import 'package:mneme/resources/resource_repository.dart';
 import 'package:mneme/resources/shared_preferences_manifest_cache.dart';
@@ -14,21 +14,8 @@ import 'package:mneme/resources/web_config.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-class AppBlocObserver extends BlocObserver {
-  const AppBlocObserver();
-
-  @override
-  void onChange(BlocBase<dynamic> bloc, Change<dynamic> change) {
-    super.onChange(bloc, change);
-    log('onChange(${bloc.runtimeType}, $change)');
-  }
-
-  @override
-  void onError(BlocBase<dynamic> bloc, Object error, StackTrace stackTrace) {
-    super.onError(bloc, error, stackTrace);
-    log('onError(${bloc.runtimeType}, $error, $stackTrace)');
-  }
-}
+export 'package:mneme/features/diagnostics/diagnostic_error_hooks.dart'
+    show AppBlocObserver;
 
 /// Wires the concrete runtime dependencies and boots the [App].
 ///
@@ -38,13 +25,16 @@ class AppBlocObserver extends BlocObserver {
 Future<void> bootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  FlutterError.onError = (details) {
-    log(details.exceptionAsString(), stackTrace: details.stack);
-  };
-
-  Bloc.observer = const AppBlocObserver();
-
   final supportDir = await getApplicationSupportDirectory();
+  final logStore = DiagnosticLogStore(
+    storage: PlatformDiagnosticLogStorage(
+      directoryProvider: () async => supportDir,
+    ),
+  );
+  await logStore.load();
+
+  installDiagnosticErrorHandlers(logStore);
+
   final databaseOpener = _corpusDatabaseOpener(supportDir);
   final resources = ResourceRepository(
     modelDir: Directory(p.join(supportDir.path, 'models')),
@@ -107,6 +97,7 @@ Future<void> bootstrap() async {
       },
       resources: resources,
       manifestClient: manifestClient,
+      diagnosticLogStore: logStore,
     ),
   );
 }

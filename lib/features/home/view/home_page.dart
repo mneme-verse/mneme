@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/app_preferences.dart';
 import 'package:mneme/app/download_error_formatter.dart';
+import 'package:mneme/app/view/app.dart' show StudyReminderSyncTrigger;
 import 'package:mneme/app/web_session_controller.dart';
 import 'package:mneme/app/web_session_state.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
@@ -22,6 +23,9 @@ import 'package:mneme/features/reader/poem_text_search.dart';
 import 'package:mneme/features/reader/view/reader_page.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/view/recitation_page.dart';
+import 'package:mneme/features/reminders/study_reminder_config.dart';
+import 'package:mneme/features/reminders/study_reminder_service.dart';
+import 'package:mneme/features/reminders/widgets/reminder_opt_in_card.dart';
 import 'package:mneme/features/search/cubit/search_cubit.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:mneme/features/search/models/poem_filters.dart';
@@ -44,6 +48,7 @@ import 'package:mneme/l10n/l10n.dart';
 import 'package:mneme/recitation/poem_chunker.dart';
 import 'package:mneme/repository/poetry_repository.dart';
 import 'package:mneme/repository/study_repository.dart';
+import 'package:mneme/resources/app_settings_launcher.dart';
 import 'package:mneme/resources/auto_download_guard.dart';
 import 'package:mneme/resources/corpus_archive_codec.dart';
 import 'package:mneme/resources/corpus_manifest.dart';
@@ -96,7 +101,10 @@ class HomePage extends StatelessWidget {
     this.onFtsModuleChanged,
     this.pendingShare,
     this.onPendingShareConsumed,
+    this.pendingOpenDue = false,
+    this.onPendingOpenDueConsumed,
     this.voiceDriverFactory,
+    this.platform,
     super.key,
   });
 
@@ -110,7 +118,10 @@ class HomePage extends StatelessWidget {
   final Future<void> Function(String language)? onFtsModuleChanged;
   final IncomingShare? pendingShare;
   final VoidCallback? onPendingShareConsumed;
+  final bool pendingOpenDue;
+  final VoidCallback? onPendingOpenDueConsumed;
   final VoiceDriverFactory? voiceDriverFactory;
+  final TargetPlatform? platform;
 
   static Route<void> route({
     required String language,
@@ -123,7 +134,10 @@ class HomePage extends StatelessWidget {
     Future<void> Function(String language)? onFtsModuleChanged,
     IncomingShare? pendingShare,
     VoidCallback? onPendingShareConsumed,
+    bool pendingOpenDue = false,
+    VoidCallback? onPendingOpenDueConsumed,
     VoiceDriverFactory? voiceDriverFactory,
+    TargetPlatform? platform,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => HomePage(
@@ -136,7 +150,10 @@ class HomePage extends StatelessWidget {
         onFtsModuleChanged: onFtsModuleChanged,
         pendingShare: pendingShare,
         onPendingShareConsumed: onPendingShareConsumed,
+        pendingOpenDue: pendingOpenDue,
+        onPendingOpenDueConsumed: onPendingOpenDueConsumed,
         voiceDriverFactory: voiceDriverFactory,
+        platform: platform,
       ),
     );
   }
@@ -185,7 +202,10 @@ class HomePage extends StatelessWidget {
         onFtsModuleChanged: onFtsModuleChanged,
         pendingShare: pendingShare,
         onPendingShareConsumed: onPendingShareConsumed,
+        pendingOpenDue: pendingOpenDue,
+        onPendingOpenDueConsumed: onPendingOpenDueConsumed,
         voiceDriverFactory: voiceDriverFactory,
+        platform: platform,
       ),
     );
   }
@@ -203,7 +223,10 @@ class HomeView extends StatefulWidget {
     this.onFtsModuleChanged,
     this.pendingShare,
     this.onPendingShareConsumed,
+    this.pendingOpenDue = false,
+    this.onPendingOpenDueConsumed,
     this.voiceDriverFactory,
+    this.platform,
     super.key,
   });
 
@@ -217,7 +240,10 @@ class HomeView extends StatefulWidget {
   final Future<void> Function(String language)? onFtsModuleChanged;
   final IncomingShare? pendingShare;
   final VoidCallback? onPendingShareConsumed;
+  final bool pendingOpenDue;
+  final VoidCallback? onPendingOpenDueConsumed;
   final VoiceDriverFactory? voiceDriverFactory;
+  final TargetPlatform? platform;
 
   @override
   State<HomeView> createState() => _HomeViewState();
@@ -237,6 +263,7 @@ class _HomeViewState extends State<HomeView> {
       RecitationSessionController();
   bool _localSearchHintDismissed = false;
   bool _localSearchIndexPromptDismissed = false;
+  bool _enablingReminders = false;
   bool _autoLandedSection = false;
   bool _pendingRestore = false;
   bool _explicitStartupUsed = false;
@@ -1424,6 +1451,11 @@ class _HomeViewState extends State<HomeView> {
         if (mounted) _consumePendingShare();
       });
     }
+    if (widget.pendingOpenDue) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumePendingOpenDue();
+      });
+    }
   }
 
   @override
@@ -1443,6 +1475,40 @@ class _HomeViewState extends State<HomeView> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _consumePendingShare();
       });
+    }
+    if (widget.pendingOpenDue && !oldWidget.pendingOpenDue) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumePendingOpenDue();
+      });
+    }
+  }
+
+  StudyReminderService? _maybeReadReminderService() {
+    try {
+      return context.read<StudyReminderService>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  StudyReminderSyncTrigger? _maybeReadReminderSync() {
+    try {
+      return context.read<StudyReminderSyncTrigger>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _consumePendingOpenDue() {
+    if (!widget.pendingOpenDue) return;
+    widget.onPendingOpenDueConsumed?.call();
+    final duePreset = _visiblePresets()
+        .where((p) => p.id == BuiltInFilterPreset.due.id)
+        .firstOrNull;
+    if (duePreset != null) {
+      _applyPreset(duePreset);
+    } else {
+      _updateFilters(_filters.copyWith(status: PoemStatusFilter.due));
     }
   }
 
@@ -1467,6 +1533,7 @@ class _HomeViewState extends State<HomeView> {
 
   void _refreshAfterChange() {
     _load(immediate: true);
+    _maybeReadReminderSync()?.sync();
   }
 
   void _clearQueryState() {
@@ -2973,6 +3040,8 @@ class _HomeViewState extends State<HomeView> {
       return ListView(
         padding: EdgeInsets.only(bottom: bottomPad),
         children: [
+          if (_filters.status == PoemStatusFilter.due)
+            _buildReminderOptInSlot(),
           if (state.pausedCount > 0)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
@@ -3022,25 +3091,113 @@ class _HomeViewState extends State<HomeView> {
       );
     }
 
+    final includeOptInHeader = _filters.status == PoemStatusFilter.inStudy;
+    final headerOffset = includeOptInHeader ? 1 : 0;
     return ListView.builder(
       key: ValueKey('home-browse-poems-${state.filters.hashCode}'),
       padding: EdgeInsets.only(bottom: bottomPad),
-      itemCount: state.poems.length + (state.hasMorePoems ? 1 : 0),
+      itemCount:
+          headerOffset + state.poems.length + (state.hasMorePoems ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index >= state.poems.length) {
+        if (includeOptInHeader && index == 0) {
+          return _buildReminderOptInSlot();
+        }
+        final poemIndex = index - headerOffset;
+        if (poemIndex >= state.poems.length) {
           return AutoLoadMoreTrigger(
             key: ValueKey('home-auto-load-${state.poems.length}'),
             onLoadMore: context.read<SearchCubit>().loadMore,
           );
         }
         return _buildPoemTile(
-          state.poems[index],
+          state.poems[poemIndex],
           state,
           isDesktop: isDesktop,
           showLangBadge: showLangBadge,
         );
       },
     );
+  }
+
+  Widget _buildReminderOptInSlot() {
+    if (!canUseStudyReminders(platform: widget.platform)) {
+      return const SizedBox.shrink();
+    }
+    final prefsCubit = _maybeReadPrefs();
+    final reminderService = _maybeReadReminderService();
+    if (prefsCubit == null || reminderService == null) {
+      return const SizedBox.shrink();
+    }
+    return BlocBuilder<AppPreferencesCubit, AppPreferencesState>(
+      bloc: prefsCubit,
+      buildWhen: (prev, next) => prev.studyReminders != next.studyReminders,
+      builder: (context, prefsState) {
+        final cfg = prefsState.studyReminders;
+        if (cfg.enabled || cfg.promptDismissed) {
+          return const SizedBox.shrink();
+        }
+        final l10n = context.l10n;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+          child: ReminderOptInCard(
+            title: l10n.reminderOptInTitle,
+            body: l10n.reminderOptInBody,
+            enableLabel: l10n.reminderOptInEnable,
+            dismissLabel: l10n.reminderOptInDismiss,
+            enabled: !_enablingReminders,
+            onEnable: () => unawaited(
+              _enableRemindersFromOptIn(prefsCubit, reminderService),
+            ),
+            onDismiss: () => unawaited(prefsCubit.dismissReminderPrompt()),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _enableRemindersFromOptIn(
+    AppPreferencesCubit prefsCubit,
+    StudyReminderService reminderService,
+  ) async {
+    if (_enablingReminders) return;
+    setState(() => _enablingReminders = true);
+    final l10n = context.l10n;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final granted = await reminderService.requestPermission();
+      if (!mounted) return;
+      if (!granted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(l10n.studyRemindersPermissionDenied),
+            action: canOpenAppSettings(platform: widget.platform)
+                ? SnackBarAction(
+                    label: l10n.openAppSettings,
+                    onPressed: () => unawaited(
+                      openSystemAppSettings(platform: widget.platform),
+                    ),
+                  )
+                : null,
+          ),
+        );
+        return;
+      }
+      await prefsCubit.setStudyReminders(
+        prefsCubit.state.studyReminders.copyWith(
+          enabled: true,
+          promptDismissed: true,
+        ),
+      );
+      _maybeReadReminderSync()?.sync();
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(l10n.studyRemindersEnabledSnack)),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _enablingReminders = false);
+      }
+    }
   }
 
   List<Widget> _buildStudyGroupWidgets(

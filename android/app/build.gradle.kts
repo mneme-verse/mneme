@@ -16,10 +16,13 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "io.github.mneme_verse.mneme"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications (>=23.2.0) and androidx.core 1.19.0 require
+    // compileSdk >= 37 (independent of targetSdk/minSdk).
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -125,5 +128,6 @@ flutter {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.3.20")
 }

@@ -12,6 +12,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var audioPlayer: RecitationAudioPlayer? = null
@@ -156,19 +157,58 @@ class MainActivity : FlutterActivity() {
                     val rawUrl = call.argument<String>("url")
                     val uri = rawUrl?.let { Uri.parse(it) }
                     val scheme = uri?.scheme?.lowercase()
-                    if (uri == null || (scheme != "http" && scheme != "https")) {
+                    if (uri == null || (scheme != "http" && scheme != "https" && scheme != "mailto")) {
                         result.success(false)
                         return@setMethodCallHandler
                     }
                     try {
-                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addCategory(Intent.CATEGORY_BROWSABLE)
+                        val intent = if (scheme == "mailto") {
+                            Intent(Intent.ACTION_SENDTO, uri)
+                        } else {
+                            Intent(Intent.ACTION_VIEW, uri).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
                         }
                         startActivity(intent)
                         result.success(true)
                     } catch (_: Exception) {
                         result.success(false)
                     }
+                }
+                "getLocalTimeZone" -> {
+                    result.success(TimeZone.getDefault().id)
+                }
+                "getDeviceDiagnosticsInfo" -> {
+                    val release = Build.VERSION.RELEASE?.trim().orEmpty()
+                    val osVersion = if (release.isNotEmpty()) {
+                        "Android $release (API ${Build.VERSION.SDK_INT})"
+                    } else {
+                        "Android (API ${Build.VERSION.SDK_INT})"
+                    }
+                    val vendor = Build.MANUFACTURER?.trim().orEmpty()
+                        .ifEmpty { Build.BRAND?.trim().orEmpty() }
+                    val model = Build.MODEL?.trim().orEmpty()
+                    val deviceModel = when {
+                        vendor.isEmpty() && model.isEmpty() -> "unknown"
+                        vendor.isEmpty() -> model
+                        model.isEmpty() -> vendor
+                        model.startsWith(vendor, ignoreCase = true) -> model
+                        else -> "$vendor $model"
+                    }
+                    result.success(
+                        mapOf(
+                            "appVersion" to readAppVersion(),
+                            "osVersion" to osVersion,
+                            "deviceModel" to deviceModel,
+                            "brand" to Build.BRAND,
+                            "manufacturer" to Build.MANUFACTURER,
+                            "model" to Build.MODEL,
+                            "androidVersion" to Build.VERSION.RELEASE,
+                            "sdkInt" to Build.VERSION.SDK_INT,
+                            "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+                            "timeZoneId" to TimeZone.getDefault().id,
+                        ),
+                    )
                 }
                 else -> result.notImplemented()
             }
@@ -330,6 +370,31 @@ class MainActivity : FlutterActivity() {
             }
         } catch (_: Exception) {
             // Best-effort: service notifications are optional on Android 13+.
+        }
+    }
+
+    private fun readAppVersion(): String? {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            val versionName = info.versionName?.trim().orEmpty()
+            if (versionName.isEmpty()) return null
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            "$versionName+$versionCode"
+        } catch (_: Exception) {
+            null
         }
     }
 

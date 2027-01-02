@@ -445,8 +445,13 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('About & attribution'), findsOneWidget);
-      scrollableState.position.jumpTo(400);
+      scrollableState.position.jumpTo(0);
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Library & offline data'),
+        150,
+        scrollable: listScrollable,
+      );
       expect(find.text('Library & offline data'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Speech recognition'),

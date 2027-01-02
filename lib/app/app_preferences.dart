@@ -5,6 +5,7 @@ import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:mneme/app/theme/mneme_theme.dart';
+import 'package:mneme/features/reminders/study_reminder_config.dart';
 import 'package:mneme/features/search/models/filter_preset.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -75,6 +76,7 @@ class AppPreferencesState {
     this.filterPresets = kDefaultFilterPresets,
     this.startupPresetId,
     this.leftPaneWidth = AppPreferencesCubit.defaultLeftPaneWidth,
+    this.studyReminders = const StudyReminderConfig(),
   });
 
   /// Selected Material theme mode.
@@ -119,6 +121,9 @@ class AppPreferencesState {
   /// Preferred width in logical pixels of the two-pane left panel.
   final double leftPaneWidth;
 
+  /// Local Android study reminder schedule and one-time opt-in state.
+  final StudyReminderConfig studyReminders;
+
   AppPreferencesState copyWith({
     ThemeMode? themeMode,
     MnemeThemeStyle? themeStyle,
@@ -135,6 +140,7 @@ class AppPreferencesState {
     String? startupPresetId,
     bool clearStartupPreset = false,
     double? leftPaneWidth,
+    StudyReminderConfig? studyReminders,
   }) {
     return AppPreferencesState(
       themeMode: themeMode ?? this.themeMode,
@@ -157,6 +163,7 @@ class AppPreferencesState {
           ? null
           : (startupPresetId ?? this.startupPresetId),
       leftPaneWidth: leftPaneWidth ?? this.leftPaneWidth,
+      studyReminders: studyReminders ?? this.studyReminders,
     );
   }
 
@@ -188,7 +195,8 @@ class AppPreferencesState {
         other.searchIndexPromptDismissed == searchIndexPromptDismissed &&
         other.dailyNewChunkLimit == dailyNewChunkLimit &&
         other.startupPresetId == startupPresetId &&
-        other.leftPaneWidth == leftPaneWidth;
+        other.leftPaneWidth == leftPaneWidth &&
+        other.studyReminders == studyReminders;
   }
 
   @override
@@ -209,6 +217,7 @@ class AppPreferencesState {
     Object.hashAll(filterPresets),
     startupPresetId,
     leftPaneWidth,
+    studyReminders,
   );
 }
 
@@ -305,6 +314,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
   /// SharedPreferences key storing the preferred two-pane left panel width.
   static const String leftPaneWidthKey = 'left_pane_width';
 
+  /// SharedPreferences key storing local Android study reminder settings.
+  static const String studyRemindersKey = 'study_reminders_config';
+
   static const int _filterPresetsSchemaVersion = 1;
 
   final Future<SharedPreferences> _prefsFuture;
@@ -396,6 +408,9 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
                 ? rawLeftPaneWidth
                 : defaultLeftPaneWidth)
             .clamp(minLeftPaneWidth, maxLeftPaneWidth);
+    final studyReminders = StudyReminderConfig.decodeJson(
+      prefs.getString(studyRemindersKey),
+    );
     final mode = switch (rawMode) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -445,6 +460,7 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
         filterPresets: presets,
         startupPresetId: startupPresetId,
         leftPaneWidth: leftPaneWidth,
+        studyReminders: studyReminders,
       ),
     );
   }
@@ -739,4 +755,16 @@ class AppPreferencesCubit extends Cubit<AppPreferencesState> {
     final prefs = await _prefsFuture;
     unawaited(prefs.setDouble(leftPaneWidthKey, clamped));
   }
+
+  /// Updates and persists local Android study reminder settings.
+  Future<void> setStudyReminders(StudyReminderConfig config) async {
+    emit(state.copyWith(studyReminders: config));
+    final prefs = await _prefsFuture;
+    unawaited(prefs.setString(studyRemindersKey, config.encodeJson()));
+  }
+
+  /// Marks the one-time reminder opt-in card as dismissed.
+  Future<void> dismissReminderPrompt() => setStudyReminders(
+    state.studyReminders.copyWith(promptDismissed: true),
+  );
 }

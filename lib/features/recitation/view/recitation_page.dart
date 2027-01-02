@@ -12,6 +12,8 @@ import 'package:mneme/app/widgets/author_links.dart';
 import 'package:mneme/app/widgets/download_progress_bar.dart';
 import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/features/author/view/author_page.dart';
+import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
+import 'package:mneme/features/diagnostics/diagnostics_launcher.dart';
 import 'package:mneme/features/recitation/cubit/recitation_cubit.dart';
 import 'package:mneme/features/recitation/recitation_driver.dart';
 import 'package:mneme/features/recitation/view/recitation_playback_bar.dart';
@@ -489,6 +491,11 @@ class _RecitationPageState extends State<RecitationPage> {
       ..onError = (error) {
         _cubit.stop();
         _audioLevel.value = 0;
+        maybeReadDiagnosticLogStore(context)?.record(
+          category: DiagnosticCategory.audio,
+          code: 'recitation_stream:${error.runtimeType}',
+          summary: '$error',
+        );
         if (mounted) {
           setState(() {
             _error = '$error';
@@ -915,8 +922,22 @@ class _RecitationPageState extends State<RecitationPage> {
       startError = l10n.microphonePermissionDeniedHint;
     } on TranscribeEngineException catch (e) {
       startError = e.message;
+      if (mounted) {
+        maybeReadDiagnosticLogStore(context)?.record(
+          category: DiagnosticCategory.speech,
+          code: 'recitation_engine:${e.runtimeType}',
+          summary: e.message,
+        );
+      }
     } on Object catch (e) {
       startError = '$e';
+      if (mounted) {
+        maybeReadDiagnosticLogStore(context)?.record(
+          category: DiagnosticCategory.audio,
+          code: 'recitation_start:${e.runtimeType}',
+          summary: '$e',
+        );
+      }
     } finally {
       await downloadSub?.cancel();
     }
@@ -1156,6 +1177,21 @@ class _RecitationPageState extends State<RecitationPage> {
         platform: widget.platform,
         isFinalizing: _finalizing,
         onCancelDownload: _cancelDownload,
+        onOpenDiagnostics: () {
+          Navigator.of(context).push(
+            buildDiagnosticsRoute(
+              context,
+              activeLanguages:
+                  widget.availableLanguages ??
+                  (_activeLanguage != null
+                      ? <String>[_activeLanguage!]
+                      : const <String>[]),
+              activeLanguage: _activeLanguage,
+              activeModelId: widget.modelId,
+              platform: widget.platform,
+            ),
+          );
+        },
         embedded: widget.embedded,
         hasExternalControls: widget.sessionController != null,
       ),
@@ -1190,6 +1226,7 @@ class _RecitationView extends StatelessWidget {
     required this.downloadFailed,
     required this.isFinalizing,
     required this.onCancelDownload,
+    required this.onOpenDiagnostics,
     required this.embedded,
     required this.hasExternalControls,
     this.platform,
@@ -1223,6 +1260,7 @@ class _RecitationView extends StatelessWidget {
   final TargetPlatform? platform;
   final bool isFinalizing;
   final VoidCallback onCancelDownload;
+  final VoidCallback onOpenDiagnostics;
   final bool embedded;
   final bool hasExternalControls;
 
@@ -1435,6 +1473,7 @@ class _RecitationView extends StatelessWidget {
           onCancel: onCancel,
           onNextPoem: onNextPoem,
           onCancelDownload: onCancelDownload,
+          onOpenDiagnostics: onOpenDiagnostics,
           showControlBar: !hasExternalControls,
         );
 
@@ -1736,6 +1775,7 @@ class _RecitationControls extends StatelessWidget {
     required this.onCancel,
     required this.onNextPoem,
     required this.onCancelDownload,
+    required this.onOpenDiagnostics,
     required this.showControlBar,
     this.platform,
   });
@@ -1758,6 +1798,7 @@ class _RecitationControls extends StatelessWidget {
   final Future<void> Function() onCancel;
   final VoidCallback onNextPoem;
   final VoidCallback onCancelDownload;
+  final VoidCallback onOpenDiagnostics;
   final bool showControlBar;
 
   @override
@@ -1851,6 +1892,20 @@ class _RecitationControls extends StatelessWidget {
                                 size: 18,
                               ),
                               label: Text(l10n.openAppSettings),
+                            ),
+                          ],
+                          if (!downloadFailed) ...[
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              key: const ValueKey(
+                                'recitation-open-diagnostics',
+                              ),
+                              onPressed: onOpenDiagnostics,
+                              icon: const Icon(
+                                Icons.troubleshoot_outlined,
+                                size: 18,
+                              ),
+                              label: Text(l10n.diagnosticsActionButton),
                             ),
                           ],
                         ],

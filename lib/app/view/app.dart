@@ -9,11 +9,16 @@ import 'package:mneme/app/widgets/downloads_sheet.dart';
 import 'package:mneme/db/connection/study_connection.dart';
 import 'package:mneme/db/database.dart';
 import 'package:mneme/db/study_database.dart';
+import 'package:mneme/features/diagnostics/diagnostic_log_store.dart';
+import 'package:mneme/features/diagnostics/diagnostics_launcher.dart';
 import 'package:mneme/features/home/view/home_page.dart';
 import 'package:mneme/features/import/share_intent_service.dart';
 import 'package:mneme/features/onboarding/cubit/onboarding_cubit.dart'
     show onboardingLanguages;
 import 'package:mneme/features/onboarding/view/onboarding_page.dart';
+import 'package:mneme/features/reminders/study_reminder_config.dart';
+import 'package:mneme/features/reminders/study_reminder_l10n.dart';
+import 'package:mneme/features/reminders/study_reminder_service.dart';
 import 'package:mneme/features/search/voice/voice_fts_index_hint.dart';
 import 'package:mneme/features/search/voice/voice_search_controller.dart'
     show VoiceDriverFactory;
@@ -36,6 +41,14 @@ import 'package:mneme/resources/web_config.dart';
 import 'package:mneme/search/semantic_search_backend.dart';
 import 'package:mneme/search/semantic_search_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Callback wrapper allowing descendant screens to request a reminder resync.
+class StudyReminderSyncTrigger {
+  const StudyReminderSyncTrigger(this.sync);
+
+  /// Recomputes and updates upcoming local study reminders.
+  final VoidCallback sync;
+}
 
 /// Opens the corpus database for [language]. The app owns the returned
 /// database and closes it when the language is disabled or disposed.
@@ -78,6 +91,8 @@ class App extends StatefulWidget {
     this.webSession,
     this.autoDownloadGuard,
     this.voiceDriverFactory,
+    this.diagnosticLogStore,
+    this.reminderService,
     super.key,
   });
 
@@ -116,11 +131,17 @@ class App extends StatefulWidget {
   /// Optional factory for injecting fake recitation drivers in widget tests.
   final VoiceDriverFactory? voiceDriverFactory;
 
+  /// Optional shared local diagnostic ring-buffer store.
+  final DiagnosticLogStore? diagnosticLogStore;
+
+  /// Optional local study reminder scheduler service.
+  final StudyReminderService? reminderService;
+
   @override
   State<App> createState() => _AppState();
 }
 
-class _AppState extends State<App> {
+class _AppState extends State<App> with WidgetsBindingObserver {
   static const _loading = 'loading';
   static const _onboarding = 'onboarding';
 
@@ -128,6 +149,13 @@ class _AppState extends State<App> {
       GlobalKey<ScaffoldMessengerState>();
   late final AppPreferencesCubit _preferencesCubit;
   late final AutoDownloadGuard _autoDownloadGuard;
+  late final DiagnosticLogStore _logStore;
+  late final bool _ownsLogStore;
+  late final StudyReminderService _reminderService;
+  late final bool _ownsReminderService;
+  late final StudyReminderSyncTrigger _reminderSyncTrigger;
+  StreamSubscription<void>? _reminderTapSub;
+  StreamSubscription<AppPreferencesState>? _prefsSub;
   late final SemanticSearchService _semanticSearch;
   late final ManifestCorpusShardLoader _shardLoader;
   late final DownloadManagerCubit _downloadManager;
@@ -141,6 +169,10 @@ class _AppState extends State<App> {
   late final bool _ownsWebSession;
   StreamSubscription<IncomingShare>? _shareSubscription;
   IncomingShare? _pendingShare;
+  bool _pendingOpenDue = false;
+  StudyReminderConfig _lastReminderConfig = const StudyReminderConfig();
+  int _lastDailyNewLimit = AppPreferencesCubit.defaultDailyNewChunkLimit;
+  AppLanguage _lastAppLanguage = AppLanguage.system;
   late final Future<void> _prefsLoadFuture;
   final SelectedSpeechModel _selectedSpeechModel = SelectedSpeechModel();
   final Map<String, AppDatabase> _databases = <String, AppDatabase>{};
@@ -158,9 +190,42 @@ class _AppState extends State<App> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ownsWebSession = widget.webSession == null;
     _webSession = widget.webSession ?? WebSessionController();
+    _ownsLogStore = widget.diagnosticLogStore == null;
+    _logStore = widget.diagnosticLogStore ?? DiagnosticLogStore();
+    _ownsReminderService = widget.reminderService == null;
+    _reminderService =
+        widget.reminderService ??
+        StudyReminderService(
+          backend: FlutterLocalNotificationsReminderBackend(),
+          onDiagnosticError: (code, error, stackTrace) {
+            _logStore.record(
+              category: DiagnosticCategory.reminder,
+              code: code,
+              summary: '$error',
+              stackPreview: '$stackTrace',
+            );
+          },
+        );
+    _reminderSyncTrigger = StudyReminderSyncTrigger(
+      () => unawaited(_syncReminders()),
+    );
+    _reminderTapSub = _reminderService.onOpenDue.listen(
+      (_) => _onReminderOpenDue(),
+    );
     _preferencesCubit = AppPreferencesCubit(prefs: widget.prefs);
+    _prefsSub = _preferencesCubit.stream.listen((prefsState) {
+      if (prefsState.studyReminders != _lastReminderConfig ||
+          prefsState.dailyNewChunkLimit != _lastDailyNewLimit ||
+          prefsState.appLanguage != _lastAppLanguage) {
+        _lastReminderConfig = prefsState.studyReminders;
+        _lastDailyNewLimit = prefsState.dailyNewChunkLimit;
+        _lastAppLanguage = prefsState.appLanguage;
+        unawaited(_syncReminders());
+      }
+    });
     _autoDownloadGuard =
         widget.autoDownloadGuard ??
         AutoDownloadGuard(preferences: _preferencesCubit);
@@ -205,11 +270,65 @@ class _AppState extends State<App> {
     _shareIntentService = widget.shareIntentService ?? ShareIntentService();
     _shareSubscription = _shareIntentService.shares.listen(_onIncomingShare);
     unawaited(_checkInitialShare());
+    unawaited(_initReminders());
     _prefsLoadFuture = _preferencesCubit.load();
     unawaited(_restoreState());
   }
 
+  Future<void> _initReminders() async {
+    await _reminderService.initialize();
+    final openedFromReminder = await _reminderService.consumeLaunchOpenDue();
+    if (openedFromReminder && mounted) {
+      _onReminderOpenDue();
+    }
+    await _syncReminders();
+  }
+
+  void _onReminderOpenDue() {
+    if (!mounted) return;
+    setState(() => _pendingOpenDue = true);
+  }
+
+  void _clearPendingOpenDue() {
+    if (!mounted || !_pendingOpenDue) return;
+    setState(() => _pendingOpenDue = false);
+  }
+
+  Future<void> _syncReminders() async {
+    final studyRepo = _studyRepository;
+    final poetryRepo = _poetryRepository;
+    final ctx = _scaffoldMessengerKey.currentContext;
+    if (!mounted || studyRepo == null || poetryRepo == null || ctx == null) {
+      return;
+    }
+    final prefsState = _preferencesCubit.state;
+    await _reminderService.sync(
+      config: prefsState.studyReminders,
+      dataSource: RepositoryStudyReminderDataSource(
+        study: studyRepo,
+        poetry: poetryRepo,
+      ),
+      dailyNewChunkLimit: prefsState.dailyNewChunkLimit,
+      strings: studyReminderStringsFromL10n(ctx.l10n),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.paused) {
+      unawaited(_syncReminders());
+    }
+  }
+
   void _onDownloadCompletionEvent(DownloadCompletionEvent event) {
+    if (!event.succeeded && !event.canceled && event.error != null) {
+      _logStore.record(
+        category: DiagnosticCategory.download,
+        code: 'download_failed:${event.kind.name}:${event.error.runtimeType}',
+        summary: '${event.error}',
+      );
+    }
     if (!mounted || !event.succeeded || !event.notifyUser) return;
     final messenger = _scaffoldMessengerKey.currentState;
     final ctx = _scaffoldMessengerKey.currentContext;
@@ -640,6 +759,7 @@ class _AppState extends State<App> {
     if (languages.isNotEmpty) {
       unawaited(_semanticSearch.warmUp(languages));
     }
+    unawaited(_syncReminders());
   }
 
   Future<void> _onOnboardingCompleted(List<String> languages) async {
@@ -737,6 +857,15 @@ class _AppState extends State<App> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_reminderTapSub?.cancel());
+    unawaited(_prefsSub?.cancel());
+    if (_ownsReminderService) {
+      _reminderService.dispose();
+    }
+    if (_ownsLogStore) {
+      _logStore.dispose();
+    }
     unawaited(_shareSubscription?.cancel());
     unawaited(_downloadBusySub?.cancel());
     unawaited(_downloadEventsSub?.cancel());
@@ -807,6 +936,8 @@ class _AppState extends State<App> {
               onFtsModuleChanged: _reloadFtsDatabase,
               pendingShare: _pendingShare,
               onPendingShareConsumed: _clearPendingShare,
+              pendingOpenDue: _pendingOpenDue,
+              onPendingOpenDueConsumed: _clearPendingOpenDue,
               voiceDriverFactory: widget.voiceDriverFactory,
             ),
           },
@@ -814,8 +945,17 @@ class _AppState extends State<App> {
       },
     );
 
-    final withPreferences = RepositoryProvider<WebSessionController>.value(
-      value: _webSession,
+    final withPreferences = MultiRepositoryProvider(
+      providers: [
+        RepositoryProvider<WebSessionController>.value(value: _webSession),
+        RepositoryProvider<DiagnosticLogStoreRef>.value(
+          value: DiagnosticLogStoreRef(_logStore),
+        ),
+        RepositoryProvider<StudyReminderService>.value(value: _reminderService),
+        RepositoryProvider<StudyReminderSyncTrigger>.value(
+          value: _reminderSyncTrigger,
+        ),
+      ],
       child: MultiBlocProvider(
         providers: [
           BlocProvider<AppPreferencesCubit>.value(value: _preferencesCubit),

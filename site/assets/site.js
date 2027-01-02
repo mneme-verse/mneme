@@ -137,9 +137,9 @@
       priv2Body:
         'Your study progress, spaced repetition schedule, settings, downloaded corpora, and custom imported poems are stored locally:',
       priv2Item1:
-        'Android: stored in app-private storage (study.db and SharedPreferences). Standard Android Auto Backup and device-to-device transfer are enabled for study.db and preferences so your progress can be restored; you can disable backups at any time in Android system settings.',
+        'Android: stored in app-private storage (study.db and SharedPreferences). Standard Android Auto Backup and device-to-device transfer are enabled for study.db and preferences so your progress can be restored; you can disable backups at any time in Android system settings. Mneme also keeps a small local ring buffer of recent technical errors (diagnostics_log.json, up to 50 entries, containing no poem texts, transcripts, audio, or personal data) outside Android Auto Backup; you can clear it anytime in Settings → Diagnostics, and diagnostic reports are shared only when you manually choose to send one by email, GitHub, or clipboard.',
       priv2Item2:
-        'Web: stored locally in your browser using OPFS / IndexedDB, Cache Storage, and localStorage.',
+        'Web: stored locally in your browser using OPFS / IndexedDB, Cache Storage, and localStorage. Up to 50 sanitized technical log entries may also be stored locally in browser localStorage (containing no poem texts, transcripts, or audio; clearable anytime in Settings → Diagnostics).',
 
       priv3Title: '3. Network Access & Third-Party Downloads',
       priv3Body:
@@ -151,9 +151,9 @@
       priv3Body2:
         'When your device fetches these public files or URLs, the hosting providers receive standard HTTP request metadata (such as IP address and User-Agent) under their own privacy policies. Mneme does not operate any backend server that collects user data or profiles.',
 
-      priv4Title: '4. Foreground Services & Notifications',
+      priv4Title: '4. Foreground Services, Notifications & Reminders',
       priv4Body:
-        'On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) exclusively to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps.',
+        'On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps. POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, and optional SCHEDULE_EXACT_ALARM are also used for optional, user-enabled local study reminders scheduled 100% on-device (no remote push servers), with content hidden on locked screens via Android’s private notification visibility.',
 
       priv5Title: '5. Imported Files & Shared Content',
       priv5Body:
@@ -306,9 +306,9 @@
       priv2Body:
         'Прогресс заучивания, расписание интервального повторения, настройки, загруженные корпуса и ваши стихи хранятся локально:',
       priv2Item1:
-        'Android: в приватном хранилище приложения (study.db и SharedPreferences). Для study.db и настроек включено стандартное резервное копирование Android Auto Backup и перенос на новое устройство; их можно отключить в системных настройках Android.',
+        'Android: в приватном хранилище приложения (study.db и SharedPreferences). Для study.db и настроек включено стандартное резервное копирование Android Auto Backup и перенос на новое устройство; их можно отключить в системных настройках Android. Mneme также хранит небольшой локальный кольцевой буфер последних технических ошибок (diagnostics_log.json, до 50 записей, без текстов стихов, расшифровок, аудио и персональных данных) вне Android Auto Backup; его можно очистить в любой момент в разделе «Настройки → Диагностика», а отчёт о диагностике передаётся только если вы вручную выберете отправку по почте, через GitHub или в буфер обмена.',
       priv2Item2:
-        'Web: локально в браузере через OPFS / IndexedDB, Cache Storage и localStorage.',
+        'Web: локально в браузере через OPFS / IndexedDB, Cache Storage и localStorage. До 50 очищенных от личных данных записей технических ошибок также могут храниться локально в localStorage браузера (без текстов стихов, расшифровок и аудио; очищаются в разделе «Настройки → Диагностика»).',
 
       priv3Title: '3. Доступ к сети и сторонние загрузки',
       priv3Body:
@@ -320,9 +320,9 @@
       priv3Body2:
         'При обращении к этим ресурсам провайдеры хостинга получают стандартные метаданные HTTP-запросов (например, IP-адрес и User-Agent) согласно их собственным политикам конфиденциальности. У Mneme нет собственного сервера, собирающего пользовательские данные или профили.',
 
-      priv4Title: '4. Фоновые службы и уведомления',
+      priv4Title: '4. Фоновые службы, уведомления и напоминания',
       priv4Body:
-        'На Android службы переднего плана и уведомления (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) используются исключительно для того, чтобы запущенные пользователем сессии декламации и загрузки офлайн-ресурсов не прерывались при блокировке экрана или переключении приложений.',
+        'На Android службы переднего плана и уведомления (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) используются для того, чтобы запущенные пользователем сессии декламации и загрузки офлайн-ресурсов не прерывались при блокировке экрана или переключении приложений. Разрешения POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED и необязательное SCHEDULE_EXACT_ALARM также применяются для локальных напоминаний об учёбе, которые пользователь включает самостоятельно и которые планируются на 100% на устройстве (без удалённых push-серверов); их содержимое скрывается на экране блокировки через приватный режим отображения уведомлений Android.',
 
       priv5Title: '5. Импортированные файлы и переданный текст',
       priv5Body:

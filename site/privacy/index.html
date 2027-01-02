@@ -88,10 +88,10 @@
         </p>
         <ul>
           <li data-i18n="priv2Item1">
-            Android: stored in app-private storage (study.db and SharedPreferences). Standard Android Auto Backup and device-to-device transfer are enabled for study.db and preferences so your progress can be restored; you can disable backups at any time in Android system settings.
+            Android: stored in app-private storage (study.db and SharedPreferences). Standard Android Auto Backup and device-to-device transfer are enabled for study.db and preferences so your progress can be restored; you can disable backups at any time in Android system settings. Mneme also keeps a small local ring buffer of recent technical errors (diagnostics_log.json, up to 50 entries, containing no poem texts, transcripts, audio, or personal data) outside Android Auto Backup; you can clear it anytime in Settings → Diagnostics, and diagnostic reports are shared only when you manually choose to send one by email, GitHub, or clipboard.
           </li>
           <li data-i18n="priv2Item2">
-            Web: stored locally in your browser using OPFS / IndexedDB, Cache Storage, and localStorage.
+            Web: stored locally in your browser using OPFS / IndexedDB, Cache Storage, and localStorage. Up to 50 sanitized technical log entries may also be stored locally in browser localStorage (containing no poem texts, transcripts, or audio; clearable anytime in Settings → Diagnostics).
           </li>
         </ul>
       </section>
@@ -115,9 +115,9 @@
       </section>
 
       <section class="prose-section">
-        <h2 data-i18n="priv4Title">4. Foreground Services &amp; Notifications</h2>
+        <h2 data-i18n="priv4Title">4. Foreground Services, Notifications &amp; Reminders</h2>
         <p data-i18n="priv4Body">
-          On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) exclusively to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps.
+          On Android, Mneme uses foreground services and notifications (FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS) to keep active user-started recitation sessions and offline corpus/model downloads alive if you lock the screen or switch apps. POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, and optional SCHEDULE_EXACT_ALARM are also used for optional, user-enabled local study reminders scheduled 100% on-device (no remote push servers), with content hidden on locked screens via Android’s private notification visibility.
         </p>
       </section>
 

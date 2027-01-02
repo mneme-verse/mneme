@@ -106,11 +106,13 @@ jobs:
         env:
           MNEME_SKIP_NATIVE_HOOK: '1'
         run: |
+          commit_sha="${{ github.event.pull_request.head.sha || github.sha }}"
           flutter build web --release \
             -t lib/main_staging.dart \
             --base-href / \
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
-            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}" \
+            --dart-define=MNEME_GIT_COMMIT="${commit_sha::7}"
 
       - name: 📤 Upload PR web build artifact
         uses: actions/upload-artifact@v7
@@ -330,11 +332,13 @@ jobs:
         env:
           MNEME_SKIP_NATIVE_HOOK: '1'
         run: |
+          short_sha=$(git rev-parse --short=7 HEAD)
           flutter build web --release \
             -t lib/main_production.dart \
             --base-href /main/ \
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
-            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}" \
+            --dart-define=MNEME_GIT_COMMIT="$short_sha"
 
       - name: ⚡ Cache sherpa-onnx E2E models (warm for PRs)
         id: e2e_models_cache

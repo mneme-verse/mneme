@@ -126,8 +126,9 @@ jobs:
           code=$(git rev-list --count HEAD)
           echo "BUILD_NAME=$name" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$code" >> "$GITHUB_ENV"
+          echo "GIT_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           echo "FILE_PREFIX=$file_prefix" >> "$GITHUB_ENV"
-          echo "versionName=$name versionCode=$code filePrefix=$file_prefix"
+          echo "versionName=$name versionCode=$code gitCommit=${GITHUB_SHA::7} filePrefix=$file_prefix"
 
       - name: 🏗️ Build production APK
         env:
@@ -140,7 +141,7 @@ jobs:
           MNEME_SKIP_NATIVE_HOOK: '1'
         run: |
           set +e
-          flutter build apk --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/apk.log 2>&1
+          flutter build apk --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" --dart-define=MNEME_GIT_COMMIT="$GIT_COMMIT" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/apk.log 2>&1
           code=$?
           if [ $code -ne 0 ]; then
             detail=$(grep -A10 'What went wrong' /tmp/apk.log | head -n 25 | tr '\n' '|')
@@ -162,7 +163,7 @@ jobs:
           MNEME_SKIP_NATIVE_HOOK: '1'
         run: |
           set +e
-          flutter build appbundle --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/aab.log 2>&1
+          flutter build appbundle --release --flavor production -t lib/main_production.dart --target-platform android-arm64 --android-project-arg=shrink=false --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" --dart-define=MNEME_GIT_COMMIT="$GIT_COMMIT" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" > /tmp/aab.log 2>&1
           code=$?
           if [ $code -ne 0 ]; then
             detail=$(grep -A10 'What went wrong' /tmp/aab.log | head -n 25 | tr '\n' '|')
@@ -227,7 +228,9 @@ jobs:
             -t lib/main_production.dart \
             --base-href "/${GITHUB_REF_NAME}/" \
             --dart-define=MNEME_CORPUS_BASE_URL="${{ vars.MNEME_CORPUS_BASE_URL }}" \
-            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}"
+            --dart-define=MNEME_SHERPA_MODELS_BASE_URL="${{ vars.MNEME_SHERPA_MODELS_BASE_URL }}" \
+            --dart-define=MNEME_APP_VERSION="${GITHUB_REF_NAME#v}" \
+            --dart-define=MNEME_GIT_COMMIT="${GITHUB_SHA::7}"
 
       - name: 📦 Upload web bundle to GitHub Release
         env:
