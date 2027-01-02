@@ -97,9 +97,9 @@ class AcousticRescoreResult {
 /// Maps subword [tokens] with millisecond bounds onto each normalized word in
 /// [normalized] using character-offset overlap.
 ///
-/// Handles the single leading space that SentencePiece decoders sometimes emit
-/// before trimming `full_text` (e.g. `" stub "` when `normalized.original`
-/// starts with `"stub"`).
+/// Handles the single leading space or SentencePiece word-boundary marker
+/// (`▁`, U+2581) that decoders sometimes emit before trimming `full_text`
+/// (e.g. `"▁stub"` when `normalized.original` starts with `"stub"`).
 List<WordTiming?> alignTokenTimingsToWords({
   required NormalizedText normalized,
   required List<TimedToken> tokens,
@@ -115,7 +115,7 @@ List<WordTiming?> alignTokenTimingsToWords({
   final tokenEnds = List<int>.filled(tokens.length, 0);
   for (var i = 0; i < tokens.length; i++) {
     final start = rawBuffer.length;
-    rawBuffer.write(tokens[i].text);
+    rawBuffer.write(tokens[i].text.replaceAll('\u2581', ' '));
     tokenStarts[i] = start;
     tokenEnds[i] = rawBuffer.length;
   }
@@ -153,4 +153,41 @@ List<WordTiming?> alignTokenTimingsToWords({
     }
   }
   return out;
+}
+
+/// Returns `true` when [redecodedText] contains the exact contiguous sequence
+/// of normalized words `[...leftContext, ...expectedSpan, ...rightContext]`
+/// (or `[...expectedSpan]` when no anchor context is provided).
+bool matchesRedecodedSpan({
+  required String redecodedText,
+  required String leftContext,
+  required String expectedSpan,
+  required String rightContext,
+}) {
+  final expKeys = [
+    for (final t in normalizeRecitationText(expectedSpan).tokens) t.key,
+  ];
+  if (expKeys.isEmpty) return false;
+  final leftKeys = [
+    for (final t in normalizeRecitationText(leftContext).tokens) t.key,
+  ];
+  final rightKeys = [
+    for (final t in normalizeRecitationText(rightContext).tokens) t.key,
+  ];
+  final needle = [...leftKeys, ...expKeys, ...rightKeys];
+  final hay = [
+    for (final t in normalizeRecitationText(redecodedText).tokens) t.key,
+  ];
+  if (needle.length > hay.length) return false;
+  for (var i = 0; i <= hay.length - needle.length; i++) {
+    var matched = true;
+    for (var j = 0; j < needle.length; j++) {
+      if (hay[i + j] != needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
 }

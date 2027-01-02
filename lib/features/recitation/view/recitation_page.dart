@@ -333,24 +333,6 @@ class _RecitationPageState extends State<RecitationPage> {
               onAllowAlways: onAllowAlways,
             );
           },
-          rescoreSpan:
-              ({
-                required t0Ms,
-                required t1Ms,
-                required leftContext,
-                required expectedSpan,
-                required rightContext,
-                heardSpan,
-                ilmWeight = 0.2,
-              }) => _driver.rescoreSpan(
-                t0Ms: t0Ms,
-                t1Ms: t1Ms,
-                leftContext: leftContext,
-                expectedSpan: expectedSpan,
-                heardSpan: heardSpan,
-                rightContext: rightContext,
-                ilmWeight: ilmWeight,
-              ),
         );
     _player = widget.player ?? createRecordingPlayer();
     _study = _maybeReadStudy(context);
@@ -358,6 +340,22 @@ class _RecitationPageState extends State<RecitationPage> {
       language: _activeLanguage,
       injectDriver: widget.driver ?? handoff?.driver,
     );
+    _cubit.redecodeSpan =
+        ({
+          required t0Ms,
+          required t1Ms,
+          required leftContext,
+          required expectedSpan,
+          required rightContext,
+          beamSize = 4,
+        }) => _driver.redecodeSpan(
+          t0Ms: t0Ms,
+          t1Ms: t1Ms,
+          leftContext: leftContext,
+          expectedSpan: expectedSpan,
+          rightContext: rightContext,
+          beamSize: beamSize,
+        );
     _webSession = maybeReadWebSession(context);
     if (!widget.embedded) {
       _routeToken = _webSession?.registerRoute(_savedRoute);

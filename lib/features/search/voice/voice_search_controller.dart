@@ -357,6 +357,8 @@ class VoiceSearchController extends ChangeNotifier {
     );
     _notify();
 
+    final driver = _createDriver(language: language, modelId: modelId)
+      ..notificationText = notificationText;
     final cubit = RecitationCubit(
       poetryRepository: _poetryRepository,
       target: target,
@@ -366,9 +368,8 @@ class VoiceSearchController extends ChangeNotifier {
       onCellularAutoDownloadBlocked: onCellularAutoDownloadBlocked,
       languageFilter: languageFilter,
       preferredAuthor: preferredAuthor,
+      redecodeSpan: driver.redecodeSpan,
     );
-    final driver = _createDriver(language: language, modelId: modelId)
-      ..notificationText = notificationText;
     if (target != null) {
       driver.setVocabulary(
         extractRecitationVocabulary(
@@ -386,7 +387,7 @@ class VoiceSearchController extends ChangeNotifier {
 
     driver
       ..onTranscript = (text) {
-        return _handleTranscript(epoch, cubit, text);
+        return _handleTranscript(epoch, driver, cubit, text);
       }
       ..onError = (error) {
         if (_disposed || epoch != _sessionEpoch) return;
@@ -663,6 +664,7 @@ class VoiceSearchController extends ChangeNotifier {
 
   Future<void> _handleTranscript(
     int epoch,
+    RecitationDriver driver,
     RecitationCubit cubit,
     String text,
   ) async {
@@ -674,7 +676,11 @@ class VoiceSearchController extends ChangeNotifier {
     if (_phase == VoiceSearchPhase.listening && text.trim().isNotEmpty) {
       _onSpeechActivity();
     }
-    await cubit.onTranscript(text);
+    await cubit.onTranscript(
+      text,
+      tokens: driver.lastTokens,
+      isFinal: driver.isFinalTranscript,
+    );
     _onRecitationState(epoch, cubit, cubit.state);
   }
 

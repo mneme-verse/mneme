@@ -55,6 +55,22 @@ class _FakeDriver implements RecitationDriver {
     double ilmWeight = 0.2,
   }) async => null;
 
+  int redecodeCalls = 0;
+  String? redecodeReply;
+
+  @override
+  Future<String?> redecodeSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+  }) async {
+    redecodeCalls++;
+    return redecodeReply;
+  }
+
   @override
   FutureOr<void> Function(String text) onTranscript = (_) {};
 
@@ -1236,7 +1252,10 @@ void main() {
       (tester) async {
         // 1. RecitationPage falls back to handoff.initialQuery when empty.
         final handoffCubit = RecitationCubit(poetryRepository: poetry);
-        final handoffDriver = _FakeDriver()..listening = true;
+        expect(handoffCubit.redecodeSpan, isNull);
+        final handoffDriver = _FakeDriver()
+          ..listening = true
+          ..redecodeReply = 'morning hills';
         String? returnedQuery;
         await tester.pumpWidget(
           wrap(
@@ -1253,6 +1272,18 @@ void main() {
           ),
         );
         await tester.pump();
+        expect(handoffCubit.redecodeSpan, isNotNull);
+        expect(
+          await handoffCubit.redecodeSpan!(
+            t0Ms: 0,
+            t1Ms: 200,
+            leftContext: '',
+            expectedSpan: 'morning',
+            rightContext: 'hills',
+          ),
+          'morning hills',
+        );
+        expect(handoffDriver.redecodeCalls, 1);
         await tester.pump(const Duration(milliseconds: 200));
         await tester.tap(
           find.byKey(const ValueKey('recitation-back-to-search')),

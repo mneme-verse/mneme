@@ -40,6 +40,33 @@ void main() {
       expect(timings[2]!.t0Ms, 340);
       expect(timings[2]!.t1Ms, 560);
     });
+
+    test(
+      'normalizes SentencePiece U+2581 marker so trailing 1-char tokens are '
+      'included',
+      () {
+        final norm = normalizeRecitationText('мог бы молодое');
+        final timings = alignTokenTimingsToWords(
+          normalized: norm,
+          tokens: const [
+            TimedToken(text: '\u2581мо', t0Ms: 100, t1Ms: 160),
+            TimedToken(text: 'г', t0Ms: 160, t1Ms: 220),
+            TimedToken(text: '\u2581бы', t0Ms: 260, t1Ms: 320),
+            TimedToken(text: '\u2581мо', t0Ms: 360, t1Ms: 420),
+            TimedToken(text: 'ло', t0Ms: 420, t1Ms: 480),
+            TimedToken(text: 'до', t0Ms: 480, t1Ms: 540),
+            TimedToken(text: 'е', t0Ms: 540, t1Ms: 620),
+          ],
+        );
+        expect(timings, hasLength(3));
+        expect(timings[0]!.t0Ms, 100);
+        expect(timings[0]!.t1Ms, 220);
+        expect(timings[1]!.t0Ms, 260);
+        expect(timings[1]!.t1Ms, 320);
+        expect(timings[2]!.t0Ms, 360);
+        expect(timings[2]!.t1Ms, 620);
+      },
+    );
   });
 
   group('TimedTranscript and AcousticRescoreResult', () {
@@ -63,6 +90,65 @@ void main() {
       );
       expect(res.deltaScore, 1.2);
       expect(res.frameCount, 18);
+    });
+  });
+
+  group('matchesRedecodedSpan', () {
+    test('requires exact contiguous normalized left+expected+right match', () {
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'Достался в плен Драгой, залог!',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isTrue,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'еж в лесу',
+          leftContext: '',
+          expectedSpan: 'ёж',
+          rightContext: '',
+        ),
+        isTrue,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'плен дорогой залог',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isFalse,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'иной драгой залог',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isFalse,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'плен драгой',
+          leftContext: 'плен',
+          expectedSpan: 'драгой',
+          rightContext: 'залог',
+        ),
+        isFalse,
+      );
+      expect(
+        matchesRedecodedSpan(
+          redecodedText: 'драгой',
+          leftContext: '',
+          expectedSpan: '   ',
+          rightContext: '',
+        ),
+        isFalse,
+      );
     });
   });
 }

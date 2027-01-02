@@ -182,6 +182,7 @@ void main() {
         );
         when(() => bindings.tokens(any())).thenReturn(finalTokens);
         when(() => bindings.supportsRescore).thenReturn(true);
+        when(() => bindings.supportsRedecode).thenReturn(true);
         when(
           () => bindings.gigaamRescoreSpan(
             any(),
@@ -193,10 +194,22 @@ void main() {
             rightContext: any(named: 'rightContext'),
           ),
         ).thenReturn(score);
+        when(
+          () => bindings.gigaamRedecodeSpan(
+            any(),
+            t0Ms: any(named: 't0Ms'),
+            t1Ms: any(named: 't1Ms'),
+            leftContext: any(named: 'leftContext'),
+            expectedSpan: any(named: 'expectedSpan'),
+            rightContext: any(named: 'rightContext'),
+            beamSize: any(named: 'beamSize'),
+          ),
+        ).thenReturn('words');
 
         bool? sawFinal;
         List<TimedToken>? sawTokens;
         AcousticRescoreResult? sawScore;
+        String? sawRedecode;
         late RecitationDriver driver;
         driver = RecitationDriver(
           modelPath: 'model.gguf',
@@ -212,6 +225,13 @@ void main() {
                 heardSpan: 'heard',
                 rightContext: '',
               );
+              sawRedecode = await driver.redecodeSpan(
+                t0Ms: 0,
+                t1Ms: 440,
+                leftContext: '',
+                expectedSpan: 'words',
+                rightContext: '',
+              );
             }
           },
           audio: audio,
@@ -225,6 +245,7 @@ void main() {
         expect(sawFinal, isTrue);
         expect(sawTokens, finalTokens);
         expect(sawScore, score);
+        expect(sawRedecode, 'words');
         expect(driver.isFinalTranscript, isFalse);
         expect(driver.lastTokens, isEmpty);
         expect(
@@ -234,6 +255,16 @@ void main() {
             leftContext: '',
             expectedSpan: 'words',
             heardSpan: 'heard',
+            rightContext: '',
+          ),
+          isNull,
+        );
+        expect(
+          await driver.redecodeSpan(
+            t0Ms: 0,
+            t1Ms: 440,
+            leftContext: '',
+            expectedSpan: 'words',
             rightContext: '',
           ),
           isNull,

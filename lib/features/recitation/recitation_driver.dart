@@ -140,6 +140,28 @@ class RecitationDriver {
     );
   }
 
+  /// Re-decodes a disputed span locally against the active native session,
+  /// returning `null` when idle, disposed, or unsupported.
+  Future<String?> redecodeSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+  }) async {
+    final engine = _engine;
+    if (engine == null || _disposed) return null;
+    return engine.redecodeSpan(
+      t0Ms: t0Ms,
+      t1Ms: t1Ms,
+      leftContext: leftContext,
+      expectedSpan: expectedSpan,
+      rightContext: rightContext,
+      beamSize: beamSize,
+    );
+  }
+
   /// Drops transcripts when no owner is wired.
   static void _ignore(String _) {}
 

@@ -116,6 +116,16 @@ class TranscribeEngine {
     double ilmWeight = 0.2,
   }) async => null;
 
+  /// Local span re-decoding is currently only implemented on native GigaAM-v4.
+  Future<String?> redecodeSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+  }) async => null;
+
   /// Updates boosted vocabulary phrases for `sherpa-onnx` sessions.
   void setVocabulary(List<String> vocabulary) {
     _vocabulary = List<String>.unmodifiable(vocabulary);

@@ -368,23 +368,21 @@ class _ChunkReviewPageState extends State<ChunkReviewPage> {
       target: _targetFor(_chunks[_index]),
       phonemizer: maybeReadPhonemizer(context),
       numberNormalizer: maybeReadNumberNormalizer(context),
-      rescoreSpan:
+      redecodeSpan:
           ({
             required t0Ms,
             required t1Ms,
             required leftContext,
             required expectedSpan,
             required rightContext,
-            heardSpan,
-            ilmWeight = 0.2,
-          }) async => _driver?.rescoreSpan(
+            beamSize = 4,
+          }) async => _driver?.redecodeSpan(
             t0Ms: t0Ms,
             t1Ms: t1Ms,
             leftContext: leftContext,
             expectedSpan: expectedSpan,
-            heardSpan: heardSpan,
             rightContext: rightContext,
-            ilmWeight: ilmWeight,
+            beamSize: beamSize,
           ),
     );
     _player = widget.recordingPlayer ?? createRecordingPlayer();

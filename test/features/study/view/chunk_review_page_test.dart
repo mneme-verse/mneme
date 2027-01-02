@@ -477,28 +477,18 @@ void main() {
           TimedToken(text: 'wrong ', t0Ms: 160, t1Ms: 360),
           TimedToken(text: 'gamma', t0Ms: 360, t1Ms: 560),
         ]);
+        when(() => bindings.supportsRedecode).thenReturn(true);
         when(
-          () => bindings.gigaamRescoreSpan(
+          () => bindings.gigaamRedecodeSpan(
             any(),
             t0Ms: any(named: 't0Ms'),
             t1Ms: any(named: 't1Ms'),
-            expectedSpan: any(named: 'expectedSpan'),
-            heardSpan: any(named: 'heardSpan'),
             leftContext: any(named: 'leftContext'),
+            expectedSpan: any(named: 'expectedSpan'),
             rightContext: any(named: 'rightContext'),
+            beamSize: any(named: 'beamSize'),
           ),
-        ).thenReturn(
-          const AcousticRescoreResult(
-            expectedScore: -3,
-            heardScore: -1,
-            deltaScore: -2,
-            expectedMinTokenLogp: -3,
-            heardMinTokenLogp: -0.5,
-            expectedTokenCount: 1,
-            heardTokenCount: 1,
-            frameCount: 5,
-          ),
-        );
+        ).thenReturn('alpha wrong gamma');
         await pumpApp(
           tester,
           ChunkReviewPage(
@@ -522,13 +512,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('1 mistake · 67%'), findsOneWidget);
         verify(
-          () => bindings.gigaamRescoreSpan(
+          () => bindings.gigaamRedecodeSpan(
             any(),
             t0Ms: any(named: 't0Ms'),
             t1Ms: any(named: 't1Ms'),
-            expectedSpan: 'beta',
-            heardSpan: 'wrong',
             leftContext: any(named: 'leftContext'),
+            expectedSpan: 'beta',
             rightContext: any(named: 'rightContext'),
           ),
         ).called(1);

@@ -257,6 +257,29 @@ class OfflineTranscribeWorker {
     return null;
   }
 
+  /// Runs local GigaAM beam re-decoding on the worker isolate.
+  Future<String?> redecodeSpan(
+    ffi.Pointer<ffi.Void> session, {
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+  }) async {
+    final res = await _sendRaw((
+      'redecode_span',
+      session.address,
+      t0Ms,
+      t1Ms,
+      leftContext,
+      expectedSpan,
+      rightContext,
+      beamSize,
+    ));
+    return res is String ? res : null;
+  }
+
   /// Stops the worker isolate and releases its receive port. Idempotent.
   void close() {
     if (_closed) return;
@@ -456,6 +479,29 @@ class OfflineTranscribeWorker {
                       r.heardTokenCount,
                       r.frameCount,
                     ),
+            );
+          case (
+            'redecode_span',
+            final int address,
+            final int t0Ms,
+            final int t1Ms,
+            final String leftContext,
+            final String expectedSpan,
+            final String rightContext,
+            final int beamSize,
+          ):
+            final lib = resolveBindings();
+            final ptr = ffi.Pointer<ffi.Void>.fromAddress(address);
+            out.send(
+              lib.gigaamRedecodeSpan(
+                ptr,
+                t0Ms: t0Ms,
+                t1Ms: t1Ms,
+                leftContext: leftContext,
+                expectedSpan: expectedSpan,
+                rightContext: rightContext,
+                beamSize: beamSize,
+              ),
             );
         }
       } on Object catch (error) {
@@ -1013,6 +1059,54 @@ class TranscribeEngine {
       heardSpan: heardSpan,
       rightContext: rightContext,
       ilmWeight: ilmWeight,
+    );
+  }
+
+  /// Runs local GigaAM beam re-decoding over cached encoder frames in
+  /// `[t0Ms, t1Ms]`. Returns `null` when disposed, invalid, or unsupported.
+  Future<String?> redecodeSpan({
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+  }) async {
+    if (_disposed || expectedSpan.trim().isEmpty || t1Ms <= t0Ms) return null;
+    if (_useIsolateStreaming || _useIsolateOffline) {
+      final completer = Completer<String?>();
+      _enqueueJob(() async {
+        if (_disposed) {
+          completer.complete(null);
+          return;
+        }
+        try {
+          final worker = await _ensureOfflineWorker();
+          final result = await worker.redecodeSpan(
+            _session,
+            t0Ms: t0Ms,
+            t1Ms: t1Ms,
+            leftContext: leftContext,
+            expectedSpan: expectedSpan,
+            rightContext: rightContext,
+            beamSize: beamSize,
+          );
+          completer.complete(result);
+        } on Object catch (_) {
+          completer.complete(null);
+        }
+      });
+      return completer.future;
+    }
+    if (!_bindings.supportsRedecode) return null;
+    return _bindings.gigaamRedecodeSpan(
+      _session,
+      t0Ms: t0Ms,
+      t1Ms: t1Ms,
+      leftContext: leftContext,
+      expectedSpan: expectedSpan,
+      rightContext: rightContext,
+      beamSize: beamSize,
     );
   }
 

@@ -270,6 +270,39 @@ class TranscribeBindings {
       _rescoreResultInit = null;
       _rescoreSpan = null;
     }
+    try {
+      _redecodeSpan = _lib
+          .lookupFunction<
+            ffi.Int32 Function(
+              ffi.Pointer<ffi.Void>,
+              ffi.Int64,
+              ffi.Int64,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Int32,
+              ffi.Pointer<Utf8>,
+              ffi.Size,
+              ffi.Pointer<ffi.Int32>,
+            ),
+            int Function(
+              ffi.Pointer<ffi.Void>,
+              int,
+              int,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              ffi.Pointer<Utf8>,
+              int,
+              ffi.Pointer<Utf8>,
+              int,
+              ffi.Pointer<ffi.Int32>,
+            )
+          >('transcribe_gigaam_redecode_span');
+      // Older native libraries may not export the redecode symbol yet.
+      // ignore: avoid_catching_errors
+    } on ArgumentError {
+      _redecodeSpan = null;
+    }
   }
 
   /// Status code for success; every other code is a failure.
@@ -366,6 +399,19 @@ class TranscribeBindings {
     ffi.Pointer<_GigaamRescoreResult>,
   )?
   _rescoreSpan;
+  late final int Function(
+    ffi.Pointer<ffi.Void>,
+    int,
+    int,
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    ffi.Pointer<Utf8>,
+    int,
+    ffi.Pointer<Utf8>,
+    int,
+    ffi.Pointer<ffi.Int32>,
+  )?
+  _redecodeSpan;
 
   /// Opens the platform library; throws [ArgumentError] when absent from
   /// every candidate location.
@@ -748,6 +794,54 @@ class TranscribeBindings {
         ..free(rightPtr)
         ..free(out);
       if (heardPtr != ffi.nullptr) calloc.free(heardPtr);
+    }
+  }
+
+  /// Whether the loaded native library exports GigaAM local span re-decoding.
+  bool get supportsRedecode => _redecodeSpan != null;
+
+  /// Re-decodes cached GigaAM encoder frames in `[t0Ms, t1Ms]` biased on the
+  /// individual words of `leftContext`, `expectedSpan`, and `rightContext`.
+  /// Returns the trimmed UTF-8 transcript, or `null` when unsupported/failed.
+  String? gigaamRedecodeSpan(
+    ffi.Pointer<ffi.Void> session, {
+    required int t0Ms,
+    required int t1Ms,
+    required String leftContext,
+    required String expectedSpan,
+    required String rightContext,
+    int beamSize = 4,
+    int bufferBytes = 1024,
+  }) {
+    final fn = _redecodeSpan;
+    if (fn == null || expectedSpan.isEmpty || bufferBytes <= 0) return null;
+    final leftPtr = leftContext.toNativeUtf8();
+    final expPtr = expectedSpan.toNativeUtf8();
+    final rightPtr = rightContext.toNativeUtf8();
+    final outBuf = calloc<ffi.Uint8>(bufferBytes).cast<Utf8>();
+    final outFrames = calloc<ffi.Int32>();
+    try {
+      final status = fn(
+        session,
+        t0Ms,
+        t1Ms,
+        leftPtr,
+        expPtr,
+        rightPtr,
+        beamSize,
+        outBuf,
+        bufferBytes,
+        outFrames,
+      );
+      if (status != statusOk) return null;
+      return outBuf.toDartString();
+    } finally {
+      calloc
+        ..free(leftPtr)
+        ..free(expPtr)
+        ..free(rightPtr)
+        ..free(outBuf)
+        ..free(outFrames);
     }
   }
 }

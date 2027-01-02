@@ -699,8 +699,62 @@ void main() {
         );
         expect(workerRescoreNull, isNull);
 
-        // Compile stub without rescore symbols to cover optional lookup
-        // fallback.
+        expect(bindings.supportsRedecode, isTrue);
+        expect(
+          bindings.gigaamRedecodeSpan(
+            session,
+            t0Ms: 0,
+            t1Ms: 240,
+            leftContext: 'a',
+            expectedSpan: 'ok:b',
+            rightContext: 'd',
+          ),
+          'a b d',
+        );
+        expect(
+          bindings.gigaamRedecodeSpan(
+            session,
+            t0Ms: 0,
+            t1Ms: 240,
+            leftContext: 'a',
+            expectedSpan: '',
+            rightContext: 'd',
+          ),
+          isNull,
+        );
+        expect(
+          bindings.gigaamRedecodeSpan(
+            session,
+            t0Ms: 0,
+            t1Ms: 240,
+            leftContext: 'a',
+            expectedSpan: 'ok:b',
+            rightContext: 'd',
+            bufferBytes: 2,
+          ),
+          isNull,
+        );
+        final workerRedec = await worker.redecodeSpan(
+          session,
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          rightContext: 'd',
+        );
+        expect(workerRedec, 'a b d');
+        final workerRedecNull = await worker.redecodeSpan(
+          ffi.nullptr,
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          rightContext: 'd',
+        );
+        expect(workerRedecNull, isNull);
+
+        // Compile stub without rescore/redecode symbols to cover optional
+        // lookup fallback.
         final noRescorePath = '${workDir.path}/libstub_no_rescore.so';
         final noRescoreCompile = await Process.run('cc', [
           '-shared',
@@ -716,8 +770,9 @@ void main() {
           ffi.DynamicLibrary.open(noRescorePath),
         );
         expect(noRescore.supportsRescore, isFalse);
+        expect(noRescore.supportsRedecode, isFalse);
 
-        // Worker-backed TranscribeEngine.rescoreSpan happy path.
+        // Worker-backed TranscribeEngine rescore/redecode happy paths.
         final engine = TranscribeEngine(
           'model.gguf',
           open: () => bindings,
@@ -736,8 +791,18 @@ void main() {
         );
         expect(engRescore, isNotNull);
         expect(engRescore!.deltaScore, greaterThan(0));
+        expect(
+          await engine.redecodeSpan(
+            t0Ms: 0,
+            t1Ms: 240,
+            leftContext: 'a',
+            expectedSpan: 'ok:b',
+            rightContext: 'd',
+          ),
+          'a b d',
+        );
 
-        // Disposing while a rescore job is queued resolves to null cleanly.
+        // Disposing while rescore/redecode jobs are queued resolves to null.
         engine.feed(Float32List(80));
         final queuedPending = engine.rescoreSpan(
           t0Ms: 0,
@@ -746,10 +811,18 @@ void main() {
           expectedSpan: 'ok:b',
           rightContext: 'd',
         );
+        final queuedRedec = engine.redecodeSpan(
+          t0Ms: 0,
+          t1Ms: 240,
+          leftContext: 'a',
+          expectedSpan: 'ok:b',
+          rightContext: 'd',
+        );
         engine.dispose();
         expect(await queuedPending, isNull);
+        expect(await queuedRedec, isNull);
 
-        // Worker spawn error inside rescoreSpan resolves to null cleanly.
+        // Worker spawn error inside rescoreSpan/redecodeSpan resolves to null.
         final brokenEngine = TranscribeEngine(
           'model.gguf',
           open: () => bindings,
@@ -757,6 +830,16 @@ void main() {
         )..begin();
         expect(
           await brokenEngine.rescoreSpan(
+            t0Ms: 0,
+            t1Ms: 240,
+            leftContext: 'a',
+            expectedSpan: 'ok:b',
+            rightContext: 'd',
+          ),
+          isNull,
+        );
+        expect(
+          await brokenEngine.redecodeSpan(
             t0Ms: 0,
             t1Ms: 240,
             leftContext: 'a',

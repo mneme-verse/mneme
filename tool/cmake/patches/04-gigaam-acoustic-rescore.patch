@@ -1,10 +1,12 @@
 diff --git a/include/transcribe.h b/include/transcribe.h
+index 98f6e62..987d342 100644
 --- a/include/transcribe.h
 +++ b/include/transcribe.h
-@@ -2458,6 +2458,45 @@
+@@ -2457,6 +2457,68 @@ TRANSCRIBE_API void transcribe_stream_reset(struct transcribe_session * session)
+ TRANSCRIBE_API transcribe_status transcribe_stream_set_vocabulary(struct transcribe_session *          session,
                                                                    const struct transcribe_run_params * run_params);
  
- /*
++/*
 + * Result of contrastive RNN-T acoustic span rescoring on cached GigaAM
 + * encoder frames.
 + */
@@ -44,136 +46,36 @@ diff --git a/include/transcribe.h b/include/transcribe.h
 +    struct transcribe_gigaam_rescore_result * out);
 +
 +/*
++ * Re-decodes cached GigaAM encoder frames in `[t0_ms, t1_ms]` using
++ * modified RNN-T beam search biased on the individual words of
++ * `left_context`, `expected_span`, and `right_context` (no bigram bonus).
++ * Writes the trimmed UTF-8 transcript into `out_text` (NUL-terminated) and
++ * optionally stores the number of scored encoder frames in `*out_n_frames`.
++ *
++ * Returns TRANSCRIBE_ERR_NOT_IMPLEMENTED when the loaded model family does not
++ * support local span re-decoding, and TRANSCRIBE_ERR_OUTPUT_TRUNCATED when
++ * `out_cap` is too small for the decoded string.
++ */
++TRANSCRIBE_API transcribe_status transcribe_gigaam_redecode_span(
++    struct transcribe_session * session,
++    int64_t                     t0_ms,
++    int64_t                     t1_ms,
++    const char *                left_context,
++    const char *                expected_span,
++    const char *                right_context,
++    int32_t                     beam_size,
++    char *                      out_text,
++    size_t                      out_cap,
++    int32_t *                   out_n_frames);
++
+ /*
   * Current stream lifecycle state. Returns TRANSCRIBE_STREAM_IDLE if
   * session is NULL.
-  */
-diff --git a/src/transcribe-arch.h b/src/transcribe-arch.h
---- a/src/transcribe-arch.h
-+++ b/src/transcribe-arch.h
-@@ -151,6 +151,18 @@
-     // Trailing position keeps other families' positional initializers unchanged.
-     transcribe_status (*stream_set_vocabulary)(struct transcribe_session *      ctx,
-                                                const transcribe_run_params *    run_params);
-+
-+    // Optional contrastive RNN-T acoustic span rescoring hook over cached
-+    // encoder frames. Trailing position keeps other families unchanged.
-+    transcribe_status (*rescore_span)(struct transcribe_session *               ctx,
-+                                      int64_t                                   t0_ms,
-+                                      int64_t                                   t1_ms,
-+                                      const char *                              left_context,
-+                                      const char *                              expected_span,
-+                                      const char *                              heard_span,
-+                                      const char *                              right_context,
-+                                      float                                     ilm_weight,
-+                                      struct transcribe_gigaam_rescore_result * out);
- };
- 
- // Look up an architecture by name. Returns nullptr if no registered
-diff --git a/src/transcribe-asr.cpp b/src/transcribe-asr.cpp
---- a/src/transcribe-asr.cpp
-+++ b/src/transcribe-asr.cpp
-@@ -2446,6 +2446,56 @@
-                             [&] { return transcribe_stream_set_vocabulary_impl(session, run_params); });
- }
- 
-+extern "C" void transcribe_gigaam_rescore_result_init(struct transcribe_gigaam_rescore_result * out) {
-+    api_guard_void("transcribe_gigaam_rescore_result_init", [&] {
-+        if (out == nullptr) {
-+            return;
-+        }
-+        std::memset(out, 0, sizeof(*out));
-+        out->struct_size = sizeof(*out);
-+    });
-+}
-+
-+static transcribe_status transcribe_gigaam_rescore_span_impl(
-+    struct transcribe_session *               session,
-+    int64_t                                   t0_ms,
-+    int64_t                                   t1_ms,
-+    const char *                              left_context,
-+    const char *                              expected_span,
-+    const char *                              heard_span,
-+    const char *                              right_context,
-+    float                                     ilm_weight,
-+    struct transcribe_gigaam_rescore_result * out) {
-+    if (session == nullptr || out == nullptr) {
-+        return TRANSCRIBE_ERR_INVALID_ARG;
-+    }
-+    if (out->struct_size < sizeof(struct transcribe_gigaam_rescore_result)) {
-+        return TRANSCRIBE_ERR_BAD_STRUCT_SIZE;
-+    }
-+    if (session->model == nullptr || session->model->arch == nullptr ||
-+        session->model->arch->rescore_span == nullptr) {
-+        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
-+    }
-+    return session->model->arch->rescore_span(session, t0_ms, t1_ms, left_context, expected_span, heard_span,
-+                                              right_context, ilm_weight, out);
-+}
-+
-+extern "C" transcribe_status transcribe_gigaam_rescore_span(
-+    struct transcribe_session *               session,
-+    int64_t                                   t0_ms,
-+    int64_t                                   t1_ms,
-+    const char *                              left_context,
-+    const char *                              expected_span,
-+    const char *                              heard_span,
-+    const char *                              right_context,
-+    float                                     ilm_weight,
-+    struct transcribe_gigaam_rescore_result * out) {
-+    return api_guard_status("transcribe_gigaam_rescore_span", [&] {
-+        return transcribe_gigaam_rescore_span_impl(session, t0_ms, t1_ms, left_context, expected_span, heard_span,
-+                                                   right_context, ilm_weight, out);
-+    });
-+}
-+
- extern "C" int transcribe_tokenize(const struct transcribe_model * model,
-                                    const char *                    text,
-                                    int32_t *                       tokens,
-diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
---- a/src/arch/gigaam/decoder.h
-+++ b/src/arch/gigaam/decoder.h
-@@ -5,6 +5,7 @@
- #include "transcribe.h"
- 
- #include <cstdint>
-+#include <limits>
- #include <utility>
- #include <vector>
- 
-@@ -244,6 +245,29 @@
-                                      std::vector<int> &         out_frames,
-                                      const ContextGraph *       context = nullptr);
- 
-+// Result of exact RNN-T sequence scoring over encoder frames.
-+struct RnntSequenceScore {
-+    float forward_score   = -std::numeric_limits<float>::infinity();
-+    float viterbi_score   = -std::numeric_limits<float>::infinity();
-+    float min_token_logp  = 0.0f;
-+    float mean_token_logp = 0.0f;
-+};
-+
-+// Scores an exact token sequence against `encoded` ([T_enc * d_model], T-major)
-+// using RNN-T Forward and Viterbi dynamic programming with optional
-+// zero-encoder ILM subtraction. Backtracks the Viterbi path to report raw
-+// acoustic token log-probabilities (without ILM adjustment) for emitted tokens
-+// with index in [mid_start, mid_end).
-+transcribe_status score_rnnt_sequence(const HostDecoderWeights &   host,
-+                                      const GigaamHParams &        hp,
-+                                      const float *                encoded,
-+                                      int                          T_enc,
-+                                      const std::vector<int32_t> & tokens,
-+                                      int                          mid_start,
-+                                      int                          mid_end,
-+                                      float                        ilm_weight,
-+                                      RnntSequenceScore &          out);
-+
- // CTC greedy decode. `encoded` matches the RNN-T layout
- // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
- // per-frame linear projection (logits = W @ frame + b), followed by
 diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
+index 738dcef..66bfaf2 100644
 --- a/src/arch/gigaam/decoder.cpp
 +++ b/src/arch/gigaam/decoder.cpp
-@@ -1637,4 +1637,211 @@
+@@ -1659,4 +1659,211 @@ transcribe_status decode_ctc_greedy(const HostDecoderWeights & host,
      return TRANSCRIBE_OK;
  }
  
@@ -385,10 +287,53 @@ diff --git a/src/arch/gigaam/decoder.cpp b/src/arch/gigaam/decoder.cpp
 +}
 +
  }  // namespace transcribe::gigaam
+diff --git a/src/arch/gigaam/decoder.h b/src/arch/gigaam/decoder.h
+index 2236430..d6dc44f 100644
+--- a/src/arch/gigaam/decoder.h
++++ b/src/arch/gigaam/decoder.h
+@@ -5,6 +5,7 @@
+ #include "transcribe.h"
+ 
+ #include <cstdint>
++#include <limits>
+ #include <utility>
+ #include <vector>
+ 
+@@ -251,6 +252,29 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+                                      std::vector<int> &         out_frames,
+                                      const ContextGraph *       context = nullptr);
+ 
++// Result of exact RNN-T sequence scoring over encoder frames.
++struct RnntSequenceScore {
++    float forward_score   = -std::numeric_limits<float>::infinity();
++    float viterbi_score   = -std::numeric_limits<float>::infinity();
++    float min_token_logp  = 0.0f;
++    float mean_token_logp = 0.0f;
++};
++
++// Scores an exact token sequence against `encoded` ([T_enc * d_model], T-major)
++// using RNN-T Forward and Viterbi dynamic programming with optional
++// zero-encoder ILM subtraction. Backtracks the Viterbi path to report raw
++// acoustic token log-probabilities (without ILM adjustment) for emitted tokens
++// with index in [mid_start, mid_end).
++transcribe_status score_rnnt_sequence(const HostDecoderWeights &   host,
++                                      const GigaamHParams &        hp,
++                                      const float *                encoded,
++                                      int                          T_enc,
++                                      const std::vector<int32_t> & tokens,
++                                      int                          mid_start,
++                                      int                          mid_end,
++                                      float                        ilm_weight,
++                                      RnntSequenceScore &          out);
++
+ // CTC greedy decode. `encoded` matches the RNN-T layout
+ // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
+ // per-frame linear projection (logits = W @ frame + b), followed by
 diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
+index 22557b4..050ec74 100644
 --- a/src/arch/gigaam/gigaam.h
 +++ b/src/arch/gigaam/gigaam.h
-@@ -120,6 +120,14 @@
+@@ -121,6 +121,14 @@ struct GigaamSession final : public transcribe_session {
      std::vector<float> mel_win;  // windowed encode: one window's mel slice
      std::vector<float> enc_host;
  
@@ -404,9 +349,10 @@ diff --git a/src/arch/gigaam/gigaam.h b/src/arch/gigaam/gigaam.h
  
      // Cached weighted ContextGraph for the last non-empty vocabulary list.
 diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
+index eb63c90..cf235dc 100644
 --- a/src/arch/gigaam/model.cpp
 +++ b/src/arch/gigaam/model.cpp
-@@ -59,6 +59,51 @@
+@@ -59,6 +59,51 @@ void release_if_oversized(std::vector<float> & v) noexcept {
      }
  }
  
@@ -458,7 +404,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
  }  // namespace
  
  // Base release_scratch has freed sched/compute_ctx; drop what pointed into
-@@ -861,6 +906,9 @@
+@@ -880,6 +925,9 @@ transcribe_status run(transcribe_session *          session,
                                               static_cast<long long>(gc->enc_host.size()), enc_shape, 2,
                                               "decoder.rnnt.encoded");
          }
@@ -468,7 +414,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
          const ContextGraph * context = vocabulary_context(gc, gm, params);
          return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1, context);
      }
-@@ -914,6 +962,9 @@
+@@ -933,6 +981,9 @@ transcribe_status run(transcribe_session *          session,
      gc->t_encode_us = ggml_time_us() - t_enc_start;
      gc->enc_host    = std::move(stitched);
  
@@ -478,7 +424,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      const ContextGraph * context = vocabulary_context(gc, gm, params);
      return decode_and_populate(gc, gm, gc->enc_host.data(), T_total, D, /*utt_index=*/-1, context);
  }
-@@ -1428,6 +1479,9 @@
+@@ -1449,6 +1500,9 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
      // rows so token frames match the audio (the reference truncates to
      // encoded_len before decoding).
      const int decode_frames = std::max(1, std::min(chunk, valid_frames));
@@ -488,7 +434,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      if (st.record_enc) {
          st.recorded_chunk_frames.push_back(decode_frames);
          const size_t n_floats = static_cast<size_t>(decode_frames) * static_cast<size_t>(gm->hparams.enc_d_model);
-@@ -1532,6 +1586,7 @@
+@@ -1553,6 +1607,7 @@ transcribe_status stream_begin(transcribe_session * session,
      if (auto status = stream_context(gm->hparams, geom); status != TRANSCRIBE_OK) {
          return status;
      }
@@ -496,7 +442,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
      gc->stream = GigaamStreamState{};
      gc->stream.mel.reset(gm->hparams.fe_num_mels);
      gc->stream.geom               = geom;
-@@ -1658,6 +1713,7 @@
+@@ -1679,6 +1734,7 @@ void stream_reset(transcribe_session * session) {
      st.beam_state.reset();
      st.tokens.clear();
      st.frames.clear();
@@ -504,7 +450,7 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
  }
  
  transcribe_status stream_set_vocabulary(transcribe_session *          session,
-@@ -1708,6 +1764,130 @@
+@@ -1730,6 +1786,285 @@ transcribe_status stream_set_vocabulary(transcribe_session *          session,
      return TRANSCRIBE_OK;
  }
  
@@ -632,21 +578,318 @@ diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
 +    return TRANSCRIBE_OK;
 +}
 +
++void append_ws_words(std::vector<std::string> & dst, const char * raw) {
++    if (raw == nullptr || raw[0] == '\0') {
++        return;
++    }
++    const char * p = raw;
++    while (*p != '\0') {
++        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
++            ++p;
++        }
++        if (*p == '\0') {
++            break;
++        }
++        const char * start = p;
++        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
++            ++p;
++        }
++        dst.emplace_back(start, static_cast<size_t>(p - start));
++    }
++}
++
++std::string join_ws_words(const char * raw) {
++    std::vector<std::string> parts;
++    append_ws_words(parts, raw);
++    std::string out;
++    for (size_t i = 0; i < parts.size(); ++i) {
++        if (i > 0) {
++            out.push_back(' ');
++        }
++        out += parts[i];
++    }
++    return out;
++}
++
++transcribe_status redecode_span(struct transcribe_session * session,
++                                int64_t                     t0_ms,
++                                int64_t                     t1_ms,
++                                const char *                left_context,
++                                const char *                expected_span,
++                                const char *                right_context,
++                                int32_t                     beam_size,
++                                char *                      out_text,
++                                size_t                      out_cap,
++                                int32_t *                   out_n_frames) {
++    auto * gc = static_cast<GigaamSession *>(session);
++    auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
++    if (gm == nullptr || out_text == nullptr || out_cap == 0 || expected_span == nullptr || expected_span[0] == '\0') {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    if (gm->hparams.head_kind != HeadKind::RNNT) {
++        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
++    }
++    if (gc->enc_history_frames <= 0 || gc->enc_history_d_model != gm->hparams.enc_d_model) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    const int64_t frame_ms  = std::max<int64_t>(1, gm->hparams.stream_frame_ms);
++    const int     hist_lo   = gc->enc_history_base_frame;
++    const int     hist_hi   = hist_lo + gc->enc_history_frames;
++    const int     raw_f0    = static_cast<int>(std::max<int64_t>(0, t0_ms) / frame_ms);
++    const int     raw_f1    = static_cast<int>((std::max<int64_t>(t0_ms, t1_ms) + frame_ms - 1) / frame_ms);
++    const int     f0        = std::max(hist_lo, std::min(raw_f0, hist_hi));
++    int           f1        = std::max(hist_lo, std::min(raw_f1, hist_hi));
++    constexpr int kMaxSpanF = 150;
++    if (f1 - f0 > kMaxSpanF) {
++        f1 = f0 + kMaxSpanF;
++    }
++    const int n_frames = f1 - f0;
++    if (n_frames <= 0) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++
++    const int D      = gc->enc_history_d_model;
++    const size_t off_el = static_cast<size_t>(f0 - hist_lo) * static_cast<size_t>(D);
++    const size_t n_el   = static_cast<size_t>(n_frames) * static_cast<size_t>(D);
++    std::vector<float> slice(n_el, 0.0f);
++    ggml_fp16_to_fp32_row(gc->enc_history_f16.data() + off_el, slice.data(), static_cast<int64_t>(n_el));
++
++    // Words plus local anchor bigrams (`left expected`, `expected right`) and
++    // multi-word `expected_span`: keeps 1-token words (`бы`, `не`, `ни`)
++    // eligible in ContextGraph (>= 2 tokens) and restores cross-line context
++    // (e.g. `обезоружить младое`). Validated on val + held-out test boosted
++    // spans (clean_common 20.0%/15.2%, clean_rare 17.6%/18.2%, sub_phon
++    // 1.0%/0.4%, prep_del 0.0%, tts_err 0.0%/2.5%).
++    std::vector<std::string> terms;
++    append_ws_words(terms, left_context);
++    append_ws_words(terms, expected_span);
++    append_ws_words(terms, right_context);
++    const std::string left_joined  = join_ws_words(left_context);
++    const std::string exp_joined   = join_ws_words(expected_span);
++    const std::string right_joined = join_ws_words(right_context);
++    if (!exp_joined.empty()) {
++        if (!left_joined.empty()) {
++            terms.push_back(left_joined + " " + exp_joined);
++        }
++        if (!right_joined.empty()) {
++            terms.push_back(exp_joined + " " + right_joined);
++        }
++        if (exp_joined.find(' ') != std::string::npos) {
++            terms.push_back(exp_joined);
++        }
++    }
++
++    const float word_score     = resolve_env_boost("TRANSCRIBE_GIGAAM_WORD_BOOST", kDefaultWordBoost, 5.0f);
++    const float phrase_score   = resolve_env_boost("TRANSCRIBE_GIGAAM_PHRASE_BOOST", kDefaultPhraseBoost, 5.0f);
++    const float min_word_total = resolve_env_boost("TRANSCRIBE_GIGAAM_MIN_WORD_BOOST", kDefaultMinWordBoost, 10.0f);
++    const float bigram_bonus   = resolve_env_boost("TRANSCRIBE_GIGAAM_BIGRAM_BONUS", kDefaultBigramBonus, 5.0f);
++    const float front_load     = resolve_env_boost("TRANSCRIBE_GIGAAM_FRONT_LOAD", kDefaultFrontLoad, 1.0f);
++    const float ilm_weight     = resolve_env_boost("TRANSCRIBE_GIGAAM_ILM_WEIGHT", kDefaultIlmWeight, 2.0f);
++    const int   ilm_mode       = resolve_env_int("TRANSCRIBE_GIGAAM_ILM_MODE", kDefaultIlmMode, 0, 1);
++    const int   clamped_beam   = beam_size <= 0 ? 4 : std::max(1, std::min(8, static_cast<int>(beam_size)));
++
++    ContextGraph ctx;
++    const ContextGraph * ctx_ptr = nullptr;
++    if (!terms.empty() && (word_score > 0.0f || phrase_score > 0.0f)) {
++        build_vocabulary_context_graph(gm, terms, word_score, phrase_score, min_word_total, bigram_bonus, ctx,
++                                       front_load);
++        if (!ctx.empty()) {
++            ctx_ptr = &ctx;
++        }
++    }
++
++    std::vector<int> tokens;
++    std::vector<int> frames;
++    if (auto st = decode_rnnt_beam(gm->host_decoder, gm->hparams, slice.data(), n_frames, gm->hparams.rnnt_max_symbols,
++                                   clamped_beam, tokens, frames, ctx_ptr, ilm_weight, ilm_mode);
++        st != TRANSCRIBE_OK) {
++        return st;
++    }
++
++    std::string text = gm->tok.decode(tokens.data(), static_cast<int>(tokens.size()));
++    size_t start = 0;
++    while (start < text.size() && text[start] == ' ') {
++        ++start;
++    }
++    size_t end = text.size();
++    while (end > start && text[end - 1] == ' ') {
++        --end;
++    }
++    const size_t len = end - start;
++    if (out_n_frames != nullptr) {
++        *out_n_frames = n_frames;
++    }
++    if (len + 1 > out_cap) {
++        const size_t copy_n = out_cap - 1;
++        std::memcpy(out_text, text.data() + start, copy_n);
++        out_text[copy_n] = '\0';
++        return TRANSCRIBE_ERR_OUTPUT_TRUNCATED;
++    }
++    if (len > 0) {
++        std::memcpy(out_text, text.data() + start, len);
++    }
++    out_text[len] = '\0';
++    return TRANSCRIBE_OK;
++}
++
  }  // namespace
  
  const Arch arch = {
-@@ -1729,6 +1909,7 @@
+@@ -1751,6 +2086,8 @@ const Arch arch = {
      /*.vad                   =*/nullptr,
      /*.turn                  =*/nullptr,
      /*.stream_set_vocabulary =*/stream_set_vocabulary,
 +    /*.rescore_span          =*/rescore_span,
++    /*.redecode_span         =*/redecode_span,
  };
  
  }  // namespace transcribe::gigaam
+diff --git a/src/transcribe-arch.h b/src/transcribe-arch.h
+index fa80935..97e3047 100644
+--- a/src/transcribe-arch.h
++++ b/src/transcribe-arch.h
+@@ -151,6 +151,31 @@ struct Arch {
+     // Trailing position keeps other families' positional initializers unchanged.
+     transcribe_status (*stream_set_vocabulary)(struct transcribe_session *      ctx,
+                                                const transcribe_run_params *    run_params);
++
++    // Optional contrastive RNN-T acoustic span rescoring hook over cached
++    // encoder frames. Trailing position keeps other families unchanged.
++    transcribe_status (*rescore_span)(struct transcribe_session *               ctx,
++                                      int64_t                                   t0_ms,
++                                      int64_t                                   t1_ms,
++                                      const char *                              left_context,
++                                      const char *                              expected_span,
++                                      const char *                              heard_span,
++                                      const char *                              right_context,
++                                      float                                     ilm_weight,
++                                      struct transcribe_gigaam_rescore_result * out);
++
++    // Optional local beam re-decoding hook over cached encoder frames.
++    // Trailing position keeps other families unchanged.
++    transcribe_status (*redecode_span)(struct transcribe_session * ctx,
++                                       int64_t                     t0_ms,
++                                       int64_t                     t1_ms,
++                                       const char *                left_context,
++                                       const char *                expected_span,
++                                       const char *                right_context,
++                                       int32_t                     beam_size,
++                                       char *                      out_text,
++                                       size_t                      out_cap,
++                                       int32_t *                   out_n_frames);
+ };
+ 
+ // Look up an architecture by name. Returns nullptr if no registered
+diff --git a/src/transcribe-asr.cpp b/src/transcribe-asr.cpp
+index a46a1a1..8761236 100644
+--- a/src/transcribe-asr.cpp
++++ b/src/transcribe-asr.cpp
+@@ -2446,6 +2446,99 @@ extern "C" transcribe_status transcribe_stream_set_vocabulary(struct transcribe_
+                             [&] { return transcribe_stream_set_vocabulary_impl(session, run_params); });
+ }
+ 
++extern "C" void transcribe_gigaam_rescore_result_init(struct transcribe_gigaam_rescore_result * out) {
++    api_guard_void("transcribe_gigaam_rescore_result_init", [&] {
++        if (out == nullptr) {
++            return;
++        }
++        std::memset(out, 0, sizeof(*out));
++        out->struct_size = sizeof(*out);
++    });
++}
++
++static transcribe_status transcribe_gigaam_rescore_span_impl(
++    struct transcribe_session *               session,
++    int64_t                                   t0_ms,
++    int64_t                                   t1_ms,
++    const char *                              left_context,
++    const char *                              expected_span,
++    const char *                              heard_span,
++    const char *                              right_context,
++    float                                     ilm_weight,
++    struct transcribe_gigaam_rescore_result * out) {
++    if (session == nullptr || out == nullptr) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    if (out->struct_size < sizeof(struct transcribe_gigaam_rescore_result)) {
++        return TRANSCRIBE_ERR_BAD_STRUCT_SIZE;
++    }
++    if (session->model == nullptr || session->model->arch == nullptr ||
++        session->model->arch->rescore_span == nullptr) {
++        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
++    }
++    return session->model->arch->rescore_span(session, t0_ms, t1_ms, left_context, expected_span, heard_span,
++                                              right_context, ilm_weight, out);
++}
++
++extern "C" transcribe_status transcribe_gigaam_rescore_span(
++    struct transcribe_session *               session,
++    int64_t                                   t0_ms,
++    int64_t                                   t1_ms,
++    const char *                              left_context,
++    const char *                              expected_span,
++    const char *                              heard_span,
++    const char *                              right_context,
++    float                                     ilm_weight,
++    struct transcribe_gigaam_rescore_result * out) {
++    return api_guard_status("transcribe_gigaam_rescore_span", [&] {
++        return transcribe_gigaam_rescore_span_impl(session, t0_ms, t1_ms, left_context, expected_span, heard_span,
++                                                   right_context, ilm_weight, out);
++    });
++}
++
++static transcribe_status transcribe_gigaam_redecode_span_impl(
++    struct transcribe_session * session,
++    int64_t                     t0_ms,
++    int64_t                     t1_ms,
++    const char *                left_context,
++    const char *                expected_span,
++    const char *                right_context,
++    int32_t                     beam_size,
++    char *                      out_text,
++    size_t                      out_cap,
++    int32_t *                   out_n_frames) {
++    if (session == nullptr || out_text == nullptr || out_cap == 0) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    out_text[0] = '\0';
++    if (out_n_frames != nullptr) {
++        *out_n_frames = 0;
++    }
++    if (session->model == nullptr || session->model->arch == nullptr ||
++        session->model->arch->redecode_span == nullptr) {
++        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
++    }
++    return session->model->arch->redecode_span(session, t0_ms, t1_ms, left_context, expected_span, right_context,
++                                               beam_size, out_text, out_cap, out_n_frames);
++}
++
++extern "C" transcribe_status transcribe_gigaam_redecode_span(
++    struct transcribe_session * session,
++    int64_t                     t0_ms,
++    int64_t                     t1_ms,
++    const char *                left_context,
++    const char *                expected_span,
++    const char *                right_context,
++    int32_t                     beam_size,
++    char *                      out_text,
++    size_t                      out_cap,
++    int32_t *                   out_n_frames) {
++    return api_guard_status("transcribe_gigaam_redecode_span", [&] {
++        return transcribe_gigaam_redecode_span_impl(session, t0_ms, t1_ms, left_context, expected_span, right_context,
++                                                    beam_size, out_text, out_cap, out_n_frames);
++    });
++}
++
+ extern "C" int transcribe_tokenize(const struct transcribe_model * model,
+                                    const char *                    text,
+                                    int32_t *                       tokens,
 diff --git a/tests/gigaam_rnnt_stream_unit.cpp b/tests/gigaam_rnnt_stream_unit.cpp
+index a08bfb4..cc19176 100644
 --- a/tests/gigaam_rnnt_stream_unit.cpp
 +++ b/tests/gigaam_rnnt_stream_unit.cpp
-@@ -366,6 +366,47 @@
+@@ -402,6 +402,47 @@ int main() {
          }
      }
  
