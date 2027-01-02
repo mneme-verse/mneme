@@ -179,8 +179,27 @@ class MainActivity : FlutterActivity() {
                     result.success(TimeZone.getDefault().id)
                 }
                 "getDeviceDiagnosticsInfo" -> {
+                    val release = Build.VERSION.RELEASE?.trim().orEmpty()
+                    val osVersion = if (release.isNotEmpty()) {
+                        "Android $release (API ${Build.VERSION.SDK_INT})"
+                    } else {
+                        "Android (API ${Build.VERSION.SDK_INT})"
+                    }
+                    val vendor = Build.MANUFACTURER?.trim().orEmpty()
+                        .ifEmpty { Build.BRAND?.trim().orEmpty() }
+                    val model = Build.MODEL?.trim().orEmpty()
+                    val deviceModel = when {
+                        vendor.isEmpty() && model.isEmpty() -> "unknown"
+                        vendor.isEmpty() -> model
+                        model.isEmpty() -> vendor
+                        model.startsWith(vendor, ignoreCase = true) -> model
+                        else -> "$vendor $model"
+                    }
                     result.success(
                         mapOf(
+                            "appVersion" to readAppVersion(),
+                            "osVersion" to osVersion,
+                            "deviceModel" to deviceModel,
                             "brand" to Build.BRAND,
                             "manufacturer" to Build.MANUFACTURER,
                             "model" to Build.MODEL,
@@ -351,6 +370,31 @@ class MainActivity : FlutterActivity() {
             }
         } catch (_: Exception) {
             // Best-effort: service notifications are optional on Android 13+.
+        }
+    }
+
+    private fun readAppVersion(): String? {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            val versionName = info.versionName?.trim().orEmpty()
+            if (versionName.isEmpty()) return null
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            "$versionName+$versionCode"
+        } catch (_: Exception) {
+            null
         }
     }
 

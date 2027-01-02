@@ -325,6 +325,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Pixel 8 · Android 14 (0.1.0+1)'), findsOneWidget);
+
     final runBtn = find.byKey(const ValueKey('diagnostics-run-mic-test'));
     await tester.ensureVisible(runBtn);
     await tester.tap(runBtn);

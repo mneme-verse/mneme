@@ -719,16 +719,13 @@ void main() {
         await tapVisible(toggle);
         expect(prefsCubit.state.studyReminders.enabled, isTrue);
 
-        // Open Diagnostics from Speech section.
-        await tapVisible(
+        // Speech section no longer duplicates the Diagnostics entry.
+        expect(
           find.byKey(const ValueKey('settings-diagnostics-speech')),
-          scrollDown: true,
+          findsNothing,
         );
-        expect(find.byType(DiagnosticsPage), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
 
-        // Open Diagnostics (Report focus) from About section.
+        // Open unified Diagnostics & feedback from About section.
         await tapVisible(
           find.byKey(const ValueKey('settings-report-problem')),
           scrollDown: true,

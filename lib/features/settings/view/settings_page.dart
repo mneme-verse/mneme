@@ -321,9 +321,8 @@ class _SettingsViewState extends State<SettingsView> {
 
   void _openDiagnostics(
     BuildContext context,
-    SettingsState state, {
-    required bool initialFocusReport,
-  }) {
+    SettingsState state,
+  ) {
     final activeLangs = state.languages;
     final modules = <String, List<String>>{};
     for (final lang in activeLangs) {
@@ -343,7 +342,6 @@ class _SettingsViewState extends State<SettingsView> {
     Navigator.of(context).push(
       buildDiagnosticsRoute(
         context,
-        initialFocusReport: initialFocusReport,
         activeLanguages: activeLangs,
         installedModulesByLanguage: modules,
         selectedSpeechModelsByLanguage: state.selectedModelIdsByLanguage,
@@ -1167,32 +1165,6 @@ class _SettingsViewState extends State<SettingsView> {
       }
     }
 
-    if (_matchesSearch([
-      speechTitle,
-      l10n.speechModel,
-      l10n.diagnosticsSettingsSpeechTitle,
-      l10n.diagnosticsSettingsSpeechSubtitle,
-      'diagnostics',
-      'microphone',
-      'диагностика',
-      'микрофон',
-    ])) {
-      speechItems.add(
-        ListTile(
-          key: const ValueKey('settings-diagnostics-speech'),
-          leading: const Icon(Icons.troubleshoot_outlined),
-          title: Text(l10n.diagnosticsSettingsSpeechTitle),
-          subtitle: Text(l10n.diagnosticsSettingsSpeechSubtitle),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => _openDiagnostics(
-            context,
-            state,
-            initialFocusReport: false,
-          ),
-        ),
-      );
-    }
-
     final showSpeechNote = speechItems.isNotEmpty && state.isWeb;
     final showSpeechError =
         state.error != null && _matchesSearch([speechTitle, l10n.speechModel]);
@@ -1247,22 +1219,22 @@ class _SettingsViewState extends State<SettingsView> {
       'report',
       'feedback',
       'diagnostics',
+      'microphone',
+      'speech',
       'проблема',
       'отчёт',
       'диагностика',
+      'микрофон',
+      'речь',
     ])) {
       aboutItems.add(
         ListTile(
           key: const ValueKey('settings-report-problem'),
-          leading: const Icon(Icons.bug_report_outlined),
+          leading: const Icon(Icons.troubleshoot_outlined),
           title: Text(l10n.diagnosticsSettingsAboutTitle),
           subtitle: Text(l10n.diagnosticsSettingsAboutSubtitle),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => _openDiagnostics(
-            context,
-            state,
-            initialFocusReport: true,
-          ),
+          onTap: () => _openDiagnostics(context, state),
         ),
       );
     }

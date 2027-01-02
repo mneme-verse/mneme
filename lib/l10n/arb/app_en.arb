@@ -2374,21 +2374,13 @@
     "@weekdayShortSun": {
         "description": "Short Sunday label"
     },
-    "diagnosticsSettingsSpeechTitle": "Microphone & speech diagnostics",
-    "@diagnosticsSettingsSpeechTitle": {
-        "description": "Settings row in Speech section opening diagnostics screen"
-    },
-    "diagnosticsSettingsSpeechSubtitle": "Check microphone signal, sample rate, and local speech model",
-    "@diagnosticsSettingsSpeechSubtitle": {
-        "description": "Subtitle for Speech diagnostics row in Settings"
-    },
-    "diagnosticsSettingsAboutTitle": "Report a problem & diagnostics",
+    "diagnosticsSettingsAboutTitle": "Diagnostics & feedback",
     "@diagnosticsSettingsAboutTitle": {
-        "description": "Settings row in About section opening diagnostics report composer"
+        "description": "Settings row in About section opening diagnostics and feedback screen"
     },
-    "diagnosticsSettingsAboutSubtitle": "Review local technical log and share a report manually",
+    "diagnosticsSettingsAboutSubtitle": "Check microphone, speech model, local log, and report a problem",
     "@diagnosticsSettingsAboutSubtitle": {
-        "description": "Subtitle for Report a problem row in Settings"
+        "description": "Subtitle for Diagnostics & feedback row in Settings"
     },
     "diagnosticsActionButton": "Diagnostics",
     "@diagnosticsActionButton": {

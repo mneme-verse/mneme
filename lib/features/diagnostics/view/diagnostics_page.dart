@@ -340,7 +340,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
   DeviceDiagnosticsInfo _effectiveDeviceInfo() {
     return _deviceInfo ??
         DeviceDiagnosticsInfo(
-          appVersion: '0.1.0+1',
+          appVersion: resolveDefaultAppVersion(),
           platform: widget.isWeb
               ? 'web'
               : (widget.platform ?? defaultTargetPlatform).name,
@@ -564,6 +564,11 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
         ? strings.noneValue
         : widget.activeLanguages.join(', ');
 
+    final osSummary =
+        device.osVersion.toLowerCase().startsWith(device.platform.toLowerCase())
+        ? device.osVersion
+        : '${device.platform} ${device.osVersion}';
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -588,8 +593,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
             _InfoRow(
               label: strings.deviceLabel,
               value:
-                  '${device.deviceModel} · ${device.platform} '
-                  '${device.osVersion} (${device.appVersion})',
+                  '${device.deviceModel} · $osSummary (${device.appVersion})',
             ),
             _InfoRow(label: strings.abisLabel, value: abis),
             _InfoRow(label: strings.timeZoneLabel, value: device.timeZoneId),

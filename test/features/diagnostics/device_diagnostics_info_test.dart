@@ -133,4 +133,118 @@ void main() {
     final defaultInfo = await loadDeviceDiagnosticsInfo(isWeb: false);
     expect(defaultInfo.platform, isNotEmpty);
   });
+
+  test('formats app version with short commit without duplicating', () {
+    expect(formatAppVersionWithCommit(), defaultFallbackAppVersion);
+    expect(
+      formatAppVersionWithCommit(version: '   ', gitCommit: '   '),
+      defaultFallbackAppVersion,
+    );
+    expect(
+      formatAppVersionWithCommit(
+        version: '0.1.0+42',
+        gitCommit: 'abcdef1234567890',
+      ),
+      '0.1.0+42 (abcdef1)',
+    );
+    expect(
+      formatAppVersionWithCommit(
+        version: '0.0.0-dev.ABCDEF1+42',
+        gitCommit: 'abcdef1234567890',
+      ),
+      '0.0.0-dev.ABCDEF1+42',
+    );
+    expect(
+      formatAppVersionWithCommit(
+        version: '1.0.0+10',
+        gitCommit: 'abc12',
+      ),
+      '1.0.0+10 (abc12)',
+    );
+    expect(
+      resolveDefaultAppVersion(
+        appVersion: '2.0.0+5',
+        gitCommit: '1234567890',
+      ),
+      '2.0.0+5 (1234567)',
+    );
+  });
+
+  test(
+    'parses appVersion and legacy MainActivity Android metadata keys',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async {
+            return <Object?, Object?>{
+              'appVersion': '0.1.0+123',
+              'manufacturer': 'Google',
+              'brand': 'google',
+              'model': 'Pixel 9a',
+              'androidVersion': '15',
+              'sdkInt': 35,
+              'supportedAbis': <Object?>['arm64-v8a'],
+              'timeZoneId': 'Europe/Helsinki',
+            };
+          });
+
+      final pixel = await loadDeviceDiagnosticsInfo(
+        gitCommit: '782f2970d1b695',
+        channel: channel,
+        isWeb: false,
+        platform: TargetPlatform.android,
+      );
+      expect(pixel.appVersion, '0.1.0+123 (782f297)');
+      expect(pixel.osVersion, 'Android 15 (API 35)');
+      expect(pixel.deviceModel, 'Google Pixel 9a');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async {
+            return <Object?, Object?>{
+              'manufacturer': 'Google',
+              'model': 'Google Pixel 9a',
+              'androidVersion': '15',
+              'sdkInt': 0,
+            };
+          });
+
+      final prefixed = await loadDeviceDiagnosticsInfo(
+        channel: channel,
+        isWeb: false,
+        platform: TargetPlatform.android,
+      );
+      expect(prefixed.deviceModel, 'Google Pixel 9a');
+      expect(prefixed.osVersion, 'Android 15');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async {
+            return <Object?, Object?>{
+              'brand': 'google',
+              'sdkInt': 35,
+            };
+          });
+
+      final brandOnly = await loadDeviceDiagnosticsInfo(
+        channel: channel,
+        isWeb: false,
+        platform: TargetPlatform.android,
+      );
+      expect(brandOnly.deviceModel, 'google');
+      expect(brandOnly.osVersion, 'Android (API 35)');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async {
+            return <Object?, Object?>{
+              'model': 'Pixel 9a',
+            };
+          });
+
+      final modelOnly = await loadDeviceDiagnosticsInfo(
+        channel: channel,
+        isWeb: false,
+        platform: TargetPlatform.android,
+      );
+      expect(modelOnly.deviceModel, 'Pixel 9a');
+      expect(modelOnly.osVersion, 'unknown');
+    },
+  );
 }
