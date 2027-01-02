@@ -85,13 +85,19 @@ class SemanticSearchService {
     }
 
     final oversample = allowedPoemKeys == null
-        ? 200
-        : (allowedPoemKeys.length * 2).clamp(200, 2000);
+        ? 500
+        : (allowedPoemKeys.length * 2).clamp(500, 2000);
+    final embedQuery =
+        trimmed.length >= 4 &&
+            trimmed == trimmed.toUpperCase() &&
+            trimmed != trimmed.toLowerCase()
+        ? trimmed.toLowerCase()
+        : trimmed;
 
     final backend = _backend;
     if (backend != null) {
       return backend.search(
-        trimmed,
+        embedQuery,
         readyLanguages,
         limit: limit,
         oversample: oversample,
@@ -102,7 +108,7 @@ class SemanticSearchService {
     final embedder = await _getEmbedder();
     if (embedder == null) return const <VectorSearchHit>[];
 
-    final queryVec = embedder.embed(trimmed);
+    final queryVec = embedder.embed(embedQuery);
     if (queryVec == null) return const <VectorSearchHit>[];
 
     final loadedIndexes = await Future.wait([

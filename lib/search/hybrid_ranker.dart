@@ -5,17 +5,21 @@ import 'package:mneme/features/import/user_poem_utils.dart';
 import 'package:mneme/search/search_confidence.dart';
 import 'package:mneme/search/vector_index.dart';
 
+export 'package:mneme/search/search_confidence.dart'
+    show semanticMinCosineScore;
+
 /// Minimum normalized character length required before running semantic search.
 const int semanticMinQueryChars = 3;
 
-/// Minimum cosine similarity score required for a semantic hit to be kept.
-const double semanticMinCosineScore = 0.58;
-
 /// Maximum score drop below the top semantic hit before tail results are cut.
-const double semanticMaxScoreDropFromTop = 0.12;
+const double semanticMaxScoreDropFromTop = 0.10;
 
 /// Maximum number of semantic-only tail results appended after lexical hits.
 const int semanticTailMaxResults = 10;
+
+/// Minimum cosine similarity for strong semantic hits to compete in level 2
+/// for descriptive (`>= 3` word) or cross-lingual queries.
+const double _strongSemanticBoostMinScore = 0.50;
 
 final RegExp _altTitleSplitPattern = RegExp(r'[;\n|]+');
 
@@ -50,9 +54,20 @@ enum ExactMatchTier {
   /// least two words at the start of the first line.
   firstLine,
 
-  /// Contiguous word-boundary phrase match inside the poem body (including
-  /// FTS5 body-phrase matches for undownloaded texts).
+  /// Multi-word query combining an author name token match with title,
+  /// `altTitles`, or `firstLine` word matches.
+  authorAndTitle,
+
+  /// Word-boundary phrase match inside `title`, `altTitles`, or `firstLine`.
+  titleContains,
+
+  /// Multi-word contiguous word-boundary phrase match inside the poem body
+  /// (including FTS5 body-phrase matches for undownloaded texts).
   bodyPhrase,
+
+  /// All query words match tokens (or last-word prefix / surname inflection)
+  /// of `authorNames`.
+  authorMatch,
 
   /// No exact textual match tier matched.
   none,
@@ -197,9 +212,9 @@ List<VectorSearchHit> filterSemanticHits(
 /// Classifies how strongly [poem] matches [query] as an exact textual match.
 ///
 /// Normalization uses [normalizedSearchWords] (lowercased, `ё` → `е`,
-/// punctuation stripped). When a poem's body is not loaded locally, pass its
-/// key in [bodyPhraseMatchKeys] (from an FTS5 body-phrase lookup) to include
-/// it in [ExactMatchTier.bodyPhrase].
+/// non-Cyrillic diacritics folded, punctuation stripped). When a poem's body is
+/// not loaded locally, pass its key in [bodyPhraseMatchKeys] (from an FTS5
+/// body-phrase lookup) to include it in [ExactMatchTier.bodyPhrase].
 ExactMatchTier classifyExactMatch(
   String query,
   Poem poem, {
@@ -223,15 +238,23 @@ ExactMatchTier _classifyExactMatchNormalized(
 }) {
   if (queryWords.isEmpty) return ExactMatchTier.none;
 
-  final titleJoined = normalizedSearchWords(poem.title).join(' ');
+  final titleWords = normalizedSearchWords(poem.title);
+  final titleJoined = titleWords.join(' ');
   final altRaw = poem.altTitles;
+  final altWordLists = <List<String>>[];
   final altParts = <String>[];
   if (altRaw != null && altRaw.trim().isNotEmpty) {
-    final fullAlt = normalizedSearchWords(altRaw).join(' ');
-    if (fullAlt.isNotEmpty) altParts.add(fullAlt);
+    final fullAltWords = normalizedSearchWords(altRaw);
+    if (fullAltWords.isNotEmpty) {
+      altWordLists.add(fullAltWords);
+      altParts.add(fullAltWords.join(' '));
+    }
     for (final segment in altRaw.split(_altTitleSplitPattern)) {
-      final joined = normalizedSearchWords(segment).join(' ');
-      if (joined.isNotEmpty) altParts.add(joined);
+      final segWords = normalizedSearchWords(segment);
+      if (segWords.isNotEmpty) {
+        altWordLists.add(segWords);
+        altParts.add(segWords.join(' '));
+      }
     }
   }
 
@@ -250,9 +273,10 @@ ExactMatchTier _classifyExactMatchNormalized(
 
   // 1c. First-line exact match (or >= 2 word prefix match).
   final firstLine = _effectiveFirstLine(poem);
-  final firstLineJoined = firstLine == null
-      ? ''
-      : normalizedSearchWords(firstLine).join(' ');
+  final firstLineWords = firstLine == null
+      ? const <String>[]
+      : normalizedSearchWords(firstLine);
+  final firstLineJoined = firstLineWords.join(' ');
   if (firstLineJoined.isNotEmpty) {
     if (firstLineJoined == queryJoined) return ExactMatchTier.firstLine;
     if (queryWords.length >= 2 && firstLineJoined.startsWith(prefixProbe)) {
@@ -260,27 +284,79 @@ ExactMatchTier _classifyExactMatchNormalized(
     }
   }
 
-  // 1d. Contiguous word-boundary phrase match in body, title, altTitles, or
-  // first line (so undownloaded catalog poems with first-line/title matches
-  // are never ranked below downloaded mid-body matches).
-  if (bodyPhraseMatchKeys.contains(poem.poemKey)) {
-    return ExactMatchTier.bodyPhrase;
+  final authorWords = normalizedSearchWords(poem.authorNames);
+  if (queryWords.length >= 2 && authorWords.isNotEmpty) {
+    final matchedAuthorFlags = List<bool>.generate(
+      queryWords.length,
+      (i) => authorWords.any((aw) => matchesAuthorToken(queryWords[i], aw)),
+    );
+    final hasAuthorToken = matchedAuthorFlags.any((m) => m);
+    if (hasAuthorToken) {
+      final remaining = <String>[
+        for (var i = 0; i < queryWords.length; i++)
+          if (!matchedAuthorFlags[i]) queryWords[i],
+      ];
+      if (remaining.isNotEmpty) {
+        final metaWordSet = <String>{
+          ...titleWords,
+          for (final list in altWordLists) ...list,
+          ...firstLineWords,
+        };
+        if (remaining.every(metaWordSet.contains)) {
+          return ExactMatchTier.authorAndTitle;
+        }
+      }
+    }
   }
+
+  // 1e. Contiguous word-boundary phrase match in title, altTitles, or first
+  // line.
   final phraseProbe = ' $queryJoined ';
   if (titleJoined.isNotEmpty && ' $titleJoined '.contains(phraseProbe)) {
-    return ExactMatchTier.bodyPhrase;
+    return ExactMatchTier.titleContains;
   }
   for (final alt in altParts) {
-    if (' $alt '.contains(phraseProbe)) return ExactMatchTier.bodyPhrase;
+    if (' $alt '.contains(phraseProbe)) return ExactMatchTier.titleContains;
   }
   if (firstLineJoined.isNotEmpty &&
       ' $firstLineJoined '.contains(phraseProbe)) {
-    return ExactMatchTier.bodyPhrase;
+    return ExactMatchTier.titleContains;
   }
-  if (poem.body.trim().isNotEmpty) {
-    final bodyJoined = normalizedSearchWords(poem.body).join(' ');
-    if (bodyJoined.isNotEmpty && ' $bodyJoined '.contains(phraseProbe)) {
+
+  // 1f. Multi-word contiguous word-boundary phrase match in body (including
+  // undownloaded FTS5 body-phrase hits). Single-word body-only hits stay in
+  // level 2.
+  if (queryWords.length >= 2) {
+    if (bodyPhraseMatchKeys.contains(poem.poemKey)) {
       return ExactMatchTier.bodyPhrase;
+    }
+    if (poem.body.trim().isNotEmpty) {
+      final bodyJoined = normalizedSearchWords(poem.body).join(' ');
+      if (bodyJoined.isNotEmpty && ' $bodyJoined '.contains(phraseProbe)) {
+        return ExactMatchTier.bodyPhrase;
+      }
+    }
+  }
+
+  // 1g. Author-only match where every query word matches an author name token
+  // (or token prefix >= 3 chars for the final word, or surname inflection).
+  if (authorWords.isNotEmpty && queryJoined.length >= 3) {
+    var allMatch = true;
+    for (var i = 0; i < queryWords.length; i++) {
+      final qw = queryWords[i];
+      final isLast = i == queryWords.length - 1;
+      final matched = authorWords.any(
+        (aw) =>
+            matchesAuthorToken(qw, aw) ||
+            (isLast && qw.length >= 3 && aw.startsWith(qw)),
+      );
+      if (!matched) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) {
+      return ExactMatchTier.authorMatch;
     }
   }
 
@@ -298,8 +374,20 @@ String? _effectiveFirstLine(Poem poem) {
   return null;
 }
 
-class _ScoredLexicalEntry {
-  const _ScoredLexicalEntry({
+String? _inferLanguageFromKey(String poemKey) {
+  final parts = poemKey.split(':');
+  if (parts.length >= 3 &&
+      (parts[0] == 'poetree' || parts[0] == 'wikisource')) {
+    return parts[1];
+  }
+  if (parts.length >= 2 && parts[0].length == 2) {
+    return parts[0];
+  }
+  return null;
+}
+
+class _ScoredLevel1Entry {
+  const _ScoredLevel1Entry({
     required this.poemKey,
     required this.tier,
     required this.isUser,
@@ -318,19 +406,44 @@ class _ScoredLexicalEntry {
   final SearchMatchSource source;
 }
 
-/// Ranks lexical and semantic hits into three strict tiers:
+class _ScoredLevel2Entry {
+  const _ScoredLevel2Entry({
+    required this.poemKey,
+    required this.score,
+    required this.sortScore,
+    required this.isUser,
+    required this.lexicalRank,
+    required this.discoveryOrder,
+    required this.source,
+  });
+
+  final String poemKey;
+  final double score;
+  final double sortScore;
+  final bool isUser;
+  final int? lexicalRank;
+  final int discoveryOrder;
+  final SearchMatchSource source;
+}
+
+/// Ranks lexical and semantic hits into three tiers:
 ///
 /// 1. Exact textual matches (`exactTitle` → `titlePrefix` → `firstLine` →
-///    `bodyPhrase`), tie-broken by user poem, then `poem.popularity`, then
-///    RRF relevance (BM25 rank + threshold-filtered semantic boost).
-/// 2. Remaining lexical (FTS5) matches, ordered by RRF relevance (with
-///    threshold-filtered semantic boost), then user poem, then lexical rank.
-/// 3. Threshold-filtered semantic-only tail, capped at [maxSemanticTail].
+///    `authorAndTitle` → `titleContains` → `bodyPhrase` → `authorMatch`),
+///    tie-broken by user poem, then `poem.popularity`, then RRF relevance.
+/// 2. Remaining lexical (FTS5) matches (with relaxed fallback penalized and
+///    small bounded log-popularity tie-break when weights are non-zero). For
+///    descriptive (`>= 3` word) queries and strong cross-lingual hits, filtered
+///    semantic-only hits compete directly in level 2 (capped at
+///    [maxSemanticTail]).
+/// 3. Remaining threshold-filtered semantic-only tail, capped at
+///    [maxSemanticTail] total semantic-only results.
 List<RankedSearchKey> rankHybridResults({
   required String query,
   required List<LexicalSearchHit> lexicalHits,
   List<VectorSearchHit> semanticHits = const <VectorSearchHit>[],
   Set<String> bodyPhraseMatchKeys = const <String>{},
+  Map<String, String> languageByKey = const <String, String>{},
   double minSemanticScore = semanticMinCosineScore,
   double maxSemanticDropFromTop = semanticMaxScoreDropFromTop,
   int maxSemanticTail = semanticTailMaxResults,
@@ -353,17 +466,21 @@ List<RankedSearchKey> rankHybridResults({
 
   final queryWords = normalizedSearchWords(query);
   final queryJoined = queryWords.join(' ');
+  final hasPositiveWeight = lexicalWeight > 0 || semanticWeight > 0;
   final seenLexical = <String>{};
-  final level1 = <_ScoredLexicalEntry>[];
-  final level2 = <_ScoredLexicalEntry>[];
+  final lexicalLanguages = <String>{};
+  final level1 = <_ScoredLevel1Entry>[];
+  final level2 = <_ScoredLevel2Entry>[];
 
   var lexicalRank = 0;
   for (final hit in lexicalHits) {
     final key = hit.poem.poemKey;
     if (!seenLexical.add(key)) continue;
     lexicalRank++;
+    lexicalLanguages.add(hit.poem.language);
 
-    final lexScore = lexicalWeight / (k + lexicalRank);
+    final lexFactor = hit.isRelaxed ? 0.65 : 1.0;
+    final lexScore = lexicalWeight * lexFactor / (k + lexicalRank);
     final semRank = semanticRankByKey[key];
     final relevance = semRank == null
         ? lexScore
@@ -377,19 +494,79 @@ List<RankedSearchKey> rankHybridResults({
       hit.poem,
       bodyPhraseMatchKeys: bodyPhraseMatchKeys,
     );
-    final entry = _ScoredLexicalEntry(
-      poemKey: key,
-      tier: tier,
-      isUser: isUserPoemKey(key),
-      popularity: hit.poem.popularity ?? 0,
-      relevance: relevance,
-      lexicalRank: lexicalRank,
-      source: source,
-    );
+    final popularity = hit.poem.popularity ?? 0;
+    final isUser = isUserPoemKey(key);
     if (tier != ExactMatchTier.none) {
-      level1.add(entry);
+      level1.add(
+        _ScoredLevel1Entry(
+          poemKey: key,
+          tier: tier,
+          isUser: isUser,
+          popularity: popularity,
+          relevance: relevance,
+          lexicalRank: lexicalRank,
+          source: source,
+        ),
+      );
     } else {
-      level2.add(entry);
+      final popTieBreak = hasPositiveWeight
+          ? 0.0015 * math.log(1 + math.max(0, popularity)) / 12.0
+          : 0.0;
+      level2.add(
+        _ScoredLevel2Entry(
+          poemKey: key,
+          score: relevance,
+          sortScore: relevance + popTieBreak,
+          isUser: isUser,
+          lexicalRank: lexicalRank,
+          discoveryOrder: lexicalRank,
+          source: source,
+        ),
+      );
+    }
+  }
+
+  final promotedSemanticKeys = <String>{};
+  var semanticOnlyUsed = 0;
+  if (maxSemanticTail > 0 && filteredSemantic.isNotEmpty) {
+    final isDescriptive = queryWords.length >= 3;
+    var crossLingualAdded = 0;
+    for (var i = 0; i < filteredSemantic.length; i++) {
+      if (semanticOnlyUsed >= maxSemanticTail) break;
+      final hit = filteredSemantic[i];
+      if (seenLexical.contains(hit.poemKey)) continue;
+
+      final hitLang =
+          languageByKey[hit.poemKey] ?? _inferLanguageFromKey(hit.poemKey);
+      final isCrossLingual =
+          hit.score >= _strongSemanticBoostMinScore &&
+          lexicalLanguages.isNotEmpty &&
+          hitLang != null &&
+          !lexicalLanguages.contains(hitLang) &&
+          crossLingualAdded < math.min(maxSemanticTail, 5);
+
+      if (isDescriptive || isCrossLingual) {
+        final semRank = i + 1;
+        final qualityBonus =
+            semanticWeight > 0 && hit.score >= _strongSemanticBoostMinScore
+            ? (hit.score - minSemanticScore) * 0.02
+            : 0.0;
+        final rrfScore = semanticWeight / (k + semRank) + qualityBonus;
+        level2.add(
+          _ScoredLevel2Entry(
+            poemKey: hit.poemKey,
+            score: hit.score,
+            sortScore: rrfScore,
+            isUser: isUserPoemKey(hit.poemKey),
+            lexicalRank: null,
+            discoveryOrder: lexicalRank + i + 1,
+            source: SearchMatchSource.semantic,
+          ),
+        );
+        promotedSemanticKeys.add(hit.poemKey);
+        semanticOnlyUsed++;
+        if (isCrossLingual) crossLingualAdded++;
+      }
     }
   }
 
@@ -406,11 +583,16 @@ List<RankedSearchKey> rankHybridResults({
   });
 
   level2.sort((a, b) {
-    final byRel = b.relevance.compareTo(a.relevance);
-    if (byRel != 0) return byRel;
+    final byScore = b.sortScore.compareTo(a.sortScore);
+    if (byScore != 0) return byScore;
     final byUser = (b.isUser ? 1 : 0).compareTo(a.isUser ? 1 : 0);
     if (byUser != 0) return byUser;
-    return a.lexicalRank.compareTo(b.lexicalRank);
+    final aLex = a.lexicalRank;
+    final bLex = b.lexicalRank;
+    if (aLex != null && bLex != null) return aLex.compareTo(bLex);
+    if (aLex != null) return -1;
+    if (bLex != null) return 1;
+    return a.discoveryOrder.compareTo(b.discoveryOrder);
   });
 
   final results = <RankedSearchKey>[
@@ -423,16 +605,20 @@ List<RankedSearchKey> rankHybridResults({
     for (final entry in level2)
       RankedSearchKey(
         poemKey: entry.poemKey,
-        score: entry.relevance,
+        score: entry.score,
         source: entry.source,
       ),
   ];
 
-  if (maxSemanticTail > 0 && results.length < limit) {
-    var tailCount = 0;
+  if (maxSemanticTail > 0 &&
+      semanticOnlyUsed < maxSemanticTail &&
+      results.length < limit) {
     for (final hit in filteredSemantic) {
-      if (tailCount >= maxSemanticTail || results.length >= limit) break;
-      if (seenLexical.contains(hit.poemKey)) continue;
+      if (semanticOnlyUsed >= maxSemanticTail || results.length >= limit) break;
+      if (seenLexical.contains(hit.poemKey) ||
+          promotedSemanticKeys.contains(hit.poemKey)) {
+        continue;
+      }
       results.add(
         RankedSearchKey(
           poemKey: hit.poemKey,
@@ -440,7 +626,7 @@ List<RankedSearchKey> rankHybridResults({
           source: SearchMatchSource.semantic,
         ),
       );
-      tailCount++;
+      semanticOnlyUsed++;
     }
   }
 

@@ -774,6 +774,9 @@ class SearchCubit extends Cubit<SearchState> {
       var matchedAuthors = const <AuthorListItem>[];
       ({int authors, int poems})? wholeLibraryCounts;
 
+      var recognizedChecked = false;
+      RecognizedAuthorQuery? cachedRecognized;
+
       if (filters.status.isChunkQueue) {
         semanticActive =
             isSemanticQueryEligible(trimmed) &&
@@ -1014,6 +1017,8 @@ class SearchCubit extends Cubit<SearchState> {
               trimmed,
               effectiveLanguages,
             );
+            recognizedChecked = true;
+            cachedRecognized = recognized;
             if (ticket != _request) return;
             final rawLimit = filters.source == PoemSourceFilter.library
                 ? fetchLimit * 2
@@ -1081,7 +1086,12 @@ class SearchCubit extends Cubit<SearchState> {
           limit: 20,
         );
         final recognized = filters.author == null
-            ? await _poetry.recognizeAuthorInQuery(trimmed, effectiveLanguages)
+            ? (recognizedChecked
+                  ? cachedRecognized
+                  : await _poetry.recognizeAuthorInQuery(
+                      trimmed,
+                      effectiveLanguages,
+                    ))
             : null;
         if (ticket != _request) return;
 
